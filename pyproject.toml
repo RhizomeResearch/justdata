@@ -1,6 +1,6 @@
 [project]
 name = "justdata"
-version = "1.7.0"
+version = "2.0.0.dev0"
 description = "A TensorFlow-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic recipes"
 readme = "README.md"
 license = "MIT"
@@ -10,16 +10,30 @@ authors = [
 ]
 requires-python = ">=3.11,<3.14"
 dependencies = [
+    "filelock>=3.20",
+    "grain>=0.2,<0.3",
+    "jax",
     "loguru>=0.7.3",
+    "numpy",
+    "pyarrow",
     "tensorflow>=2.18.1",
     "tensorflow-datasets>=4.9.9",
+    "threadpoolctl",
 ]
 
 [project.optional-dependencies]
 vision = [
-    "datasets[vision]>=4.5.0",
+    "datasets>=4.5.0",
     "filelock>=3.20",
+    "opencv-python-headless",
     "pillow>=12.2.0",
+]
+hf = [
+    "datasets>=4.5.0",
+]
+tfds = [
+    "tensorflow-datasets>=4.9.9",
+    "array-record>=0.8.1; sys_platform != 'win32'",
 ]
 wilds = [
     "wilds>=2.0.0",
@@ -32,17 +46,22 @@ acoustic = [
     "torch==2.10.0",
     "torchcodec==0.10.0",
 ]
+acoustic-ffmpeg = [
+    "av",
+]
 golden = [
     "opencv-python-headless==5.0.0.93",
+    "torch==2.10.0",
     "torchaudio==2.10.0",
     "torchlibrosa==0.1.0",
 ]
 dev = [
     "datasets[audio]>=4.5.0",
-    "datasets[vision]>=4.5.0",
+    "datasets>=4.5.0",
     "filelock>=3.20",
     "librosa>=0.11",
     "matplotlib>=3.10.8",
+    "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
     "ruff==0.15.20",
@@ -68,10 +87,11 @@ lint = [
 dev = [
     { include-group = "lint" },
     "datasets[audio]>=4.5.0",
-    "datasets[vision]>=4.5.0",
+    "datasets>=4.5.0",
     "filelock>=3.20",
     "librosa>=0.11",
     "matplotlib>=3.10.8",
+    "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
     "soundfile>=0.12",
@@ -101,10 +121,40 @@ markers = [
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"jax".msg = "Host modules must not import JAX; place JAX code under justdata.jax or *.device."
+"jaxlib".msg = "Host modules must not import jaxlib; place JAX code under justdata.jax or *.device."
+"scipy".msg = "Host modules must not import SciPy; use NumPy or modality-specific host backends."
+
+[tool.ruff.lint.per-file-ignores]
+"src/justdata/jax/**" = ["TID251"]
+"src/justdata/vision/device/**" = ["TID251"]
+"src/justdata/acoustic/device/**" = ["TID251"]
+"src/justdata/__init__.py" = ["TID251"]
+"src/justdata/corruptions.py" = ["TID251"]
+"src/justdata/vision/__init__.py" = ["TID251"]
+"src/justdata/vision/minic.py" = ["TID251"]
+"src/justdata/vision/eval_buckets.py" = ["TID251"]
+"src/justdata/vision/pipelines.py" = ["TID251"]
+"src/justdata/acoustic/__init__.py" = ["TID251"]
+"src/justdata/acoustic/corruptions.py" = ["TID251"]
+"src/justdata/acoustic/dcase2025.py" = ["TID251"]
+"src/justdata/acoustic/stats.py" = ["TID251"]
+"tests/**" = ["TID251"]
+"benchmarks/**" = ["TID251"]
+"examples/**" = ["TID251"]
 
 [tool.ty.analysis]
 # TensorFlow attaches Tensor operators and indexing at runtime, so its inferred types
-# are unusable; the optional `wilds` extra is absent from the development environment.
+# are unusable; optional source extras may be absent from the development environment.
 replace-imports-with-any = ["tensorflow.**"]
-allowed-unresolved-imports = ["wilds"]
+allowed-unresolved-imports = [
+    "av",
+    "array_record",
+    "array_record.**",
+    "datasets",
+    "tensorflow_datasets",
+    "wilds",
+]

@@ -1,0 +1,837 @@
+"""Pure-JAX pipeline loading, bundle descriptors, and committed-batch replay entrypoints."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields, is_dataclass, replace
+import os
+from typing import Any, Literal
+
+import jax
+import jax.numpy as jnp
+from jax.sharding import Sharding
+import numpy as np
+
+from justdata.core._replay_v2 import (
+    REPLAY_SCHEMA_V2,
+    ReplayError,
+    ReplayState,
+    canonical_source_digest,
+    collect_backend_versions,
+)
+from justdata.core.executed_config import ExecutedConfig
+from justdata.core.filters import MetadataFilter, validate_metadata_filter
+from justdata.core.metadata import MetadataSidecar, validate_sidecar_usage
+from justdata.core.protocols import (
+    ArraySpec,
+    BatchSchema,
+    DeviceTransform,
+    RecordSource,
+)
+from justdata.core.sources import get_record_source_loader
+from justdata.core.specs import LoaderOptions, PipelinePlan, PipelineSpec, TopologySpec
+from justdata.jax.etl import materialize_device_cache
+from justdata.jax.prefetch import (
+    DeviceBatchIterator,
+    DevicePrefetcher,
+    ReadyBatchIterator,
+    resolve_device_sharding,
+)
+from justdata.jax.stages import DeviceStage
+from justdata.jax.topology import topology_from_jax
+
+
+def _specialize_schema(schema: BatchSchema, batch_size: int) -> BatchSchema:
+    """Bind leading ``None`` batch dims on rank >= 1 leaves while keeping rank-0 scalars."""
+    specialized: list[tuple[tuple[str, ...], ArraySpec]] = []
+    for path, spec in schema.to_leaves():
+        if len(spec.shape) >= 1 and spec.shape[0] is None:
+            new_spec = ArraySpec(shape=(batch_size, *spec.shape[1:]), dtype=spec.dtype)
+        else:
+            new_spec = spec
+        specialized.append((path, new_spec))
+    return BatchSchema.from_leaves(specialized) if specialized else schema
+
+
+def _is_admitted_inventory(obj: Any) -> bool:
+    try:
+        from justdata.core._inventory_v2 import AdmittedInventory
+    except ModuleNotFoundError:
+        return False
+    return isinstance(obj, AdmittedInventory)
+
+
+def _normalize_splits(
+    split: str | Sequence[str] | None,
+) -> list[str]:
+    if split is None:
+        return []
+    if isinstance(split, str):
+        if not split:
+            raise ValueError("`split` must be a non-empty string.")
+        return [split]
+    if isinstance(split, bytes) or not isinstance(split, Sequence):
+        raise TypeError("`split` must be a string, sequence of strings, or None.")
+    splits = list(split)
+    if not splits or any(not isinstance(s, str) or not s for s in splits):
+        raise ValueError("`split` must contain non-empty strings.")
+    return splits
+
+
+def _resolve_sources(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> tuple[RecordSource, bool, dict[str, Any], str, str]:
+    """Resolve URI string(s) or ``RecordSource``(s) into a single ``RecordSource``."""
+    from justdata.core.engine import ConcatRecordSource
+
+    items: list[str | RecordSource]
+    if isinstance(source, str) or isinstance(source, RecordSource):
+        items = [source]
+    elif isinstance(source, Sequence) and not isinstance(source, bytes):
+        items = list(source)
+        if not items:
+            raise ValueError("`source` sequence must not be empty.")
+    else:
+        raise TypeError(
+            "`source` must be a URI string, a RecordSource, or a sequence of them; "
+            f"got {type(source).__name__}."
+        )
+
+    splits = _normalize_splits(split)
+    has_admitted = False
+    resolved: list[RecordSource] = []
+    split_names: list[str] = []
+    source_labels: list[str] = []
+
+    for item in items:
+        if isinstance(item, str):
+            if not splits:
+                raise ValueError(
+                    f"`split` is required when loading URI source {item!r}."
+                )
+            loader = get_record_source_loader(item)
+            loaded = loader(item, splits, data_dir=data_dir)
+            if not loaded:
+                raise ValueError(
+                    f"Source loader for {item!r} returned no RecordSource splits."
+                )
+            resolved.extend(loaded)
+            if len(loaded) == len(splits):
+                split_names.extend(splits)
+            else:
+                split_names.extend(f"{item}[{i}]" for i in range(len(loaded)))
+            source_labels.append(item)
+        elif isinstance(item, RecordSource):
+            if _is_admitted_inventory(item):
+                has_admitted = True
+            resolved.append(item)
+            split_names.append(splits[0] if len(splits) == 1 else "")
+            source_labels.append(type(item).__name__)
+        else:
+            raise TypeError(
+                "Each source item must be a URI string or RecordSource; "
+                f"got {type(item).__name__}."
+            )
+
+    if len(resolved) == 1:
+        final_source = resolved[0]
+    else:
+        final_source = ConcatRecordSource(resolved, split_names=split_names)
+
+    descriptor: dict[str, Any] = {
+        "sources": source_labels,
+        "splits": splits,
+        "source_digest": final_source.source_digest(),
+        "num_examples": len(final_source),
+        "is_admitted_inventory": has_admitted,
+    }
+    source_name = ",".join(source_labels)
+    split_name = ",".join(splits)
+    return final_source, has_admitted, descriptor, source_name, split_name
+
+
+def _has_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
+    device = plan.device
+    if not isinstance(device, DeviceStage):
+        return False
+    if "device_frontend" not in device.cutpoints:
+        return False
+    return device.prefix_through("device_frontend").is_stochastic
+
+
+def _describe_stage_op(op: Any) -> dict[str, Any]:
+    descriptor: dict[str, Any] = {
+        "type": f"{type(op).__module__}.{type(op).__qualname__}",
+        "is_stochastic": bool(getattr(op, "is_stochastic", False)),
+    }
+    scope = getattr(op, "scope", None)
+    if scope is not None:
+        descriptor["scope"] = scope
+    cutpoint = getattr(op, "cutpoint", None)
+    if cutpoint is not None:
+        descriptor["cutpoint"] = cutpoint
+    if hasattr(op, "to_dict") and callable(op.to_dict):
+        descriptor["config"] = op.to_dict()
+    elif is_dataclass(op) and not isinstance(op, type):
+        descriptor["config"] = {f.name: getattr(op, f.name) for f in fields(op)}
+    return descriptor
+
+
+def _upstream_plan_descriptor(
+    plan: PipelinePlan,
+    resolved_cutpoint: str,
+) -> dict[str, Any]:
+    """Build a narrow JSON-serializable descriptor for ONLY stages up to ``resolved_cutpoint``.
+
+    Excludes downstream stages (e.g. Mixup/SpecAugment) so changing downstream ops
+    never invalidates an upstream deterministic cache.
+    """
+    if resolved_cutpoint == "host_preprocessed":
+        host_ops = plan.host.preprocess
+    else:
+        host_ops = (*plan.host.preprocess, *plan.host.augment)
+
+    descriptor: dict[str, Any] = {
+        "cutpoint": resolved_cutpoint,
+        "host_ops": [_describe_stage_op(op) for op in host_ops],
+    }
+    if resolved_cutpoint == "device_frontend" and isinstance(plan.device, DeviceStage):
+        prefix = plan.device.prefix_through("device_frontend")
+        descriptor["device_ops"] = [_describe_stage_op(op) for op in prefix.ops]
+    return descriptor
+
+
+def _combined_view_metadata(
+    view_descriptors: tuple[Mapping[str, Any], ...],
+) -> dict[str, Any] | None:
+    if not view_descriptors:
+        return None
+    if len(view_descriptors) == 1:
+        return dict(view_descriptors[0])
+    return {"views": [dict(desc) for desc in view_descriptors]}
+
+
+def _make_sidecar_tracking_handler(
+    sidecar: MetadataSidecar,
+    source: RecordSource,
+    view_descriptors: tuple[Mapping[str, Any], ...],
+):
+    combined_view_meta = _combined_view_metadata(view_descriptors)
+
+    def _on_consume(tracking: Any) -> None:
+        global_record_indices, _view_ids, padding_mask = tracking
+        indices_arr = np.asarray(global_record_indices, dtype=np.int64)
+        mask_arr = np.asarray(padding_mask, dtype=np.bool_)
+        for pos in range(indices_arr.shape[0]):
+            if not bool(mask_arr[pos]):
+                continue
+            rec_idx = int(indices_arr[pos])
+            if rec_idx < 0:
+                continue
+            meta = dict(source.get_record_metadata(rec_idx))
+            view_meta = None if combined_view_meta is None else dict(combined_view_meta)
+            sidecar.record_metadata(meta, view_metadata=view_meta)
+
+    return _on_consume
+
+
+@dataclass(frozen=True)
+class PipelineBundle:
+    """Immutable descriptor of a compiled v2.0 pipeline (holds zero OS resources)."""
+
+    mode: Literal["train", "eval"]
+    spec: PipelineSpec
+    topology: TopologySpec
+    config: ExecutedConfig
+    cardinality: int
+    run_key: jax.Array
+    host_schema: BatchSchema
+    device_schema: BatchSchema
+    device_transform: DeviceTransform
+    _source: RecordSource = field(repr=False)
+    _plan: PipelinePlan = field(repr=False)
+    _loader_options: LoaderOptions = field(repr=False)
+    _sidecar: MetadataSidecar | None = field(default=None, repr=False)
+    _bound_epoch: int | None = field(default=None, repr=False)
+    _bound_epoch_is_replay: bool = field(default=False, repr=False)
+    _start_batch: int = field(default=0, repr=False)
+    _source_name: str = field(default="", repr=False)
+    _split_name: str = field(default="", repr=False)
+
+    def _resolve_epoch(self, epoch: int | None) -> int:
+        if self._bound_epoch is not None:
+            if epoch is None:
+                return self._bound_epoch
+            if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+                raise ValueError(
+                    f"`epoch` must be a non-negative integer, got {epoch!r}."
+                )
+            if epoch != self._bound_epoch:
+                if self._bound_epoch_is_replay:
+                    raise ReplayError(
+                        "invalid_replay_cursor",
+                        "epoch_mismatch",
+                        f"Replay bundle is bound to epoch {self._bound_epoch}, got epoch={epoch}.",
+                    )
+                raise ValueError(
+                    f"Stochastic-freeze cached bundle is bound to epoch {self._bound_epoch}, "
+                    f"got epoch={epoch}."
+                )
+            return epoch
+
+        resolved = 0 if epoch is None else epoch
+        if isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 0:
+            raise ValueError(
+                f"`epoch` must be a non-negative integer, got {resolved!r}."
+            )
+        return resolved
+
+    def iter_host(
+        self,
+        *,
+        epoch: int | None = None,
+        metadata_mode: Literal["none", "numeric_only", "full"] | None = None,
+    ) -> Any:
+        """Return a context-managed ``HostBatchIterator`` yielding host NumPy batches."""
+        from justdata.core.engine import build_host_iterator
+
+        resolved_epoch = self._resolve_epoch(epoch)
+        effective_mode = (
+            self._loader_options.metadata_mode
+            if metadata_mode is None
+            else metadata_mode
+        )
+        if effective_mode not in ("none", "numeric_only", "full"):
+            raise ValueError(
+                f"metadata_mode must be 'none', 'numeric_only', or 'full'; got {effective_mode!r}."
+            )
+        validate_sidecar_usage(
+            self._sidecar,
+            metadata_mode=effective_mode,
+            process_count=self.topology.process_count,
+        )
+        return build_host_iterator(
+            self._source,
+            self._plan,
+            loader_options=self._loader_options,
+            topology=self.topology,
+            epoch=resolved_epoch,
+            start_batch=self._start_batch,
+            metadata_mode=effective_mode,
+            sidecar=self._sidecar,
+            trace_span=jax.profiler.TraceAnnotation,
+            return_host_tracking=False,
+            source_name=self._source_name,
+            split_name=self._split_name,
+        )
+
+    def iter_device(
+        self,
+        *,
+        sharding: Sharding | None = None,
+        prefetch: int = 2,
+        epoch: int | None = None,
+        validate_every_batch: bool = False,
+    ) -> DeviceBatchIterator:
+        """Return a context-managed async H2D ``DeviceBatchIterator``."""
+        from justdata.core.engine import build_host_iterator
+
+        resolved_epoch = self._resolve_epoch(epoch)
+        if self._loader_options.metadata_mode == "full":
+            raise ValueError(
+                "metadata_mode='full' is only supported on iter_host(); "
+                "use metadata_mode='numeric_only' or 'none' for iter_device()/iter_ready()."
+            )
+
+        resolved_sharding = resolve_device_sharding(sharding, self.topology)
+        track_sidecar = self._sidecar is not None
+        on_consume = (
+            _make_sidecar_tracking_handler(
+                self._sidecar,
+                self._source,
+                self._plan.view_descriptors,
+            )
+            if self._sidecar is not None
+            else None
+        )
+        on_clean_close = (
+            self._sidecar.flush
+            if self._sidecar is not None and not self._sidecar.immutable
+            else None
+        )
+
+        host_iter = build_host_iterator(
+            self._source,
+            self._plan,
+            loader_options=self._loader_options,
+            topology=self.topology,
+            epoch=resolved_epoch,
+            start_batch=self._start_batch,
+            metadata_mode=self._loader_options.metadata_mode,
+            sidecar=None,
+            trace_span=jax.profiler.TraceAnnotation,
+            return_host_tracking=track_sidecar,
+            source_name=self._source_name,
+            split_name=self._split_name,
+        )
+
+        prefetcher = DevicePrefetcher(
+            host_iter,
+            topology=self.topology,
+            global_batch_size=self._loader_options.global_batch_size,
+            sharding=resolved_sharding,
+            prefetch=prefetch,
+            expected_schema=self.host_schema,
+            metadata_mode=self._loader_options.metadata_mode,
+            validate_every_batch=validate_every_batch,
+            cardinality=self.cardinality,
+            expect_tracking=track_sidecar,
+            on_consume_tracking=on_consume,
+            on_clean_close=on_clean_close,
+        )
+        return DeviceBatchIterator(prefetcher)
+
+    def iter_ready(
+        self,
+        *,
+        key: jax.Array | None = None,
+        sharding: Sharding | None = None,
+        prefetch: int = 2,
+        epoch: int | None = None,
+        validate_every_batch: bool = False,
+    ) -> ReadyBatchIterator:
+        """Return a context-managed ``ReadyBatchIterator`` running ``device_transform``.
+
+        JIT-compiles ``device_transform`` when ``num_workers > 0`` and executes eagerly
+        when ``num_workers == 0``. Defaults ``key=None`` to ``self.run_key`` when
+        ``device_transform.is_stochastic`` is True.
+        """
+        device_iter = self.iter_device(
+            sharding=sharding,
+            prefetch=prefetch,
+            epoch=epoch,
+            validate_every_batch=validate_every_batch,
+        )
+        return ReadyBatchIterator(
+            device_iter,
+            self.device_transform,
+            key=key,
+            run_key=self.run_key,
+            jit_compile=self._loader_options.num_workers > 0,
+        )
+
+    def describe(self) -> str:
+        """Return a human-readable summary of host/device stages, schemas, and topology."""
+        lines = [
+            f"PipelineBundle(mode={self.mode!r}, spec={type(self.spec).__name__}, "
+            f"cardinality={self.cardinality}, data_shards={self.topology.effective_data_shards}, "
+            f"dp_processes={self.topology.effective_dp_process_count})",
+            "[Host/Grain]",
+            f"  preprocess: {[type(op).__name__ for op in self._plan.host.preprocess]}",
+            f"  augment:    {[type(op).__name__ for op in self._plan.host.augment]}",
+            "  host_schema:",
+        ]
+        for path, spec in self.host_schema.to_leaves():
+            lines.append(f"    {'.'.join(path)}: {spec.dtype}{list(spec.shape)}")
+        lines.append("[Device/JAX]")
+        if isinstance(self.device_transform, DeviceStage):
+            for idx, op in enumerate(self.device_transform.ops):
+                cp = f", cutpoint={op.cutpoint!r}" if op.cutpoint else ""
+                lines.append(
+                    f"  [{idx}] {type(op).__name__}(scope={op.scope!r}, "
+                    f"stochastic={op.is_stochastic}{cp})"
+                )
+        else:
+            lines.append(
+                f"  {type(self.device_transform).__name__}(stochastic={self.device_transform.is_stochastic})"
+            )
+        lines.append("  device_schema:")
+        for path, spec in self.device_schema.to_leaves():
+            lines.append(f"    {'.'.join(path)}: {spec.dtype}{list(spec.shape)}")
+        return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class ReplayEpoch:
+    """Bound replay epoch handle returning a resumable bundle and cursor metadata."""
+
+    bundle: PipelineBundle
+    state: ReplayState
+    remaining_batches: int
+    remaining_examples: int
+
+
+def _build_bundle(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    loader_options: LoaderOptions,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: Any | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> tuple[PipelineBundle, str, str | None, int, dict[str, str]]:
+    from justdata.core.engine import IndexedRecordSource, compute_epoch_cardinality
+
+    if not isinstance(spec, PipelineSpec):
+        raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
+    if not isinstance(loader_options, LoaderOptions):
+        raise TypeError(
+            f"`loader_options` must be a LoaderOptions, got {type(loader_options).__name__}."
+        )
+
+    resolved_topology = topology_from_jax() if topology is None else topology
+    if not isinstance(resolved_topology, TopologySpec):
+        raise TypeError(
+            f"`topology` must be a TopologySpec or None, got {type(resolved_topology).__name__}."
+        )
+    resolved_topology.validate_global_batch_size(loader_options.global_batch_size)
+
+    validated_filter = validate_metadata_filter(pre_filter)
+    validate_sidecar_usage(
+        sidecar,
+        metadata_mode=loader_options.metadata_mode,
+        process_count=resolved_topology.process_count,
+    )
+
+    raw_source, has_admitted, source_descriptor, source_name, split_name = (
+        _resolve_sources(source, split, data_dir=data_dir)
+    )
+    if has_admitted and validated_filter is not None:
+        raise ValueError(
+            "`pre_filter` is not allowed when loading an AdmittedInventory; "
+            "apply selection filters during `admit_inventory()`."
+        )
+
+    raw_source_digest = raw_source.source_digest()
+    pre_filter_digest: str | None = None
+    active_source: RecordSource = raw_source
+    if validated_filter is not None:
+        selected_indices, pre_filter_digest = validated_filter.select_with_digest(
+            raw_source
+        )
+        active_source = IndexedRecordSource(
+            raw_source,
+            selected_indices,
+            pre_filter_digest=pre_filter_digest,
+        )
+
+    full_plan = spec.compile(
+        loader_options.mode,
+        start_cutpoint=None,
+        mixing_scope=loader_options.mixing_scope,
+        data_shards=resolved_topology.effective_data_shards,
+    )
+    backend_versions = collect_backend_versions(spec.backend_versions())
+    run_key = jax.random.fold_in(
+        jax.random.key(loader_options.seed),
+        jnp.uint32(loader_options.view),
+    )
+
+    active_plan = full_plan
+    cache_descriptor: dict[str, Any] | None = None
+    bound_epoch: int | None = None
+
+    if cache is not None:
+        from justdata.core._cache_v2 import (
+            CachePolicy,
+            compute_cache_fingerprint,
+            materialize_host_cache,
+            open_cached_store,
+            resolve_cache_cutpoint,
+        )
+
+        if not isinstance(cache, CachePolicy):
+            raise TypeError(
+                f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
+            )
+        resolved_cutpoint, froze_stochastic = resolve_cache_cutpoint(
+            full_plan,
+            cache,
+            has_pre_frontend_stochastic_device_op=_has_pre_frontend_stochastic_device_op(
+                full_plan
+            ),
+        )
+        upstream_desc = _upstream_plan_descriptor(full_plan, resolved_cutpoint)
+        fingerprint = compute_cache_fingerprint(
+            source_digest=raw_source_digest,
+            pre_filter_digest=pre_filter_digest,
+            upstream_stage_plan_json=upstream_desc,
+            upstream_backend_versions=backend_versions,
+            cutpoint=resolved_cutpoint,
+            froze_stochastic=froze_stochastic,
+            run_seed=loader_options.seed,
+            view=loader_options.view,
+        )
+        cached_store = open_cached_store(cache, expected_fingerprint=fingerprint)
+        if cached_store is None:
+            if resolved_cutpoint in ("host_preprocessed", "host_ready"):
+                cached_store = materialize_host_cache(
+                    active_source,
+                    full_plan,
+                    cache,
+                    resolved_cutpoint=resolved_cutpoint,
+                    fingerprint=fingerprint,
+                    loader_options=loader_options,
+                    topology=resolved_topology,
+                    froze_stochastic=froze_stochastic,
+                )
+            elif resolved_cutpoint == "device_frontend":
+                cached_store = materialize_device_cache(
+                    active_source,
+                    full_plan,
+                    cache,
+                    resolved_cutpoint=resolved_cutpoint,
+                    fingerprint=fingerprint,
+                    loader_options=loader_options,
+                    topology=resolved_topology,
+                    froze_stochastic=froze_stochastic,
+                    run_key=run_key,
+                    source_name=source_name,
+                    split_name=split_name,
+                )
+            else:
+                raise ValueError(f"Unsupported cache cutpoint: {resolved_cutpoint!r}.")
+
+        active_source = cached_store
+        active_plan = spec.compile(
+            loader_options.mode,
+            start_cutpoint=resolved_cutpoint,
+            mixing_scope=loader_options.mixing_scope,
+            data_shards=resolved_topology.effective_data_shards,
+        )
+        if froze_stochastic:
+            bound_epoch = 0
+        cache_descriptor = {
+            "cutpoint": resolved_cutpoint,
+            "fingerprint": fingerprint,
+            "froze_stochastic": froze_stochastic,
+            "path": os.fspath(cache.path),
+        }
+
+    num_examples = len(active_source)
+    cardinality = compute_epoch_cardinality(
+        num_examples,
+        global_batch_size=loader_options.global_batch_size,
+        drop_remainder=loader_options.effective_drop_remainder,
+        num_repeats=active_plan.num_repeats,
+    )
+    host_batch_size = resolved_topology.host_batch_size(
+        loader_options.global_batch_size
+    )
+    host_schema = _specialize_schema(active_plan.host_schema, host_batch_size)
+    device_schema = _specialize_schema(
+        active_plan.device_schema, loader_options.global_batch_size
+    )
+
+    sidecar_descriptor = (
+        None
+        if sidecar is None
+        else {
+            "immutable": sidecar.immutable,
+            "path": None if sidecar.path is None else os.fspath(sidecar.path),
+            "policy": sidecar.policy,
+        }
+    )
+
+    config = ExecutedConfig.from_v2(
+        spec=spec,
+        source=source_descriptor,
+        loader_options=loader_options,
+        topology=resolved_topology,
+        backend_versions=backend_versions,
+        pre_filter=None if validated_filter is None else validated_filter.to_dict(),
+        pre_filter_digest=pre_filter_digest,
+        mixing_scope=loader_options.mixing_scope,
+        cache=cache_descriptor,
+        sidecar=sidecar_descriptor,
+        host_schema=host_schema,
+        device_schema=device_schema,
+    )
+
+    bundle = PipelineBundle(
+        mode=loader_options.mode,
+        spec=spec,
+        topology=resolved_topology,
+        config=config,
+        cardinality=cardinality,
+        run_key=run_key,
+        host_schema=host_schema,
+        device_schema=device_schema,
+        device_transform=active_plan.device,
+        _source=active_source,
+        _plan=active_plan,
+        _loader_options=loader_options,
+        _sidecar=sidecar,
+        _bound_epoch=bound_epoch,
+        _bound_epoch_is_replay=False,
+        _start_batch=0,
+        _source_name=source_name,
+        _split_name=split_name,
+    )
+    return bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions
+
+
+def load(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    loader_options: LoaderOptions,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: Any | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> PipelineBundle:
+    """Compile and return a ``PipelineBundle`` for a v2.0 dataset source and spec."""
+    bundle, *_ = _build_bundle(
+        source,
+        split,
+        spec,
+        loader_options=loader_options,
+        data_dir=data_dir,
+        topology=topology,
+        cache=cache,
+        sidecar=sidecar,
+        pre_filter=pre_filter,
+    )
+    return bundle
+
+
+def load_inventory(
+    admitted: Any,
+    spec: PipelineSpec,
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec | None = None,
+    cache: Any | None = None,
+    sidecar: MetadataSidecar | None = None,
+) -> PipelineBundle:
+    """Load an ``AdmittedInventory`` into a ``PipelineBundle`` (post-admission filtering forbidden)."""
+    if not _is_admitted_inventory(admitted):
+        raise TypeError(
+            f"`admitted` must be a v2 AdmittedInventory, got {type(admitted).__name__}."
+        )
+    return load(
+        admitted,
+        None,
+        spec,
+        loader_options=loader_options,
+        topology=topology,
+        cache=cache,
+        sidecar=sidecar,
+        pre_filter=None,
+    )
+
+
+def load_replay_epoch(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    loader_options: LoaderOptions,
+    epoch: int = 0,
+    state: ReplayState | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: Any | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> ReplayEpoch:
+    """Load or resume a deterministic committed-batch ``ReplayEpoch``."""
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+        raise ReplayError(
+            "invalid_replay_cursor",
+            "state_format",
+            f"Replay epoch must be a non-negative integer, got {epoch!r}.",
+        )
+    if state is not None and not isinstance(state, ReplayState):
+        raise TypeError(
+            f"`state` must be a ReplayState or None, got {type(state).__name__}."
+        )
+    if cache is not None and getattr(cache, "allow_stochastic_freeze", False):
+        raise ReplayError(
+            "unsupported_replay",
+            "stochastic_cache_freeze",
+            "load_replay_epoch does not support CachePolicy(allow_stochastic_freeze=True).",
+        )
+    if sidecar is not None and not sidecar.immutable:
+        raise ReplayError(
+            "unsupported_replay",
+            "streaming_sidecar",
+            "load_replay_epoch requires an immutable MetadataSidecar (from_inventory/from_metadata) "
+            "or sidecar=None.",
+        )
+
+    bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions = (
+        _build_bundle(
+            source,
+            split,
+            spec,
+            loader_options=loader_options,
+            data_dir=data_dir,
+            topology=topology,
+            cache=cache,
+            sidecar=sidecar,
+            pre_filter=pre_filter,
+        )
+    )
+
+    expected_state = ReplayState(
+        schema=REPLAY_SCHEMA_V2,
+        source_digest=canonical_source_digest(raw_source_digest, pre_filter_digest),
+        config_digest=bundle.config.sha256(),
+        run_seed=loader_options.seed,
+        epoch=epoch,
+        view=loader_options.view,
+        global_batch_size=loader_options.global_batch_size,
+        drop_remainder=loader_options.effective_drop_remainder,
+        total_batches=bundle.cardinality,
+        next_batch=0,
+        mixing_scope=loader_options.mixing_scope,
+        data_shards=bundle.topology.effective_data_shards,
+        backend_versions=backend_versions,
+    )
+
+    if state is not None:
+        state.validate_compatible(expected_state)
+        resolved_state = state
+    else:
+        resolved_state = expected_state
+
+    cursor = resolved_state.next_batch
+    remaining_batches = resolved_state.total_batches - cursor
+    if loader_options.effective_drop_remainder:
+        remaining_examples = remaining_batches * loader_options.global_batch_size
+    else:
+        remaining_examples = max(
+            0, num_examples - cursor * loader_options.global_batch_size
+        )
+
+    bound_bundle = replace(
+        bundle,
+        _bound_epoch=resolved_state.epoch,
+        _bound_epoch_is_replay=True,
+        _start_batch=cursor,
+    )
+    return ReplayEpoch(
+        bundle=bound_bundle,
+        state=resolved_state,
+        remaining_batches=remaining_batches,
+        remaining_examples=remaining_examples,
+    )
+
+
+__all__ = [
+    "PipelineBundle",
+    "ReplayEpoch",
+    "load",
+    "load_inventory",
+    "load_replay_epoch",
+]

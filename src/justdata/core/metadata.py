@@ -36,7 +36,15 @@ def get_metadata_value(sample: dict, key: str) -> Any | None:
 
 
 def _is_numeric_metadata_value(value: Any) -> bool:
-    return hasattr(value, "dtype") and value.dtype != tf.string
+    if hasattr(value, "dtype"):
+        dtype = value.dtype
+        if dtype == tf.string:
+            return False
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            return kind in {"b", "i", "u", "f", "c"}
+        return True
+    return isinstance(value, (bool, int, float, complex))
 
 
 def numeric_metadata(metadata: dict) -> dict:
@@ -200,11 +208,119 @@ def _record_fingerprint(metadata: dict, identity: dict | None) -> np.ndarray:
 _TRANSPORT_FIELDS = {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
 
 
+def _read_v2_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
+    """Read scalar metadata rows directly from ``metadata.arrow`` without opening ``records.arrow``."""
+    import pyarrow as pa
+    import pyarrow.ipc as pa_ipc
+
+    root = Path(admitted.path)
+    meta_path = root / "metadata.arrow"
+    if not meta_path.is_file():
+        raise ValueError(f"Admitted inventory is missing metadata.arrow: {meta_path}")
+    with pa.OSFile(os.fspath(meta_path), "r") as source:
+        table = pa_ipc.open_file(source).read_all()
+
+    manifest = getattr(admitted, "manifest", None)
+    if manifest is None and (root / "manifest.json").is_file():
+        manifest = json.loads((root / "manifest.json").read_bytes())
+    metadata_columns = (
+        manifest.get("metadata_columns")
+        if isinstance(manifest, Mapping)
+        else getattr(manifest, "metadata_columns", None)
+    )
+    num_rows = table.num_rows
+    if num_rows == 0:
+        return []
+
+    column_data = {name: table.column(name).to_pylist() for name in table.column_names}
+    col_specs: list[tuple[str, tuple[str, ...]]] = []
+    if isinstance(metadata_columns, (list, tuple)) and metadata_columns:
+        for entry in metadata_columns:
+            if isinstance(entry, Mapping) and "id" in entry and "path" in entry:
+                col_specs.append((str(entry["id"]), tuple(entry["path"])))
+            elif hasattr(entry, "id") and hasattr(entry, "path"):
+                col_specs.append((str(entry.id), tuple(entry.path)))
+
+    if col_specs:
+        rows: list[dict[str, Any]] = []
+        for idx in range(num_rows):
+            row: dict[str, Any] = {}
+            for col_id, path in col_specs:
+                if col_id in column_data:
+                    _assign_nested(row, path, column_data[col_id][idx])
+            rows.append(row)
+        return rows
+
+    rows = []
+    for idx in range(num_rows):
+        rows.append({name: column_data[name][idx] for name in table.column_names})
+    return rows
+
+
+def _is_v2_admitted_inventory(admitted: Any) -> bool:
+    import importlib
+
+    try:
+        mod = importlib.import_module("justdata.core._inventory_v2")
+    except ModuleNotFoundError:
+        mod = None
+
+    admitted_v2_cls = getattr(mod, "AdmittedInventory", None)
+    if isinstance(admitted_v2_cls, type) and isinstance(admitted, admitted_v2_cls):
+        return True
+    return (
+        hasattr(admitted, "path")
+        and hasattr(admitted, "report")
+        and isinstance(admitted.report, Mapping)
+        and not hasattr(admitted, "dataset")
+        and (Path(admitted.path) / "metadata.arrow").is_file()
+    )
+
+
 class MetadataSidecar:
-    def __init__(self) -> None:
-        self.records: dict[int, dict] = {}
-        self.identities: dict[int, dict] = {}
-        self.view_records: dict[tuple[int, int], dict] = {}
+    def __init__(
+        self,
+        *,
+        path: str | os.PathLike[str] | None = None,
+        policy: Literal["resume", "create", "overwrite"] = "resume",
+        immutable: bool = False,
+    ) -> None:
+        if policy not in {"resume", "create", "overwrite"}:
+            raise ValueError("Unknown sidecar metadata policy.")
+        if not isinstance(immutable, bool):
+            raise TypeError("immutable must be a boolean.")
+        self.records: dict[int, dict[str, Any]] = {}
+        self.identities: dict[int, dict[str, Any]] = {}
+        self.view_records: dict[tuple[int, int], dict[str, Any]] = {}
+        self.path: Path | None = None if path is None else Path(path)
+        self.policy: Literal["resume", "create", "overwrite"] = policy
+        self.immutable: bool = immutable
+        self._flush_policy: Literal["resume", "create", "overwrite"] = policy
+        self._dirty: bool = False
+        self._needs_initial_write: bool = self.path is not None and policy in {
+            "create",
+            "overwrite",
+        }
+        self._closed: bool = False
+
+        if self.path is not None:
+            if policy == "create" and self.path.exists():
+                raise FileExistsError(f"Sidecar already exists: {self.path}")
+            if policy == "resume" and self.path.exists():
+                loaded = self.read_jsonl(os.fspath(self.path))
+                self.records.update(loaded.records)
+                self.identities.update(loaded.identities)
+                self.view_records.update(loaded.view_records)
+
+    def __enter__(self) -> MetadataSidecar:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if exc_type is None:
+            self.close()
+        else:
+            # Skip disk flush when exiting via an unhandled exception.
+            self._closed = True
 
     def add(
         self, example_id: int, metadata: dict, *, identity: dict | None = None
@@ -230,9 +346,14 @@ class MetadataSidecar:
             raise ValueError(f"Conflicting metadata for sidecar ID {example_id}.")
         if previous_identity is not None and identity != previous_identity:
             raise ValueError(f"Conflicting identity for sidecar ID {example_id}.")
+        changed = existing is None or (
+            identity is not None and previous_identity is None
+        )
         self.records[example_id] = metadata
         if identity is not None:
             self.identities[example_id] = identity
+        if changed:
+            self._dirty = True
 
     def add_view(self, example_id: int, view_id: int, metadata: dict) -> None:
         """Register dynamic metadata under a source and view pair."""
@@ -250,6 +371,8 @@ class MetadataSidecar:
         existing = self.view_records.get(key)
         if existing is not None and existing != metadata:
             raise ValueError(f"Conflicting view metadata for sidecar ID {key}.")
+        if existing is None:
+            self._dirty = True
         self.view_records[key] = metadata
 
     @staticmethod
@@ -269,10 +392,74 @@ class MetadataSidecar:
         self.add_view(example_id, view_id, metadata)
         return view_id
 
+    def record_metadata(
+        self,
+        metadata: Mapping[str, Any],
+        *,
+        view_metadata: Mapping[str, Any] | None = None,
+    ) -> tuple[int, int]:
+        """Validate or buffer one main-process record and optional view descriptor."""
+        clean = json_value(metadata)
+        if not isinstance(clean, dict):
+            raise TypeError("Sidecar metadata must be a mapping.")
+        if _TRANSPORT_FIELDS & clean.keys():
+            raise ValueError("Sidecar transport field names are reserved.")
+        row_id = _sidecar_example_id({(name,): value for name, value in clean.items()})
+        identity = _identity(clean)
+
+        if self.immutable:
+            if row_id not in self.records:
+                raise ValueError(f"Unknown sidecar ID {row_id}.")
+            if row_id not in self.identities:
+                raise ValueError(
+                    "Immutable sidecar needs full identity evidence for every row."
+                )
+            if self.identities[row_id] != identity:
+                raise ValueError(f"Conflicting identity for sidecar ID {row_id}.")
+            for name, value in clean.items():
+                if self.records[row_id].get(name) != value:
+                    raise ValueError(f"Conflicting metadata for sidecar ID {row_id}.")
+        else:
+            self.add(row_id, clean, identity=identity)
+
+        view_id = 0
+        if view_metadata is not None:
+            clean_view = json_value(view_metadata)
+            if not isinstance(clean_view, dict):
+                raise TypeError("View metadata must be a mapping.")
+            if _contains_string(clean_view):
+                view_id = self.view_key(clean_view)
+                if self.immutable:
+                    if self.view_records.get((row_id, view_id)) != clean_view:
+                        raise ValueError(
+                            f"Unknown or conflicting sidecar view {(row_id, view_id)}."
+                        )
+                else:
+                    self.add_view(row_id, view_id, clean_view)
+        return row_id, view_id
+
+    def flush(self) -> None:
+        """Atomically persist buffered updates to ``self.path`` if file-backed."""
+        if self.path is None:
+            return
+        if not self._dirty and not self._needs_initial_write:
+            return
+        self.write_jsonl(os.fspath(self.path), policy=self._flush_policy)
+        self._dirty = False
+        self._needs_initial_write = False
+        self._flush_policy = "resume"
+
+    def close(self) -> None:
+        """Flush buffered main-process updates atomically and mark the sidecar closed."""
+        if self._closed:
+            return
+        self.flush()
+        self._closed = True
+
     @classmethod
     def from_metadata(cls, records: Iterable[Mapping[str, Any]]) -> "MetadataSidecar":
-        """Build a complete source mapping before an iterator is consumed."""
-        sidecar = cls()
+        """Build a complete immutable source mapping before an iterator is consumed."""
+        sidecar = cls(immutable=True)
         for record in records:
             metadata = json_value(record)
             if _TRANSPORT_FIELDS & metadata.keys():
@@ -281,23 +468,35 @@ class MetadataSidecar:
                 {(name,): value for name, value in metadata.items()}
             )
             sidecar.add(key, metadata, identity=_identity(metadata))
+        sidecar._dirty = False
         return sidecar
 
     @classmethod
     def from_inventory(cls, admitted: Any) -> "MetadataSidecar":
         """Bind admitted source records to complete IDs and verified assets."""
-        from justdata.core.inventory import AdmittedInventory
+        if hasattr(admitted, "dataset"):
+            from justdata.core.inventory import AdmittedInventory
 
-        if not isinstance(admitted, AdmittedInventory):
+            if not isinstance(admitted, AdmittedInventory):
+                raise TypeError("admitted must be an AdmittedInventory.")
+            rows = [
+                json_value(sample["metadata"])
+                for sample in admitted.dataset.as_numpy_iterator()
+            ]
+        elif _is_v2_admitted_inventory(admitted):
+            rows = [
+                json_value(row) for row in _read_v2_inventory_metadata_rows(admitted)
+            ]
+        else:
             raise TypeError("admitted must be an AdmittedInventory.")
+
         report = {
             record["record_id"]: record
             for record in admitted.report["records"]
             if record["disposition"] == "retained"
         }
-        sidecar = cls()
-        for sample in admitted.dataset.as_numpy_iterator():
-            metadata = json_value(sample["metadata"])
+        sidecar = cls(immutable=True)
+        for metadata in rows:
             if _TRANSPORT_FIELDS & metadata.keys():
                 raise ValueError("Sidecar transport field names are reserved.")
             if "source_record" in metadata:
@@ -323,6 +522,7 @@ class MetadataSidecar:
             raise ValueError(
                 "Sidecar inventory count differs from the admitted snapshot."
             )
+        sidecar._dirty = False
         return sidecar
 
     def write_jsonl(
@@ -723,6 +923,29 @@ def verify_sidecar_keys(
     return ds.map(verify, num_parallel_calls=map_parallel_calls)
 
 
+def validate_sidecar_usage(
+    sidecar: MetadataSidecar | None,
+    *,
+    metadata_mode: str,
+    process_count: int = 1,
+) -> None:
+    """Enforce v2 sidecar metadata-mode and multi-host immutability invariants."""
+    if sidecar is None:
+        return
+    if not isinstance(sidecar, MetadataSidecar):
+        raise TypeError("sidecar must be a MetadataSidecar or None.")
+    if metadata_mode != "numeric_only":
+        raise ValueError(
+            "MetadataSidecar requires metadata_mode='numeric_only'; "
+            f"got {metadata_mode!r}."
+        )
+    if process_count > 1 and not sidecar.immutable:
+        raise ValueError(
+            "Mutable MetadataSidecar is not supported when topology.process_count > 1; "
+            "use an immutable MetadataSidecar.from_inventory or MetadataSidecar.from_metadata."
+        )
+
+
 __all__ = [
     "apply_metadata_mode",
     "attach_sidecar_mapping",
@@ -735,4 +958,5 @@ __all__ = [
     "numeric_metadata",
     "python_value",
     "stable_int64_hash",
+    "validate_sidecar_usage",
 ]

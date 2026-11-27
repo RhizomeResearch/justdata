@@ -89,3 +89,19 @@ def make_synthetic_vision_ds():
         )
 
     return factory
+
+
+@pytest.fixture
+def make_v2_record_source():
+    """Factory returning a deterministic picklable v2 ``InMemoryRecordSource``."""
+    from loader_harness import make_synthetic_record_source
+
+    return make_synthetic_record_source
+
+
+@pytest.fixture
+def make_v2_spec():
+    """Factory returning a ``SyntheticV2Spec`` for v2 pipeline tests."""
+    from loader_harness import SyntheticV2Spec
+
+    return SyntheticV2Spec

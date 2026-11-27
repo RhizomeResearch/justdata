@@ -17,6 +17,7 @@ test:
   script:
     - devenv shell uv lock --check
     - devenv test
+    - XLA_FLAGS="--xla_force_host_platform_device_count=4" devenv shell uv run pytest tests/test_device_prefetch_sharding.py
 
 lint:
   stage: test

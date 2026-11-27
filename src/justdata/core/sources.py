@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Optional, Protocol, Union
 
@@ -8,8 +10,22 @@ import numpy as np
 import tensorflow as tf
 import tensorflow_datasets as tfds
 
+from justdata.core.protocols import RecordSource
+
 
 class SourceLoader(Protocol):
+    """v2 URI prefix loader returning indexed ``RecordSource`` instances per split."""
+
+    def __call__(
+        self,
+        dataset_name: str,
+        splits: Sequence[str],
+        *,
+        data_dir: str | os.PathLike[str] | None = None,
+    ) -> list[RecordSource]: ...
+
+
+class _LegacySourceLoader(Protocol):
     def __call__(
         self,
         dataset_name: str,
@@ -19,8 +35,11 @@ class SourceLoader(Protocol):
 
 
 _SOURCE_LOCK = threading.Lock()
-_PREFIX_LOADERS: dict[str, SourceLoader] = {}
-_DEFAULT_LOADER: Optional[SourceLoader] = None
+_PREFIX_LOADERS: dict[str, _LegacySourceLoader] = {}
+_DEFAULT_LOADER: Optional[_LegacySourceLoader] = None
+
+_RECORD_SOURCE_LOCK = threading.Lock()
+_RECORD_SOURCE_LOADERS: dict[str, SourceLoader] = {}
 
 
 def _dataset_from_materialized_records(
@@ -70,8 +89,52 @@ def source_cache_dir(
     return root.joinpath(*parts)
 
 
-def register_source_loader(prefix: str):
+def register_record_source_loader(prefix: str):
+    """Register a v2 ``RecordSource`` URI prefix loader (isolated from legacy v1 loaders)."""
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("Record source loader prefix must be a non-empty string.")
+
     def decorator(fn: SourceLoader) -> SourceLoader:
+        with _RECORD_SOURCE_LOCK:
+            if prefix in _RECORD_SOURCE_LOADERS:
+                raise ValueError(
+                    f"Record source loader for prefix '{prefix}' already exists."
+                )
+            _RECORD_SOURCE_LOADERS[prefix] = fn
+        return fn
+
+    return decorator
+
+
+def get_record_source_loader(dataset_name: str) -> SourceLoader:
+    """Resolve a v2 ``RecordSource`` URI loader by longest matching registered prefix."""
+    if not isinstance(dataset_name, str) or not dataset_name:
+        raise ValueError("dataset_name must be a non-empty string.")
+
+    with _RECORD_SOURCE_LOCK:
+        prefix_loaders = tuple(_RECORD_SOURCE_LOADERS.items())
+
+    for prefix, loader in sorted(
+        prefix_loaders, key=lambda kv: len(kv[0]), reverse=True
+    ):
+        if dataset_name.startswith(prefix):
+            return loader
+
+    available = sorted(prefix for prefix, _ in prefix_loaders)
+    raise ValueError(
+        f"No record source loader registered for '{dataset_name}'. "
+        f"Registered prefixes: {available}"
+    )
+
+
+def list_record_source_prefixes() -> tuple[str, ...]:
+    """Return sorted registered v2 ``RecordSource`` URI prefixes."""
+    with _RECORD_SOURCE_LOCK:
+        return tuple(sorted(_RECORD_SOURCE_LOADERS))
+
+
+def register_source_loader(prefix: str):
+    def decorator(fn: _LegacySourceLoader) -> _LegacySourceLoader:
         with _SOURCE_LOCK:
             if prefix in _PREFIX_LOADERS:
                 raise ValueError(f"Source loader for prefix '{prefix}' already exists.")
@@ -81,7 +144,7 @@ def register_source_loader(prefix: str):
     return decorator
 
 
-def register_default_source_loader(fn: SourceLoader) -> SourceLoader:
+def register_default_source_loader(fn: _LegacySourceLoader) -> _LegacySourceLoader:
     global _DEFAULT_LOADER
     with _SOURCE_LOCK:
         if _DEFAULT_LOADER is not None:
@@ -90,7 +153,7 @@ def register_default_source_loader(fn: SourceLoader) -> SourceLoader:
     return fn
 
 
-def get_source_loader(dataset_name: str) -> SourceLoader:
+def get_source_loader(dataset_name: str) -> _LegacySourceLoader:
     with _SOURCE_LOCK:
         prefix_loaders = tuple(_PREFIX_LOADERS.items())
         default_loader = _DEFAULT_LOADER

@@ -1,0 +1,925 @@
+"""Tests for justdata.core.engine resource isolation, SHM caps, RNG parity, and sidecars."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from contextlib import contextmanager
+import gc
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore, write_arrow_store
+from justdata.core.engine import (
+    SHM_MIN_NBYTES,
+    ConcatRecordSource,
+    HostWorkerError,
+    IndexedRecordSource,
+    build_host_iterator,
+    check_dev_shm_preflight,
+    compute_epoch_cardinality,
+    compute_worker_intra_op_threads,
+    estimate_shm_batch_bytes,
+    iter_canonical_records,
+    make_host_rng,
+)
+from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
+from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+
+
+class _DummyDeviceTransform:
+    is_stochastic: bool = False
+
+    def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
+        del key
+        return batch
+
+
+class _InMemorySource:
+    """Picklable minimal RecordSource for engine unit tests."""
+
+    def __init__(
+        self,
+        n: int,
+        *,
+        value_shape: tuple[int, ...] = (4,),
+        dtype: str = "float32",
+        prefix: str = "rec",
+        extra_small_leaves: int = 0,
+        include_supervision_valid: bool = False,
+        fail_index: int | None = None,
+    ) -> None:
+        self._n = n
+        self._value_shape = value_shape
+        self._dtype = dtype
+        self._prefix = prefix
+        self._extra_small_leaves = extra_small_leaves
+        self._include_supervision_valid = include_supervision_valid
+        self._fail_index = fail_index
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index < 0 or index >= self._n:
+            raise IndexError(index)
+        if self._fail_index is not None and index == self._fail_index:
+            raise ValueError(f"boom on record {index}")
+        sample: dict[str, Any] = {
+            "x": np.full(self._value_shape, index + 1, dtype=np.dtype(self._dtype)),
+            "label": np.int32(index % 7),
+            "metadata": {
+                "example_id": f"{self._prefix}_{index:04d}",
+                "split": "train",
+                "rank": np.int64(index * 10),
+            },
+        }
+        if self._include_supervision_valid:
+            sample["supervision_valid"] = np.bool_(True)
+        for k in range(self._extra_small_leaves):
+            sample[f"small_{k}"] = np.full((4,), index + k, dtype=np.int32)
+        return sample
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        if index < 0 or index >= self._n:
+            raise IndexError(index)
+        return {
+            "example_id": f"{self._prefix}_{index:04d}",
+            "split": "train",
+            "rank": index * 10,
+        }
+
+    def source_digest(self) -> str:
+        return f"mem:{self._prefix}:{self._n}:{self._value_shape}:{self._dtype}"
+
+
+class _StochasticNoiseTransform:
+    is_stochastic: bool = True
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None
+    ) -> dict[str, Any]:
+        assert rng is not None
+        out = dict(sample)
+        noise = rng.integers(0, 1000, size=sample["x"].shape, dtype=np.int32)
+        out["x"] = sample["x"].astype(np.float32) + noise.astype(np.float32)
+        return out
+
+
+class _WorkerProbeTransform:
+    """Inspects worker isolation and C-library threadpool clamping inside Grain workers."""
+
+    is_stochastic: bool = False
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None
+    ) -> dict[str, Any]:
+        del rng
+        import pyarrow as pa
+        import threadpoolctl
+
+        blas_threads = [
+            int(info["num_threads"])
+            for info in threadpoolctl.threadpool_info()
+            if info.get("num_threads") is not None
+        ]
+        max_blas = max(blas_threads) if blas_threads else 0
+
+        try:
+            import cv2
+        except ImportError:
+            cv2_threads = -1
+        else:
+            cv2_threads = int(cv2.getNumThreads())
+
+        jax_mod = sys.modules.get("jax")
+        jax_platforms_val = (
+            getattr(getattr(jax_mod, "config", None), "jax_platforms", None)
+            if jax_mod is not None
+            else None
+        )
+        jax_cpu_ok = (jax_platforms_val == "cpu") and (
+            os.environ.get("JAX_PLATFORMS") == "cpu"
+        )
+        leaked_device = any(
+            mod in sys.modules
+            for mod in (
+                "justdata.jax",
+                "justdata.vision.device",
+                "justdata.acoustic.device",
+            )
+        )
+
+        out = dict(sample)
+        out["worker_pid"] = np.int64(os.getpid())
+        out["max_blas_threads"] = np.int32(max_blas)
+        out["pa_cpu_count"] = np.int32(pa.cpu_count())
+        out["pa_io_threads"] = np.int32(pa.io_thread_count())
+        out["cv2_threads"] = np.int32(cv2_threads)
+        out["jax_cpu_ok"] = np.bool_(jax_cpu_ok)
+        out["leaked_device"] = np.bool_(leaked_device)
+        return out
+
+
+class _FailingTransform:
+    is_stochastic: bool = False
+
+    def __init__(self, fail_label: int) -> None:
+        self._fail_label = fail_label
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None
+    ) -> dict[str, Any]:
+        del rng
+        if int(sample["label"]) == self._fail_label:
+            raise ValueError("bad sample in transform")
+        return sample
+
+
+def _make_plan(
+    batch_size: int,
+    *,
+    value_shape: tuple[int, ...] = (4,),
+    dtype: str = "float32",
+    preprocess: tuple[Any, ...] = (),
+    augment: tuple[Any, ...] = (),
+    num_repeats: int = 1,
+    extra_small_leaves: int = 0,
+    include_supervision_valid: bool = False,
+    include_metadata: bool = True,
+    extra_fields: Mapping[str, ArraySpec] | None = None,
+    view_descriptors: tuple[Mapping[str, Any], ...] = (),
+) -> PipelinePlan:
+    fields: dict[str, ArraySpec | BatchSchema] = {
+        "x": ArraySpec((batch_size, *value_shape), dtype),
+        "label": ArraySpec((batch_size,), "int32"),
+        "padding_mask": ArraySpec((batch_size,), "bool"),
+        "global_record_index": ArraySpec((batch_size,), "int64"),
+        "epoch": ArraySpec((), "int32"),
+        "view": ArraySpec((), "int32"),
+        "batch_index": ArraySpec((), "int64"),
+    }
+    if num_repeats > 1:
+        fields["repetition_index"] = ArraySpec((batch_size,), "int32")
+    if include_supervision_valid:
+        fields["supervision_valid"] = ArraySpec((batch_size,), "bool")
+    if include_metadata:
+        fields["metadata"] = BatchSchema(
+            {
+                "rank": ArraySpec((batch_size,), "int64"),
+                "row_id": ArraySpec((batch_size,), "int64"),
+                "view_id": ArraySpec((batch_size,), "int64"),
+            }
+        )
+    for k in range(extra_small_leaves):
+        fields[f"small_{k}"] = ArraySpec((batch_size, 4), "int32")
+    if extra_fields:
+        fields.update(extra_fields)
+    schema = BatchSchema(fields)
+    return PipelinePlan(
+        host=HostStage(preprocess=preprocess, augment=augment),
+        device=_DummyDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+        num_repeats=num_repeats,
+        view_descriptors=view_descriptors,
+    )
+
+
+def _list_shm_entries() -> set[str]:
+    if not os.path.isdir("/dev/shm"):
+        return set()
+    return set(os.listdir("/dev/shm"))
+
+
+def test_engine_lazy_grain_import_firewall() -> None:
+    """engine.py must keep grain lazy and contain zero jax/jaxlib/scipy/tensorflow imports."""
+    import ast
+
+    source_text = Path("src/justdata/core/engine.py").read_text(encoding="utf-8")
+    tree = ast.parse(source_text)
+
+    # 1. Zero jax/jaxlib/scipy/tensorflow imports anywhere in engine.py;
+    #    zero module-level grain imports (grain must stay strictly lazy inside functions).
+    top_level_roots: set[str] = set()
+    all_roots: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top_level_roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_level_roots.add(node.module.split(".")[0])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                all_roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            all_roots.add(node.module.split(".")[0])
+
+    assert "grain" not in top_level_roots, (
+        f"grain must not be imported at top-level of engine.py: {sorted(top_level_roots)}"
+    )
+    banned_anywhere = all_roots & {"jax", "jaxlib", "scipy", "tensorflow"}
+    assert not banned_anywhere, (
+        f"Banned imports in engine.py: {sorted(banned_anywhere)}"
+    )
+
+    # 2. Subprocess import check: importing justdata.core.engine keeps grain/jax/jaxlib/scipy/tf absent.
+    code = (
+        "import sys; "
+        "import justdata.core.engine as eng; "
+        "banned = [m for m in ('grain', 'jax', 'jaxlib', 'scipy', 'tensorflow') if m in sys.modules]; "
+        "assert not banned, f'Banned modules imported on engine import: {banned}'; "
+        "assert eng.compute_epoch_cardinality(10, global_batch_size=4, drop_remainder=False) == 3; "
+        "assert 'grain' not in sys.modules, 'grain imported during pure cardinality check'; "
+        "print('ENGINE_FIREWALL_OK')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and "ENGINE_FIREWALL_OK" in proc.stdout, (
+        f"rc={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+
+
+def test_worker_threadpool_clamping_isolation_and_intra_op_override() -> None:
+    """Verify threadpoolctl, PyArrow, optional cv2 clamping, isolation, and env preservation."""
+    source = _InMemorySource(8)
+    probe_fields = {
+        "worker_pid": ArraySpec((4,), "int64"),
+        "max_blas_threads": ArraySpec((4,), "int32"),
+        "pa_cpu_count": ArraySpec((4,), "int32"),
+        "pa_io_threads": ArraySpec((4,), "int32"),
+        "cv2_threads": ArraySpec((4,), "int32"),
+        "jax_cpu_ok": ArraySpec((4,), "bool"),
+        "leaked_device": ArraySpec((4,), "bool"),
+    }
+    plan = _make_plan(
+        4,
+        preprocess=(_WorkerProbeTransform(),),
+        extra_fields=probe_fields,
+    )
+    topology = TopologySpec()
+    orig_env_jax = os.environ.get("JAX_PLATFORMS")
+
+    # 1. Explicit intra_op_threads=1 override
+    opts_override = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
+        intra_op_threads=1,
+    )
+    with build_host_iterator(
+        source, plan, loader_options=opts_override, topology=topology
+    ) as it:
+        batches = list(it)
+
+    assert len(batches) == 2
+    # Main-process os.environ must NOT be mutated by worker clamping.
+    assert os.environ.get("JAX_PLATFORMS") == orig_env_jax
+    main_pid = os.getpid()
+    for batch in batches:
+        assert np.all(batch["worker_pid"] != main_pid)
+        assert np.all(batch["pa_cpu_count"] == 1)
+        assert np.all(batch["pa_io_threads"] == 1)
+        assert np.all(batch["max_blas_threads"] <= 1)
+        assert np.all(batch["jax_cpu_ok"])
+        assert not np.any(batch["leaked_device"])
+        if int(batch["cv2_threads"][0]) != -1:
+            assert np.all(batch["cv2_threads"] == 1)
+
+    # 2. Auto-budgeted intra_op_threads=None matches cpu_budget // num_workers
+    expected_auto = compute_worker_intra_op_threads(
+        num_workers=2, intra_op_threads=None
+    )
+    opts_auto = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
+        intra_op_threads=None,
+    )
+    with build_host_iterator(
+        source, plan, loader_options=opts_auto, topology=topology
+    ) as it_auto:
+        auto_batches = list(it_auto)
+    for batch in auto_batches:
+        assert np.all(batch["pa_cpu_count"] == expected_auto)
+        assert np.all(batch["pa_io_threads"] == 1)
+        assert np.all(batch["max_blas_threads"] <= expected_auto)
+        if int(batch["cv2_threads"][0]) != -1:
+            assert np.all(batch["cv2_threads"] == expected_auto)
+
+
+def test_linux_dev_shm_preflight_fails_fast() -> None:
+    """Verify Linux /dev/shm preflight fails fast with actionable remediation guidance."""
+    # Single large leaf: batch=8, shape=(64, 64, 4), float32 => 512 KiB/batch (>= 64 KiB)
+    plan = _make_plan(
+        8, value_shape=(64, 64, 4), dtype="float32", extra_small_leaves=10
+    )
+    est = estimate_shm_batch_bytes(plan.host_schema, host_batch_size=8)
+    assert est == 8 * 64 * 64 * 4 * 4  # Small leaves excluded from SHM estimate!
+
+    tiny_stat = SimpleNamespace(f_bavail=1, f_frsize=4096)  # 4 KiB available
+    with patch("justdata.core.engine.sys.platform", "linux"):
+        with patch("justdata.core.engine.os.path.exists", return_value=True):
+            with patch("justdata.core.engine.os.statvfs", return_value=tiny_stat):
+                with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+                    check_dev_shm_preflight(
+                        num_workers=4,
+                        per_worker_buffer_size=2,
+                        estimated_shm_batch_bytes=est,
+                    )
+
+                # Also enforced automatically by build_host_iterator before spawning workers!
+                opts = LoaderOptions(
+                    global_batch_size=8,
+                    mode="eval",
+                    num_workers=2,
+                    per_worker_buffer_size=2,
+                )
+                with pytest.raises(RuntimeError, match=r"/dev/shm"):
+                    build_host_iterator(
+                        _InMemorySource(8, value_shape=(64, 64, 4)),
+                        plan,
+                        loader_options=opts,
+                        topology=TopologySpec(),
+                    )
+
+
+def test_selective_shared_memory_fd_cap_and_zero_shm_leaks() -> None:
+    """Only leaves >= 65_536 bytes use SharedMemoryArray; early close leaks 0 SHM segments."""
+    import grain.python as grain_py
+
+    # 35 small leaves (< 64 KiB each) + 1 large leaf (batch=4 * 64 * 64 * 4 = 65_536 bytes)
+    source = _InMemorySource(
+        24,
+        value_shape=(64, 64),
+        dtype="float32",
+        extra_small_leaves=35,
+    )
+    plan = _make_plan(
+        4,
+        value_shape=(64, 64),
+        dtype="float32",
+        extra_small_leaves=35,
+    )
+    opts = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=2,
+        intra_op_threads=1,
+    )
+
+    shm_before = _list_shm_entries()
+
+    # Track SharedMemoryArray allocations unwrapped per batch by inspecting raw Grain output
+    # via normal iteration + early close.
+    with build_host_iterator(
+        source, plan, loader_options=opts, topology=TopologySpec()
+    ) as it:
+        first_batch = next(it)
+        # Consumer receives plain np.ndarray (never leaked SharedMemoryArray subclass).
+        assert type(first_batch["x"]) is np.ndarray
+        assert first_batch["x"].nbytes == SHM_MIN_NBYTES
+        assert type(first_batch["small_0"]) is np.ndarray
+        assert type(first_batch["padding_mask"]) is np.ndarray
+
+        # Verify raw worker output only wrapped leaves >= 65_536 bytes (exact FD cap).
+        raw_holder = it._raw_holder[0]
+        assert raw_holder is not None
+        raw_next = next(raw_holder)
+        shm_leaves: list[str] = []
+
+        def _count_shm(obj: Any, prefix: str = "") -> None:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    _count_shm(v, f"{prefix}.{k}" if prefix else k)
+            elif isinstance(obj, grain_py.SharedMemoryArray):
+                shm_leaves.append(prefix)
+                # Clean up manually grabbed raw leaf so we test zero leaks cleanly.
+                shm = getattr(obj, "shm", None)
+                obj._unlink_on_del = False
+                if shm is not None:
+                    try:
+                        shm.unlink()
+                    except FileNotFoundError:
+                        pass
+
+        _count_shm(raw_next)
+        # Out of 40+ leaves (35 small_* + label + padding_mask + global_record_index +
+        # epoch + view + batch_index + metadata.* + x), ONLY "x" (>= 64 KiB) used SHM!
+        assert shm_leaves == ["x"], f"Expected only ['x'] in SHM, got {shm_leaves}"
+        del raw_next, raw_holder
+
+    # Early exit after 2 batches must close workers and leave 0 leaked /dev/shm files.
+    gc.collect()
+    shm_after = _list_shm_entries()
+    leaked = {name for name in (shm_after - shm_before) if name.startswith("psm_")}
+    assert leaked == set(), f"Leaked /dev/shm segments: {leaked}"
+
+
+def test_num_workers_zero_vs_four_order_and_pcg64_rng_parity() -> None:
+    """num_workers=0 and num_workers=4 yield bit-identical order and host PCG64 augmentations."""
+    source = _InMemorySource(18, value_shape=(8,), dtype="float32")
+    plan = _make_plan(
+        4,
+        value_shape=(8,),
+        dtype="float32",
+        augment=(_StochasticNoiseTransform(),),
+    )
+    topology = TopologySpec()
+
+    opts_w0 = LoaderOptions(
+        global_batch_size=4,
+        mode="train",
+        seed=12345,
+        view=2,
+        num_workers=0,
+        drop_remainder=False,
+    )
+    opts_w4 = opts_w0.replace(
+        num_workers=4, per_worker_buffer_size=1, intra_op_threads=1
+    )
+
+    with build_host_iterator(
+        source, plan, loader_options=opts_w0, topology=topology, epoch=3
+    ) as it0:
+        batches_w0 = list(it0)
+
+    with build_host_iterator(
+        source, plan, loader_options=opts_w4, topology=topology, epoch=3
+    ) as it4:
+        batches_w4 = list(it4)
+
+    assert len(batches_w0) == len(batches_w4) == 5
+    for b_idx, (b0, b4) in enumerate(zip(batches_w0, batches_w4, strict=True)):
+        assert int(b0["batch_index"]) == int(b4["batch_index"]) == b_idx
+        assert int(b0["epoch"]) == int(b4["epoch"]) == 3
+        assert int(b0["view"]) == int(b4["view"]) == 2
+        assert b0["epoch"].shape == () and b0["epoch"].dtype == np.int32
+        assert b0["view"].shape == () and b0["view"].dtype == np.int32
+        assert b0["batch_index"].shape == () and b0["batch_index"].dtype == np.int64
+        np.testing.assert_array_equal(
+            b0["global_record_index"], b4["global_record_index"]
+        )
+        np.testing.assert_array_equal(b0["padding_mask"], b4["padding_mask"])
+        np.testing.assert_array_equal(b0["x"], b4["x"])
+        np.testing.assert_array_equal(b0["label"], b4["label"])
+
+    # Verify exact PCG64 RNG formula on first valid sample and start_batch O(1) seek parity!
+    first_rec_idx = int(batches_w0[0]["global_record_index"][0])
+    expected_noise = make_host_rng(
+        run_seed=12345,
+        epoch=3,
+        view=2,
+        global_record_index=first_rec_idx,
+        repetition_index=0,
+        op_index=0,
+    ).integers(0, 1000, size=(8,), dtype=np.int32)
+    expected_x = np.full(
+        (8,), first_rec_idx + 1, dtype=np.float32
+    ) + expected_noise.astype(np.float32)
+    np.testing.assert_array_equal(batches_w0[0]["x"][0], expected_x)
+
+    # Mid-epoch resume via start_batch=2 must match batches_w0[2:] identically.
+    with build_host_iterator(
+        source, plan, loader_options=opts_w0, topology=topology, epoch=3, start_batch=2
+    ) as it_resume:
+        resumed = list(it_resume)
+    assert len(resumed) == 3
+    for b_full, b_res in zip(batches_w0[2:], resumed, strict=True):
+        assert int(b_full["batch_index"]) == int(b_res["batch_index"])
+        np.testing.assert_array_equal(b_full["x"], b_res["x"])
+        np.testing.assert_array_equal(
+            b_full["global_record_index"], b_res["global_record_index"]
+        )
+
+
+def test_sharding_repeated_augmentation_edge_cardinalities_and_sentinel() -> None:
+    """Verify R=1 invariance, R=3 transposed placement, N=0/N=1, and sentinel -1 padding."""
+    # N=0 => empty iterator
+    plan_empty = _make_plan(4, include_supervision_valid=True)
+    with build_host_iterator(
+        _InMemorySource(0, include_supervision_valid=True),
+        plan_empty,
+        loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
+        topology=TopologySpec(),
+    ) as it_empty:
+        assert list(it_empty) == []
+
+    # N=1 with drop_remainder=False => 1 batch: slot 0 valid, slots 1..3 sentinel -1
+    plan_one = _make_plan(4, include_supervision_valid=True)
+    with build_host_iterator(
+        _InMemorySource(1, include_supervision_valid=True),
+        plan_one,
+        loader_options=LoaderOptions(
+            global_batch_size=4,
+            mode="train",
+            seed=7,
+            num_workers=0,
+            drop_remainder=False,
+        ),
+        topology=TopologySpec(),
+    ) as it_one:
+        batches_one = list(it_one)
+    assert len(batches_one) == 1
+    b_one = batches_one[0]
+    np.testing.assert_array_equal(b_one["global_record_index"], [0, -1, -1, -1])
+    np.testing.assert_array_equal(b_one["padding_mask"], [True, False, False, False])
+    np.testing.assert_array_equal(
+        b_one["supervision_valid"], [True, False, False, False]
+    )
+    np.testing.assert_array_equal(b_one["x"][1:], 0.0)
+
+    # Multi-host R=1: 2 hosts x 2 local shards (D=4, G=8) concatenating hosts == D=1 exact order
+    source = _InMemorySource(13)
+    plan_r1 = _make_plan(8)
+    opts_r1 = LoaderOptions(
+        global_batch_size=8, mode="train", seed=99, num_workers=0, drop_remainder=False
+    )
+    with build_host_iterator(
+        source, plan_r1, loader_options=opts_r1, topology=TopologySpec()
+    ) as it_single:
+        single_batches = list(it_single)
+
+    host_batches = []
+    for p_idx in range(2):
+        topo = TopologySpec(process_index=p_idx, process_count=2, local_device_count=2)
+        plan_h = _make_plan(4)
+        with build_host_iterator(
+            source, plan_h, loader_options=opts_r1, topology=topo
+        ) as it_h:
+            host_batches.append(list(it_h))
+
+    assert len(host_batches[0]) == len(host_batches[1]) == len(single_batches) == 2
+    for b_s, b_h0, b_h1 in zip(
+        single_batches, host_batches[0], host_batches[1], strict=True
+    ):
+        combined_idx = np.concatenate(
+            [b_h0["global_record_index"], b_h1["global_record_index"]]
+        )
+        np.testing.assert_array_equal(b_s["global_record_index"], combined_idx)
+
+    # Tail batch with source numeric metadata NOT listed in plan.host_schema (numeric_only):
+    # sentinel -1 rows must mirror source numeric metadata + row_id/view_id cleanly.
+    plan_no_meta_schema = _make_plan(4, include_metadata=False)
+    with build_host_iterator(
+        _InMemorySource(5),
+        plan_no_meta_schema,
+        loader_options=LoaderOptions(
+            global_batch_size=4,
+            mode="eval",
+            num_workers=0,
+            drop_remainder=False,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+    ) as it_tail_meta:
+        tail_batches = list(it_tail_meta)
+    assert len(tail_batches) == 2
+    np.testing.assert_array_equal(
+        tail_batches[1]["padding_mask"], [True, False, False, False]
+    )
+    assert "metadata" in tail_batches[1]
+    assert set(tail_batches[1]["metadata"]) == {"rank", "row_id", "view_id"}
+    np.testing.assert_array_equal(tail_batches[1]["metadata"]["rank"], [40, 0, 0, 0])
+    np.testing.assert_array_equal(tail_batches[1]["metadata"]["row_id"][1:], [0, 0, 0])
+
+    # R=3 Repeated Augmentation across D=4 shards (G=8, B_local=2):
+    # consecutive repeats 0, 1, 2 of the same record land on distinct shards d=0, 1, 2!
+    plan_r3 = _make_plan(8, num_repeats=3)
+    topo_d4 = TopologySpec(process_index=0, process_count=1, local_device_count=4)
+    opts_r3 = LoaderOptions(
+        global_batch_size=8, mode="train", seed=11, num_workers=0, drop_remainder=True
+    )
+    assert (
+        compute_epoch_cardinality(
+            13, global_batch_size=8, drop_remainder=True, num_repeats=3
+        )
+        == 1
+    )
+    with build_host_iterator(
+        source, plan_r3, loader_options=opts_r3, topology=topo_d4
+    ) as it_r3:
+        r3_batches = list(it_r3)
+    assert len(r3_batches) == 1
+    g_idx = r3_batches[0]["global_record_index"].reshape(4, 2)  # [D=4, B_local=2]
+    r_idx = r3_batches[0]["repetition_index"].reshape(4, 2)
+    # Virtual slots u=0,1,2 land at (d=0,i=0), (d=1,i=0), (d=2,i=0) => same record, reps 0,1,2!
+    assert g_idx[0, 0] == g_idx[1, 0] == g_idx[2, 0]
+    assert [int(r_idx[0, 0]), int(r_idx[1, 0]), int(r_idx[2, 0])] == [0, 1, 2]
+
+
+def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) -> None:
+    """ArrowRecordStore pickles (path, manifest, mmap) and opens lazily inside Grain workers."""
+    store_dir = tmp_path / "arrow_store"
+    samples = [
+        {
+            "x": np.full((8,), float(i), dtype=np.float32),
+            "label": np.int32(i % 5),
+            "metadata": {
+                "example_id": f"arrow_{i:03d}",
+                "split": "train",
+                "rank": i * 3,
+            },
+        }
+        for i in range(12)
+    ]
+    write_arrow_store(
+        store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="fp_engine_mmap"
+    )
+    with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
+        # Touch row 0 in main process so parent has live open mmap handles before spawning workers!
+        assert store[0]["label"] == np.int32(0)
+        assert store._records_source is not None
+
+        plan = _make_plan(4, value_shape=(8,), dtype="float32")
+        opts = LoaderOptions(
+            global_batch_size=4,
+            mode="eval",
+            num_workers=2,
+            per_worker_buffer_size=1,
+            intra_op_threads=1,
+            metadata_mode="full",
+        )
+        with build_host_iterator(
+            store, plan, loader_options=opts, topology=TopologySpec()
+        ) as it:
+            batches = list(it)
+
+    assert len(batches) == 3
+    all_ids = [eid for batch in batches for eid in batch["metadata"]["example_id"]]
+    assert all_ids == [f"arrow_{i:03d}" for i in range(12)]
+    for b_idx, batch in enumerate(batches):
+        for local_i in range(4):
+            idx = b_idx * 4 + local_i
+            np.testing.assert_array_equal(
+                batch["x"][local_i], np.full((8,), float(idx), dtype=np.float32)
+            )
+
+
+def test_sidecar_buffered_flush_exception_non_flush_and_multihost_rejection(
+    tmp_path: Path,
+) -> None:
+    """Verify buffered main-process sidecar flush, exception non-flush, and process_count>1 error."""
+    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+
+    source = _InMemorySource(6)
+    plan = _make_plan(
+        4,
+        view_descriptors=({"corruption": "gaussian_noise", "severity": 2},),
+    )
+    opts = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=0,
+        drop_remainder=False,
+        metadata_mode="numeric_only",
+    )
+
+    # 1. Buffered flush on normal exhaustion (NOT written mid-iteration!)
+    sidecar_ok_path = tmp_path / "sidecar_ok.jsonl"
+    sidecar_ok = MetadataSidecar(path=sidecar_ok_path, policy="create")
+    with build_host_iterator(
+        source,
+        plan,
+        loader_options=opts,
+        topology=TopologySpec(),
+        sidecar=sidecar_ok,
+        return_host_tracking=True,
+    ) as it:
+        first_batch, tracking = next(it)
+        g_idx, v_ids, pad = tracking
+        assert g_idx.dtype == np.int64 and g_idx.shape == (4,)
+        assert v_ids.dtype == np.int64 and v_ids.shape == (4,)
+        assert pad.dtype == np.bool_ and pad.shape == (4,)
+        assert not sidecar_ok_path.exists()  # Buffered in RAM during iteration!
+        assert len(sidecar_ok.records) == 4
+        # Exhaust remaining batch (2 real + 2 padded)
+        second_batch, _ = next(it)
+        np.testing.assert_array_equal(
+            second_batch["padding_mask"], [True, True, False, False]
+        )
+        np.testing.assert_array_equal(second_batch["metadata"]["row_id"][2:], [0, 0])
+        np.testing.assert_array_equal(second_batch["metadata"]["view_id"][2:], [0, 0])
+
+    assert sidecar_ok_path.is_file()
+    reloaded = MetadataSidecar.read_jsonl(os.fspath(sidecar_ok_path))
+    assert len(reloaded.records) == 6
+    assert stable_int64_hash("rec_0000") in reloaded.records
+    assert len(reloaded.view_records) == 6
+    assert reloaded.records[stable_int64_hash("rec_0005")]["example_id"] == "rec_0005"
+
+    # 2. Exception exit from `with` block skips disk flush!
+    sidecar_err_path = tmp_path / "sidecar_err.jsonl"
+    sidecar_err = MetadataSidecar(path=sidecar_err_path, policy="create")
+    with pytest.raises(RuntimeError, match="abort mid-epoch"):
+        with build_host_iterator(
+            source,
+            plan,
+            loader_options=opts,
+            topology=TopologySpec(),
+            sidecar=sidecar_err,
+        ) as it_err:
+            next(it_err)
+            assert len(sidecar_err.records) == 4
+            raise RuntimeError("abort mid-epoch")
+    assert not sidecar_err_path.exists()
+
+    # 3. Mutable sidecar rejected when topology.process_count > 1; immutable accepted!
+    topo_mh = TopologySpec(process_index=0, process_count=2, local_device_count=1)
+    mutable_sc = MetadataSidecar(path=tmp_path / "mh.jsonl", policy="create")
+    with pytest.raises(ValueError, match="process_count > 1"):
+        build_host_iterator(
+            source, plan, loader_options=opts, topology=topo_mh, sidecar=mutable_sc
+        )
+
+    # Immutable sidecar with metadata_mode != numeric_only rejected
+    imm_sc = MetadataSidecar.from_metadata(
+        source.get_record_metadata(i) for i in range(len(source))
+    )
+    with pytest.raises(ValueError, match="numeric_only"):
+        build_host_iterator(
+            source,
+            plan,
+            loader_options=opts,
+            topology=TopologySpec(),
+            metadata_mode="full",
+            sidecar=imm_sc,
+        )
+
+
+def test_concat_indexed_canonical_trace_and_error_attribution() -> None:
+    """Verify ConcatRecordSource, IndexedRecordSource, iter_canonical_records, trace_span, errors."""
+    s0 = _InMemorySource(4, prefix="a")
+    s1 = _InMemorySource(3, prefix="b")
+    concat = ConcatRecordSource([s0, s1], split_names=["train", "val"])
+    assert isinstance(concat, RecordSource)
+    assert len(concat) == 7
+    assert concat.get_record_metadata(0)["example_id"] == "a_0000"
+    assert concat.get_record_metadata(4)["example_id"] == "b_0000"
+    assert concat.split_for_index(4) == "val"
+
+    indexed = IndexedRecordSource(
+        concat, np.array([1, 4, 6], dtype=np.int64), pre_filter_digest="pf_123"
+    )
+    assert isinstance(indexed, RecordSource)
+    assert len(indexed) == 3
+    assert indexed.get_record_metadata(1)["example_id"] == "b_0000"
+    assert indexed.source_digest() != concat.source_digest()
+
+    # iter_canonical_records parity between num_workers=0 and num_workers=2
+    recs_w0 = list(
+        iter_canonical_records(
+            indexed, (_StochasticNoiseTransform(),), num_workers=0, run_seed=55
+        )
+    )
+    recs_w2 = list(
+        iter_canonical_records(
+            indexed,
+            (_StochasticNoiseTransform(),),
+            num_workers=2,
+            per_worker_buffer_size=1,
+            intra_op_threads=1,
+            run_seed=55,
+        )
+    )
+    assert len(recs_w0) == len(recs_w2) == 3
+    for r0, r2 in zip(recs_w0, recs_w2, strict=True):
+        np.testing.assert_array_equal(r0["x"], r2["x"])
+        assert r0["metadata"] == r2["metadata"]
+
+    # trace_span hook + metadata_mode="none"
+    spans: list[str] = []
+
+    @contextmanager
+    def _record_span(name: str):
+        spans.append(name)
+        yield
+
+    plan_none = _make_plan(2, include_metadata=False)
+    opts_none = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        num_workers=0,
+        drop_remainder=False,
+        metadata_mode="none",
+    )
+    with build_host_iterator(
+        indexed,
+        plan_none,
+        loader_options=opts_none,
+        topology=TopologySpec(),
+        trace_span=_record_span,
+    ) as it_none:
+        none_batches = list(it_none)
+    assert len(none_batches) == 2
+    assert all("metadata" not in b for b in none_batches)
+    assert spans == ["justdata.host.next", "justdata.host.next", "justdata.host.next"]
+
+    # Structured HostWorkerError attribution across spawned worker
+    bad_source = ConcatRecordSource(
+        [
+            _InMemorySource(4, prefix="ok"),
+            _InMemorySource(4, prefix="bad", fail_index=1),
+        ],
+        split_names=["train", "val"],
+    )
+    plan_err = _make_plan(4)
+    opts_err = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
+        intra_op_threads=1,
+    )
+    with pytest.raises(HostWorkerError) as exc_info:
+        with build_host_iterator(
+            bad_source,
+            plan_err,
+            loader_options=opts_err,
+            topology=TopologySpec(),
+            source_name="unit_src",
+        ) as it_bad:
+            list(it_bad)
+    err = exc_info.value
+    assert err.source == "unit_src"
+    assert err.split == "val"
+    assert err.stage == "source_getitem"
+    assert err.worker_pid != os.getpid()
+
+    # Transform failure attribution
+    plan_tf_err = _make_plan(4, augment=(_FailingTransform(fail_label=2),))
+    with pytest.raises(HostWorkerError) as tf_exc:
+        with build_host_iterator(
+            _InMemorySource(4, prefix="tf"),
+            plan_tf_err,
+            loader_options=LoaderOptions(
+                global_batch_size=4, mode="eval", num_workers=0
+            ),
+            topology=TopologySpec(),
+            source_name="tf_src",
+            split_name="eval_split",
+        ) as it_tf:
+            list(it_tf)
+    assert tf_exc.value.source == "tf_src"
+    assert tf_exc.value.split == "eval_split"
+    assert tf_exc.value.record_id == "tf_0002"
+    assert tf_exc.value.worker_pid == os.getpid()
+    assert "host_augment[0]:_FailingTransform" == tf_exc.value.stage
+    # Attribution is JSON-serializable
+    json.dumps(tf_exc.value.attribution)

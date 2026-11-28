@@ -100,6 +100,11 @@ def scale_uint8_to_float32(
     RGB units), and ``source_valid_mask`` is provided, restores the exact unquantized
     ``image_pad_value / 255.0`` on invalid border pixels (``~source_valid_mask``).
     """
+    if image_pad_mode not in ("CONSTANT", "REFLECT", "SYMMETRIC"):
+        raise ValueError(
+            f"Unsupported `image_pad_mode`: {image_pad_mode!r}. "
+            "Expected 'CONSTANT', 'REFLECT', or 'SYMMETRIC'."
+        )
     scaled = jnp.asarray(image, dtype=jnp.float32) / jnp.float32(255.0)
     if (
         image_pad_mode == "CONSTANT"
@@ -109,10 +114,14 @@ def scale_uint8_to_float32(
         valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
         if valid.ndim == scaled.ndim - 1:
             valid = valid[..., None]
-        if valid.ndim != scaled.ndim:
+        if (
+            valid.ndim != scaled.ndim
+            or valid.shape[:-1] != scaled.shape[:-1]
+            or valid.shape[-1] != 1
+        ):
             raise ValueError(
-                "`source_valid_mask` rank must match image spatial dims "
-                f"(expected {scaled.ndim - 1} or {scaled.ndim}, got {valid.ndim})."
+                "`source_valid_mask` shape must match image spatial dims "
+                f"(got mask shape {source_valid_mask.shape} for image shape {scaled.shape})."
             )
         pad_fill = jnp.asarray(image_pad_value, dtype=jnp.float32) / jnp.float32(255.0)
         scaled = jnp.where(valid, scaled, pad_fill)

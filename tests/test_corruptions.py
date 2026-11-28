@@ -1,26 +1,30 @@
-import json
+"""Tests for v2.0.0 vision corruption registry, standard/Mini-C operators, and HostTransforms."""
+
+from __future__ import annotations
+
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
+import json
+import pickle
 
 import numpy as np
 import pytest
-import tensorflow as tf
 
-from justdata.vision.corruptions import blur as legacy_blur
-from justdata.vision.corruptions import digital as legacy_digital
-from justdata.vision.corruptions import noise as legacy_noise
-from justdata.vision.corruptions import weather as legacy_weather
-from justdata.vision.corruptions.continuous import (
+from justdata.core.registry import VISION_CORRUPTION_REGISTRY, get_corruption_registry
+from justdata.vision.host.corruptions import blur as v2_blur
+from justdata.vision.host.corruptions import digital as v2_digital
+from justdata.vision.host.corruptions import noise as v2_noise
+from justdata.vision.host.corruptions import weather as v2_weather
+from justdata.vision.host.corruptions.continuous import (
     apply_corruption_at,
     apply_corruption_stack,
     corruption_stack_identity,
     resolve_parameters,
 )
-from justdata.vision.corruptions.registry import (
+from justdata.vision.host.corruptions.registry import (
     CorruptionDescriptor,
-    _CORRUPTION_DESCRIPTOR_REGISTRY,
-    _CORRUPTION_LOCK,
-    _CORRUPTION_REGISTRY,
+    VisionCorruptionTransform,
+    _unregister_corruption,
     apply_corruption,
     apply_minic_corruption,
     get_corruption_descriptor,
@@ -29,37 +33,51 @@ from justdata.vision.corruptions.registry import (
     list_corruptions,
     register_corruption,
     severity_table,
+    stable_int64_hash,
 )
-from justdata.vision.horizon import Horizon
+from justdata.vision.host.horizon import Horizon
 
-NEW_CORRUPTIONS = (
+STANDARD_CORRUPTIONS = (
     "brightness_reduction",
     "contrast_reduction",
     "gaussian_blur",
     "gaussian_noise",
     "jpeg_compression",
 )
-LEGACY_CORRUPTIONS = ("blur", "digital", "noise", "weather")
-SEED = tf.constant([17, 29], dtype=tf.int32)
+LEGACY_MINIC_CORRUPTIONS = ("blur", "digital", "noise", "weather")
+CONDITION_CORRUPTIONS = (
+    "haze",
+    "lens_droplets",
+    "low_light",
+    "motion_blur",
+    "overexposure",
+    "rain",
+    "shot_noise",
+    "sun_glitter",
+    "white_balance_cool",
+    "white_balance_warm",
+)
+SEED = np.array([17, 29], dtype=np.int32)
 
 
-def _image(height=17, width=19):
-    return tf.reshape(
-        tf.cast(tf.range(height * width * 3) % 256, tf.uint8),
-        [height, width, 3],
+def _image(height: int = 17, width: int = 19) -> np.ndarray:
+    return (
+        (np.arange(height * width * 3, dtype=np.int32) % 256)
+        .astype(np.uint8)
+        .reshape(height, width, 3)
     )
 
 
-def _severity_parameter(descriptor, name):
+def _severity_parameter(descriptor: CorruptionDescriptor, name: str) -> tuple:
     return tuple(
         dict(parameters)[name] for _level, parameters in descriptor.severity_parameters
     )
 
 
-def _test_descriptor(name):
+def _test_descriptor(name: str, version: str = "2.0.0") -> CorruptionDescriptor:
     return CorruptionDescriptor(
         name=name,
-        version="1.0.0",
+        version=version,
         input_domain="test_uint8_hwc",
         input_dtypes=("uint8",),
         output_domain="test_uint8_hwc",
@@ -68,23 +86,31 @@ def _test_descriptor(name):
         severity_values=(1,),
         severity_parameters=((1, (("value", 1),)),),
         uses_randomness=False,
-        seed_contract="caller_supplied_int32_shape_2; ignored",
+        seed_contract="caller_supplied_stateless_seed; ignored",
         clipping_policy="clip_float32_to_closed_interval_0_255",
         rounding_policy="clip_then_round_half_to_even",
         implementation="test_only",
     )
 
 
-def test_corruptions_registered():
-    expected = set(LEGACY_CORRUPTIONS + NEW_CORRUPTIONS)
-    assert expected.issubset(set(list_corruptions()))
-    assert expected.issubset(
-        {descriptor.name for descriptor in list_corruption_descriptors()}
+def test_all_three_vision_corruption_families_registered_at_2_0_0() -> None:
+    assert get_corruption_registry("vision") is VISION_CORRUPTION_REGISTRY
+    expected = set(
+        LEGACY_MINIC_CORRUPTIONS + STANDARD_CORRUPTIONS + CONDITION_CORRUPTIONS
     )
+    assert expected.issubset(set(list_corruptions()))
+    descriptors = list_corruption_descriptors()
+    assert expected == {descriptor.name for descriptor in descriptors}
+    for descriptor in descriptors:
+        assert descriptor.version == "2.0.0"
+        assert descriptor.identity.startswith(f"{descriptor.name}@2.0.0:sha256:")
+        assert f"{descriptor.name}@2.0.0" in VISION_CORRUPTION_REGISTRY
 
 
-def test_required_descriptors_are_plain_immutable_and_uniquely_identified():
-    descriptors = [get_corruption_descriptor(name, "1.0.0") for name in NEW_CORRUPTIONS]
+def test_required_descriptors_are_plain_immutable_and_uniquely_identified() -> None:
+    descriptors = [
+        get_corruption_descriptor(name, "2.0.0") for name in STANDARD_CORRUPTIONS
+    ]
     assert len({descriptor.identity for descriptor in descriptors}) == len(descriptors)
 
     for descriptor in descriptors:
@@ -98,80 +124,76 @@ def test_required_descriptors_are_plain_immutable_and_uniquely_identified():
         assert descriptor.rounding_policy
         assert descriptor.implementation
         with pytest.raises(FrozenInstanceError):
-            descriptor.version = "2.0.0"
+            descriptor.version = "3.0.0"  # type: ignore[misc]
 
 
-def test_required_descriptor_severity_tables_are_exact():
-    blur = get_corruption_descriptor("gaussian_blur", "1.0.0")
-    noise = get_corruption_descriptor("gaussian_noise", "1.0.0")
-    jpeg = get_corruption_descriptor("jpeg_compression", "1.0.0")
-    contrast = get_corruption_descriptor("contrast_reduction", "1.0.0")
-    brightness = get_corruption_descriptor("brightness_reduction", "1.0.0")
+def test_required_descriptor_severity_tables_are_exact() -> None:
+    blur = get_corruption_descriptor("gaussian_blur", "2.0.0")
+    noise = get_corruption_descriptor("gaussian_noise", "2.0.0")
+    jpeg = get_corruption_descriptor("jpeg_compression", "2.0.0")
+    contrast = get_corruption_descriptor("contrast_reduction", "2.0.0")
+    brightness = get_corruption_descriptor("brightness_reduction", "2.0.0")
 
-    assert _severity_parameter(
-        blur,
-        "sigma_pixels",
-    ) == (0.5, 1.0, 2.0, 3.0, 4.0)
-    assert _severity_parameter(
-        noise,
-        "standard_deviation_unit_range",
-    ) == (0.01, 0.02, 0.04, 0.08, 0.16)
-    assert _severity_parameter(
-        jpeg,
-        "quality",
-    ) == (90, 75, 55, 35, 15)
-    assert _severity_parameter(
-        contrast,
-        "factor",
-    ) == (0.9, 0.75, 0.6, 0.45, 0.3)
-    assert _severity_parameter(
-        contrast,
-        "center_0_255",
-    ) == (127.5, 127.5, 127.5, 127.5, 127.5)
-    assert _severity_parameter(
-        brightness,
-        "factor",
-    ) == (0.9, 0.8, 0.7, 0.6, 0.5)
+    assert _severity_parameter(blur, "sigma_pixels") == (0.5, 1.0, 2.0, 3.0, 4.0)
+    assert _severity_parameter(noise, "standard_deviation_unit_range") == (
+        0.01,
+        0.02,
+        0.04,
+        0.08,
+        0.16,
+    )
+    assert _severity_parameter(jpeg, "quality") == (90, 75, 55, 35, 15)
+    assert _severity_parameter(contrast, "factor") == (0.9, 0.75, 0.6, 0.45, 0.3)
+    assert _severity_parameter(contrast, "center_0_255") == (
+        127.5,
+        127.5,
+        127.5,
+        127.5,
+        127.5,
+    )
+    assert _severity_parameter(brightness, "factor") == (0.9, 0.8, 0.7, 0.6, 0.5)
 
     for descriptor in (blur, noise, contrast, brightness):
-        assert descriptor.clipping_policy == ("clip_float32_to_closed_interval_0_255")
+        assert descriptor.clipping_policy == "clip_float32_to_closed_interval_0_255"
         assert descriptor.rounding_policy == "clip_then_round_half_to_even"
-    assert dict(blur.implementation_parameters)["border_mode"] == (
-        "reflect_101_without_repeating_edge"
+    assert (
+        dict(blur.implementation_parameters)["border_mode"]
+        == "reflect_101_without_repeating_edge"
     )
-    assert dict(blur.implementation_parameters)["kernel_radius_formula"] == (
-        "ceil_3_times_sigma"
+    assert (
+        dict(blur.implementation_parameters)["kernel_radius_formula"]
+        == "ceil_3_times_sigma"
     )
-    assert dict(noise.implementation_parameters)["random_algorithm"] == "philox"
+    assert dict(noise.implementation_parameters)["random_algorithm"] == "pcg64"
 
 
-def test_jpeg_descriptor_declares_codec_settings():
-    descriptor = get_corruption_descriptor("jpeg_compression", "1.0.0")
+def test_jpeg_descriptor_declares_codec_settings() -> None:
+    descriptor = get_corruption_descriptor("jpeg_compression", "2.0.0")
     settings = dict(descriptor.implementation_parameters)
     assert settings["encode_color_mode"] == "rgb"
     assert settings["chroma_downsampling"] is True
+    assert settings["subsampling"] == "4:2:0"
     assert settings["optimize_size"] is False
     assert settings["progressive"] is False
     assert settings["decode_channels"] == 3
-    assert settings["decode_dct_method"] == "INTEGER_ACCURATE"
     assert "not_cross_version" in settings["byte_guarantee"]
 
 
-def test_descriptor_lookup_and_version_enumeration_require_exact_version():
-    assert list_corruption_versions("gaussian_noise") == ("1.0.0",)
-    with pytest.raises(ValueError, match="gaussian_noise@2.0.0"):
-        get_corruption_descriptor("gaussian_noise", "2.0.0")
-    with pytest.raises(ValueError, match="gaussian_noise@2.0.0"):
+def test_descriptor_lookup_and_version_enumeration_require_exact_version() -> None:
+    assert list_corruption_versions("gaussian_noise") == ("2.0.0",)
+    with pytest.raises(ValueError, match="gaussian_noise@1.0.0"):
+        get_corruption_descriptor("gaussian_noise", "1.0.0")
+    with pytest.raises(ValueError, match="gaussian_noise@1.0.0"):
         apply_corruption(
             _image(),
             name="gaussian_noise",
-            version="2.0.0",
+            version="1.0.0",
             severity=1,
             seed=SEED,
         )
 
 
-def test_duplicate_name_version_registration_is_thread_safe():
+def test_duplicate_name_version_registration_is_thread_safe() -> None:
     name = "_test_threadsafe_versioned_corruption"
     descriptor = _test_descriptor(name)
 
@@ -179,7 +201,7 @@ def test_duplicate_name_version_registration_is_thread_safe():
         del severity, seed
         return image
 
-    def attempt_registration():
+    def attempt_registration() -> str:
         try:
             register_corruption(name, descriptor=descriptor)(implementation)
             return "registered"
@@ -194,113 +216,112 @@ def test_duplicate_name_version_registration_is_thread_safe():
         assert results.count("registered") == 1
         assert results.count("duplicate") == 7
     finally:
-        with _CORRUPTION_LOCK:
-            _CORRUPTION_REGISTRY.pop((name, descriptor.version), None)
-            _CORRUPTION_DESCRIPTOR_REGISTRY.pop((name, descriptor.version), None)
+        _unregister_corruption(name, descriptor.version)
 
 
-@pytest.mark.parametrize("name", NEW_CORRUPTIONS)
+@pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
 @pytest.mark.parametrize("severity", [1, 5])
-def test_apply_required_corruption_preserves_shape_and_uint8(name, severity):
+def test_apply_required_corruption_preserves_shape_and_uint8(
+    name: str, severity: int
+) -> None:
     result = apply_corruption(
         _image(),
         name=name,
-        version="1.0.0",
+        version="2.0.0",
         severity=severity,
         seed=SEED,
     )
     assert result.shape == (17, 19, 3)
-    assert result.dtype == tf.uint8
+    assert result.dtype == np.uint8
 
 
-@pytest.mark.parametrize("name", NEW_CORRUPTIONS)
-def test_required_corruption_same_seed_same_output(name):
+@pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
+def test_required_corruption_same_seed_same_output(name: str) -> None:
     first = apply_corruption(
         _image(),
         name=name,
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
         seed=SEED,
     )
     second = apply_corruption(
         _image(),
         name=name,
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
-        seed=SEED,
+        seed=(17, 29),
     )
-    np.testing.assert_array_equal(first.numpy(), second.numpy())
+    np.testing.assert_array_equal(first, second)
 
 
-def test_gaussian_noise_different_seed_changes_exact_output():
+def test_gaussian_noise_different_seed_changes_exact_output() -> None:
     first = apply_corruption(
         _image(),
         name="gaussian_noise",
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
-        seed=tf.constant([1, 2], dtype=tf.int32),
+        seed=(1, 2),
     )
     second = apply_corruption(
         _image(),
         name="gaussian_noise",
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
-        seed=tf.constant([1, 3], dtype=tf.int32),
+        seed=(1, 3),
     )
-    assert not np.array_equal(first.numpy(), second.numpy())
+    assert not np.array_equal(first, second)
 
 
-def test_nonrandom_corruption_accepts_and_ignores_valid_seed():
+def test_nonrandom_corruption_accepts_and_ignores_valid_seed() -> None:
     first = apply_corruption(
         _image(),
         name="brightness_reduction",
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
-        seed=tf.constant([1, 2], dtype=tf.int32),
+        seed=(1, 2),
     )
     second = apply_corruption(
         _image(),
         name="brightness_reduction",
-        version="1.0.0",
+        version="2.0.0",
         severity=3,
-        seed=tf.constant([8, 9], dtype=tf.int32),
+        seed=(8, 9),
     )
-    np.testing.assert_array_equal(first.numpy(), second.numpy())
+    np.testing.assert_array_equal(first, second)
 
 
-def test_rounding_is_half_to_even_and_output_is_clipped():
-    image = tf.constant([[[1, 3, 5], [253, 254, 255]]], dtype=tf.uint8)
+def test_rounding_is_half_to_even_and_output_is_clipped() -> None:
+    image = np.array([[[1, 3, 5], [253, 254, 255]]], dtype=np.uint8)
     result = apply_corruption(
         image,
         name="brightness_reduction",
-        version="1.0.0",
+        version="2.0.0",
         severity=5,
         seed=SEED,
     )
-    np.testing.assert_array_equal(
-        result.numpy(),
-        [[[0, 2, 2], [126, 127, 128]]],
-    )
+    np.testing.assert_array_equal(result, [[[0, 2, 2], [126, 127, 128]]])
 
     noisy = apply_corruption(
-        tf.constant([[[0, 0, 0], [255, 255, 255]]], dtype=tf.uint8),
+        np.array([[[0, 0, 0], [255, 255, 255]]], dtype=np.uint8),
         name="gaussian_noise",
-        version="1.0.0",
+        version="2.0.0",
         severity=5,
         seed=SEED,
     )
-    assert noisy.dtype == tf.uint8
-    assert np.min(noisy.numpy()) >= 0
-    assert np.max(noisy.numpy()) <= 255
+    assert noisy.dtype == np.uint8
+    assert int(noisy.min()) >= 0
+    assert int(noisy.max()) <= 255
 
 
 @pytest.mark.parametrize("severity", [0, 6])
-def test_generic_corruption_rejects_invalid_severity_before_execution(severity):
+def test_generic_corruption_rejects_invalid_severity_before_execution(
+    severity: int,
+) -> None:
     with pytest.raises(ValueError, match="severity"):
         apply_corruption(
             _image(),
             name="gaussian_noise",
-            version="1.0.0",
+            version="2.0.0",
             severity=severity,
             seed=SEED,
         )
@@ -309,17 +330,19 @@ def test_generic_corruption_rejects_invalid_severity_before_execution(severity):
 @pytest.mark.parametrize(
     ("image", "error_type", "match"),
     [
-        (tf.zeros([4, 4, 3], tf.float32), TypeError, "dtype"),
-        (tf.zeros([4, 4], tf.uint8), ValueError, "rank-3"),
-        (tf.zeros([4, 4, 1], tf.uint8), ValueError, "three RGB"),
+        (np.zeros((4, 4, 3), dtype=np.float32), TypeError, "dtype"),
+        (np.zeros((4, 4), dtype=np.uint8), ValueError, "rank-3"),
+        (np.zeros((4, 4, 1), dtype=np.uint8), ValueError, "three RGB"),
     ],
 )
-def test_generic_corruption_validates_input_domain(image, error_type, match):
+def test_generic_corruption_validates_input_domain(
+    image: np.ndarray, error_type: type[Exception], match: str
+) -> None:
     with pytest.raises(error_type, match=match):
         apply_corruption(
             image,
             name="brightness_reduction",
-            version="1.0.0",
+            version="2.0.0",
             severity=1,
             seed=SEED,
         )
@@ -328,60 +351,130 @@ def test_generic_corruption_validates_input_domain(image, error_type, match):
 @pytest.mark.parametrize(
     "seed",
     [
-        tf.constant(1, dtype=tf.int32),
-        tf.constant([1], dtype=tf.int32),
-        tf.constant([1, 2], dtype=tf.int64),
+        np.array([1], dtype=np.int32),
+        np.array([1, 2, 3], dtype=np.int32),
+        np.array([1.0, 2.0], dtype=np.float32),
+        True,
+        -1,
+        (-1, 2),
+        "bad-seed",
     ],
 )
-def test_generic_corruption_requires_complete_int32_stateless_seed(seed):
-    with pytest.raises((TypeError, ValueError), match="seed|int32"):
+def test_generic_corruption_rejects_invalid_seeds(seed) -> None:
+    with pytest.raises((TypeError, ValueError), match="seed|non-negative|shape"):
         apply_corruption(
             _image(),
             name="gaussian_noise",
-            version="1.0.0",
+            version="2.0.0",
             severity=1,
             seed=seed,
         )
 
 
-def test_generic_corruption_runs_in_tf_function_and_dataset_map():
-    @tf.function
-    def graph_apply(image):
-        return apply_corruption(
-            image,
-            name="gaussian_noise",
-            version="1.0.0",
-            severity=tf.constant(2, dtype=tf.int32),
-            seed=SEED,
-        )
-
-    expected = graph_apply(_image())
-    dataset = tf.data.Dataset.from_tensors(_image()).map(graph_apply)
-    actual = next(iter(dataset))
-    np.testing.assert_array_equal(expected.numpy(), actual.numpy())
-
-
 @pytest.mark.parametrize(
     ("name", "implementation"),
     [
-        ("noise", legacy_noise.gaussian_noise),
-        ("blur", legacy_blur.defocus_blur),
-        ("weather", legacy_weather.snow),
-        ("digital", legacy_digital.pixelate),
+        ("noise", v2_noise.gaussian_noise),
+        ("blur", v2_blur.defocus_blur),
+        ("weather", v2_weather.snow),
+        ("digital", v2_digital.pixelate),
     ],
 )
-def test_minic_wrapper_preserves_legacy_float_input_and_finalization(
-    name,
-    implementation,
-):
-    image = tf.cast(_image(64, 64), tf.float32)
-    raw = implementation(image, severity=3, seed=SEED)
-    expected = tf.cast(tf.clip_by_value(raw, 0.0, 255.0), tf.uint8)
+def test_minic_wrapper_preserves_float_input_and_finalization(
+    name: str, implementation
+) -> None:
+    image = _image(64, 64).astype(np.float32)
+    raw = implementation(image, severity=3, seed=(17, 29))
+    expected = np.clip(raw, 0.0, 255.0).astype(np.uint8)
     actual = apply_minic_corruption(image, name, severity=3, seed=SEED)
-    np.testing.assert_array_equal(expected.numpy(), actual.numpy())
+    np.testing.assert_array_equal(expected, actual)
 
 
-def test_unversioned_custom_registration_remains_minic_compatible():
+def test_standard_and_minic_severity_curves_are_monotonic() -> None:
+    image = _image(64, 64)
+    flat = np.full((64, 64, 3), 128, dtype=np.uint8)
+    # Textured checkerboard/step edge image for clean spatial blur/pixelate curves.
+    yy, xx = np.indices((64, 64))
+    textured = (
+        np.where(((yy // 8) + (xx // 8)) % 2 == 0, 220, 40)
+        .astype(np.uint8)[..., None]
+        .repeat(3, axis=-1)
+    )
+
+    for name in (
+        "brightness_reduction",
+        "contrast_reduction",
+        "gaussian_blur",
+        "jpeg_compression",
+        "digital",
+    ):
+        maes = [
+            float(
+                np.mean(
+                    np.abs(
+                        apply_corruption(
+                            image, name=name, version="2.0.0", severity=s, seed=SEED
+                        ).astype(np.float64)
+                        - image.astype(np.float64)
+                    )
+                )
+            )
+            for s in (1, 2, 3, 4, 5)
+        ]
+        assert np.all(np.diff(maes) >= 0), (name, maes)
+        assert maes[-1] > maes[0], (name, maes)
+
+    for name in ("blur", "gaussian_blur"):
+        gradients = [
+            float(
+                np.mean(
+                    np.abs(
+                        np.diff(
+                            apply_corruption(
+                                textured,
+                                name=name,
+                                version="2.0.0",
+                                severity=s,
+                                seed=SEED,
+                            ).astype(np.float64),
+                            axis=1,
+                        )
+                    )
+                )
+            )
+            for s in (1, 2, 3, 4, 5)
+        ]
+        assert np.all(np.diff(gradients) <= 0), (name, gradients)
+        assert gradients[-1] < gradients[0], (name, gradients)
+
+    for name in ("gaussian_noise", "noise"):
+        stds = [
+            float(
+                np.std(
+                    apply_corruption(
+                        flat, name=name, version="2.0.0", severity=s, seed=SEED
+                    ).astype(np.float64)
+                )
+            )
+            for s in (1, 2, 3, 4, 5)
+        ]
+        assert np.all(np.diff(stds) > 0), (name, stds)
+
+    weather_means = [
+        float(
+            np.mean(
+                apply_corruption(
+                    flat, name="weather", version="2.0.0", severity=s, seed=SEED
+                ).astype(np.float64)
+            )
+        )
+        for s in (1, 2, 3, 4, 5)
+    ]
+    assert np.all(np.diff(weather_means) >= 0), weather_means
+    assert weather_means[-1] > weather_means[0]
+
+
+def test_unversioned_custom_registration_remains_minic_compatible() -> None:
     name = "_test_unversioned_custom_corruption"
 
     def add_one(image, severity, seed):
@@ -391,23 +484,22 @@ def test_unversioned_custom_registration_remains_minic_compatible():
     try:
         register_corruption(name)(add_one)
         result = apply_minic_corruption(
-            tf.zeros([2, 2, 3], dtype=tf.float32),
+            np.zeros((2, 2, 3), dtype=np.float32),
             name,
             severity=1,
             seed=SEED,
         )
-        np.testing.assert_array_equal(result.numpy(), np.ones([2, 2, 3], np.uint8))
+        np.testing.assert_array_equal(result, np.ones((2, 2, 3), dtype=np.uint8))
     finally:
-        with _CORRUPTION_LOCK:
-            _CORRUPTION_REGISTRY.pop((name, None), None)
+        _unregister_corruption(name, None)
 
 
-def test_unknown_minic_corruption():
+def test_unknown_minic_corruption() -> None:
     with pytest.raises(ValueError, match="Unknown corruption"):
         apply_minic_corruption(_image(), "unknown_xyz", severity=1, seed=SEED)
 
 
-def test_minic_rejects_invalid_severity():
+def test_minic_rejects_invalid_severity() -> None:
     with pytest.raises(ValueError, match="severity"):
         apply_minic_corruption(_image(), "noise", severity=0, seed=SEED)
 
@@ -415,43 +507,45 @@ def test_minic_rejects_invalid_severity():
 @pytest.mark.parametrize(
     ("name", "digest"),
     [
-        ("blur", "f3e017a21821daeabc9dc31f4fb3e1d785353ece9391ed5244616317b46b8c34"),
+        ("blur", "e75690413ca5d35e628df265bb806c3aaa48cfca1141603ecfe65fd0054d2248"),
         (
             "brightness_reduction",
-            "73f32f855970178d53eb036aee4a63c362cb79f4f8dc4045396fc42f7d99f2e7",
+            "02fabd14c692f3a398551bf010c952a6590a892943f21623047214d4526a5f97",
         ),
         (
             "contrast_reduction",
-            "c8d27a81c2e8c7581da5bd17b92fde42228e75fca1ae7cf3b0d666bd2e328557",
+            "7423f083c8dce31aa49908183ec5abe9d4ebfae7e6470bc9aa30d88e73717b46",
         ),
-        ("digital", "dd49088c4d173ccfc5d6b2670f86a55bc585ad3b339663767c27a2719c01def3"),
+        ("digital", "3e8528dfe279bac3c4295670438097f3d5b0f1a39a4507d3ccab27d912255598"),
         (
             "gaussian_blur",
-            "b2102a42e8eb72c28d0020f679d07a34e59747dd8371a72625cd09fac8adacc5",
+            "1d34db9d0d1cab9bba3f972ea07735ed4646fc4db398560f130d2e291c38ac81",
         ),
         (
             "gaussian_noise",
-            "bc2d1d4e35f4b32131b0b758b09f423965bde9f2a58282b237a0a523953df5bf",
+            "7134d8e59d2e77cb731eb65963ae33f659ecc7e4da132465779b8825ed775bc3",
         ),
         (
             "jpeg_compression",
-            "a4563fb1d19783a792a7a8bad00750a3fc353a1ed78fd534cb2e0ff2da97b7b7",
+            "58f5ac2045c6f893ecd98222061aee528b34d33268c930fd08f1b82e97875c07",
         ),
-        ("noise", "a15c8c949b66b5861c1febb15add0c395fed40c204e3be7c6e8c9a4d62b7fa68"),
-        ("weather", "4646493008593649aa9884a5956074acfaba412bd35e0959afbffe6a7dd77922"),
+        ("noise", "e2d25dd3655271baad53b831094592d82070e3d2e52eb024b46335fb472eca1f"),
+        ("weather", "bef78bda2b7556119061b5532c18c941e5d327ac0132d8aa0caf7289d2a698b3"),
     ],
 )
-def test_severity_only_descriptor_identities_are_unchanged(name, digest):
-    descriptor = get_corruption_descriptor(name, "1.0.0")
-    assert descriptor.identity == f"{name}@1.0.0:sha256:{digest}"
+def test_severity_only_descriptor_identities_are_pinned_at_2_0_0(
+    name: str, digest: str
+) -> None:
+    descriptor = get_corruption_descriptor(name, "2.0.0")
+    assert descriptor.identity == f"{name}@2.0.0:sha256:{digest}"
     assert not descriptor.supports_strength
     assert "identity_parameters" not in descriptor.to_dict()
 
 
-def _strength_descriptor(**overrides):
+def _strength_descriptor(**overrides) -> CorruptionDescriptor:
     fields = dict(
         name="_test_strength",
-        version="1.0.0",
+        version="2.0.0",
         input_domain="test",
         input_dtypes=("uint8",),
         output_domain="test",
@@ -502,12 +596,12 @@ def _strength_descriptor(**overrides):
         ({"auxiliary_inputs": ("normals",), "modes": (("x", ()),)}, "auxiliary"),
     ],
 )
-def test_strength_contract_validation(overrides, match):
+def test_strength_contract_validation(overrides: dict, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         _strength_descriptor(**overrides)
 
 
-def test_strength_contract_is_serialized_into_the_identity():
+def test_strength_contract_is_serialized_into_the_identity() -> None:
     descriptor = _strength_descriptor()
     data = descriptor.to_dict()
     assert data["identity_parameters"] == {"gain": 1.0, "level": 0}
@@ -517,34 +611,32 @@ def test_strength_contract_is_serialized_into_the_identity():
     assert other.identity != descriptor.identity
 
 
-def test_resolve_parameters_follows_declared_rules():
+def test_resolve_parameters_follows_declared_rules() -> None:
     descriptor = _strength_descriptor()
     register_corruption(descriptor.name, descriptor=descriptor)(lambda *a, **k: a[0])
     try:
-        assert resolve_parameters(descriptor.name, "1.0.0", 0) == {
+        assert resolve_parameters(descriptor.name, "2.0.0", 0) == {
             "gain": 1.0,
             "level": 0.0,
         }
-        assert resolve_parameters(descriptor.name, "1.0.0", 2) == {
+        assert resolve_parameters(descriptor.name, "2.0.0", 2) == {
             "gain": 8.0,
             "level": 3.0,
         }
-        half = resolve_parameters(descriptor.name, "1.0.0", 1.5)
+        half = resolve_parameters(descriptor.name, "2.0.0", 1.5)
         assert half["gain"] == pytest.approx(4.0, rel=1e-6)
         assert half["level"] == 3.0
-        below_half = resolve_parameters(descriptor.name, "1.0.0", 0.25)
+        below_half = resolve_parameters(descriptor.name, "2.0.0", 0.25)
         assert below_half["gain"] == pytest.approx(2.0**0.25, rel=1e-6)
         assert below_half["level"] == 0.0
     finally:
-        with _CORRUPTION_LOCK:
-            _CORRUPTION_REGISTRY.pop((descriptor.name, "1.0.0"), None)
-            _CORRUPTION_DESCRIPTOR_REGISTRY.pop((descriptor.name, "1.0.0"), None)
+        _unregister_corruption(descriptor.name, "2.0.0")
 
 
-def test_resolved_parameters_are_float32_table_values():
-    resolved = resolve_parameters("low_light", "1.0.0", 3)
+def test_resolved_parameters_are_float32_table_values() -> None:
+    resolved = resolve_parameters("low_light", "2.0.0", 3)
     row = dict(
-        get_corruption_descriptor("low_light", "1.0.0").severity_parameters[2][1]
+        get_corruption_descriptor("low_light", "2.0.0").severity_parameters[2][1]
     )
     for name, value in resolved.items():
         assert value == float(np.float32(row[name]))
@@ -557,34 +649,36 @@ def test_resolved_parameters_are_float32_table_values():
         (5.01, ValueError),
         (float("nan"), ValueError),
         (True, TypeError),
-        (tf.constant(1.0), TypeError),
+        (np.array(1.0), TypeError),
     ],
 )
-def test_apply_corruption_at_rejects_invalid_strengths(strength, error_type):
+def test_apply_corruption_at_rejects_invalid_strengths(
+    strength, error_type: type[Exception]
+) -> None:
     with pytest.raises(error_type, match="strength"):
         apply_corruption_at(
-            _image(), name="haze", version="1.0.0", strength=strength, seed=SEED
+            _image(), name="haze", version="2.0.0", strength=strength, seed=SEED
         )
 
 
-def test_continuous_entry_points_reject_severity_only_descriptors():
+def test_continuous_entry_points_reject_severity_only_descriptors() -> None:
     with pytest.raises(ValueError, match="integer severities"):
         apply_corruption_at(
-            _image(), name="gaussian_noise", version="1.0.0", strength=1, seed=SEED
+            _image(), name="gaussian_noise", version="2.0.0", strength=1, seed=SEED
         )
     with pytest.raises(ValueError, match="integer severities"):
         apply_corruption_stack(
-            _image(), steps=[("jpeg_compression", "1.0.0", 1)], seed=SEED
+            _image(), steps=[("jpeg_compression", "2.0.0", 1)], seed=SEED
         )
 
 
-def test_apply_corruption_at_validates_auxiliary_inputs():
-    region = tf.ones([17, 19], tf.bool)
+def test_apply_corruption_at_validates_auxiliary_inputs() -> None:
+    region = np.ones((17, 19), dtype=bool)
     with pytest.raises(ValueError, match="not used"):
         apply_corruption_at(
             _image(),
             name="low_light",
-            version="1.0.0",
+            version="2.0.0",
             strength=1,
             seed=SEED,
             region=region,
@@ -593,55 +687,53 @@ def test_apply_corruption_at_validates_auxiliary_inputs():
         apply_corruption_at(
             _image(),
             name="sun_glitter",
-            version="1.0.0",
+            version="2.0.0",
             strength=1,
             seed=SEED,
-            region=tf.ones([17, 19], tf.float32),
+            region=np.ones((17, 19), dtype=np.float32),
         )
-    with pytest.raises(tf.errors.InvalidArgumentError, match="height and width"):
+    with pytest.raises(ValueError, match="height and width"):
         apply_corruption_at(
             _image(),
             name="sun_glitter",
-            version="1.0.0",
+            version="2.0.0",
             strength=1,
             seed=SEED,
-            region=tf.ones([17, 18], tf.bool),
+            region=np.ones((17, 18), dtype=bool),
         )
-    with pytest.raises(tf.errors.InvalidArgumentError, match="non-negative"):
+    with pytest.raises(ValueError, match="non-negative"):
         apply_corruption_at(
             _image(),
             name="haze",
-            version="1.0.0",
+            version="2.0.0",
             strength=1,
             seed=SEED,
-            depth_m=tf.fill([17, 19], float("nan")),
+            depth_m=np.full((17, 19), float("nan"), dtype=np.float32),
         )
     with pytest.raises(TypeError, match="Horizon"):
         apply_corruption_at(
             _image(),
             name="haze",
-            version="1.0.0",
+            version="2.0.0",
             strength=1,
             seed=SEED,
-            horizon=(3.0, 4.0),
+            horizon=(3.0, 4.0),  # type: ignore[arg-type]
         )
 
 
-@pytest.mark.parametrize("dtype", [tf.uint8, tf.float32])
-def test_zero_strength_returns_the_rounded_input(dtype):
-    image = tf.constant(
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+def test_zero_strength_returns_the_rounded_input(dtype) -> None:
+    image = np.array(
         [[[0.4, 1.5, 2.5], [254.6, 255.0, 300.0]]]
-        if dtype == tf.float32
+        if dtype is np.float32
         else [[[0, 1, 2], [253, 254, 255]]],
         dtype=dtype,
     )
-    expected = tf.cast(
-        tf.math.rint(tf.clip_by_value(tf.cast(image, tf.float32), 0, 255)), tf.uint8
-    )
+    expected = np.rint(np.clip(image.astype(np.float32), 0.0, 255.0)).astype(np.uint8)
     result = apply_corruption_at(
-        image, name="low_light", version="1.0.0", strength=0, seed=SEED
+        image, name="low_light", version="2.0.0", strength=0, seed=SEED
     )
-    np.testing.assert_array_equal(result.image.numpy(), expected.numpy())
+    np.testing.assert_array_equal(result.image, expected)
     assert result.record.parameters == (
         ("exposure_gain", 1.0),
         ("shot_noise", 0.0),
@@ -650,40 +742,39 @@ def test_zero_strength_returns_the_rounded_input(dtype):
     )
 
 
-def test_corruption_record_describes_the_call():
+def test_corruption_record_describes_the_call() -> None:
     record = apply_corruption_at(
         _image(),
         name="sun_glitter",
-        version="1.0.0",
+        version="2.0.0",
         strength=2.5,
         seed=SEED,
-        episode_seed=tf.constant([5, 6], tf.int32),
+        episode_seed=(5, 6),
         horizon=Horizon(4.0, 6.0),
     ).record
     data = record.to_dict()
     assert json.loads(json.dumps(data)) == data
-    assert record.identity == get_corruption_descriptor("sun_glitter", "1.0.0").identity
+    assert record.identity == get_corruption_descriptor("sun_glitter", "2.0.0").identity
+    assert record.version == "2.0.0"
     assert record.strength == 2.5
     assert record.mode == "horizon"
     assert record.auxiliary_inputs == ("horizon",)
     assert record.episode_seed == "provided"
     assert record.image_width == 19
     assert record.reference_width == 1024
-    assert dict(record.parameters) == resolve_parameters("sun_glitter", "1.0.0", 2.5)
+    assert dict(record.parameters) == resolve_parameters("sun_glitter", "2.0.0", 2.5)
 
 
-def test_stack_rounds_once_and_matches_float_composition():
+def test_stack_rounds_once_and_matches_float_composition() -> None:
     image = _image(32, 40)
-    steps = [("overexposure", "1.0.0", 1.5), ("white_balance_warm", "1.0.0", 2.0)]
+    steps = [("overexposure", "2.0.0", 1.5), ("white_balance_warm", "2.0.0", 2.0)]
     stacked = apply_corruption_stack(image, steps=steps, seed=SEED)
     sequential = image
     for name, version, strength in steps:
         sequential = apply_corruption_at(
             sequential, name=name, version=version, strength=strength, seed=SEED
         ).image
-    difference = np.abs(
-        stacked.image.numpy().astype(int) - sequential.numpy().astype(int)
-    )
+    difference = np.abs(stacked.image.astype(int) - sequential.astype(int))
     assert difference.max() <= 1
     assert [step.name for step in stacked.record.steps] == [
         "overexposure",
@@ -691,13 +782,13 @@ def test_stack_rounds_once_and_matches_float_composition():
     ]
 
 
-def test_stack_identity_depends_on_order_and_strength():
+def test_stack_identity_depends_on_order_and_strength() -> None:
     image = _image()
-    steps = [("haze", "1.0.0", 1.0), ("low_light", "1.0.0", 2.0)]
+    steps = [("haze", "2.0.0", 1.0), ("low_light", "2.0.0", 2.0)]
     forward = apply_corruption_stack(image, steps=steps, seed=SEED).record
     reverse = apply_corruption_stack(image, steps=steps[::-1], seed=SEED).record
     stronger = apply_corruption_stack(
-        image, steps=[steps[0], ("low_light", "1.0.0", 2.5)], seed=SEED
+        image, steps=[steps[0], ("low_light", "2.0.0", 2.5)], seed=SEED
     ).record
     assert len({forward.identity, reverse.identity, stronger.identity}) == 3
     assert forward.identity == corruption_stack_identity(
@@ -708,12 +799,12 @@ def test_stack_identity_depends_on_order_and_strength():
     )
 
 
-def test_stack_routes_auxiliary_inputs_to_declaring_steps():
+def test_stack_routes_auxiliary_inputs_to_declaring_steps() -> None:
     image = _image()
-    region = tf.ones([17, 19], tf.bool)
+    region = np.ones((17, 19), dtype=bool)
     result = apply_corruption_stack(
         image,
-        steps=[("low_light", "1.0.0", 1.0), ("sun_glitter", "1.0.0", 1.0)],
+        steps=[("low_light", "2.0.0", 1.0), ("sun_glitter", "2.0.0", 1.0)],
         seed=SEED,
         region=region,
     )
@@ -721,5 +812,48 @@ def test_stack_routes_auxiliary_inputs_to_declaring_steps():
     assert result.record.steps[1].mode == "region"
     with pytest.raises(ValueError, match="not used"):
         apply_corruption_stack(
-            image, steps=[("low_light", "1.0.0", 1.0)], seed=SEED, region=region
+            image, steps=[("low_light", "2.0.0", 1.0)], seed=SEED, region=region
         )
+
+
+def test_vision_corruption_host_transform_pickling_rng_and_multiview() -> None:
+    det_op = VisionCorruptionTransform(
+        name="gaussian_blur", version="2.0.0", severity=2
+    )
+    rand_op = VisionCorruptionTransform(
+        name="gaussian_noise", version="2.0.0", severity=3
+    )
+    assert det_op.is_stochastic is False
+    assert rand_op.is_stochastic is True
+    assert det_op.to_dict()["version"] == "2.0.0"
+    assert rand_op.view_descriptor() == {
+        "corruption": "gaussian_noise",
+        "corruption_version": "2.0.0",
+        "corruption_identity": get_corruption_descriptor(
+            "gaussian_noise", "2.0.0"
+        ).identity,
+        "corruption_identity_hash": stable_int64_hash(
+            get_corruption_descriptor("gaussian_noise", "2.0.0").identity
+        ),
+        "severity": 3,
+        "corruption_domain": "image",
+    }
+
+    unpickled = pickle.loads(pickle.dumps(rand_op))
+    image = _image(24, 24)
+    with pytest.raises(ValueError, match="PCG64"):
+        unpickled({"image": image}, None)
+
+    rng_1 = np.random.Generator(np.random.PCG64(np.random.SeedSequence([9, 0, 0, 1])))
+    rng_2 = np.random.Generator(np.random.PCG64(np.random.SeedSequence([9, 0, 0, 1])))
+    out_1 = unpickled({"image": image}, rng_1)["image"]
+    out_2 = rand_op({"image": image}, rng_2)["image"]
+    np.testing.assert_array_equal(out_1, out_2)
+
+    # Multi-view [V, H, W, 3] support
+    multi = np.stack([image, image], axis=0)
+    rng_3 = np.random.Generator(np.random.PCG64(np.random.SeedSequence([9, 0, 0, 2])))
+    out_multi = rand_op({"image": multi}, rng_3)["image"]
+    assert out_multi.shape == (2, 24, 24, 3)
+    assert out_multi.dtype == np.uint8
+    assert not np.array_equal(out_multi[0], out_multi[1])

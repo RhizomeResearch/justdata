@@ -418,3 +418,303 @@ def test_executed_config_records_complete_mapping_digest():
         snapshot.to_dict()["execution"]["metadata"]["sidecar_digest"]
         == sidecar.digest()
     )
+
+
+def _v2_vision_source(num_examples: int = 5):
+    from loader_harness import InMemoryRecordSource
+
+    records = []
+    for idx in range(num_examples):
+        img = (
+            ((np.arange(24 * 24 * 3, dtype=np.int32) + idx * 17) % 256)
+            .astype(np.uint8)
+            .reshape(24, 24, 3)
+        )
+        records.append(
+            {
+                "image": img,
+                "label": np.int64(idx % 4),
+                "metadata": {
+                    "example_id": f"vision-rec-{idx:03d}",
+                    "camera": f"cam-{idx % 2}",
+                    "quality": np.int32(idx + 1),
+                },
+            }
+        )
+    return InMemoryRecordSource(records=tuple(records), name="vision_sidecar_test")
+
+
+def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(tmp_path):
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.host.corruptions import (
+        corruption_view_descriptor,
+        get_corruption_descriptor,
+    )
+    from justdata.vision.minic import create_minic_datasets
+    from justdata.vision.specs import VisionClassificationSpec
+
+    source = _v2_vision_source(5)
+    spec = VisionClassificationSpec(
+        image_size=16,
+        val_resize_size=None,
+        num_classes=4,
+        normalize_image=False,
+        permute_image=True,
+    )
+    opts = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        seed=11,
+        num_workers=0,
+        drop_remainder=False,
+        metadata_mode="numeric_only",
+    )
+    topo = TopologySpec()
+    descriptor = get_corruption_descriptor("noise", "2.0.0")
+    expected_view = corruption_view_descriptor(descriptor, severity=2, domain="image")
+    expected_view_id = MetadataSidecar.view_key(expected_view)
+
+    # (a) File-backed streaming sidecar on iter_host
+    host_path = tmp_path / "host_views.jsonl"
+    host_sidecar = MetadataSidecar(path=host_path, policy="create")
+    bundle = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="noise",
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+        sidecar=host_sidecar,
+    )
+    with bundle.iter_host() as it:
+        batches = list(it)
+    assert len(batches) == 2
+    assert "camera" not in batches[0]["metadata"]
+    np.testing.assert_array_equal(
+        batches[1]["padding_mask"], [True, False, False, False]
+    )
+    np.testing.assert_array_equal(
+        batches[1]["metadata"]["view_id"], [expected_view_id, 0, 0, 0]
+    )
+    np.testing.assert_array_equal(
+        batches[1]["metadata"]["row_id"],
+        [stable_int64_hash("vision-rec-004"), 0, 0, 0],
+    )
+    assert host_path.is_file()
+    reloaded = MetadataSidecar.read_jsonl(os.fspath(host_path))
+    assert len(reloaded.records) == 5
+    assert len(reloaded.view_records) == 5
+    for idx in range(5):
+        rid = stable_int64_hash(f"vision-rec-{idx:03d}")
+        assert reloaded.view_records[(rid, expected_view_id)] == expected_view
+        assert (
+            reloaded.view_records[(rid, expected_view_id)]["corruption_version"]
+            == "2.0.0"
+        )
+
+    # (b) iter_device and iter_ready populate identical view_records without strings on device
+    dev_sidecar = MetadataSidecar()
+    dev_bundle = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="noise",
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+        sidecar=dev_sidecar,
+    )
+    with dev_bundle.iter_device(prefetch=1) as dev_it:
+        dev_batches = list(dev_it)
+    assert len(dev_batches) == 2
+    assert len(dev_sidecar.view_records) == 5
+    assert all(v == expected_view for v in dev_sidecar.view_records.values())
+
+    ready_sidecar = MetadataSidecar()
+    ready_bundle = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="noise",
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+        sidecar=ready_sidecar,
+    )
+    with ready_bundle.iter_ready(prefetch=1) as ready_it:
+        ready_batches = list(ready_it)
+    assert len(ready_batches) == 2
+    assert ready_batches[0]["image"].shape == (4, 3, 16, 16)
+    assert len(ready_sidecar.view_records) == 5
+    assert all(v == expected_view for v in ready_sidecar.view_records.values())
+
+
+def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(tmp_path):
+    from justdata.core._cache_v2 import CachePolicy
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.host.corruptions import (
+        corruption_view_descriptor,
+        get_corruption_descriptor,
+    )
+    from justdata.vision.minic import create_minic_datasets
+    from justdata.vision.specs import VisionClassificationSpec
+
+    source = _v2_vision_source(4)
+    spec = VisionClassificationSpec(
+        image_size=16,
+        val_resize_size=None,
+        num_classes=4,
+        normalize_image=False,
+    )
+    opts = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        seed=5,
+        num_workers=0,
+        metadata_mode="numeric_only",
+    )
+    topo = TopologySpec()
+    blur_desc = get_corruption_descriptor("blur", "2.0.0")
+    blur_view = corruption_view_descriptor(blur_desc, severity=3, domain="image")
+
+    records = [source.get_record_metadata(i) for i in range(len(source))]
+    valid_sidecar = MetadataSidecar.from_metadata(records)
+    for rec in records:
+        valid_sidecar.add_view_metadata(stable_int64_hash(rec["example_id"]), blur_view)
+
+    # Immutable sidecar + deterministic host_ready CachePolicy must coexist cleanly.
+    cache = CachePolicy(
+        tmp_path / "blur_cache",
+        cutpoint="host_ready",
+        max_bytes=64 * 1024 * 1024,
+        max_examples=100,
+    )
+    bundle = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="blur",
+        severity=3,
+        loader_options=opts,
+        topology=topo,
+        cache=cache,
+        sidecar=valid_sidecar,
+    )
+    with bundle.iter_ready(prefetch=1) as it:
+        assert len(list(it)) == 2
+
+    # Missing pre-registered view fails immutable validation loudly.
+    no_view_sidecar = MetadataSidecar.from_metadata(records)
+    bad_bundle = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="blur",
+        severity=3,
+        loader_options=opts,
+        topology=topo,
+        sidecar=no_view_sidecar,
+    )
+    with pytest.raises(ValueError, match="Unknown or conflicting sidecar view"):
+        with bad_bundle.iter_device(prefetch=1) as bad_it:
+            list(bad_it)
+
+
+def test_v2_executed_config_hashes_2_0_0_corruption_descriptors():
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.host.corruptions import get_corruption_descriptor
+    from justdata.vision.minic import create_minic_datasets
+    from justdata.vision.specs import VisionClassificationSpec
+
+    source = _v2_vision_source(4)
+    spec = VisionClassificationSpec(image_size=16, val_resize_size=None, num_classes=4)
+    opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
+    topo = TopologySpec()
+
+    bundles = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types=("blur", "gaussian_noise", "haze"),
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+    )
+    sev4_haze = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types="haze",
+        severity=4,
+        loader_options=opts,
+        topology=topo,
+    )
+
+    digests = set()
+    preset_hashes = set()
+    for name, bundle in zip(("blur", "gaussian_noise", "haze"), bundles, strict=True):
+        desc = get_corruption_descriptor(name, "2.0.0")
+        cfg = bundle.config.to_dict()
+        assert cfg["schema_version"] == 2
+        spec_dict = cfg["pipeline"]["spec"]
+        assert spec_dict["corruption_name"] == name
+        assert spec_dict["corruption_version"] == "2.0.0"
+        assert spec_dict["corruption_identity"] == desc.identity
+        assert spec_dict["severity"] == 2
+        digests.add(bundle.config.sha256())
+        preset_hashes.add(bundle.spec.preset_hash())
+
+    digests.add(sev4_haze.config.sha256())
+    preset_hashes.add(sev4_haze.spec.preset_hash())
+    assert len(digests) == 4
+    assert len(preset_hashes) == 4
+
+
+def test_corrupted_vision_spec_json_and_dict_roundtrip():
+    from justdata.vision.host.corruptions import get_corruption_descriptor
+    from justdata.vision.minic import CorruptedVisionSpec
+    from justdata.vision.specs import (
+        EvalViewConfig,
+        RandAugmentConfig,
+        VisionClassificationSpec,
+    )
+
+    base = VisionClassificationSpec(
+        image_size=32,
+        val_resize_size=36,
+        num_classes=10,
+        ra_config=RandAugmentConfig(num_layers=2, magnitude=7.0),
+        eval_view_config=EvalViewConfig(mode="multi_crop", num_crops=5),
+    )
+    desc = get_corruption_descriptor("haze", "2.0.0")
+    spec = CorruptedVisionSpec(
+        base_spec=base,
+        corruption_name=desc.name,
+        corruption_version=desc.version,
+        corruption_identity=desc.identity,
+        severity=3,
+    )
+
+    from_dict = CorruptedVisionSpec.from_dict(spec.to_dict())
+    from_json = CorruptedVisionSpec.from_json(spec.to_json())
+    assert from_dict == spec
+    assert from_json == spec
+    assert from_dict.preset_hash() == spec.preset_hash()
+    assert from_json.preset_hash() == spec.preset_hash()
+
+    # Reject non-PipelineSpec and missing base_spec_type payloads strictly.
+    bad_type = spec.to_dict() | {"base_spec_type": "builtins.dict"}
+    with pytest.raises((TypeError, ValueError), match="PipelineSpec"):
+        CorruptedVisionSpec.from_dict(bad_type)
+
+    missing_type = spec.to_dict()
+    missing_type.pop("base_spec_type")
+    with pytest.raises(ValueError, match="base_spec_type"):
+        CorruptedVisionSpec.from_dict(missing_type)
+
+    non_spec_justdata = spec.to_dict() | {
+        "base_spec_type": "justdata.core.specs.LoaderOptions"
+    }
+    with pytest.raises(TypeError, match="PipelineSpec"):
+        CorruptedVisionSpec.from_dict(non_spec_justdata)

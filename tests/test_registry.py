@@ -330,3 +330,62 @@ class TestStrategyRegistries:
     def test_unknown_augment_raises(self):
         with pytest.raises(ValueError, match="not found"):
             get_augment_strategy("unknown_augment_xyz")
+
+
+class TestV2VisionRegistriesAndLazyExports:
+    def test_v2_dataset_and_preset_registries_include_dense_segmentation(self):
+        import justdata.vision  # noqa: F401
+        from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
+        from justdata.vision.specs import (
+            VisionClassificationSpec,
+            VisionSegmentationSpec,
+        )
+
+        kitti = DATASET_REGISTRY.get("kitti_road")
+        assert (kitti.modality, kitti.task_type, kitti.default_preset) == (
+            "vision",
+            "segmentation",
+            "kitti_road",
+        )
+        for preset_name in (
+            "kitti_road",
+            "segmentation_a1",
+            "segmentation_a2",
+            "segmentation_a3",
+        ):
+            assert PRESET_REGISTRY.has(preset_name)
+            assert isinstance(
+                VisionSegmentationSpec.from_preset(preset_name),
+                VisionSegmentationSpec,
+            )
+
+        with pytest.raises(TypeError, match="VisionSegmentationSpec"):
+            VisionClassificationSpec.from_preset("segmentation_a2")
+
+    def test_lazy_load_bucketed_eval_export_and_import_firewall(self):
+        import subprocess
+        import sys
+
+        # Importing justdata.vision must keep jax/jaxlib/scipy/tensorflow/grain out.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys\n"
+                    "import justdata.vision as jv\n"
+                    "assert 'VisionSegmentationSpec' in jv.__all__\n"
+                    "assert 'VisionPanopticSpec' in jv.__all__\n"
+                    "assert 'load_bucketed_eval' in jv.__all__\n"
+                    "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'tensorflow', 'grain', "
+                    "'justdata.jax', 'justdata.vision.device', 'justdata.vision.eval_buckets') "
+                    "if m in sys.modules]\n"
+                    "assert not leaked, f'Leaked modules on import justdata.vision: {leaked}'\n"
+                    "assert callable(jv.load_bucketed_eval)\n"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr

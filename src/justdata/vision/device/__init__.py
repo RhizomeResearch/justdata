@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from justdata.vision.device.geometry import upsample_logits_to_canvas
 from justdata.vision.device.mixing import (
     LabelMixMode,
     MixupCutMixOp,
@@ -43,11 +44,18 @@ from justdata.vision.device.photometric import (
 from justdata.vision.device.pipelines import (
     build_classification_device_stage,
     build_dinov2_device_stage,
+    build_panoptic_device_stage,
+    build_segmentation_device_stage,
+)
+from justdata.vision.device.targets import (
+    ExpandTargetIndexMapOp,
+    expand_target_index_map,
 )
 
 __all__ = [
     "ColorJitterOp",
     "DINOv2PhotometricOp",
+    "ExpandTargetIndexMapOp",
     "GaussianBlur9x9Op",
     "IMAGENET_MEAN",
     "IMAGENET_NORM",
@@ -70,6 +78,9 @@ __all__ = [
     "adjust_saturation",
     "build_classification_device_stage",
     "build_dinov2_device_stage",
+    "build_panoptic_device_stage",
+    "build_segmentation_device_stage",
+    "expand_target_index_map",
     "gaussian_blur_9x9",
     "hsv_to_rgb",
     "normalize_mean_std",
@@ -80,4 +91,5 @@ __all__ = [
     "rgb_to_hsv",
     "scale_uint8_to_float32",
     "solarize_image",
+    "upsample_logits_to_canvas",
 ]

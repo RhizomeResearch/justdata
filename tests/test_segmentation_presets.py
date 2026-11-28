@@ -274,3 +274,148 @@ def test_photometry_precedes_constant_padding():
     assert np.any(support)
     assert np.any(~support)
     np.testing.assert_array_equal(image[~support], 0)
+
+
+# ---------------------------------------------------------------------------
+# v2.0 PRESET_REGISTRY Dense Segmentation Preset Contracts & End-to-End Parity
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "preset_name", ("segmentation_a1", "segmentation_a2", "segmentation_a3")
+)
+def test_v2_segmentation_presets_contract_specialization_and_determinism(preset_name):
+    import justdata
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.specs import IMAGENET_NORM, VisionSegmentationSpec
+    from loader_harness import InMemoryRecordSource
+
+    scale_range, has_photo = PRESETS[preset_name]
+    preset = VisionSegmentationSpec.from_preset(preset_name)
+    assert preset.recorded_geometry is True
+    assert preset.geometry is not None
+    assert preset.geometry.class_values == ()
+    assert preset.geometry.train_scale_range == scale_range
+    assert preset.geometry.train_resize_range is None
+    assert preset.geometry.train_crop_size == 512
+    assert preset.geometry.eval_long_side == 1024
+    assert preset.geometry.patch_size == 16
+    assert (preset.photometric is not None) is has_photo
+    assert preset.normalization_params == IMAGENET_NORM
+    assert preset.permute_image is True
+
+    # Dataset-agnostic template rejects compile() until class_values is specialized.
+    with pytest.raises(ValueError, match="class_values"):
+        preset.compile("train")
+
+    specialized = preset.replace(
+        geometry=preset.geometry.replace(
+            class_values=(0, 1, 2),
+            ignore_value=255,
+            train_crop_size=32,
+            eval_long_side=32,
+            patch_size=16,
+        ),
+        eval_canvas=(32, 32),
+    )
+    assert VisionSegmentationSpec.from_json(specialized.to_json()) == specialized
+    assert len(specialized.preset_hash()) == 64
+
+    image = (
+        (np.arange(16 * 24 * 3, dtype=np.uint32) * 3 % 256)
+        .astype(np.uint8)
+        .reshape(16, 24, 3)
+    )
+    mask = np.zeros((16, 24), dtype=np.uint8)
+    mask[:, 8:16] = 1
+    mask[:, 16:22] = 2
+    mask[:, 22:] = 255
+    source = InMemoryRecordSource(
+        records=(
+            {"image": image, "mask": mask, "metadata": {"example_id": "s0"}},
+            {"image": image, "mask": mask, "metadata": {"example_id": "s1"}},
+        ),
+        name=f"v2-seg-preset-{preset_name}",
+    )
+
+    for mode in ("train", "eval"):
+        opts = LoaderOptions(global_batch_size=2, mode=mode, seed=11, num_workers=0)
+        b1 = justdata.load(
+            source, None, specialized, loader_options=opts, topology=TopologySpec()
+        )
+        b2 = justdata.load(
+            source, None, specialized, loader_options=opts, topology=TopologySpec()
+        )
+        with b1.iter_ready() as it1, b2.iter_ready() as it2:
+            out1 = next(iter(it1))
+            out2 = next(iter(it2))
+        assert out1["image"].shape == (2, 3, 32, 32)
+        assert out1["targets"]["masks"].shape == (2, 3, 32, 32)
+        assert out1["targets"]["target_index_map"].shape == (2, 32, 32)
+        np.testing.assert_array_equal(
+            np.asarray(out1["image"]), np.asarray(out2["image"])
+        )
+        np.testing.assert_array_equal(
+            np.asarray(out1["pixel_valid_mask"]), np.asarray(out2["pixel_valid_mask"])
+        )
+        np.testing.assert_array_equal(
+            np.asarray(out1["targets"]["masks"]), np.asarray(out2["targets"]["masks"])
+        )
+        if mode == "eval":
+            assert not bool(np.any(np.asarray(out1["geometry"]["horizontal_flip"])))
+
+
+@pytest.mark.parametrize("use_photometric", [False, True])
+def test_v2_constant_pad_restores_exact_fractional_pad_value_with_and_without_photometry(
+    use_photometric,
+):
+    import justdata
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.specs import VisionSegmentationSpec
+    from loader_harness import InMemoryRecordSource
+
+    fractional_pad = (123.675, 116.28, 103.53)
+    preset = VisionSegmentationSpec.from_preset(
+        "segmentation_a2" if use_photometric else "segmentation_a3"
+    )
+    assert preset.geometry is not None
+    spec = preset.replace(
+        geometry=preset.geometry.replace(
+            class_values=(0, 1, 2),
+            ignore_value=255,
+            train_crop_size=16,
+            train_scale_range=(0.25, 0.25),
+            patch_size=1,
+            image_pad_mode="CONSTANT",
+            image_pad_value=fractional_pad,
+        ),
+        normalize_image=False,
+        permute_image=False,
+    )
+    image = np.full((16, 24, 3), 200, dtype=np.uint8)
+    mask = np.zeros((16, 24), dtype=np.uint8)
+    source = InMemoryRecordSource(
+        records=({"image": image, "mask": mask, "metadata": {"example_id": "pad-0"}},),
+        name=f"v2-pad-photo-{use_photometric}",
+    )
+    bundle = justdata.load(
+        source,
+        None,
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=1, mode="train", seed=3, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready() as it:
+        batch = next(iter(it))
+    out_img = np.asarray(batch["image"][0])
+    support = np.asarray(batch["source_valid_mask"][0])
+    assert np.any(support)
+    assert np.any(~support)
+    expected = np.asarray(fractional_pad, dtype=np.float32) / 255.0
+    np.testing.assert_allclose(
+        out_img[~support],
+        np.broadcast_to(expected, out_img[~support].shape),
+        atol=1e-7,
+    )

@@ -1,4 +1,4 @@
-"""DeviceStage builders for vision classification and DINOv2 SSL specs."""
+"""DeviceStage builders for vision classification, DINOv2 SSL, and dense segmentation specs."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from justdata.vision.device.photometric import (
     DINOv2PhotometricOp,
     PhotometricDistortionOp,
 )
+from justdata.vision.device.targets import ExpandTargetIndexMapOp
 
 _UNSET: Any = object()
 
@@ -362,7 +363,255 @@ def build_dinov2_device_stage(
     return DeviceStage(tuple(ops))
 
 
+def _append_dense_rgb_ops(
+    ops: list[DeviceOp],
+    *,
+    mode: Literal["train", "eval"],
+    photometric: Any,
+    color_jitter: Any,
+    image_pad_mode: PadMode,
+    image_pad_value: tuple[float, ...] | float | None,
+    normalize_image: bool,
+    normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None,
+    permute_image: bool,
+) -> None:
+    if photometric is not None and color_jitter is not None:
+        raise ValueError(
+            "`photometric` and `color_jitter` are mutually exclusive in dense vision pipelines."
+        )
+
+    ops.append(
+        ScaleUint8ToFloat32(
+            keys=("image",),
+            image_pad_value=image_pad_value,
+            image_pad_mode=image_pad_mode,
+        )
+    )
+
+    if mode == "train":
+        if photometric is not None:
+            photo_prob = float(_get_subattr(photometric, "probability", 0.5))
+            if photo_prob > 0.0:
+                ops.append(
+                    PhotometricDistortionOp(
+                        brightness=float(
+                            _get_subattr(photometric, "brightness", 32.0 / 255.0)
+                        ),
+                        contrast=float(_get_subattr(photometric, "contrast", 0.5)),
+                        saturation=float(_get_subattr(photometric, "saturation", 0.5)),
+                        hue=float(_get_subattr(photometric, "hue", 0.05)),
+                        probability=photo_prob,
+                        image_pad_mode=image_pad_mode,
+                        image_pad_value=image_pad_value,
+                    )
+                )
+        elif _has_active_color_jitter(color_jitter):
+            ops.append(
+                ColorJitterOp(
+                    brightness=float(_get_subattr(color_jitter, "brightness", 0.0)),
+                    contrast=float(_get_subattr(color_jitter, "contrast", 0.0)),
+                    saturation=float(_get_subattr(color_jitter, "saturation", 0.0)),
+                    hue=float(_get_subattr(color_jitter, "hue", 0.0)),
+                    probability=float(_get_subattr(color_jitter, "probability", 1.0)),
+                )
+            )
+
+    if normalize_image:
+        if normalization_params is None:
+            raise ValueError(
+                "`normalization_params` must be provided when `normalize_image=True`."
+            )
+        mean, std = normalization_params
+        ops.append(
+            NormalizeImage(
+                normalization_mode="mean_std",
+                mean=tuple(mean),
+                std=tuple(std),
+                keys=("image",),
+            )
+        )
+
+    if permute_image:
+        ops.append(PermuteNHWCToNCHW(keys=("image",)))
+
+
+def build_segmentation_device_stage(
+    spec: Any = None,
+    *,
+    mode: Literal["train", "eval"] = "train",
+    recorded_geometry: bool = _UNSET,
+    geometry: Any = _UNSET,
+    photometric: Any = _UNSET,
+    color_jitter: Any = _UNSET,
+    emit_semantic_targets: bool = _UNSET,
+    max_targets: int | None = _UNSET,
+    normalize_image: bool = _UNSET,
+    normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None = _UNSET,
+    permute_image: bool = _UNSET,
+    image_pad_mode: PadMode = _UNSET,
+    image_pad_value: tuple[float, ...] | float | None = _UNSET,
+) -> DeviceStage:
+    """Compile a pure-JAX ``DeviceStage`` for semantic segmentation pipelines.
+
+    When ``recorded_geometry=True`` and ``emit_semantic_targets=True``, appends
+    ``ExpandTargetIndexMapOp`` as the final op so 4D boolean target masks never inflate
+    intermediate HBM.
+    """
+    if mode not in ("train", "eval"):
+        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
+
+    eff_recorded = bool(
+        _resolve_field(spec, recorded_geometry, "recorded_geometry", True)
+    )
+    eff_geometry = _resolve_field(spec, geometry, "geometry", None)
+    eff_photometric = _resolve_field(spec, photometric, "photometric", None)
+    eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    eff_emit_targets = bool(
+        _resolve_field(
+            spec,
+            emit_semantic_targets,
+            "emit_semantic_targets",
+            eff_recorded,
+        )
+    )
+    eff_normalize = bool(_resolve_field(spec, normalize_image, "normalize_image", True))
+    eff_norm_params = _resolve_field(
+        spec, normalization_params, "normalization_params", IMAGENET_NORM
+    )
+    eff_permute = bool(_resolve_field(spec, permute_image, "permute_image", True))
+
+    default_pad_mode: PadMode = (
+        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
+        if eff_recorded and eff_geometry is not None
+        else "CONSTANT"
+    )
+    default_pad_value = (
+        _get_subattr(eff_geometry, "image_pad_value", None)
+        if eff_recorded and eff_geometry is not None
+        else None
+    )
+    eff_pad_mode: PadMode = (
+        image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
+    )
+    eff_pad_value = (
+        image_pad_value if image_pad_value is not _UNSET else default_pad_value
+    )
+
+    ops: list[DeviceOp] = []
+    _append_dense_rgb_ops(
+        ops,
+        mode=mode,
+        photometric=eff_photometric if eff_recorded else None,
+        color_jitter=eff_color_jitter,
+        image_pad_mode=eff_pad_mode,
+        image_pad_value=eff_pad_value,
+        normalize_image=eff_normalize,
+        normalization_params=eff_norm_params,
+        permute_image=eff_permute,
+    )
+
+    if eff_recorded and eff_emit_targets:
+        if max_targets is not _UNSET:
+            eff_max_targets = max_targets
+        else:
+            class_values = _get_subattr(eff_geometry, "class_values", None)
+            eff_max_targets = len(class_values) if class_values is not None else None
+        if eff_max_targets is None:
+            raise ValueError(
+                "`max_targets` or `geometry.class_values` is required when "
+                "`emit_semantic_targets=True`."
+            )
+        ops.append(ExpandTargetIndexMapOp(max_targets=int(eff_max_targets)))
+
+    return DeviceStage(tuple(ops))
+
+
+def build_panoptic_device_stage(
+    spec: Any = None,
+    *,
+    mode: Literal["train", "eval"] = "train",
+    geometry: Any = _UNSET,
+    photometric: Any = _UNSET,
+    color_jitter: Any = _UNSET,
+    emit_panoptic_targets: bool = _UNSET,
+    max_targets: int | None = _UNSET,
+    max_segments: int | None = _UNSET,
+    normalize_image: bool = _UNSET,
+    normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None = _UNSET,
+    permute_image: bool = _UNSET,
+    image_pad_mode: PadMode = _UNSET,
+    image_pad_value: tuple[float, ...] | float | None = _UNSET,
+) -> DeviceStage:
+    """Compile a pure-JAX ``DeviceStage`` for panoptic segmentation pipelines.
+
+    When ``emit_panoptic_targets=True``, appends ``ExpandTargetIndexMapOp`` as the final
+    op to expand ``target_index_map: int16[B, H, W]`` into ``targets['masks']``.
+    """
+    if mode not in ("train", "eval"):
+        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
+
+    eff_geometry = _resolve_field(spec, geometry, "geometry", None)
+    eff_photometric = _resolve_field(spec, photometric, "photometric", None)
+    eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    eff_emit_targets = bool(
+        _resolve_field(spec, emit_panoptic_targets, "emit_panoptic_targets", True)
+    )
+    eff_normalize = bool(_resolve_field(spec, normalize_image, "normalize_image", True))
+    eff_norm_params = _resolve_field(
+        spec, normalization_params, "normalization_params", IMAGENET_NORM
+    )
+    eff_permute = bool(_resolve_field(spec, permute_image, "permute_image", True))
+
+    default_pad_mode: PadMode = (
+        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
+        if eff_geometry is not None
+        else "CONSTANT"
+    )
+    default_pad_value = (
+        _get_subattr(eff_geometry, "image_pad_value", None)
+        if eff_geometry is not None
+        else None
+    )
+    eff_pad_mode: PadMode = (
+        image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
+    )
+    eff_pad_value = (
+        image_pad_value if image_pad_value is not _UNSET else default_pad_value
+    )
+
+    ops: list[DeviceOp] = []
+    _append_dense_rgb_ops(
+        ops,
+        mode=mode,
+        photometric=eff_photometric,
+        color_jitter=eff_color_jitter,
+        image_pad_mode=eff_pad_mode,
+        image_pad_value=eff_pad_value,
+        normalize_image=eff_normalize,
+        normalization_params=eff_norm_params,
+        permute_image=eff_permute,
+    )
+
+    if eff_emit_targets:
+        resolved_max_targets = _resolve_field(spec, max_targets, "max_targets", None)
+        resolved_max_segments = _resolve_field(spec, max_segments, "max_segments", None)
+        capacity = (
+            resolved_max_targets
+            if resolved_max_targets is not None
+            else resolved_max_segments
+        )
+        if capacity is None:
+            raise ValueError(
+                "`max_targets` or `max_segments` is required when `emit_panoptic_targets=True`."
+            )
+        ops.append(ExpandTargetIndexMapOp(max_targets=int(capacity)))
+
+    return DeviceStage(tuple(ops))
+
+
 __all__ = [
     "build_classification_device_stage",
     "build_dinov2_device_stage",
+    "build_panoptic_device_stage",
+    "build_segmentation_device_stage",
 ]

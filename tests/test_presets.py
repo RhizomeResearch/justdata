@@ -134,3 +134,77 @@ class TestMergeWithPresets:
         gc = result["aug_kwargs"]["gc_kwargs"]
         assert gc["p_gaussian_blur"] == (1.0, 0.1)
         assert gc["p_solarize"] == (0.0, 0.2)
+
+
+class TestV2DenseSegmentationPresets:
+    @pytest.mark.parametrize(
+        ("name", "expected_recorded", "expected_scale", "expected_photo"),
+        [
+            ("kitti_road", False, None, False),
+            ("segmentation_a1", True, (0.1, 2.0), True),
+            ("segmentation_a2", True, (0.5, 2.0), True),
+            ("segmentation_a3", True, (0.8, 1.25), False),
+        ],
+    )
+    def test_v2_dense_presets_registered_and_serializable(
+        self, name, expected_recorded, expected_scale, expected_photo
+    ):
+        import justdata.vision  # noqa: F401
+        from justdata.core.registry import PRESET_REGISTRY
+        from justdata.vision.specs import IMAGENET_NORM, VisionSegmentationSpec
+
+        assert name in PRESET_REGISTRY
+        spec = VisionSegmentationSpec.from_preset(name)
+        assert spec.recorded_geometry is expected_recorded
+        assert spec.normalize_image is True
+        assert spec.normalization_params == IMAGENET_NORM
+        assert spec.permute_image is True
+
+        if expected_recorded:
+            assert spec.geometry is not None
+            assert spec.geometry.train_scale_range == expected_scale
+            assert spec.geometry.train_resize_range is None
+            assert spec.geometry.train_crop_size == 512
+            assert spec.geometry.eval_long_side == 1024
+            assert spec.geometry.patch_size == 16
+            assert spec.geometry.image_pad_mode == "CONSTANT"
+            assert spec.geometry.image_pad_value == (0.0, 0.0, 0.0)
+            assert spec.geometry.image_antialias is True
+            assert (spec.photometric is not None) is expected_photo
+            assert spec.emit_semantic_targets is True
+            assert spec.keep_original_mask is False
+        else:
+            assert spec.geometry is None
+            assert spec.image_size == 224
+            assert spec.crop_type == "random_resized"
+            assert spec.augment_type == "rand_augment"
+            assert spec.emit_semantic_targets is False
+
+        digest = spec.preset_hash()
+        assert len(digest) == 64
+        assert VisionSegmentationSpec.from_json(spec.to_json()) == spec
+        assert VisionSegmentationSpec.from_dict(spec.to_dict()).preset_hash() == digest
+
+    def test_v2_registry_duplicate_rejection_is_thread_safe(self):
+        from justdata.core.registry import Registry
+        from justdata.vision.specs import VisionClassificationSpec
+
+        reg: Registry[VisionClassificationSpec] = Registry("TestPreset")
+        name = f"preset_{uuid4().hex}"
+        workers = 8
+        barrier = Barrier(workers)
+
+        def register_once(idx):
+            barrier.wait()
+            try:
+                reg.register(name, VisionClassificationSpec(image_size=32 + idx))
+            except ValueError as exc:
+                return str(exc)
+            return None
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = list(executor.map(register_once, range(workers)))
+
+        errors = [err for err in results if err is not None]
+        assert len(errors) == workers - 1
+        assert reg.has(name)

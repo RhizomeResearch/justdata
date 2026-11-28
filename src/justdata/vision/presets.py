@@ -13,10 +13,13 @@ from justdata.core.registry import PRESET_REGISTRY
 from justdata.vision.specs import (
     IMAGENET_NORM,
     ColorJitterConfig,
+    DenseGeometryConfig,
+    PhotometricDistortionConfig,
     RandAugmentConfig,
     TrivialAugmentConfig,
     VisionClassificationSpec,
     VisionDINOv2Spec,
+    VisionSegmentationSpec,
 )
 
 
@@ -939,6 +942,76 @@ def _register_v2_vision_presets() -> None:
             permute_image=True,
         ),
     )
+
+    # Dense semantic segmentation presets (exact v1.7.0 recipe parameters).
+    PRESET_REGISTRY.register(
+        "kitti_road",
+        VisionSegmentationSpec(
+            recorded_geometry=False,
+            geometry=None,
+            eval_canvas=None,
+            photometric=None,
+            color_jitter=None,
+            emit_semantic_targets=False,
+            keep_original_mask=False,
+            image_size=224,
+            crop_type="random_resized",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(),
+            ta_config=None,
+            mask_fill_value=255,
+            patch_align=False,
+            patch_size=16,
+            normalize_image=True,
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    for seg_name, scale_range, use_photometric in (
+        ("segmentation_a3", (0.8, 1.25), False),
+        ("segmentation_a2", (0.5, 2.0), True),
+        ("segmentation_a1", (0.1, 2.0), True),
+    ):
+        PRESET_REGISTRY.register(
+            seg_name,
+            VisionSegmentationSpec(
+                recorded_geometry=True,
+                geometry=DenseGeometryConfig(
+                    class_values=(),
+                    ignore_value=255,
+                    train_crop_size=512,
+                    train_resize_range=None,
+                    train_scale_range=scale_range,
+                    horizontal_flip_probability=0.5,
+                    eval_long_side=1024,
+                    eval_upscale=False,
+                    eval_canvas=None,
+                    patch_size=16,
+                    image_pad_mode="CONSTANT",
+                    image_pad_value=(0.0, 0.0, 0.0),
+                    image_antialias=True,
+                ),
+                eval_canvas=None,
+                photometric=(
+                    PhotometricDistortionConfig(
+                        brightness=32.0 / 255.0,
+                        contrast=0.5,
+                        saturation=0.5,
+                        hue=0.05,
+                        probability=0.5,
+                    )
+                    if use_photometric
+                    else None
+                ),
+                color_jitter=None,
+                emit_semantic_targets=True,
+                keep_original_mask=False,
+                normalize_image=True,
+                normalization_params=IMAGENET_NORM,
+                permute_image=True,
+            ),
+        )
 
 
 _register_v2_vision_presets()

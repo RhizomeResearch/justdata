@@ -7,7 +7,7 @@ with optional nearest-neighbor mask synchronization for non-recorded segmentatio
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 from typing import Any
@@ -68,7 +68,34 @@ def _require_rng(rng: np.random.Generator | None, name: str) -> np.random.Genera
     return rng
 
 
-def _mask_array_to_pil(mask: np.ndarray) -> tuple[Image.Image, bool, np.dtype[Any]]:
+def _assert_non_recorded_sample(
+    sample: Mapping[str, Any],
+    available_ops: tuple[str, ...],
+) -> None:
+    """Forbid affine RA/TA spatial warps on recorded-geometry or panoptic samples."""
+    if not any(op in RAND_AUGMENT_SPATIAL_OPS for op in available_ops):
+        return
+    targets = sample.get("targets")
+    has_compact_targets = isinstance(targets, Mapping) and (
+        "target_index_map" in targets
+    )
+    if (
+        "geometry" in sample
+        or "panoptic_mask" in sample
+        or "segments" in sample
+        or has_compact_targets
+    ):
+        raise ValueError(
+            "Affine RA/TA spatial ops are forbidden on recorded-geometry or panoptic "
+            "samples; mask-synced affine RA/TA applies only to non-recorded raw mask tensors."
+        )
+
+
+def _mask_array_to_pil(
+    mask: np.ndarray,
+    *,
+    mask_fill_value: int | None = None,
+) -> tuple[Image.Image, bool, np.dtype[Any]]:
     arr = np.asarray(mask)
     orig_dtype = arr.dtype
     if arr.ndim == 3 and arr.shape[-1] == 1:
@@ -82,9 +109,20 @@ def _mask_array_to_pil(mask: np.ndarray) -> tuple[Image.Image, bool, np.dtype[An
             f"Mask must have shape [H, W] or [H, W, 1]; got {tuple(arr.shape)}."
         )
 
-    if orig_dtype in (np.uint8, np.uint16, np.int32):
+    if not np.issubdtype(orig_dtype, np.integer):
+        raise TypeError(
+            f"Mask must have an integer dtype for nearest-neighbor warping; got {orig_dtype}."
+        )
+    if mask_fill_value is not None:
+        info = np.iinfo(orig_dtype)
+        if not int(info.min) <= mask_fill_value <= int(info.max):
+            raise ValueError(
+                f"mask_fill_value ({mask_fill_value}) does not fit mask dtype {orig_dtype}."
+            )
+
+    if orig_dtype in (np.uint8, np.int32):
         pil_mask = Image.fromarray(np.ascontiguousarray(mask_2d))
-    elif np.issubdtype(orig_dtype, np.integer):
+    else:
         if mask_2d.size:
             lo = int(mask_2d.min())
             hi = int(mask_2d.max())
@@ -92,11 +130,8 @@ def _mask_array_to_pil(mask: np.ndarray) -> tuple[Image.Image, bool, np.dtype[An
                 raise ValueError(
                     f"Mask values [{lo}, {hi}] exceed 32-bit integer range for Pillow warp."
                 )
+        # Convert uint16/int16/int64 masks to 32-bit integer mode 'I' for Pillow affine/rotate.
         pil_mask = Image.fromarray(np.ascontiguousarray(mask_2d.astype(np.int32)))
-    else:
-        raise TypeError(
-            f"Mask must have an integer dtype for nearest-neighbor warping; got {orig_dtype}."
-        )
     return pil_mask, has_channel, orig_dtype
 
 
@@ -281,7 +316,9 @@ def apply_rand_augment(
     mask_has_channel = False
     mask_dtype = np.dtype(np.uint8)
     if mask is not None:
-        pil_mask, mask_has_channel, mask_dtype = _mask_array_to_pil(mask)
+        pil_mask, mask_has_channel, mask_dtype = _mask_array_to_pil(
+            mask, mask_fill_value=mask_fill_value
+        )
         if pil_mask.size != pil_img.size:
             raise ValueError(
                 f"Mask spatial size {pil_mask.size} does not match image size {pil_img.size}."
@@ -471,6 +508,7 @@ class RandAugment:
     ) -> dict[str, Any]:
         if self.num_layers == 0:
             return dict(sample)
+        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
         gen = _require_rng(rng, "RandAugment")
         image = sample[self.image_key]
         sync_mask = self.apply_to_mask and self.mask_key in sample
@@ -548,6 +586,7 @@ class TrivialAugment:
         sample: dict[str, Any],
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
+        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
         gen = _require_rng(rng, type(self).__name__)
         image = sample[self.image_key]
         sync_mask = self.apply_to_mask and self.mask_key in sample

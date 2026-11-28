@@ -234,6 +234,12 @@ def adjust_contrast(
         return jnp.clip(mean + factor_f * (img - mean), 0.0, 1.0)
 
     mask = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
+    if mask.ndim == 3 and mask.shape[-1] == 1:
+        mask = mask[..., 0]
+    if mask.shape != gray.shape:
+        raise ValueError(
+            f"`source_valid_mask` shape {mask.shape} must match image spatial shape {gray.shape}."
+        )
     valid_count = jnp.sum(mask, dtype=jnp.float32)
     safe_count = jnp.maximum(valid_count, jnp.float32(1.0))
     mean = jnp.sum(jnp.where(mask, gray, jnp.float32(0.0))) / safe_count
@@ -965,6 +971,29 @@ class PhotometricDistortionOp:
         )
         object.__setattr__(self, "keys", _validate_keys(self.keys))
 
+    def _restore_constant_padding(
+        self,
+        out: jax.Array,
+        orig: jax.Array,
+        source_valid_mask: jax.Array | None,
+    ) -> jax.Array:
+        if source_valid_mask is not None and self.image_pad_mode == "CONSTANT":
+            valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
+            if valid.ndim == 2:
+                valid = valid[..., None]
+            elif valid.ndim != 3 or valid.shape[-1] != 1:
+                raise ValueError(
+                    "`source_valid_mask` must have shape [H, W] or [H, W, 1]; "
+                    f"got {valid.shape}."
+                )
+            if self.image_pad_value is not None:
+                pad_fill = jnp.asarray(
+                    self.image_pad_value, dtype=jnp.float32
+                ) / jnp.float32(255.0)
+                return jnp.where(valid, out, pad_fill)
+            return jnp.where(valid, out, orig)
+        return out
+
     def _distort_single(
         self,
         image: jax.Array,
@@ -973,7 +1002,7 @@ class PhotometricDistortionOp:
     ) -> jax.Array:
         orig = jnp.asarray(image, dtype=jnp.float32)
         if self.probability <= 0.0:
-            return orig
+            return self._restore_constant_padding(orig, orig, source_valid_mask)
 
         subkeys = jax.random.split(sample_key, 9)
         prob = jnp.float32(self.probability)
@@ -1043,16 +1072,7 @@ class PhotometricDistortionOp:
         branch_color_first = _apply_contrast(_apply_sat_hue(img))
         out = jnp.where(contrast_first, branch_c_first, branch_color_first)
 
-        if source_valid_mask is not None and self.image_pad_mode == "CONSTANT":
-            valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)[..., None]
-            if self.image_pad_value is not None:
-                pad_fill = jnp.asarray(
-                    self.image_pad_value, dtype=jnp.float32
-                ) / jnp.float32(255.0)
-                out = jnp.where(valid, out, pad_fill)
-            else:
-                out = jnp.where(valid, out, orig)
-        return out
+        return self._restore_constant_padding(out, orig, source_valid_mask)
 
     def __call__(
         self,

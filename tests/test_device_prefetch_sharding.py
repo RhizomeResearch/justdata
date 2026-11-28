@@ -18,13 +18,13 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from justdata.core._cache_v2 import CachePolicy
-from justdata.core._inventory_v2 import (
+from justdata.core.cache import CachePolicy
+from justdata.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,
 )
-from justdata.core._replay_v2 import ReplayError, count_real_examples
+from justdata.core.replay import ReplayError, count_real_examples
 from justdata.core.filters import filter_by_metadata
 from justdata.core.metadata import MetadataSidecar
 from justdata.core.protocols import ArraySpec, BatchSchema

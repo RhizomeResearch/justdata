@@ -1,7 +1,7 @@
 [project]
 name = "justdata"
-version = "2.0.0.dev0"
-description = "A TensorFlow-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic recipes"
+version = "2.0.0"
+description = "A JAX- and Grain-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic recipes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,17 +16,13 @@ dependencies = [
     "loguru>=0.7.3",
     "numpy",
     "pyarrow",
-    "tensorflow>=2.18.1",
-    "tensorflow-datasets>=4.9.9",
     "threadpoolctl",
 ]
 
 [project.optional-dependencies]
 vision = [
-    "datasets>=4.5.0",
-    "filelock>=3.20",
-    "opencv-python-headless",
     "pillow>=12.2.0",
+    "opencv-python-headless",
 ]
 hf = [
     "datasets>=4.5.0",
@@ -39,12 +35,8 @@ wilds = [
     "wilds>=2.0.0",
 ]
 acoustic = [
-    "datasets[audio]>=4.5.0",
     "soundfile>=0.12",
     "soxr>=0.5",
-    "librosa>=0.11",
-    "torch==2.10.0",
-    "torchcodec==0.10.0",
 ]
 acoustic-ffmpeg = [
     "av",
@@ -56,19 +48,13 @@ golden = [
     "torchlibrosa==0.1.0",
 ]
 dev = [
-    "datasets[audio]>=4.5.0",
     "datasets>=4.5.0",
-    "filelock>=3.20",
-    "librosa>=0.11",
     "matplotlib>=3.10.8",
     "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
-    "ruff==0.15.20",
     "soundfile>=0.12",
     "soxr>=0.5",
-    "torch==2.10.0",
-    "torchcodec==0.10.0",
 ]
 
 [build-system]
@@ -86,23 +72,23 @@ lint = [
 ]
 dev = [
     { include-group = "lint" },
-    "datasets[audio]>=4.5.0",
     "datasets>=4.5.0",
-    "filelock>=3.20",
-    "librosa>=0.11",
     "matplotlib>=3.10.8",
     "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
     "soundfile>=0.12",
     "soxr>=0.5",
-    "torch==2.10.0",
-    "torchcodec==0.10.0",
+]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "golden" }, { extra = "wilds" }],
 ]
 
 [tool.uv.sources]
-torch = { index = "pytorch-cpu" }
-torchaudio = { index = "pytorch-cpu" }
+torch = { index = "pytorch-cpu", extra = "golden" }
+torchaudio = { index = "pytorch-cpu", extra = "golden" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -147,9 +133,7 @@ select = ["E4", "E7", "E9", "F", "TID251"]
 "examples/**" = ["TID251"]
 
 [tool.ty.analysis]
-# TensorFlow attaches Tensor operators and indexing at runtime, so its inferred types
-# are unusable; optional source extras may be absent from the development environment.
-replace-imports-with-any = ["tensorflow.**"]
+# Optional source extras may be absent from the default development environment.
 allowed-unresolved-imports = [
     "av",
     "array_record",

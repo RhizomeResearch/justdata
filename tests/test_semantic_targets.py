@@ -7,7 +7,7 @@ import pickle
 import numpy as np
 import pytest
 
-from justdata.core._inventory_v2 import (
+from justdata.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,

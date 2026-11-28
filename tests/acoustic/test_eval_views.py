@@ -1,15 +1,22 @@
 import numpy as np
 import pytest
-import tensorflow as tf
 
 from justdata.acoustic.configs import (
+    AudioPreprocessConfig,
+    AudioPreset,
     FrontendConfig,
+    LabelTransformConfig,
     MelConfig,
-    STFTConfig,
     SegmentStrategyConfig,
+    STFTConfig,
 )
-from justdata.acoustic.eval_views import generate_eval_views, make_eval_views
-from justdata.acoustic.postprocessing import make_model_input_stage, preset_info
+from justdata.acoustic.host.eval_views import (
+    AudioEvalViewsTransform,
+    generate_eval_views,
+    make_eval_views,
+)
+from justdata.core.specs import LoaderOptions
+from justdata.jax.loader import load
 
 
 def _config(**overrides):
@@ -25,32 +32,64 @@ def _config(**overrides):
     return SegmentStrategyConfig(**data)
 
 
+class _SingleSampleSource:
+    def __init__(self, sample: dict) -> None:
+        self._sample = sample
+
+    def __len__(self) -> int:
+        return 1
+
+    def get_record_metadata(self, index: int) -> dict:
+        del index
+        return dict(self._sample.get("metadata", {}))
+
+    def __getitem__(self, index: int) -> dict:
+        del index
+        return dict(self._sample)
+
+    def source_digest(self) -> str:
+        return "single-eval-views-sample"
+
+
 def test_generate_eval_views_is_deterministic():
-    audio = tf.reshape(tf.range(20, dtype=tf.float32), [20, 1])
+    audio = np.arange(20, dtype=np.float32).reshape(20, 1)
     config = _config(clip_duration=0.5, eval_mode="multi_crop", num_views=3)
 
     first = generate_eval_views(audio, 10, config)
     second = generate_eval_views(audio, 10, config)
 
-    np.testing.assert_allclose(first["audio"].numpy(), second["audio"].numpy())
+    np.testing.assert_allclose(first["audio"], second["audio"])
     np.testing.assert_allclose(
-        first["metadata"]["view_start_time"].numpy(),
-        second["metadata"]["view_start_time"].numpy(),
+        first["metadata"]["view_start_time"],
+        second["metadata"]["view_start_time"],
     )
 
 
-def test_make_eval_views_merges_view_metadata():
+def test_generate_eval_views_supports_sliding_while_static_pipeline_rejects_it():
+    audio = np.arange(30, dtype=np.float32).reshape(30, 1)
+    sliding_cfg = _config(
+        clip_duration=1.0, eval_mode="sliding", sliding_hop_duration=0.5
+    )
+
+    result = generate_eval_views(audio, 10, sliding_cfg)
+    assert result["audio"].shape == (5, 10, 1)
+
+    with pytest.raises(ValueError, match="sliding"):
+        AudioEvalViewsTransform.from_config(sliding_cfg)
+
+
+def test_make_eval_views_preserves_metadata_and_view_metadata():
     sample = {
-        "waveform": tf.zeros([20, 1], dtype=tf.float32),
-        "sample_rate": tf.constant(10, dtype=tf.int32),
-        "metadata": {"clip_id": tf.constant("a")},
+        "waveform": np.zeros((20, 1), dtype=np.float32),
+        "sample_rate": np.int32(10),
+        "metadata": {"clip_id": "a"},
     }
     config = _config(clip_duration=0.5, eval_mode="multi_crop", num_views=3)
 
     result = make_eval_views(config)(sample)
 
-    assert "clip_id" in result["metadata"]
-    np.testing.assert_array_equal(result["metadata"]["view_index"].numpy(), [0, 1, 2])
+    assert result["metadata"]["clip_id"] == "a"
+    np.testing.assert_array_equal(result["view_metadata"]["view_index"], [0, 1, 2])
     assert result["waveform"].shape == (3, 5, 1)
 
 
@@ -93,22 +132,35 @@ def test_fixed_eval_views_compose_with_frontends(
     frontend, layout, output_key, expected_shape
 ):
     config = _config(clip_duration=1.0, num_views=3)
-    sample = make_eval_views(config)(
+    preset = AudioPreset(
+        name="unit_eval_views",
+        input_duration=1.0,
+        target_sample_rate=16,
+        preprocess=AudioPreprocessConfig(target_sample_rate=16, resampler="identity"),
+        segment=config,
+        frontend=frontend,
+        label_transform=LabelTransformConfig(mode="index", num_classes=2),
+        layout=layout,
+    )
+    source = _SingleSampleSource(
         {
-            "waveform": tf.reshape(tf.range(32, dtype=tf.float32), [32, 1]),
-            "sample_rate": tf.constant(16),
-            "metadata": {"clip_id": tf.constant("a")},
+            "waveform": np.arange(32, dtype=np.float32).reshape(32, 1),
+            "sample_rate": np.int32(16),
+            "label": np.int64(0),
+            "metadata": {"clip_id": "a"},
         }
     )
-    preset = preset_info(
-        frontend=frontend,
-        layout=layout,
-        dtype="float32",
-        target_sample_rate=16,
-        segment=config,
+    bundle = load(
+        source,
+        None,
+        preset,
+        loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
     )
 
-    result = make_model_input_stage(frontend, layout=layout, preset=preset)(sample)
+    with bundle.iter_ready() as it:
+        batch = next(it)
 
-    assert result[output_key].shape == expected_shape
-    np.testing.assert_array_equal(result["metadata"]["view_index"], [0, 1, 2])
+    assert batch[output_key].shape == (1, *expected_shape)
+    np.testing.assert_array_equal(
+        np.asarray(batch["view_metadata"]["view_index"])[0], [0, 1, 2]
+    )

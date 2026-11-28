@@ -1,225 +1,34 @@
+"""Host and device vision stage unit tests (decoding, eval views, normalization, layout)."""
+
+from __future__ import annotations
+
+import jax.numpy as jnp
 import numpy as np
 import pytest
-import tensorflow as tf
 
-from justdata.vision.stages import (
-    EvalViewConfig,
-    _resize_for_eval_view,
-    _vision_crop_boxes,
-    apply_eval_views,
-    normalize_image_format,
-    resize_and_normalize,
+from justdata.jax.stages import DeviceStage
+from justdata.vision.device.normalize import (
+    NormalizeImage,
+    PermuteNHWCToNCHW,
+    ScaleUint8ToFloat32,
 )
-
-
-class TestNormalizeImageFormat:
-    def test_hwc_rgb_passthrough_preserves_other_keys(self, classification_sample):
-        result = normalize_image_format(classification_sample)
-        assert result["image"].shape == (32, 32, 3)
-        assert result["label"].numpy() == classification_sample["label"].numpy()
-
-    def test_grayscale_to_rgb(self):
-        sample = {"image": tf.zeros([32, 32, 1], dtype=tf.uint8)}
-        result = normalize_image_format(sample)
-        assert result["image"].shape[-1] == 3
-
-    def test_2d_image_gets_channel_dim(self):
-        sample = {"image": tf.zeros([32, 32], dtype=tf.uint8)}
-        result = normalize_image_format(sample)
-        assert len(result["image"].shape) == 3
-        assert result["image"].shape[-1] == 3  # grayscale -> RGB
-
-    def test_chw_to_hwc(self):
-        # CHW: 3x32x32
-        sample = {"image": tf.zeros([3, 32, 32], dtype=tf.uint8)}
-        result = normalize_image_format(sample)
-        assert result["image"].shape == (32, 32, 3)
-
-    def test_rgba_to_rgb(self):
-        sample = {"image": tf.zeros([32, 32, 4], dtype=tf.uint8)}
-        result = normalize_image_format(sample)
-        assert result["image"].shape[-1] == 3
-
-    def test_custom_image_key(self):
-        sample = {"photo": tf.zeros([32, 32, 3], dtype=tf.uint8)}
-        result = normalize_image_format(sample, image_key="photo")
-        assert result["photo"].shape == (32, 32, 3)
-
-
-class TestResizeAndNormalize:
-    @pytest.mark.parametrize(
-        ("permute", "expected_shape"), [(False, (16, 16, 3)), (True, (3, 16, 16))]
-    )
-    def test_resize_and_normalize(self, classification_sample, permute, expected_shape):
-        result = resize_and_normalize(
-            classification_sample,
-            image_keys=["image"],
-            image_size=16,
-            resize_size=None,
-            normalize_image=True,
-            normalization_params=((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-            permute=permute,
-        )
-        assert result["image"].shape == expected_shape
-        assert result["image"].dtype == tf.float32
-
-    def test_val_resize_with_short_side(self):
-        sample = {"image": tf.zeros([100, 200, 3], dtype=tf.uint8)}
-        result = resize_and_normalize(
-            sample,
-            image_keys=["image"],
-            image_size=64,
-            resize_size=128,
-            normalize_image=True,
-            normalization_params=((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-            permute=False,
-        )
-        assert result["image"].shape == (64, 64, 3)
-
-    def test_skips_missing_keys(self, classification_sample):
-        result = resize_and_normalize(
-            classification_sample,
-            image_keys=["nonexistent"],
-            image_size=16,
-            resize_size=None,
-            normalize_image=True,
-            normalization_params=((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-            permute=False,
-        )
-        # Original image unchanged
-        assert "nonexistent" not in result
-
-    def test_no_normalize(self, classification_sample):
-        result = resize_and_normalize(
-            classification_sample,
-            image_keys=["image"],
-            image_size=16,
-            resize_size=None,
-            normalize_image=False,
-            normalization_params=None,
-            permute=False,
-        )
-        # Should still be float (from resize) but not normalized
-        assert result["image"].dtype == tf.float32
-        assert tf.reduce_max(result["image"]) <= 255.0
-
-    def test_per_image_channel_standardization(self):
-        image = tf.reshape(
-            tf.cast(tf.range(16 * 16 * 3), tf.uint8),
-            [16, 16, 3],
-        )
-        result = resize_and_normalize(
-            {"image": image},
-            image_keys=["image"],
-            image_size=16,
-            resize_size=None,
-            normalize_image=True,
-            normalization_mode="per_image",
-            normalization_params=None,
-            permute=False,
-        )
-
-        means = tf.reduce_mean(result["image"], axis=[0, 1]).numpy()
-        stds = tf.math.reduce_std(result["image"], axis=[0, 1]).numpy()
-        np.testing.assert_allclose(means, np.zeros(3), atol=1e-6)
-        np.testing.assert_allclose(stds, np.ones(3), atol=1e-6)
-
-    def test_per_image_channel_standardization_handles_constant_channels(self):
-        image = tf.ones([16, 16, 3], dtype=tf.uint8) * 7
-        result = resize_and_normalize(
-            {"image": image},
-            image_keys=["image"],
-            image_size=16,
-            resize_size=None,
-            normalize_image=True,
-            normalization_mode="per_image",
-            normalization_params=None,
-            permute=False,
-        )
-
-        np.testing.assert_allclose(result["image"].numpy(), np.zeros([16, 16, 3]))
-
-
-def test_vision_eval_views_add_metadata_and_flip_views():
-    sample = {"image": tf.zeros([100, 120, 3], dtype=tf.uint8)}
-
-    result = apply_eval_views(
-        sample,
-        config={
-            "image_size": 32,
-            "mode": "multi_crop",
-            "num_crops": 5,
-            "include_flip": True,
-        },
-    )
-
-    assert result["image"].shape == (10, 32, 32, 3)
-    assert result["view_metadata"]["crop_box"].shape == (10, 4)
-    assert result["view_metadata"]["flip"].shape == (10,)
-    assert result["view_metadata"]["view_index"].numpy().tolist() == list(range(10))
-
-
-@pytest.mark.parametrize(
-    "mode,count",
-    [("center_crop", 3), ("resize_crop", 1), ("multi_crop", 1), ("multi_crop", 5)],
-)
-@pytest.mark.parametrize("include_flip", [False, True])
-@pytest.mark.parametrize("shape", [(20, 28, 3), (45, 51, 3)])
-def test_eval_views_exactly_match_mapped_crops(mode, count, include_flip, shape):
-    config = EvalViewConfig(
-        image_size=32, mode=mode, num_crops=count, include_flip=include_flip
-    )
-    image = tf.reshape(tf.cast(tf.range(np.prod(shape)), tf.uint8), shape)
-
-    def reference(image):
-        resized, scale = _resize_for_eval_view(image, config)
-        boxes = _vision_crop_boxes(resized, config)
-        crops = tf.map_fn(
-            lambda box: tf.image.crop_to_bounding_box(resized, *tf.unstack(box)),
-            boxes,
-            fn_output_signature=resized.dtype,
-        )
-        flip = tf.zeros([tf.shape(crops)[0]], tf.bool)
-        if include_flip:
-            crops = tf.concat([crops, tf.image.flip_left_right(crops)], axis=0)
-            boxes = tf.concat([boxes, boxes], axis=0)
-            flip = tf.concat([flip, tf.ones_like(flip)], axis=0)
-        views = tf.shape(crops)[0]
-        return {
-            "image": crops,
-            "view_metadata": {
-                "crop_box": boxes,
-                "scale": tf.fill([views], scale),
-                "flip": flip,
-                "view_index": tf.range(views),
-            },
-        }
-
-    def actual(image):
-        return apply_eval_views({"image": image}, config=config)
-
-    signature = [tf.TensorSpec([None, None, 3], tf.uint8)]
-    for wrap in (lambda fn: fn, lambda fn: tf.function(fn, input_signature=signature)):
-        expected = wrap(reference)(image)
-        result = wrap(actual)(image)
-        tf.nest.assert_same_structure(result, expected)
-        for left, right in zip(tf.nest.flatten(result), tf.nest.flatten(expected)):
-            assert left.shape == right.shape
-            assert left.dtype == right.dtype
-            assert left.numpy().tobytes() == right.numpy().tobytes()
-
-
-# ---------------------------------------------------------------------------
-# v2.0 Host & Device Vision Stage Unit Tests
-# ---------------------------------------------------------------------------
+from justdata.vision.host.crops import EvalViewTransform
+from justdata.vision.host.decode import DecodeVisionImage
+from justdata.vision.specs import EvalViewConfig
 
 
 class TestV2VisionStages:
-    def test_decode_vision_image_normalizes_layouts_and_channels(self):
-        from justdata.vision.host.decode import DecodeVisionImage
-
+    def test_decode_vision_image_normalizes_layouts_and_channels(
+        self, classification_sample
+    ) -> None:
         op = DecodeVisionImage()
         assert op.is_stochastic is False
+
+        # HWC RGB passthrough preserves other keys
+        out_rgb = op(classification_sample)
+        assert out_rgb["image"].shape == (32, 32, 3)
+        assert out_rgb["image"].dtype == np.uint8
+        assert out_rgb["label"] == classification_sample["label"]
 
         # 2D grayscale -> HWC RGB
         out_2d = op({"image": np.zeros((16, 20), dtype=np.uint8)})
@@ -239,10 +48,8 @@ class TestV2VisionStages:
         out_rgba = op({"image": np.zeros((16, 20, 4), dtype=np.uint8)})
         assert out_rgba["image"].shape == (16, 20, 3)
 
-    def test_v2_eval_view_config_serialization_and_view_counts(self):
-        from justdata.vision.specs import EvalViewConfig as V2EvalViewConfig
-
-        cfg = V2EvalViewConfig(
+    def test_v2_eval_view_config_serialization_and_view_counts(self) -> None:
+        cfg = EvalViewConfig(
             mode="multi_crop",
             resize_size=256,
             num_crops=5,
@@ -252,9 +59,9 @@ class TestV2VisionStages:
         assert cfg.effective_num_crops == 5
         assert cfg.num_views == 10
         assert cfg.is_multi_view is True
-        assert V2EvalViewConfig.from_json(cfg.to_json()) == cfg
+        assert EvalViewConfig.from_json(cfg.to_json()) == cfg
 
-        single = V2EvalViewConfig(mode="center_crop", num_crops=5, include_flip=False)
+        single = EvalViewConfig(mode="center_crop", num_crops=5, include_flip=False)
         assert single.effective_num_crops == 1
         assert single.num_views == 1
         assert single.is_multi_view is False
@@ -271,13 +78,14 @@ class TestV2VisionStages:
         ],
     )
     def test_v2_eval_view_transform_shapes_and_metadata(
-        self, mode, num_crops, include_flip, expected_shape
-    ):
-        from justdata.vision.host.crops import EvalViewTransform
-        from justdata.vision.specs import EvalViewConfig as V2EvalViewConfig
-
-        cfg = V2EvalViewConfig(
-            mode=mode,
+        self,
+        mode: str,
+        num_crops: int,
+        include_flip: bool,
+        expected_shape: tuple[int, ...],
+    ) -> None:
+        cfg = EvalViewConfig(
+            mode=mode,  # type: ignore[arg-type]
             resize_size=40,
             num_crops=num_crops,
             include_flip=include_flip,
@@ -292,16 +100,7 @@ class TestV2VisionStages:
         assert out["view_metadata"]["flip"].shape == (expected_v,)
         assert out["view_metadata"]["view_index"].tolist() == list(range(expected_v))
 
-    def test_v2_device_normalize_and_permute_4d_and_5d(self):
-        import jax.numpy as jnp
-
-        from justdata.jax.stages import DeviceStage
-        from justdata.vision.device.normalize import (
-            NormalizeImage,
-            PermuteNHWCToNCHW,
-            ScaleUint8ToFloat32,
-        )
-
+    def test_v2_device_normalize_and_permute_4d_and_5d(self) -> None:
         # Per-image channel standardization handles both varied and constant channels.
         rng = np.random.default_rng(7)
         varied = rng.integers(0, 256, size=(2, 16, 16, 3), dtype=np.uint8)

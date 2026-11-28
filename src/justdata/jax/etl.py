@@ -339,7 +339,7 @@ def _translate_storage_error(
     *,
     path: str,
 ) -> Exception:
-    from justdata.core._cache_v2 import CacheError
+    from justdata.core.cache import CacheError
 
     if exc.code == "quota_exceeded":
         return CacheError("quota_exceeded", path, str(exc))

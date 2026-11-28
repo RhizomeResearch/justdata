@@ -1,8 +1,12 @@
-from typing import Any, NotRequired, TypedDict
+"""Canonical acoustic sample schema constants and TypedDict (JAX-free)."""
 
+from __future__ import annotations
+
+from typing import Any, NotRequired, TypedDict
 
 AUDIO = "audio"
 WAVEFORM = "waveform"
+WAVEFORM_LENGTH = "waveform_length"
 SAMPLE_RATE = "sample_rate"
 ORIGINAL_SAMPLE_RATE = "original_sample_rate"
 LABEL = "label"
@@ -21,11 +25,14 @@ END_TIME = "end_time"
 
 
 class AudioSample(TypedDict):
+    """Canonical pure-NumPy/JAX acoustic sample dictionary."""
+
     waveform: Any
-    sample_rate: int
+    sample_rate: Any
+    waveform_length: NotRequired[Any]
     label: NotRequired[Any]
     features: NotRequired[Any]
-    duration: NotRequired[float]
+    duration: NotRequired[Any]
     metadata: NotRequired[dict[str, Any]]
 
 
@@ -47,5 +54,6 @@ __all__ = [
     "SPLIT",
     "START_TIME",
     "WAVEFORM",
+    "WAVEFORM_LENGTH",
     "AudioSample",
 ]

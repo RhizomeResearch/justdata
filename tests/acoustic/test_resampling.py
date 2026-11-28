@@ -1,38 +1,37 @@
 import numpy as np
-import tensorflow as tf
 
-from justdata.acoustic.adapters import standardize_waveform_layout
-from justdata.acoustic.resampling import resample_waveform
+from justdata.acoustic.host.adapters import standardize_waveform_layout
+from justdata.acoustic.host.resampling import ResampleAudioTransform, resample_waveform
 
 
 def test_standardize_layout_rank1_to_t_c():
-    audio = tf.constant([1.0, 2.0, 3.0])
+    audio = np.array([1.0, 2.0, 3.0], dtype=np.float32)
 
     result = standardize_waveform_layout(audio)
 
     assert result.shape == (3, 1)
-    np.testing.assert_allclose(result.numpy()[:, 0], [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(result[:, 0], [1.0, 2.0, 3.0])
 
 
 def test_standardize_layout_c_t_to_t_c():
-    audio = tf.constant([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    audio = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
 
     result = standardize_waveform_layout(audio, layout_hint="ct")
 
     assert result.shape == (3, 2)
-    np.testing.assert_allclose(result.numpy(), [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]])
+    np.testing.assert_allclose(result, [[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]])
 
 
 def test_resample_identity_preserves_values():
-    audio = tf.constant([[0.0], [0.5], [1.0]], dtype=tf.float32)
+    audio = np.array([[0.0], [0.5], [1.0]], dtype=np.float32)
 
     result = resample_waveform(audio, 16000, 16000, method="identity")
 
-    np.testing.assert_allclose(result.numpy(), audio.numpy())
+    np.testing.assert_allclose(result, audio)
 
 
 def test_resample_waveform_changes_time_dimension():
-    audio = tf.zeros([160, 1], dtype=tf.float32)
+    audio = np.zeros((160, 1), dtype=np.float32)
 
     result = resample_waveform(audio, 16000, 8000)
 
@@ -40,8 +39,21 @@ def test_resample_waveform_changes_time_dimension():
 
 
 def test_resample_waveform_soxr_resamples_each_channel():
-    audio = tf.zeros([160, 2], dtype=tf.float32)
+    audio = np.zeros((160, 2), dtype=np.float32)
 
     result = resample_waveform(audio, 16000, 8000, method="soxr")
 
     assert result.shape == (80, 2)
+
+
+def test_resample_audio_transform_updates_sample_rate():
+    transform = ResampleAudioTransform(target_sample_rate=8000, method="soxr")
+    sample = {
+        "waveform": np.zeros((160, 1), dtype=np.float32),
+        "sample_rate": np.int32(16000),
+    }
+
+    out = transform(sample)
+
+    assert out["waveform"].shape == (80, 1)
+    assert int(out["sample_rate"]) == 8000

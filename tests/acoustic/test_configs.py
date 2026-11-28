@@ -3,15 +3,27 @@ from dataclasses import replace
 import pytest
 
 from justdata.acoustic.configs import (
-    AudioPreset,
+    AdditiveNoiseConfig,
+    AudioBatchMixStyleConfig,
+    AudioCutMixSpecConfig,
+    AudioMixupConfig,
     AudioPreprocessConfig,
+    AudioPreset,
+    AudioWavMixConfig,
+    CodecSimulationConfig,
+    DynamicRangeCompressionConfig,
     FeatureNormConfig,
     FrontendConfig,
     LabelTransformConfig,
     LogCompressionConfig,
     MelConfig,
-    STFTConfig,
+    RandomClippingConfig,
+    RandomGainConfig,
+    RandomTimeShiftConfig,
+    RIRConvolutionConfig,
     SegmentStrategyConfig,
+    SpeedPerturbConfig,
+    STFTConfig,
 )
 
 
@@ -52,7 +64,7 @@ def make_preset(**overrides):
             class_names=("negative", "positive"),
         ),
         layout="btf",
-        train_augment={"gain_db": 3.0},
+        train_augment={"random_gain": {"prob": 1.0, "min_db": 3.0, "max_db": 3.0}},
     )
     return replace(preset, **overrides)
 
@@ -65,6 +77,7 @@ def test_config_roundtrip_json():
 
 def test_config_hash_stable_for_same_config():
     assert make_preset().hash() == make_preset().hash()
+    assert make_preset().preset_hash() == make_preset().preset_hash()
 
 
 def test_config_hash_changes_when_frontend_changes():
@@ -100,3 +113,52 @@ def test_invalid_layout_rejected():
 def test_invalid_log_compression_rejected():
     with pytest.raises(ValueError, match="kind"):
         LogCompressionConfig(kind="ln")
+
+
+def test_preprocess_resampler_defaults_to_soxr_and_rejects_tensorflow():
+    cfg = AudioPreprocessConfig(target_sample_rate=16000)
+    assert cfg.resampler == "soxr"
+
+    with pytest.raises(ValueError, match="resampler"):
+        AudioPreprocessConfig(target_sample_rate=16000, resampler="tensorflow")  # type: ignore[arg-type]
+
+
+def test_mel_filterbank_impl_accepts_slaney_and_rejects_librosa():
+    mel = MelConfig(n_mels=64, filterbank_impl="slaney")
+    assert mel.filterbank_impl == "slaney"
+
+    with pytest.raises(ValueError, match="filterbank_impl"):
+        MelConfig(n_mels=64, filterbank_impl="librosa")  # type: ignore[arg-type]
+
+
+def test_audio_preset_has_no_runtime_metadata_mode_field():
+    preset = make_preset()
+    assert "metadata_mode" not in preset.to_dict()
+
+    with pytest.raises(TypeError):
+        AudioPreset(
+            **preset.to_dict(),
+            metadata_mode="numeric_only",  # type: ignore[call-arg]
+        )
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        RandomGainConfig(),
+        RandomTimeShiftConfig(),
+        AdditiveNoiseConfig(),
+        RandomClippingConfig(),
+        DynamicRangeCompressionConfig(),
+        RIRConvolutionConfig(),
+        SpeedPerturbConfig(),
+        CodecSimulationConfig(),
+        AudioMixupConfig(alpha=0.8, prob=0.5, label_mode="single_label"),
+        AudioCutMixSpecConfig(alpha=1.0, prob=0.5, axes="time_frequency"),
+        AudioWavMixConfig(alpha=0.8, prob=0.5),
+        AudioBatchMixStyleConfig(prob=0.5, mix="frequency"),
+    ],
+)
+def test_augmentation_configs_roundtrip_json(cfg):
+    cls = type(cfg)
+    assert cls.from_json(cfg.to_json()) == cfg

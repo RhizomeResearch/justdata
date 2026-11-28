@@ -15,7 +15,7 @@ from filelock import FileLock
 import numpy as np
 import pytest
 
-from justdata.core._cache_v2 import (
+from justdata.core.cache import (
     CacheError,
     CachePolicy,
     compute_cache_fingerprint,
@@ -25,7 +25,7 @@ from justdata.core._cache_v2 import (
     open_cached_store,
     resolve_cache_cutpoint,
 )
-from justdata.core._inventory_v2 import (
+from justdata.core.inventory import (
     AdmittedInventory,
     InventoryAsset,
     InventoryFilter,

@@ -5,11 +5,11 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__version__ = "2.0.0.dev0"
+__version__ = "2.0.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "admit_inventory": ("justdata.core._inventory_v2", "admit_inventory"),
-    "open_inventory": ("justdata.core._inventory_v2", "open_inventory"),
+    "admit_inventory": ("justdata.core.inventory", "admit_inventory"),
+    "open_inventory": ("justdata.core.inventory", "open_inventory"),
     "load": ("justdata.jax.loader", "load"),
     "load_inventory": ("justdata.jax.loader", "load_inventory"),
     "load_replay_epoch": ("justdata.jax.loader", "load_replay_epoch"),

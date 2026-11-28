@@ -1,10 +1,9 @@
 from uuid import uuid4
 
+import numpy as np
 import pytest
-import tensorflow as tf
 
-import justdata.acoustic.corruptions  # noqa: F401
-from justdata.acoustic.corruptions.registry import (
+from justdata.acoustic.corruptions import (
     apply_audio_corruption,
     list_audio_corruptions,
     register_audio_corruption,
@@ -28,7 +27,7 @@ def test_register_audio_corruption_duplicate_raises():
 
 
 def test_unknown_audio_corruption_raises():
-    audio = tf.zeros([16, 1], dtype=tf.float32)
+    audio = np.zeros((16, 1), dtype=np.float32)
 
     with pytest.raises(
         ValueError, match="Audio corruption 'missing_corruption' not found"
@@ -37,13 +36,13 @@ def test_unknown_audio_corruption_raises():
             audio,
             "missing_corruption",
             severity=1,
-            seed=tf.constant([1, 2], dtype=tf.int32),
+            seed=(1, 2),
         )
 
 
-def test_severity_clamped_or_rejected_consistently():
-    audio = tf.zeros([16, 1], dtype=tf.float32)
-    seed = tf.constant([1, 2], dtype=tf.int32)
+def test_severity_rejected_out_of_range():
+    audio = np.zeros((16, 1), dtype=np.float32)
+    seed = (1, 2)
 
     with pytest.raises(ValueError, match="severity"):
         apply_audio_corruption(audio, "additive_white_noise", severity=0, seed=seed)
@@ -56,6 +55,7 @@ def test_audio_corruptions_registered():
     names = list_audio_corruptions()
 
     expected = {
+        "identity",
         "additive_white_noise",
         "additive_pink_noise",
         "additive_brown_noise",

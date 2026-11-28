@@ -90,7 +90,10 @@ def compute_feature_stats(
     source = bundle._source
     loader_options = bundle._loader_options
 
-    layout = "btf" if cutpoint == "device_frontend" else plan.layout
+    # At `cutpoint="device_frontend"`, acoustic frontends emit canonical rank-4
+    # [B, T, F, C] spectrograms or rank-3 [B, T, F] / [B, T, C] tensors prior to
+    # layout remapping; `layout=None` resolves named axes across all of them.
+    layout = None if cutpoint == "device_frontend" else plan.layout
     accumulators: dict[Any, WelfordAccumulator] = {}
 
     def _get_accumulator(group_key: Any) -> WelfordAccumulator:

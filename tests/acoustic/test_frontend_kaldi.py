@@ -1,7 +1,9 @@
-import tensorflow as tf
+import jax
+import jax.numpy as jnp
+import numpy as np
 
 from justdata.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
-from justdata.acoustic.frontends.kaldi import kaldi_fbank
+from justdata.acoustic.device.frontends.kaldi import kaldi_fbank
 
 
 def test_kaldi_fbank_shape_and_finite():
@@ -15,8 +17,14 @@ def test_kaldi_fbank_shape_and_finite():
         ),
         mel=MelConfig(n_mels=40, filterbank_impl="kaldi_compatible"),
     )
+    waveform = jnp.ones((16000, 1), dtype=jnp.float32)
 
-    features = kaldi_fbank(tf.ones([16000, 1]), config)
+    features = kaldi_fbank(waveform, config)
+    jitted = jax.jit(lambda x: kaldi_fbank(x, config))(waveform)
 
     assert features.shape == (101, 40, 1)
-    assert bool(tf.reduce_all(tf.math.is_finite(features)))
+    assert features.dtype == jnp.float32
+    assert np.all(np.isfinite(np.asarray(features)))
+    np.testing.assert_allclose(
+        np.asarray(jitted), np.asarray(features), rtol=1e-6, atol=1e-6
+    )

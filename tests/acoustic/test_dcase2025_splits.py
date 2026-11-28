@@ -1,14 +1,12 @@
 from pathlib import Path
 
 import pytest
-import tensorflow as tf
 
 from justdata.acoustic.dcase2025 import (
     SplitLeakageError,
     assert_stats_allowed,
     load_dcase2025_task1_splits,
 )
-
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "dcase2025"
 
@@ -39,6 +37,6 @@ def test_dcase_split_cardinality_fixture():
         FIXTURE_DIR,
     )
 
-    assert tf.data.Dataset.cardinality(train).numpy() == 4
-    assert tf.data.Dataset.cardinality(dev_test).numpy() == 2
-    assert tf.data.Dataset.cardinality(eval_ds).numpy() == 2
+    assert len(train) == 4
+    assert len(dev_test) == 2
+    assert len(eval_ds) == 2

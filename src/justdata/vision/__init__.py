@@ -5,10 +5,8 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-# Eagerly import JAX/TF/SciPy-free registration and spec modules.
-# `pipelines` remains eagerly imported while legacy v1 pipeline callers coexist
-# (it has zero top-level TF/JAX/SciPy imports).
-from justdata.vision import datasets, pipelines, presets, specs
+# Eagerly import JAX-free registration and spec modules.
+from justdata.vision import datasets, presets, specs
 from justdata.vision.specs import (
     IMAGENET_MEAN,
     IMAGENET_NORM,
@@ -28,25 +26,21 @@ from justdata.vision.specs import (
 
 if TYPE_CHECKING:
     from justdata.vision import (
-        augmentations,
-        corruptions,
         device,
         eval_buckets,
         host,
         minic,
-        sources,
+        pipelines,
     )
     from justdata.vision.eval_buckets import load_bucketed_eval
 
 _LAZY_SUBMODULES: frozenset[str] = frozenset(
     {
-        "augmentations",
-        "corruptions",
         "device",
         "eval_buckets",
         "host",
         "minic",
-        "sources",
+        "pipelines",
     }
 )
 
@@ -69,8 +63,6 @@ __all__ = [
     "VisionDINOv2Spec",
     "VisionPanopticSpec",
     "VisionSegmentationSpec",
-    "augmentations",
-    "corruptions",
     "datasets",
     "device",
     "eval_buckets",
@@ -79,7 +71,6 @@ __all__ = [
     "minic",
     "pipelines",
     "presets",
-    "sources",
     "specs",
 ]
 

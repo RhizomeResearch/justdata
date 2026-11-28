@@ -1,120 +1,62 @@
+"""Host RecordSource cache paths, import firewall, and decode guards (hf, tfds, files)."""
+
+from __future__ import annotations
+
+import io
 import os
 from pathlib import Path
+import pickle
+import subprocess
+import sys
+import types
 
 import numpy as np
+from PIL import Image
 import pytest
-import tensorflow as tf
 
-import justdata.vision  # noqa: F401
 import justdata.core.sources as core_sources
-from justdata.vision.sources import load_huggingface_vision_splits
+import justdata.vision  # noqa: F401
+from justdata.core.protocols import RecordSource
+from justdata.vision.host import decode as _host_decode
+from justdata.vision.host.sources import source_cache_dir as v2_source_cache_dir
+from justdata.vision.host.sources.files import FilePairRecordSource
+from justdata.vision.host.sources.hf import (
+    HFVisionRecordSource,
+    load_huggingface_vision_splits,
+)
+from justdata.vision.host.sources.tfds import (
+    TFDSRecordSource,
+    load_tfds_vision_splits,
+)
 
 
-class FakeHFVisionDataset:
-    column_names = ["image", "label"]
-
-    def __len__(self):
-        return 1
-
-    def iter(self, batch_size):
-        yield {
-            "image": [np.zeros((4, 4, 3), dtype=np.uint8)],
-            "label": [0],
-        }
+def _make_png(arr: np.ndarray, *, mode: str | None = None) -> bytes:
+    buf = io.BytesIO()
+    img = Image.fromarray(arr, mode=mode) if mode is not None else Image.fromarray(arr)
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def test_source_cache_dir_uses_uniform_default_root():
+def test_source_cache_dir_uses_uniform_default_root() -> None:
     assert core_sources.source_cache_dir(None, "zenodo", "123") == (
         Path.home() / ".cache" / "justdata" / "zenodo" / "123"
     )
 
 
-def test_source_cache_dir_appends_parts_to_explicit_root(tmp_path):
+def test_source_cache_dir_appends_parts_to_explicit_root(tmp_path: Path) -> None:
     assert core_sources.source_cache_dir(tmp_path, "hf", "vision") == (
         tmp_path / "hf" / "vision"
     )
 
 
-def test_tfds_source_uses_namespaced_cache_dir(monkeypatch, tmp_path):
-    tfds = pytest.importorskip("tensorflow_datasets")
-    calls = []
-
-    def load_dataset(*args, **kwargs):
-        calls.append((args, kwargs))
-        return tf.data.Dataset.range(1)
-
-    monkeypatch.setattr(tfds, "load", load_dataset)
-
-    core_sources.load_tfds_splits("mnist", ["train"], data_dir=tmp_path)
-
-    assert calls[0][1]["data_dir"] == os.fspath(tmp_path / "tfds")
-
-
-def test_hf_vision_source_uses_namespaced_cache_dir(monkeypatch, tmp_path):
-    datasets = pytest.importorskip("datasets")
-    calls = []
-
-    def load_dataset(*args, **kwargs):
-        calls.append((args, kwargs))
-        return FakeHFVisionDataset()
-
-    monkeypatch.setattr(datasets, "load_dataset", load_dataset)
-
-    ds = load_huggingface_vision_splits(
-        "hf:unit/vision",
-        ["train"],
-        data_dir=tmp_path,
-    )[0]
-
-    assert calls[0][1]["cache_dir"] == os.fspath(tmp_path / "hf" / "vision")
-    assert next(iter(ds))["image"].shape == (4, 4, 3)
-
-
-# ---------------------------------------------------------------------------
-# v2 host RecordSource cache paths, firewall, and guards (hf, tfds, files)
-# ---------------------------------------------------------------------------
-
-import io as _io  # noqa: E402
-import pickle as _pickle  # noqa: E402
-import subprocess as _subprocess  # noqa: E402
-import sys as _sys  # noqa: E402
-import types as _types  # noqa: E402
-
-from PIL import Image as _PILImage  # noqa: E402
-
-from justdata.core.protocols import RecordSource  # noqa: E402
-from justdata.vision.host import decode as _host_decode  # noqa: E402
-from justdata.vision.host.sources import source_cache_dir as v2_source_cache_dir  # noqa: E402
-from justdata.vision.host.sources.files import FilePairRecordSource  # noqa: E402
-from justdata.vision.host.sources.hf import (  # noqa: E402
-    HFVisionRecordSource,
-    load_huggingface_vision_splits as load_hf_v2_splits,
-)
-from justdata.vision.host.sources.tfds import (  # noqa: E402
-    TFDSRecordSource,
-    load_tfds_vision_splits as load_tfds_v2_splits,
-)
-
-
-def _make_png(arr: np.ndarray, *, mode: str | None = None) -> bytes:
-    buf = _io.BytesIO()
-    img = (
-        _PILImage.fromarray(arr, mode=mode)
-        if mode is not None
-        else _PILImage.fromarray(arr)
-    )
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def test_v2_source_cache_dir_matches_uniform_root(tmp_path):
+def test_v2_source_cache_dir_matches_uniform_root(tmp_path: Path) -> None:
     assert v2_source_cache_dir(None, "zenodo", "123") == (
         Path.home() / ".cache" / "justdata" / "zenodo" / "123"
     )
     assert v2_source_cache_dir(tmp_path, "hf", "vision") == (tmp_path / "hf" / "vision")
 
 
-def test_v2_hf_source_import_does_not_load_pil_cv2_jax_or_tf():
+def test_v2_hf_source_import_does_not_load_pil_cv2_jax_or_tf() -> None:
     code = (
         "import sys\n"
         "import justdata.vision.host.sources.hf\n"
@@ -122,8 +64,8 @@ def test_v2_hf_source_import_does_not_load_pil_cv2_jax_or_tf():
         "leaked = [m for m in forbidden if m in sys.modules]\n"
         "assert not leaked, f'Leaked on hf source import: {leaked}'\n"
     )
-    proc = _subprocess.run(
-        [_sys.executable, "-c", code],
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         check=False,
@@ -132,8 +74,8 @@ def test_v2_hf_source_import_does_not_load_pil_cv2_jax_or_tf():
 
 
 def test_v2_hf_vision_source_forces_decode_false_uses_guards_and_arrow_fingerprint(
-    monkeypatch, tmp_path
-):
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     datasets = pytest.importorskip("datasets")
     png_rgb = _make_png(np.full((6, 8, 3), 42, dtype=np.uint8), mode="RGB")
     png_mask = _make_png(np.full((6, 8), 3, dtype=np.uint8), mode="L")
@@ -156,7 +98,7 @@ def test_v2_hf_vision_source_forces_decode_false_uses_guards_and_arrow_fingerpri
 
     monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
 
-    (src,) = load_hf_v2_splits(
+    (src,) = load_huggingface_vision_splits(
         "hf:unit/vision",
         ["train"],
         data_dir=tmp_path,
@@ -191,11 +133,11 @@ def test_v2_hf_vision_source_forces_decode_false_uses_guards_and_arrow_fingerpri
     monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 64_000_000)
 
     # Pickle round-trip works cleanly
-    restored = _pickle.loads(_pickle.dumps(src))
+    restored = pickle.loads(pickle.dumps(src))
     np.testing.assert_array_equal(restored[0]["image"], item["image"])
 
 
-def test_v2_hf_vision_source_rejects_rgb_mask_png():
+def test_v2_hf_vision_source_rejects_rgb_mask_png() -> None:
     datasets = pytest.importorskip("datasets")
     png_rgb = _make_png(np.full((4, 4, 3), 10, dtype=np.uint8), mode="RGB")
     arrow_ds = (
@@ -217,13 +159,13 @@ def test_v2_hf_vision_source_rejects_rgb_mask_png():
 
 
 def test_v2_tfds_source_uses_namespaced_cache_dir_and_wraps_data_source(
-    monkeypatch, tmp_path
-):
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     calls = []
 
     class FakeArrayRecordSource:
-        def __init__(self):
-            self.dataset_info = _types.SimpleNamespace(version="1.2.3")
+        def __init__(self) -> None:
+            self.dataset_info = types.SimpleNamespace(version="1.2.3")
             self._rows = [
                 {"image": np.full((6, 6, 3), 5, dtype=np.uint8), "label": np.int64(2)},
                 {
@@ -234,20 +176,20 @@ def test_v2_tfds_source_uses_namespaced_cache_dir_and_wraps_data_source(
                 },
             ]
 
-        def __len__(self):
+        def __len__(self) -> int:
             return len(self._rows)
 
-        def __getitem__(self, idx):
+        def __getitem__(self, idx: int):
             return self._rows[idx]
 
     def fake_data_source(name, *, split, data_dir):
         calls.append((name, split, data_dir))
         return FakeArrayRecordSource()
 
-    fake_tfds = _types.SimpleNamespace(data_source=fake_data_source)
-    monkeypatch.setitem(_sys.modules, "tensorflow_datasets", fake_tfds)
+    fake_tfds = types.SimpleNamespace(data_source=fake_data_source)
+    monkeypatch.setitem(sys.modules, "tensorflow_datasets", fake_tfds)
 
-    (src,) = load_tfds_v2_splits("tfds:cifar10", ["train"], data_dir=tmp_path)
+    (src,) = load_tfds_vision_splits("tfds:cifar10", ["train"], data_dir=tmp_path)
     assert isinstance(src, TFDSRecordSource)
     assert isinstance(src, RecordSource)
     assert calls == [("cifar10", "train", os.fspath(tmp_path / "tfds"))]
@@ -264,15 +206,15 @@ def test_v2_tfds_source_uses_namespaced_cache_dir_and_wraps_data_source(
     assert len(src.source_digest()) == 64
 
     # Pickle drops live handle and reopens via tfds.data_source lazily
-    restored = _pickle.loads(_pickle.dumps(src))
+    restored = pickle.loads(pickle.dumps(src))
     assert restored._ds is None
     assert restored[0]["label"] == np.int64(2)
     assert len(calls) == 2
 
 
 def test_v2_file_pair_record_source_decodes_images_and_masks_with_guards(
-    monkeypatch, tmp_path
-):
+    tmp_path: Path,
+) -> None:
     img_path = tmp_path / "img0.png"
     mask8_path = tmp_path / "mask0.png"
     mask16_path = tmp_path / "mask16.png"
@@ -320,7 +262,7 @@ def test_v2_file_pair_record_source_decodes_images_and_masks_with_guards(
 
     # Pickling round-trip & digest sensitivity
     digest_before = src.source_digest()
-    restored = _pickle.loads(_pickle.dumps(src))
+    restored = pickle.loads(pickle.dumps(src))
     np.testing.assert_array_equal(restored[0]["image"], rec["image"])
     img_path.write_bytes(
         _make_png(np.full((12, 10, 3), 33, dtype=np.uint8), mode="RGB")

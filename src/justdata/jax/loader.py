@@ -12,13 +12,6 @@ import jax.numpy as jnp
 from jax.sharding import Sharding
 import numpy as np
 
-from justdata.core._replay_v2 import (
-    REPLAY_SCHEMA_V2,
-    ReplayError,
-    ReplayState,
-    canonical_source_digest,
-    collect_backend_versions,
-)
 from justdata.core.executed_config import ExecutedConfig
 from justdata.core.filters import MetadataFilter, validate_metadata_filter
 from justdata.core.metadata import MetadataSidecar, validate_sidecar_usage
@@ -28,7 +21,14 @@ from justdata.core.protocols import (
     DeviceTransform,
     RecordSource,
 )
-from justdata.core.sources import get_record_source_loader
+from justdata.core.replay import (
+    REPLAY_SCHEMA_V2,
+    ReplayError,
+    ReplayState,
+    canonical_source_digest,
+    collect_backend_versions,
+)
+from justdata.core.sources import get_source_loader
 from justdata.core.specs import LoaderOptions, PipelinePlan, PipelineSpec, TopologySpec
 from justdata.jax.etl import materialize_device_cache
 from justdata.jax.prefetch import (
@@ -54,10 +54,8 @@ def _specialize_schema(schema: BatchSchema, batch_size: int) -> BatchSchema:
 
 
 def _is_admitted_inventory(obj: Any) -> bool:
-    try:
-        from justdata.core._inventory_v2 import AdmittedInventory
-    except ModuleNotFoundError:
-        return False
+    from justdata.core.inventory import AdmittedInventory
+
     return isinstance(obj, AdmittedInventory)
 
 
@@ -112,7 +110,7 @@ def _resolve_sources(
                 raise ValueError(
                     f"`split` is required when loading URI source {item!r}."
                 )
-            loader = get_record_source_loader(item)
+            loader = get_source_loader(item)
             loaded = loader(item, splits, data_dir=data_dir)
             if not loaded:
                 raise ValueError(
@@ -538,7 +536,7 @@ def _build_bundle(
     bound_epoch: int | None = None
 
     if cache is not None:
-        from justdata.core._cache_v2 import (
+        from justdata.core.cache import (
             CachePolicy,
             compute_cache_fingerprint,
             materialize_host_cache,

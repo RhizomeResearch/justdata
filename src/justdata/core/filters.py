@@ -1,16 +1,17 @@
+"""Serializable pre-index metadata filtering and grouping over RecordSource."""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 from types import MappingProxyType
-from typing import Any, overload
+from typing import Any
 
 import numpy as np
-import tensorflow as tf
 
 from justdata.core.executed_config import canonical_config_json
-from justdata.core.metadata import get_metadata_value, python_value
+from justdata.core.metadata import python_value
 from justdata.core.protocols import RecordSource
 
 
@@ -239,59 +240,8 @@ def validate_metadata_filter(pre_filter: Any) -> MetadataFilter | None:
     return pre_filter
 
 
-def _as_option_tensor(value: Any, dtype: tf.DType) -> tf.Tensor:
-    if dtype == tf.string and not isinstance(value, (bytes, str)):
-        value = str(value)
-    return tf.convert_to_tensor(value, dtype=dtype)
-
-
-def _matches(value: Any, expected: Any, *, membership: bool) -> tf.Tensor:
-    value = tf.convert_to_tensor(value)
-    if membership:
-        options = [_as_option_tensor(item, value.dtype) for item in expected]
-        if not options:
-            return tf.constant(False)
-        return tf.reduce_any(tf.equal(value, tf.stack(options)))
-    return tf.equal(value, _as_option_tensor(expected, value.dtype))
-
-
-def metadata_filter_predicate(**criteria: Any):
-    def predicate(sample: dict) -> tf.Tensor:
-        checks = []
-        for criterion, expected in criteria.items():
-            key, membership = _criterion_parts(criterion)
-            value = get_metadata_value(sample, key)
-            if value is None:
-                checks.append(tf.constant(False))
-            else:
-                checks.append(_matches(value, expected, membership=membership))
-        if not checks:
-            return tf.constant(True)
-        return tf.reduce_all(tf.stack([tf.cast(check, tf.bool) for check in checks]))
-
-    return predicate
-
-
-@overload
-def filter_by_metadata(ds: tf.data.Dataset, /, **criteria: Any) -> tf.data.Dataset: ...
-
-
-@overload
-def filter_by_metadata(**criteria: Any) -> MetadataFilter: ...
-
-
-def filter_by_metadata(
-    ds: tf.data.Dataset | None = None,
-    /,
-    **criteria: Any,
-) -> tf.data.Dataset | MetadataFilter:
-    if ds is not None:
-        if isinstance(ds, tf.data.Dataset):
-            return ds.filter(metadata_filter_predicate(**criteria))
-        raise TypeError(
-            "filter_by_metadata expects keyword criteria (or a legacy tf.data.Dataset); "
-            f"raw callables or {type(ds).__name__} are not supported."
-        )
+def filter_by_metadata(**criteria: Any) -> MetadataFilter:
+    """Build a serializable ``MetadataFilter`` matching exact or ``*_in`` criteria."""
     return MetadataFilter(
         name="filter_by_metadata",
         version="2.0.0",
@@ -312,64 +262,27 @@ def _normalize_group_keys(keys: str | Sequence[str]) -> tuple[str, ...]:
     return normalized
 
 
-def _group_value(sample: dict, keys: tuple[str, ...]) -> Any:
-    values = tuple(python_value(get_metadata_value(sample, key)) for key in keys)
-    return values[0] if len(values) == 1 else values
-
-
 def _hashable_value(value: Any) -> Any:
     if isinstance(value, list):
         return tuple(_hashable_value(item) for item in value)
     return value
 
 
-@overload
 def groupby_metadata(
-    ds: tf.data.Dataset,
+    source: RecordSource,
     keys: str | Sequence[str],
-) -> dict[Any, tf.data.Dataset]: ...
-
-
-@overload
-def groupby_metadata(
-    ds: RecordSource,
-    keys: str | Sequence[str],
-) -> dict[Any, MetadataFilter]: ...
-
-
-def groupby_metadata(
-    ds: tf.data.Dataset | RecordSource,
-    keys: str | Sequence[str],
-) -> dict[Any, tf.data.Dataset] | dict[Any, MetadataFilter]:
+) -> dict[Any, MetadataFilter]:
+    """Partition ``source`` metadata into per-group ``MetadataFilter`` instances."""
     normalized_keys = _normalize_group_keys(keys)
-    if isinstance(ds, tf.data.Dataset):
-        values = []
-        seen = set()
-        for sample in ds:
-            value = _group_value(sample, normalized_keys)
-            if value not in seen:
-                seen.add(value)
-                values.append(value)
-
-        groups: dict[Any, tf.data.Dataset] = {}
-        for value in values:
-            if len(normalized_keys) == 1:
-                criteria = {normalized_keys[0]: value}
-            else:
-                criteria = dict(zip(normalized_keys, value))
-            groups[value] = filter_by_metadata(ds, **criteria)
-        return groups
-
-    if not isinstance(ds, RecordSource):
+    if not isinstance(source, RecordSource):
         raise TypeError(
-            "groupby_metadata expects a RecordSource (or legacy tf.data.Dataset); "
-            f"got {type(ds).__name__}."
+            f"groupby_metadata expects a RecordSource; got {type(source).__name__}."
         )
 
     group_tuples: list[tuple[Any, ...]] = []
     seen_tuples: set[tuple[Any, ...]] = set()
-    for index in range(len(ds)):
-        metadata = ds.get_record_metadata(index)
+    for index in range(len(source)):
+        metadata = source.get_record_metadata(index)
         raw_values: list[Any] = []
         for key in normalized_keys:
             found, raw_val = _lookup_metadata_key(metadata, key)
@@ -395,6 +308,5 @@ __all__ = [
     "MetadataFilter",
     "filter_by_metadata",
     "groupby_metadata",
-    "metadata_filter_predicate",
     "validate_metadata_filter",
 ]

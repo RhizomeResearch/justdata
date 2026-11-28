@@ -22,7 +22,7 @@ from PIL import Image
 
 from justdata import admit_inventory, load_inventory
 import justdata.vision  # noqa: F401
-from justdata.core._inventory_v2 import (
+from justdata.core.inventory import (
     InventoryAsset,
     InventoryRecord,
     InventorySource,

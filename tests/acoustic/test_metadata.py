@@ -1,15 +1,10 @@
-from justdata.acoustic.metadata import (
-    MetadataEncoder,
-    MetadataSidecar,
-    stable_int64_hash,
-)
+from justdata.acoustic.host.metadata import MetadataEncoder, stable_int64_hash
 from justdata.core import metadata as core_metadata
 
 
-def test_acoustic_metadata_reexports_core_sidecar_and_hash():
-    # Sidecar transport and its hash pins are tested in tests/test_loader_*.py.
-    assert MetadataSidecar is core_metadata.MetadataSidecar
-    assert stable_int64_hash is core_metadata.stable_int64_hash
+def test_acoustic_host_stable_hash_matches_core():
+    for text in ("unit::train::clip-1", "source-a", "", "dev-a"):
+        assert stable_int64_hash(text) == core_metadata.stable_int64_hash(text)
 
 
 def test_metadata_encoder_vocab_roundtrip():

@@ -1,31 +1,59 @@
-from dataclasses import dataclass
-from unittest.mock import patch
+from dataclasses import dataclass, replace
+import io
+import wave
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
-import tensorflow as tf
 
 import justdata.acoustic  # noqa: F401
-from justdata.acoustic.adapters import acoustic_source_adapter
-from justdata.acoustic.corruptions import apply_audio_corruption
-from justdata.acoustic.registry import (
-    get_audio_batch_augment,
-    get_audio_spectrogram_augment,
-    get_audio_waveform_augment,
-    list_audio_batch_augments,
+from justdata.acoustic.corruptions import (
+    apply_audio_corruption,
     list_audio_corruptions,
-    list_audio_spectrogram_augments,
-    list_audio_waveform_augments,
 )
-from justdata.acoustic.sources import load_huggingface_audio_splits
-from justdata.core import get_pipeline, load_ds
-from justdata.core.registry import list_pipelines
+from justdata.acoustic.device.augment.batch import (
+    audio_batch_mixstyle,
+    audio_cutmix_spec,
+    audio_mixup,
+    audio_wavmix,
+    frequency_mixstyle,
+    mixstyle,
+)
+from justdata.acoustic.device.augment.patchout import passt_patchout
+from justdata.acoustic.device.augment.spectrogram import (
+    frequency_mask,
+    mel_bin_shift,
+    random_eq,
+    spec_augment,
+    spectrogram_time_roll,
+    time_frequency_erasing,
+    time_mask,
+)
+from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
+from justdata.acoustic.host.waveform_augment import (
+    additive_noise,
+    codec_simulation,
+    colored_noise,
+    dynamic_range_compression,
+    polarity_inversion,
+    random_clipping,
+    random_crop,
+    random_gain,
+    rir_convolution,
+    speed_perturb,
+    time_shift,
+)
+from justdata.core.cache import CachePolicy
+from justdata.core.registry import PRESET_REGISTRY
+from justdata.core.specs import LoaderOptions
+from justdata.jax.loader import load
+from loader_harness import InMemoryRecordSource
 
 
 @dataclass(frozen=True)
 class AcousticPipelineContract:
     name: str
-    pipeline_name: str
     preset: str
     sample_rate: int
     output_key: str
@@ -37,7 +65,6 @@ class AcousticPipelineContract:
 ACOUSTIC_PIPELINE_CONTRACTS = (
     AcousticPipelineContract(
         "waveform",
-        "acoustic/classification",
         "audio_default_16k_waveform",
         16000,
         "waveform",
@@ -46,7 +73,6 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
     ),
     AcousticPipelineContract(
         "logmel",
-        "acoustic/classification",
         "audio_default_32k_logmel64",
         32000,
         "features",
@@ -55,7 +81,6 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
     ),
     AcousticPipelineContract(
         "passt",
-        "acoustic/classification",
         "dcase2025_task1_passt_32k_1s",
         32000,
         "features",
@@ -65,7 +90,6 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
     ),
     AcousticPipelineContract(
         "ast",
-        "acoustic/ast_classification",
         "ast_speechcommands_16k_1s_fbank128",
         16000,
         "features",
@@ -74,7 +98,6 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
     ),
     AcousticPipelineContract(
         "dcase-efficientat",
-        "acoustic/classification",
         "dcase2025_task1_efficientat_32k_1s",
         32000,
         "features",
@@ -84,27 +107,24 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
 )
 
 
-def _load_contract(contract, raw_ds, *, dataset_type, seed=29, as_numpy=False):
-    pipeline = get_pipeline(
-        pipeline_name=contract.pipeline_name,
-        preset=contract.preset,
-        modality="acoustic",
+def _make_synthetic_acoustic_source(
+    *, sample_rate: int, num_examples: int = 3
+) -> InMemoryRecordSource:
+    base = np.linspace(-0.75, 0.75, sample_rate, dtype=np.float32)
+    records = tuple(
+        {
+            "waveform": np.ascontiguousarray((base * (1.0 - 0.1 * i))[:, None]),
+            "sample_rate": np.int32(sample_rate),
+            "label": np.int64(i),
+            "metadata": {
+                "example_id": f"clip-{i}",
+                "device_id": np.int32(i),
+                "device_name": f"mic-{i}",
+            },
+        }
+        for i in range(num_examples)
     )
-    with patch("justdata.core.loader.fetch_ds", return_value=raw_ds):
-        return load_ds(
-            dataset_names_arg="synthetic",
-            splits_arg=dataset_type,
-            dataset_type=dataset_type,
-            batch_size=2,
-            seed=seed,
-            num_classes=35,
-            pipeline=pipeline,
-            cache_dataset=False,
-            deterministic=True,
-            shuffle_buffer=1,
-            metadata_mode="numeric_only",
-            as_numpy=as_numpy,
-        )
+    return InMemoryRecordSource(records=records, name="synthetic_acoustic")
 
 
 @pytest.mark.parametrize(
@@ -112,174 +132,307 @@ def _load_contract(contract, raw_ds, *, dataset_type, seed=29, as_numpy=False):
     ACOUSTIC_PIPELINE_CONTRACTS,
     ids=lambda case: f"acoustic-{case.name}",
 )
-@pytest.mark.parametrize("dataset_type", ["validation", "train"])
-def test_acoustic_pipeline_contract_end_to_end(
-    contract, dataset_type, make_synthetic_acoustic_ds
-):
-    raw_ds = make_synthetic_acoustic_ds(sample_rate=contract.sample_rate)
-    ds, cardinality = _load_contract(contract, raw_ds, dataset_type=dataset_type)
-    batches = list(ds)
-    expected_shape = (
-        contract.train_shape
-        if dataset_type == "train" and contract.train_shape is not None
-        else contract.eval_shape
+@pytest.mark.parametrize("mode", ["eval", "train"])
+def test_acoustic_pipeline_contract_end_to_end(contract, mode):
+    spec = PRESET_REGISTRY.get(contract.preset)
+    source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
+    bundle = load(
+        source,
+        None,
+        spec,
+        loader_options=LoaderOptions(
+            mode=mode,  # type: ignore[arg-type]
+            global_batch_size=2,
+            seed=29,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="numeric_only",
+        ),
     )
 
-    assert cardinality == 2
+    with bundle.iter_ready() as it:
+        batches = list(it)
+
+    expected_shape = (
+        contract.train_shape
+        if mode == "train" and contract.train_shape is not None
+        else contract.eval_shape
+    )
+    assert bundle.cardinality == 2
     assert len(batches) == 2
     assert batches[0][contract.output_key].shape == (2, *expected_shape)
-    assert batches[0][contract.output_key].dtype == tf.float32
+    assert batches[0][contract.output_key].dtype == jnp.float32
     assert batches[0]["label"].shape == (2, *contract.label_shape)
     assert set(batches[0]["metadata"]) >= {"device_id"}
     assert "device_name" not in batches[0]["metadata"]
-    np.testing.assert_array_equal(batches[-1]["padding_mask"], [True, False])
+    np.testing.assert_array_equal(
+        np.asarray(batches[-1]["padding_mask"]), [True, False]
+    )
 
 
-def test_acoustic_eval_contract_is_deterministic_and_supports_numpy(
-    make_synthetic_acoustic_ds,
-):
+def test_acoustic_eval_contract_is_deterministic():
     contract = ACOUSTIC_PIPELINE_CONTRACTS[1]
+    spec = PRESET_REGISTRY.get(contract.preset)
 
     def snapshot():
-        raw_ds = make_synthetic_acoustic_ds(sample_rate=contract.sample_rate)
-        iterator, _ = _load_contract(
-            contract, raw_ds, dataset_type="validation", as_numpy=True
+        source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
+        bundle = load(
+            source,
+            None,
+            spec,
+            loader_options=LoaderOptions(
+                mode="eval",
+                global_batch_size=2,
+                seed=29,
+                drop_remainder=False,
+                num_workers=0,
+                metadata_mode="numeric_only",
+            ),
         )
-        return list(iterator)
+        with bundle.iter_ready() as it:
+            return [np.asarray(batch["features"]) for batch in it]
 
     first = snapshot()
     second = snapshot()
-    assert isinstance(first[0]["features"], np.ndarray)
-    for left, right in zip(first, second):
-        np.testing.assert_allclose(left["features"], right["features"])
+    for left, right in zip(first, second, strict=True):
+        np.testing.assert_allclose(left, right)
 
 
-def test_acoustic_augment_eval_runs_configured_sample_and_batch_stages(
-    make_synthetic_acoustic_ds,
-):
-    contract = ACOUSTIC_PIPELINE_CONTRACTS[2]
-    pipeline = get_pipeline(
-        pipeline_name=contract.pipeline_name,
-        preset=contract.preset,
-        modality="acoustic",
-        augment_eval=True,
+def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
+    base = PRESET_REGISTRY.get("audio_default_32k_logmel64")
+    multi_crop_spec = replace(
+        base,
+        segment=replace(base.segment, eval_mode="multi_crop", num_views=3),
     )
-    raw_ds = make_synthetic_acoustic_ds(sample_rate=contract.sample_rate)
+    source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)
+    bundle = load(
+        source,
+        None,
+        multi_crop_spec,
+        loader_options=LoaderOptions(
+            mode="eval",
+            global_batch_size=2,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
+    )
 
-    with patch("justdata.core.loader.fetch_ds", return_value=raw_ds):
-        ds, cardinality = load_ds(
-            dataset_names_arg="synthetic",
-            splits_arg="validation",
-            dataset_type="validation",
-            batch_size=2,
-            seed=29,
-            pipeline=pipeline,
-            cache_dataset=False,
-            deterministic=True,
-            shuffle_buffer=1,
-            metadata_mode="numeric_only",
-        )
+    with bundle.iter_ready() as it:
+        batch = next(it)
 
-    batch = next(iter(ds))
-    assert cardinality == 2
-    assert batch[contract.output_key].shape == (2, *contract.train_shape)
+    assert batch["features"].shape == (2, 3, 101, 64)
+
+    sliding_spec = replace(
+        base,
+        segment=replace(base.segment, eval_mode="sliding"),
+    )
+    with pytest.raises(ValueError, match="sliding"):
+        sliding_spec.compile("eval")
+
+
+def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
+    base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
+    source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)
+
+    # Deterministic prefix -> CachePolicy(cutpoint="auto") selects "device_frontend".
+    det_bundle = load(
+        source,
+        None,
+        base,
+        loader_options=LoaderOptions(
+            mode="eval",
+            global_batch_size=2,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
+        cache=CachePolicy(
+            path=tmp_path / "det_cache",
+            max_bytes=64 * 1024 * 1024,
+            max_examples=100,
+            cutpoint="auto",
+        ),
+    )
+    det_cache = det_bundle.config.to_dict()["cache"]
+    assert det_cache["cutpoint"] == "device_frontend"
+
+    # Pre-STFT WavMix makes device_frontend prefix stochastic -> falls back to host_ready.
+    wavmix_spec = replace(
+        base,
+        segment=replace(base.segment, train_mode="center_crop"),
+        train_augment={
+            "batch": {"wavmix": {"alpha": 0.8, "prob": 1.0, "num_classes": 10}}
+        },
+    )
+    wavmix_bundle = load(
+        source,
+        None,
+        wavmix_spec,
+        loader_options=LoaderOptions(
+            mode="train",
+            global_batch_size=2,
+            seed=13,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
+        cache=CachePolicy(
+            path=tmp_path / "wavmix_cache",
+            max_bytes=64 * 1024 * 1024,
+            max_examples=100,
+            cutpoint="auto",
+        ),
+    )
+    wavmix_cache = wavmix_bundle.config.to_dict()["cache"]
+    assert wavmix_cache["cutpoint"] == "host_ready"
+
+
+_WAVEFORM_AUGMENTS = (
+    ("random_gain", random_gain, {}),
+    ("time_shift", time_shift, {}),
+    ("additive_noise", additive_noise, {}),
+    ("colored_noise", colored_noise, {}),
+    ("polarity_inversion", polarity_inversion, {}),
+    ("random_clipping", random_clipping, {}),
+    ("dynamic_range_compression", dynamic_range_compression, {}),
+    ("codec_simulation", codec_simulation, {}),
+    ("random_crop", random_crop, {"target_length": 128}),
+    ("rir_convolution", rir_convolution, {"rir": [1.0, 0.25]}),
+    ("speed_perturb", speed_perturb, {"rates": [0.9]}),
+)
 
 
 @pytest.mark.parametrize(
-    "pipeline_name",
-    [name for name in list_pipelines() if name.startswith("acoustic/")],
+    ("name", "fn", "extra"),
+    _WAVEFORM_AUGMENTS,
+    ids=[entry[0] for entry in _WAVEFORM_AUGMENTS],
 )
-@pytest.mark.parametrize("is_training", [False, True], ids=["eval", "train"])
-def test_every_registered_acoustic_pipeline_builds(pipeline_name, is_training):
-    preset = (
-        "ast_speechcommands_16k_1s_fbank128"
-        if pipeline_name == "acoustic/ast_classification"
-        else "audio_default_16k_waveform"
+def test_host_waveform_augment_contract(name, fn, extra):
+    del name
+    waveform = np.linspace(-0.8, 0.8, 256, dtype=np.float32)[:, None]
+    kwargs = dict(extra)
+    kwargs.update(sample_rate=16000, prob=1.0, is_training=True)
+    first = fn(waveform, rng=np.random.Generator(np.random.PCG64(7)), **kwargs)
+    second = fn(waveform, rng=np.random.Generator(np.random.PCG64(7)), **kwargs)
+    evaluation = fn(
+        waveform,
+        rng=np.random.Generator(np.random.PCG64(7)),
+        **{**kwargs, "is_training": False},
     )
-    functions = get_pipeline(
-        pipeline_name=pipeline_name,
-        preset=preset,
-        modality="acoustic",
-    ).build(is_training=is_training)
-    assert len(functions) == 4
-    assert all(callable(fn) for fn in functions)
 
-
-_WAVEFORM_KWARGS = {
-    "random_crop": {"target_length": 128},
-    "rir_convolution": {"rir": [1.0, 0.25]},
-    "speed_perturb": {"rates": [0.9]},
-}
-
-
-@pytest.mark.parametrize("name", list_audio_waveform_augments())
-def test_registered_waveform_augment_contract(name):
-    fn = get_audio_waveform_augment(name)
-    waveform = tf.linspace(-0.8, 0.8, 256)[:, None]
-    kwargs = dict(_WAVEFORM_KWARGS.get(name, {}))
-    kwargs.update(seed=[7, 3], sample_rate=16000, prob=1.0, is_training=True)
-    first = fn(waveform, **kwargs)
-    second = fn(waveform, **kwargs)
-    evaluation = fn(waveform, **{**kwargs, "is_training": False})
-
-    assert first.dtype == tf.float32
-    assert bool(tf.reduce_all(tf.math.is_finite(first)))
+    assert first.dtype == np.float32
+    assert np.all(np.isfinite(first))
     np.testing.assert_allclose(first, second)
     np.testing.assert_allclose(evaluation, waveform)
 
 
-@pytest.mark.parametrize("name", list_audio_spectrogram_augments())
-def test_registered_spectrogram_augment_contract(name):
-    fn = get_audio_spectrogram_augment(name)
-    batched = name in {"mixstyle", "frequency_mixstyle"}
-    spectrogram = tf.reshape(tf.linspace(-1.0, 1.0, 3 * 16 * 24), [3, 16, 24])
+_SPEC_AUGMENTS = (
+    ("frequency_mask", frequency_mask, False, {"max_width": 4, "prob": 1.0}),
+    ("time_mask", time_mask, False, {"max_width": 4, "prob": 1.0}),
+    (
+        "spec_augment",
+        spec_augment,
+        False,
+        {"freq_mask_max_width": 4, "time_mask_max_width": 4, "prob": 1.0},
+    ),
+    (
+        "spectrogram_time_roll",
+        spectrogram_time_roll,
+        False,
+        {"max_shift": 4, "prob": 1.0},
+    ),
+    ("mel_bin_shift", mel_bin_shift, False, {"max_bins": 3, "prob": 1.0}),
+    (
+        "time_frequency_erasing",
+        time_frequency_erasing,
+        False,
+        {"max_time_width": 4, "max_freq_width": 4, "prob": 1.0},
+    ),
+    ("random_eq", random_eq, False, {"num_bands": 2, "prob": 1.0}),
+    (
+        "passt_patchout",
+        passt_patchout,
+        False,
+        {"n_freq_patches": 1, "n_time_patches": 1},
+    ),
+    ("mixstyle", mixstyle, True, {"alpha": 0.4, "prob": 1.0}),
+    ("frequency_mixstyle", frequency_mixstyle, True, {"alpha": 0.4, "prob": 1.0}),
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "fn", "batched", "extra"),
+    _SPEC_AUGMENTS,
+    ids=[entry[0] for entry in _SPEC_AUGMENTS],
+)
+def test_device_spectrogram_augment_contract(name, fn, batched, extra):
+    del name
+    spectrogram = jnp.linspace(-1.0, 1.0, 3 * 16 * 24, dtype=jnp.float32).reshape(
+        (3, 16, 24)
+    )
     value = spectrogram if batched else spectrogram[0]
     layout = "btf" if batched else "tf"
-    kwargs = {"seed": [11, 5], "prob": 1.0, "layout": layout, "is_training": True}
-    if name == "passt_patchout":
-        kwargs.pop("prob")
-        kwargs.update(n_freq_patches=1, n_time_patches=1)
-    first = fn(value, **kwargs)
-    second = fn(value, **kwargs)
-    evaluation = fn(value, **{**kwargs, "is_training": False})
+    key = jax.random.key(11)
 
-    assert first.dtype == tf.float32
-    assert bool(tf.reduce_all(tf.math.is_finite(first)))
-    np.testing.assert_allclose(first, second)
-    np.testing.assert_allclose(evaluation, value)
+    first = fn(value, key=key, layout=layout, **extra)
+    second = fn(value, key=key, layout=layout, **extra)
+
+    assert first.dtype == jnp.float32
+    assert np.all(np.isfinite(np.asarray(first)))
+    np.testing.assert_allclose(np.asarray(first), np.asarray(second))
 
 
-@pytest.mark.parametrize("name", list_audio_batch_augments())
-def test_registered_batch_augment_contract(name):
-    fn = get_audio_batch_augment(name)
-    inputs = tf.reshape(tf.linspace(-1.0, 1.0, 4 * 16 * 24), [4, 16, 24])
-    labels = tf.one_hot(tf.range(4), 4)
-    kwargs = {
-        "seed": [13, 7],
-        "prob": 1.0,
-        "is_training": True,
-        "num_classes": 4,
-    }
-    if name in {"cutmix_spec", "batch_mixstyle"}:
-        kwargs["layout"] = "btf"
-    if name == "batch_mixstyle":
-        kwargs.pop("num_classes")
-    first = fn(inputs, labels, **kwargs)
-    second = fn(inputs, labels, **kwargs)
-    evaluation = fn(inputs, labels, **{**kwargs, "is_training": False})
-    first_values = first if isinstance(first, tuple) else (first,)
-    second_values = second if isinstance(second, tuple) else (second,)
-    eval_values = evaluation if isinstance(evaluation, tuple) else (evaluation,)
+@pytest.mark.parametrize(
+    "name",
+    ["wavmix", "mixup", "cutmix_spec", "batch_mixstyle"],
+)
+def test_device_batch_augment_contract(name):
+    labels = jax.nn.one_hot(jnp.arange(4), 4, dtype=jnp.float32)
+    key = jax.random.key(13)
+    if name == "wavmix":
+        inputs = jnp.linspace(-1.0, 1.0, 4 * 64 * 1, dtype=jnp.float32).reshape(
+            (4, 64, 1)
+        )
+        first = audio_wavmix(
+            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
+        )
+        second = audio_wavmix(
+            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
+        )
+    elif name == "mixup":
+        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
+            (4, 16, 24)
+        )
+        first = audio_mixup(inputs, labels, key=key, prob=1.0, label_mode="multi_label")
+        second = audio_mixup(
+            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
+        )
+    elif name == "cutmix_spec":
+        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
+            (4, 16, 24)
+        )
+        first = audio_cutmix_spec(
+            inputs, labels, key=key, prob=1.0, label_mode="multi_label", layout="btf"
+        )
+        second = audio_cutmix_spec(
+            inputs, labels, key=key, prob=1.0, label_mode="multi_label", layout="btf"
+        )
+    else:
+        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
+            (4, 16, 24)
+        )
+        first = audio_batch_mixstyle(inputs, labels, key=key, prob=1.0, layout="btf")
+        second = audio_batch_mixstyle(inputs, labels, key=key, prob=1.0, layout="btf")
 
-    for left, right in zip(first_values, second_values):
-        assert bool(tf.reduce_all(tf.math.is_finite(left)))
-        np.testing.assert_allclose(left, right)
-    np.testing.assert_allclose(eval_values[0], inputs)
+    for left, right in zip(first, second, strict=True):
+        assert np.all(np.isfinite(np.asarray(left)))
+        np.testing.assert_allclose(np.asarray(left), np.asarray(right))
 
 
 @pytest.mark.parametrize("name", list_audio_corruptions())
 def test_registered_audio_corruption_contract(name):
-    waveform = tf.linspace(-0.8, 0.8, 512)[:, None]
+    waveform = np.linspace(-0.8, 0.8, 512, dtype=np.float32)[:, None]
     first = apply_audio_corruption(
         waveform, name, severity=2, seed=[17, 9], config={"sample_rate": 16000}
     )
@@ -288,35 +441,51 @@ def test_registered_audio_corruption_contract(name):
     )
 
     assert first.shape == waveform.shape
-    assert first.dtype == tf.float32
-    assert bool(tf.reduce_all(tf.math.is_finite(first)))
+    assert first.dtype == np.float32
+    assert np.all(np.isfinite(first))
     np.testing.assert_allclose(first, second)
 
 
-def test_hf_audio_decoder_shape_reaches_canonical_adapter(monkeypatch):
+def test_hf_audio_record_source_forces_decode_false_and_adapts_canonical_shape(
+    monkeypatch,
+):
     datasets = pytest.importorskip("datasets")
 
-    class Decoder:
-        def __getitem__(self, key):
-            values = {
-                "array": np.stack([np.arange(16), np.arange(16)]).astype(np.float32),
-                "sampling_rate": 16000,
-            }
-            return values[key]
+    buf = io.BytesIO()
+    stereo = np.stack(
+        [np.arange(16, dtype=np.int16), np.arange(16, dtype=np.int16)], axis=1
+    )
+    with wave.open(buf, "wb") as wav_out:
+        wav_out.setnchannels(2)
+        wav_out.setsampwidth(2)
+        wav_out.setframerate(16000)
+        wav_out.writeframes(stereo.tobytes())
+    wav_bytes = buf.getvalue()
 
-    class Dataset:
+    cast_calls: list[tuple[str, bool]] = []
+
+    class FakeHFDataset:
         column_names = ["audio", "label"]
+        features = {"audio": datasets.Audio(decode=True)}
 
-        def __iter__(self):
-            return iter([{"audio": Decoder(), "label": 1}])
+        def cast_column(self, col, feature):
+            cast_calls.append((col, bool(getattr(feature, "decode", True))))
+            return self
 
         def __len__(self):
             return 1
 
-    monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: Dataset())
-    raw = load_huggingface_audio_splits("hf_audio:synthetic", ["train"])[0]
-    sample = acoustic_source_adapter(next(iter(raw)))
+        def __getitem__(self, idx):
+            assert idx == 0
+            return {"audio": {"bytes": wav_bytes, "path": "sample.wav"}, "label": 1}
 
+    monkeypatch.setattr(
+        datasets, "load_dataset", lambda *args, **kwargs: FakeHFDataset()
+    )
+    source = load_huggingface_audio_splits("hf_audio:synthetic", ["train"])[0]
+    sample = source[0]
+
+    assert cast_calls == [("audio", False)]
     assert sample["waveform"].shape == (16, 2)
-    assert sample["waveform"].dtype == tf.float32
-    assert int(sample["sample_rate"].numpy()) == 16000
+    assert sample["waveform"].dtype == np.float32
+    assert int(sample["sample_rate"]) == 16000

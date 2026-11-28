@@ -1,20 +1,36 @@
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import jax
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+import jax.numpy as jnp
 import numpy as np
 import pytest
-import tensorflow as tf
 
-from justdata.acoustic.augment.batch import audio_mixup
-from justdata.acoustic.tasks import make_late_augmentations
-from loader_harness import load_mocked
+from justdata.acoustic.device.augment.batch import AudioMixup, audio_mixup
+from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
+from justdata.jax.loader import load
+from justdata.jax.stages import DeviceStage
+from loader_harness import InMemoryRecordSource
+
+
+_FORBIDDEN_COLLECTIVES = (
+    "all-gather",
+    "all-reduce",
+    "collective-permute",
+    "all-to-all",
+)
 
 
 def test_mixup_single_label_converts_to_soft_one_hot():
-    x = tf.reshape(tf.range(4 * 3, dtype=tf.float32), [4, 3])
-    labels = tf.constant([0, 1, 2, 3], dtype=tf.int64)
+    x = jnp.arange(4 * 3, dtype=jnp.float32).reshape((4, 3))
+    labels = jnp.asarray([0, 1, 2, 3], dtype=jnp.int32)
 
     mixed_x, mixed_y = audio_mixup(
         x,
         labels,
-        seed=[3, 0],
+        key=jax.random.key(3),
         alpha=10.0,
         prob=1.0,
         label_mode="single_label",
@@ -23,44 +39,46 @@ def test_mixup_single_label_converts_to_soft_one_hot():
 
     assert mixed_x.shape == x.shape
     assert mixed_y.shape == (4, 4)
-    assert mixed_y.dtype == tf.float32
-    np.testing.assert_allclose(tf.reduce_sum(mixed_y, axis=1).numpy(), np.ones(4))
-    assert np.any((mixed_y.numpy() > 0.0) & (mixed_y.numpy() < 1.0))
+    assert mixed_y.dtype == jnp.float32
+    np.testing.assert_allclose(
+        np.asarray(jnp.sum(mixed_y, axis=1)), np.ones(4), atol=1e-6
+    )
+    assert np.any((np.asarray(mixed_y) > 0.0) & (np.asarray(mixed_y) < 1.0))
 
 
 def test_mixup_multi_label_soft_multihot():
-    x = tf.reshape(tf.range(4 * 3, dtype=tf.float32), [4, 3])
-    labels = tf.constant(
+    x = jnp.arange(4 * 3, dtype=jnp.float32).reshape((4, 3))
+    labels = jnp.asarray(
         [
             [1.0, 0.0, 1.0],
             [0.0, 1.0, 0.0],
             [1.0, 1.0, 0.0],
             [0.0, 0.0, 1.0],
         ],
-        dtype=tf.float32,
+        dtype=jnp.float32,
     )
 
     _mixed_x, mixed_y = audio_mixup(
         x,
         labels,
-        seed=[4, 0],
+        key=jax.random.key(4),
         alpha=10.0,
         prob=1.0,
         label_mode="multi_label",
     )
 
     assert mixed_y.shape == labels.shape
-    assert np.any((mixed_y.numpy() > 0.0) & (mixed_y.numpy() < 1.0))
+    assert np.any((np.asarray(mixed_y) > 0.0) & (np.asarray(mixed_y) < 1.0))
 
 
 def test_mixup_event_frames_shape():
-    x = tf.reshape(tf.range(2 * 5 * 3, dtype=tf.float32), [2, 5, 3])
-    labels = tf.ones([2, 5, 4], dtype=tf.float32)
+    x = jnp.arange(2 * 5 * 3, dtype=jnp.float32).reshape((2, 5, 3))
+    labels = jnp.ones((2, 5, 4), dtype=jnp.float32)
 
     _mixed_x, mixed_y = audio_mixup(
         x,
         labels,
-        seed=[5, 0],
+        key=jax.random.key(5),
         alpha=2.0,
         prob=1.0,
         label_mode="event_frames",
@@ -70,70 +88,182 @@ def test_mixup_event_frames_shape():
 
 
 def test_mixup_prob_zero_noop():
-    x = tf.reshape(tf.range(2 * 3, dtype=tf.float32), [2, 3])
-    labels = tf.constant([0, 1], dtype=tf.int64)
+    x = jnp.arange(2 * 3, dtype=jnp.float32).reshape((2, 3))
+    labels = jnp.asarray([0, 1], dtype=jnp.int32)
 
     mixed_x, mixed_y = audio_mixup(
         x,
         labels,
-        seed=[7, 0],
+        key=jax.random.key(7),
         alpha=2.0,
         prob=0.0,
         label_mode="single_label",
     )
 
-    np.testing.assert_array_equal(mixed_x.numpy(), x.numpy())
-    np.testing.assert_array_equal(mixed_y.numpy(), labels.numpy())
+    np.testing.assert_array_equal(np.asarray(mixed_x), np.asarray(x))
+    np.testing.assert_array_equal(np.asarray(mixed_y), np.asarray(labels))
 
 
 def test_mixup_requires_num_classes_for_single_label():
-    x = tf.reshape(tf.range(2 * 3, dtype=tf.float32), [2, 3])
-    labels = tf.constant([0, 1], dtype=tf.int64)
+    x = jnp.arange(2 * 3, dtype=jnp.float32).reshape((2, 3))
+    labels = jnp.asarray([0, 1], dtype=jnp.int32)
 
     with pytest.raises(ValueError, match="num_classes"):
         audio_mixup(
             x,
             labels,
-            seed=[8, 0],
+            key=jax.random.key(8),
             alpha=2.0,
             prob=1.0,
             label_mode="single_label",
         )
 
 
-def test_load_ds_mixup_does_not_mix_with_final_batch_padding():
-    raw_ds = tf.data.Dataset.from_tensor_slices(
-        {
-            "waveform": tf.constant([[1.0], [2.0], [3.0]], dtype=tf.float32),
-            "label": tf.constant([0, 1, 2], dtype=tf.int64),
-        }
-    ).apply(tf.data.experimental.assert_cardinality(3))
-    late_augment = make_late_augmentations(
-        batch_augmentations={
-            "mixup": {
-                "alpha": 0.8,
-                "prob": 1.0,
-                "label_mode": "single_label",
+@dataclass(frozen=True)
+class _WaveformMixupSpec(PipelineSpec):
+    num_classes: int = 3
+
+    def compile(
+        self,
+        mode: Literal["train", "eval"],
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: Literal["per_device", "global"] = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        del start_cutpoint
+        ops: tuple[Any, ...] = (
+            (
+                AudioMixup(
+                    alpha=0.8,
+                    prob=1.0,
+                    label_mode="single_label",
+                    num_classes=self.num_classes,
+                    input_key="waveform",
+                    mixing_scope=mixing_scope,
+                    data_shards=data_shards,
+                ),
+            )
+            if mode == "train"
+            else ()
+        )
+        host_schema = BatchSchema(
+            {
+                "waveform": ArraySpec((None, 1), "float32"),
+                "label": ArraySpec((None,), "int64"),
             }
-        },
-        input_key="waveform",
-        input_kind="waveform",
+        )
+        device_schema = BatchSchema(
+            {
+                "waveform": ArraySpec((None, 1), "float32"),
+                "label": ArraySpec((None, self.num_classes), "float32")
+                if mode == "train"
+                else ArraySpec((None,), "int64"),
+            }
+        )
+        return PipelinePlan(
+            host=HostStage(),
+            device=DeviceStage(ops),
+            host_schema=host_schema,
+            device_schema=device_schema,
+        )
+
+
+def test_load_mixup_does_not_mix_with_final_batch_padding():
+    source = InMemoryRecordSource(
+        records=(
+            {"waveform": np.asarray([1.0], dtype=np.float32), "label": np.int64(0)},
+            {"waveform": np.asarray([2.0], dtype=np.float32), "label": np.int64(1)},
+            {"waveform": np.asarray([3.0], dtype=np.float32), "label": np.int64(2)},
+        )
+    )
+    bundle = load(
+        source,
+        None,
+        _WaveformMixupSpec(num_classes=3),
+        loader_options=LoaderOptions(
+            mode="train",
+            global_batch_size=2,
+            seed=11,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
     )
 
-    ds, _n = load_mocked(
-        raw_ds,
-        dataset_type="train",
-        seed=11,
+    with bundle.iter_ready() as it:
+        final_batch = list(it)[-1]
+
+    valid_wf = float(np.asarray(final_batch["waveform"])[0, 0])
+    valid_cls = int(round(valid_wf)) - 1
+    expected_one_hot = np.zeros((3,), dtype=np.float32)
+    expected_one_hot[valid_cls] = 1.0
+
+    assert valid_wf in {1.0, 2.0, 3.0}
+    np.testing.assert_array_equal(np.asarray(final_batch["waveform"])[1], [0.0])
+    np.testing.assert_array_equal(np.asarray(final_batch["label"])[0], expected_one_hot)
+    np.testing.assert_array_equal(np.asarray(final_batch["label"])[1], [0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(
+        np.asarray(final_batch["padding_mask"]), [True, False]
+    )
+
+
+@pytest.mark.parametrize(
+    "mask_values",
+    [[True, False, False, False], [False, False, False, False]],
+    ids=["one-valid", "zero-valid"],
+)
+def test_mixup_handles_zero_and_one_valid_rows_without_nan(mask_values):
+    x = jnp.arange(4 * 3, dtype=jnp.float32).reshape((4, 3))
+    labels = jnp.asarray([1, 0, 0, 0], dtype=jnp.int32)
+    mask = jnp.asarray(mask_values, dtype=jnp.bool_)
+
+    mixed_x, mixed_y = audio_mixup(
+        x,
+        labels,
+        key=jax.random.key(9),
+        alpha=0.8,
+        prob=1.0,
+        label_mode="single_label",
         num_classes=3,
-        late_augment_fn=late_augment,
-        shuffle_buffer=1,
-        cache_dataset=False,
-        drop_remainder=False,
-        deterministic=True,
+        padding_mask=mask,
     )
 
-    final_batch = list(ds)[-1]
+    assert np.all(np.isfinite(np.asarray(mixed_x)))
+    assert np.all(np.isfinite(np.asarray(mixed_y)))
+    np.testing.assert_allclose(np.asarray(mixed_x), np.asarray(x), atol=1e-6)
 
-    np.testing.assert_array_equal(final_batch["waveform"].numpy(), [[3.0], [0.0]])
-    np.testing.assert_array_equal(final_batch["label"].numpy(), [[0, 0, 1], [0, 0, 0]])
-    np.testing.assert_array_equal(final_batch["padding_mask"].numpy(), [True, False])
+
+def test_mixup_per_device_hlo_has_zero_collectives():
+    devices = jax.devices()
+    data_shards = 4 if len(devices) >= 4 else 2
+    op = AudioMixup(
+        alpha=0.8,
+        prob=1.0,
+        label_mode="single_label",
+        num_classes=4,
+        mixing_scope="per_device",
+        data_shards=data_shards,
+    )
+    batch = {
+        "features": jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
+        "label": jnp.arange(8, dtype=jnp.int32) % 4,
+        "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
+    }
+    key = jax.random.key(10)
+
+    if len(devices) >= 4:
+        mesh = Mesh(np.asarray(devices[:4]), ("data",))
+        sharding = NamedSharding(mesh, P("data"))
+        batch_sharded = jax.device_put(batch, sharding)
+        compiled = (
+            jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
+            .lower(batch_sharded, key)
+            .compile()
+        )
+    else:
+        compiled = jax.jit(op).lower(batch, key).compile()
+
+    hlo = compiled.as_text()
+    for collective in _FORBIDDEN_COLLECTIVES:
+        assert collective not in hlo

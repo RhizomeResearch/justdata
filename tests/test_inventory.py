@@ -1,35 +1,51 @@
-import hashlib
-import json
-import socket
+"""Strict offline inventory admission, verification, and v2 loading."""
+
+from __future__ import annotations
+
 from dataclasses import replace
+import hashlib
+import io
+import json
 from pathlib import Path
+import socket
+from typing import Any
 
 import numpy as np
+from PIL import Image, UnidentifiedImageError
 import pytest
-import tensorflow as tf
 
-from justdata.core import (
+from justdata.core.filters import filter_by_metadata
+from justdata.core.inventory import (
     InventoryAsset,
     InventoryFilter,
     InventoryLoadError,
     InventoryRecord,
     InventorySource,
     admit_inventory,
-    load_inventory,
     open_inventory,
 )
-from justdata.core.adapters import get_adapter
+from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.specs import LoaderOptions, TopologySpec
+from justdata.jax.loader import load_inventory
+from loader_harness import SyntheticV2Spec
 
 
-def _reader(payloads, metadata):
-    return {"x": tf.constant(int(payloads["value"]), tf.int32)}
+def _reader(payloads: dict[str, bytes], metadata: dict[str, Any]) -> dict[str, Any]:
+    del metadata
+    return {"x": np.int32(int(payloads["value"].decode("utf-8")))}
 
 
-def _source(tmp_path, values=(7, 3, 9), *, prefix="row", reader=_reader):
+def _source(
+    tmp_path: Path,
+    values: tuple[Any, ...] | list[Any] = (7, 3, 9),
+    *,
+    prefix: str = "row",
+    reader: Any = _reader,
+) -> InventorySource:
     records = []
     for index, value in enumerate(values):
         path = tmp_path / f"{prefix}-{index}.bin"
-        content = str(value).encode()
+        content = str(value).encode("utf-8")
         path.write_bytes(content)
         records.append(
             InventoryRecord(
@@ -41,57 +57,64 @@ def _source(tmp_path, values=(7, 3, 9), *, prefix="row", reader=_reader):
     return InventorySource({"test": records}, reader)
 
 
-def _admit(tmp_path, source=None, **kwargs):
+def _admit(tmp_path: Path, source: InventorySource | None = None, **kwargs: Any):
     source = source if source is not None else _source(tmp_path)
-    options = {
+    options: dict[str, Any] = {
         "inventory_id": "fixture-revision-1",
         "snapshot_dir": tmp_path / "snapshot",
-        "output_signature": {"x": tf.TensorSpec([], tf.int32)},
+        "output_signature": {"x": ArraySpec((), "int32")},
     }
     options.update(kwargs)
     return admit_inventory({"local": source}, {"local": ["test"]}, **options)
 
 
-def _rows(dataset):
-    options = tf.data.Options()
-    options.threading.private_threadpool_size = 1
-    return list(dataset.with_options(options).as_numpy_iterator())
+def _rows(inventory) -> list[dict[str, Any]]:
+    return [inventory[i] for i in range(len(inventory))]
 
 
-def _ids(dataset):
-    return [row["metadata"]["example_id"].decode() for row in _rows(dataset)]
+def _ids(inventory) -> list[str]:
+    return [
+        inventory.get_record_metadata(i)["example_id"] for i in range(len(inventory))
+    ]
 
 
-def _identity(sample, **kwargs):
-    return sample
+def _png_bytes(width: int = 3, height: int = 2, color: int = 1) -> bytes:
+    buf = io.BytesIO()
+    arr = np.full((height, width, 3), color, dtype=np.uint8)
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def test_offline_ordered_snapshot_survives_source_removal(tmp_path, monkeypatch):
+def test_offline_ordered_snapshot_survives_source_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = _source(tmp_path)
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("Local admission attempted networking or legacy source loading")
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Local admission attempted networking")
 
     monkeypatch.setattr(socket, "create_connection", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
-    monkeypatch.setattr("tensorflow_datasets.load", forbidden)
-    monkeypatch.setattr("justdata.core.loader.fetch_ds", forbidden)
     admitted = _admit(tmp_path, source)
     for record in source.splits["test"]:
         Path(record.assets["value"].path).unlink()
-    reopened = open_inventory(admitted.path)
-    assert _ids(reopened.dataset) == ["row-0", "row-1", "row-2"]
-    assert [row["x"] for row in _rows(reopened.dataset)] == [7, 3, 9]
-    assert reopened.dataset.cardinality().numpy() == 3
-    assert reopened.report == admitted.report
-    assert reopened.report["complete"] is True
-    assert reopened.report["requested_count"] == reopened.report["retained_count"] == 3
-    assert reopened.report["excluded_count"] == 0
-    assert reopened.report["failures"] == []
-    assert reopened.report["splits"][0]["requested_ids"] == _ids(reopened.dataset)
+
+    with open_inventory(admitted.path, verify_sha256=True) as reopened:
+        assert _ids(reopened) == ["row-0", "row-1", "row-2"]
+        assert [int(row["x"]) for row in _rows(reopened)] == [7, 3, 9]
+        assert len(reopened) == 3
+        assert reopened.report == admitted.report
+        assert reopened.report["complete"] is True
+        assert (
+            reopened.report["requested_count"] == reopened.report["retained_count"] == 3
+        )
+        assert reopened.report["excluded_count"] == 0
+        assert reopened.report["failures"] == []
+        assert reopened.report["splits"][0]["requested_ids"] == _ids(reopened)
+    admitted.close()
 
 
-def test_requested_source_split_and_record_order(tmp_path):
+def test_requested_source_split_and_record_order(tmp_path: Path) -> None:
     first = _source(tmp_path, [1, 2], prefix="first")
     second = _source(tmp_path, [3, 4], prefix="second")
     first = replace(
@@ -102,13 +125,14 @@ def test_requested_source_split_and_record_order(tmp_path):
         {"second": ["test"], "first": ["b", "a"]},
         inventory_id="ordered",
         snapshot_dir=tmp_path / "snapshot",
-        output_signature={"x": tf.TensorSpec([], tf.int32)},
+        output_signature={"x": ArraySpec((), "int32")},
     )
-    assert _ids(admitted.dataset) == ["second-0", "second-1", "first-1", "first-0"]
+    assert _ids(admitted) == ["second-0", "second-1", "first-1", "first-0"]
+    admitted.close()
 
 
-def test_two_sources_one_unavailable_fails_before_reading(tmp_path):
-    def unread(*args):
+def test_two_sources_one_unavailable_fails_before_reading(tmp_path: Path) -> None:
+    def unread(*args: Any) -> dict[str, Any]:
         pytest.fail("Preflight must validate all sources before reading")
 
     source = _source(tmp_path, reader=unread)
@@ -118,7 +142,7 @@ def test_two_sources_one_unavailable_fails_before_reading(tmp_path):
             {"available": ["test"], "unavailable": ["test"]},
             inventory_id="two-sources",
             snapshot_dir=tmp_path / "snapshot",
-            output_signature={"x": tf.TensorSpec([], tf.int32)},
+            output_signature={"x": ArraySpec((), "int32")},
         )
     assert caught.value.issue["code"] == "missing_source"
     assert caught.value.issue["source"] == "unavailable"
@@ -126,7 +150,7 @@ def test_two_sources_one_unavailable_fails_before_reading(tmp_path):
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_second_source_failure_never_returns_successful_subset(tmp_path):
+def test_second_source_failure_never_returns_successful_subset(tmp_path: Path) -> None:
     first = _source(tmp_path, [1], prefix="first")
     second = _source(tmp_path, [2], prefix="second")
     Path(second.splits["test"][0].assets["value"].path).unlink()
@@ -136,7 +160,7 @@ def test_second_source_failure_never_returns_successful_subset(tmp_path):
             {"first": ["test"], "second": ["test"]},
             inventory_id="two-sources",
             snapshot_dir=tmp_path / "snapshot",
-            output_signature={"x": tf.TensorSpec([], tf.int32)},
+            output_signature={"x": ArraySpec((), "int32")},
         )
     assert caught.value.issue["source"] == "second"
     assert caught.value.issue["record_id"] == "second-0"
@@ -155,48 +179,60 @@ def test_second_source_failure_never_returns_successful_subset(tmp_path):
         ("test", "invalid_splits"),
     ],
 )
-def test_missing_or_empty_split_declarations_fail(tmp_path, splits, code):
+def test_missing_or_empty_split_declarations_fail(
+    tmp_path: Path, splits: Any, code: str
+) -> None:
     with pytest.raises(InventoryLoadError) as caught:
         admit_inventory(
             {"local": _source(tmp_path)},
             {"local": splits},
             inventory_id="splits",
             snapshot_dir=tmp_path / "snapshot",
-            output_signature={"x": tf.TensorSpec([], tf.int32)},
+            output_signature={"x": ArraySpec((), "int32")},
         )
     assert caught.value.issue["code"] == code
     assert caught.value.issue["source"] == "local"
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_explicitly_empty_split_succeeds(tmp_path):
+def test_explicitly_empty_split_succeeds(tmp_path: Path) -> None:
     source = InventorySource({"test": ()}, lambda *_: pytest.fail("Empty source read"))
-    admitted = _admit(tmp_path, source)
-    assert _rows(admitted.dataset) == []
-    assert _rows(open_inventory(admitted.path).dataset) == []
+    admitted = _admit(
+        tmp_path,
+        source,
+        output_signature={
+            "features": ArraySpec((4, 4), "float32"),
+            "label": ArraySpec((), "int32"),
+        },
+    )
+    assert _rows(admitted) == []
+    with open_inventory(admitted.path) as reopened:
+        assert _rows(reopened) == []
     assert admitted.report["complete"] is True
     assert admitted.report["splits"][0]["requested_count"] == 0
-    assert admitted.dataset.cardinality().numpy() == 0
-    batches, count = load_inventory(
+    assert len(admitted) == 0
+
+    bundle = load_inventory(
         admitted,
-        "validation",
-        2,
-        0,
-        preprocess_fn=_identity,
-        postprocess_fn=_identity,
-        private_threadpool_size=1,
+        SyntheticV2Spec(),
+        loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=0),
+        topology=TopologySpec(),
     )
-    assert count == 0
-    assert _rows(batches) == []
+    assert bundle.cardinality == 0
+    with bundle.iter_host() as it:
+        assert list(it) == []
+    admitted.close()
 
 
 @pytest.mark.parametrize("across_sources", [False, True])
-def test_duplicate_ids_rejected_before_payload_io(tmp_path, across_sources):
+def test_duplicate_ids_rejected_before_payload_io(
+    tmp_path: Path, across_sources: bool
+) -> None:
     source = _source(tmp_path, [1])
     if across_sources:
         sources, splits = {"a": source, "b": source}, {"a": ["test"], "b": ["test"]}
     else:
-        source = replace(source, splits={"test": source.splits["test"] * 2})
+        source = replace(source, splits={"test": list(source.splits["test"]) * 2})
         sources, splits = {"a": source}, {"a": ["test"]}
     Path(source.splits["test"][0].assets["value"].path).unlink()
     with pytest.raises(InventoryLoadError) as caught:
@@ -205,14 +241,14 @@ def test_duplicate_ids_rejected_before_payload_io(tmp_path, across_sources):
             splits,
             inventory_id="duplicates",
             snapshot_dir=tmp_path / "snapshot",
-            output_signature={"x": tf.TensorSpec([], tf.int32)},
+            output_signature={"x": ArraySpec((), "int32")},
         )
     assert caught.value.issue["code"] == "duplicate_id"
     assert caught.value.issue["record_id"] == "row-0"
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_changed_source_bytes_fail_with_expected_actual_digests(tmp_path):
+def test_changed_source_bytes_fail_with_expected_actual_digests(tmp_path: Path) -> None:
     source = _source(tmp_path)
     path = Path(source.splits["test"][1].assets["value"].path)
     path.write_bytes(b"different content")
@@ -221,33 +257,33 @@ def test_changed_source_bytes_fail_with_expected_actual_digests(tmp_path):
     issue = caught.value.issue
     assert issue["code"] == "digest_mismatch"
     assert issue["record_id"] == "row-1"
-    assert issue["path"] == str(path)
+    assert issue["path"] == str(path.absolute())
     assert issue["expected"] == hashlib.sha256(b"3").hexdigest()
     assert issue["actual"] == hashlib.sha256(b"different content").hexdigest()
     assert caught.value.report["retained_count"] == 1
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_reader_receives_the_verified_bytes_without_reopening(tmp_path):
+def test_reader_receives_verified_bytes_without_reopening(tmp_path: Path) -> None:
     source = _source(tmp_path, [17])
     path = Path(source.splits["test"][0].assets["value"].path)
 
-    def reader(payloads, metadata):
+    def reader(payloads: dict[str, bytes], metadata: dict[str, Any]) -> dict[str, Any]:
         path.write_bytes(b"99")
         return _reader(payloads, metadata)
 
     admitted = _admit(tmp_path, replace(source, reader=reader))
-    assert _rows(admitted.dataset)[0]["x"] == 17
+    assert int(_rows(admitted)[0]["x"]) == 17
     with pytest.raises(InventoryLoadError, match="digest_mismatch"):
         _admit(tmp_path, source, snapshot_dir=tmp_path / "readmission")
-    assert _rows(open_inventory(admitted.path).dataset)[0]["x"] == 17
+    with open_inventory(admitted.path) as reopened:
+        assert int(_rows(reopened)[0]["x"]) == 17
+    admitted.close()
 
 
-def test_iteration_time_decode_failure_is_attributed_and_unpublished(tmp_path):
+def test_decode_failure_is_attributed_and_unpublished(tmp_path: Path) -> None:
     records = []
-    for index, content in enumerate(
-        [tf.io.encode_png(tf.ones([2, 3, 3], tf.uint8)).numpy(), b"corrupt png"]
-    ):
+    for index, content in enumerate([_png_bytes(), b"corrupt png"]):
         path = tmp_path / f"{index}.png"
         path.write_bytes(content)
         records.append(
@@ -257,26 +293,22 @@ def test_iteration_time_decode_failure_is_attributed_and_unpublished(tmp_path):
             )
         )
 
-    def decode(payloads, metadata):
-        # Failure occurs in tf.data iteration, not during dataset construction.
-        dataset = tf.data.Dataset.from_tensors(payloads["image"]).map(
-            lambda b: tf.io.decode_png(b, channels=3)
-        )
-        options = tf.data.Options()
-        options.threading.private_threadpool_size = 1
-        return {"image": next(iter(dataset.with_options(options)))}
+    def decode(payloads: dict[str, bytes], metadata: dict[str, Any]) -> dict[str, Any]:
+        del metadata
+        with Image.open(io.BytesIO(payloads["image"])) as img:
+            return {"image": np.asarray(img.convert("RGB"), dtype=np.uint8)}
 
     with pytest.raises(InventoryLoadError) as caught:
         _admit(
             tmp_path,
             InventorySource({"test": records}, decode),
-            output_signature={"image": tf.TensorSpec([None, None, 3], tf.uint8)},
+            output_signature={"image": ArraySpec((None, None, 3), "uint8")},
         )
     assert caught.value.issue["code"] == "reader_failed"
     assert caught.value.issue["source"] == "local"
     assert caught.value.issue["split"] == "test"
     assert caught.value.issue["record_id"] == "image-1"
-    assert isinstance(caught.value.__cause__, tf.errors.OpError)
+    assert isinstance(caught.value.__cause__, UnidentifiedImageError)
     assert caught.value.report["retained_count"] == 1
     assert caught.value.report["complete"] is False
     json.dumps(caught.value.to_dict(), allow_nan=False)
@@ -287,13 +319,15 @@ def test_iteration_time_decode_failure_is_attributed_and_unpublished(tmp_path):
     "reader",
     [
         lambda *_: None,
-        lambda *_: {"other": 1},
-        lambda *_: {"x": tf.constant(1, tf.int64)},
-        lambda *_: {"x": [1]},
-        lambda *_: {"x": 1, "metadata": {"example_id": "wrong"}},
+        lambda *_: {"other": np.int32(1)},
+        lambda *_: {"x": np.int64(1)},
+        lambda *_: {"x": np.array([1], dtype=np.int32)},
+        lambda *_: {"x": np.int32(1), "metadata": {"example_id": "wrong"}},
     ],
 )
-def test_invalid_records_are_not_coerced_or_dropped(tmp_path, reader):
+def test_invalid_records_are_not_coerced_or_dropped(
+    tmp_path: Path, reader: Any
+) -> None:
     with pytest.raises(InventoryLoadError) as caught:
         _admit(tmp_path, _source(tmp_path, [1], reader=reader))
     assert caught.value.issue["code"] == "invalid_record"
@@ -301,51 +335,56 @@ def test_invalid_records_are_not_coerced_or_dropped(tmp_path, reader):
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_required_adapter_lookup_preserves_legacy_fallback(tmp_path, monkeypatch):
-    from justdata.core.adapters import _ADAPTERS, _default_adapter
+def test_callable_adapter_transforms_records_and_noncallable_rejected(
+    tmp_path: Path,
+) -> None:
+    bad_source = replace(_source(tmp_path, [3]), adapter="legacy:name")  # type: ignore[arg-type]
+    with pytest.raises(InventoryLoadError) as caught:
+        _admit(tmp_path, bad_source)
+    assert caught.value.issue["code"] == "invalid_declaration"
 
-    unknown = "jd01-unregistered:variant"
-    assert get_adapter(unknown) is _default_adapter
-    with pytest.raises(ValueError, match="No adapter registered"):
-        get_adapter(unknown, required=True)
-    source = replace(_source(tmp_path, [3]), adapter=unknown)
-    with pytest.raises(InventoryLoadError, match="unknown_adapter"):
-        _admit(tmp_path, source)
-
-    monkeypatch.setitem(_ADAPTERS, "jd01:", lambda sample: {"x": sample["x"] + 1})
-    admitted = _admit(tmp_path, replace(source, adapter="jd01:reviewed"))
-    assert _rows(admitted.dataset)[0]["x"] == 4
-    assert _ids(admitted.dataset) == ["row-0"]
+    good_source = replace(
+        _source(tmp_path, [3]),
+        adapter=lambda sample: {"x": np.int32(int(sample["x"]) + 1)},
+    )
+    admitted = _admit(tmp_path, good_source)
+    assert int(_rows(admitted)[0]["x"]) == 4
+    assert _ids(admitted) == ["row-0"]
+    admitted.close()
 
 
-@pytest.mark.parametrize("phase", ["adapter", "validate"])
-def test_callback_failures_preserve_cause_and_record(tmp_path, phase):
+@pytest.mark.parametrize("hook", ["adapter", "validate"])
+def test_callback_failures_preserve_cause_and_record(tmp_path: Path, hook: str) -> None:
     cause = RuntimeError("domain validation failed")
 
-    def fail(sample):
+    def fail(sample: dict[str, Any]) -> Any:
+        del sample
         raise cause
 
-    source = replace(_source(tmp_path, [1]), **{phase: fail})
+    source = replace(_source(tmp_path, [1]), **{hook: fail})
     with pytest.raises(InventoryLoadError) as caught:
         _admit(tmp_path, source)
     assert caught.value.__cause__ is cause
     assert caught.value.issue["code"] == (
-        "adapter_failed" if phase == "adapter" else "invalid_record"
+        "adapter_failed" if hook == "adapter" else "invalid_record"
     )
     assert caught.value.issue["record_id"] == "row-0"
 
 
 @pytest.mark.parametrize("keep_none", [False, True])
-def test_declared_selection_reconciles_actual_identities(tmp_path, keep_none):
+def test_declared_selection_reconciles_actual_identities(
+    tmp_path: Path, keep_none: bool
+) -> None:
     selection = InventoryFilter(
-        "value-above-five:v1",
-        lambda sample: tf.greater(sample["x"], 100 if keep_none else 5),
+        "value-above-five",
+        "1.0",
+        predicate=lambda sample: bool(int(sample["x"]) > (100 if keep_none else 5)),
     )
     admitted = _admit(tmp_path, selection=selection)
     expected = [] if keep_none else ["row-0", "row-2"]
     group = admitted.report["splits"][0]
     assert group["requested_ids"] == ["row-0", "row-1", "row-2"]
-    assert group["retained_ids"] == _ids(admitted.dataset) == expected
+    assert group["retained_ids"] == _ids(admitted) == expected
     assert group["excluded_ids"] == (
         ["row-0", "row-1", "row-2"] if keep_none else ["row-1"]
     )
@@ -353,30 +392,35 @@ def test_declared_selection_reconciles_actual_identities(tmp_path, keep_none):
     assert admitted.report["excluded_count"] == 3 - len(expected)
     assert admitted.report["selection"] == {
         "inventory_id": "fixture-revision-1",
-        "transformation_id": "value-above-five:v1",
+        "filters": [{"name": "value-above-five", "version": "1.0"}],
     }
-    assert open_inventory(admitted.path).report == admitted.report
+    with open_inventory(admitted.path) as reopened:
+        assert reopened.report == admitted.report
+    admitted.close()
 
 
-def test_filter_cannot_hide_bad_record_or_mutate_snapshot(tmp_path):
+def test_filter_cannot_hide_bad_record_or_mutate_snapshot(tmp_path: Path) -> None:
     source = _source(tmp_path, [1, "invalid"])
     with pytest.raises(InventoryLoadError, match="reader_failed"):
         _admit(
-            tmp_path, source, selection=InventoryFilter("exclude-all", lambda _: False)
+            tmp_path,
+            source,
+            selection=InventoryFilter("exclude-all", "1.0", predicate=lambda _: False),
         )
 
-    def mutating_filter(sample):
-        sample["x"] = tf.constant(99)
-        sample["metadata"]["example_id"] = tf.constant("wrong")
+    def mutating_filter(sample: dict[str, Any]) -> bool:
+        sample["x"] = np.int32(99)
+        sample["metadata"]["example_id"] = "wrong"
         return True
 
     admitted = _admit(
         tmp_path,
         _source(tmp_path, [1]),
-        selection=InventoryFilter("keep", mutating_filter),
+        selection=InventoryFilter("keep", "1.0", predicate=mutating_filter),
     )
-    assert _ids(admitted.dataset) == ["row-0"]
-    assert _rows(admitted.dataset)[0]["x"] == 1
+    assert _ids(admitted) == ["row-0"]
+    assert int(_rows(admitted)[0]["x"]) == 1
+    admitted.close()
 
 
 @pytest.mark.parametrize(
@@ -387,111 +431,80 @@ def test_filter_cannot_hide_bad_record_or_mutate_snapshot(tmp_path):
         lambda _: (_ for _ in ()).throw(RuntimeError("bad filter")),
     ],
 )
-def test_filter_failure_is_not_exclusion(tmp_path, predicate):
+def test_filter_failure_is_not_exclusion(tmp_path: Path, predicate: Any) -> None:
     with pytest.raises(InventoryLoadError) as caught:
-        _admit(tmp_path, selection=InventoryFilter("broken", predicate))
+        _admit(
+            tmp_path, selection=InventoryFilter("broken", "1.0", predicate=predicate)
+        )
     assert caught.value.issue["code"] == "filter_failed"
     assert caught.value.issue["record_id"] == "row-0"
     assert caught.value.report["excluded_count"] == 0
 
 
-def test_variable_shapes_and_unicode_ids_roundtrip(tmp_path):
+def test_variable_shapes_and_unicode_ids_roundtrip(tmp_path: Path) -> None:
     records = [
         InventoryRecord(f"échantillon-{i}", metadata={"size": i + 1}) for i in range(3)
     ]
     source = InventorySource(
-        {"test": records}, lambda _, metadata: {"x": tf.range(metadata["size"])}
+        {"test": records},
+        lambda _, metadata: {"x": np.arange(metadata["size"], dtype=np.int32)},
     )
     admitted = _admit(
-        tmp_path, source, output_signature={"x": tf.TensorSpec([None], tf.int32)}
+        tmp_path, source, output_signature={"x": ArraySpec((None,), "int32")}
     )
-    assert _ids(open_inventory(admitted.path).dataset) == [r.record_id for r in records]
-    assert [row["x"].tolist() for row in _rows(admitted.dataset)] == [
-        [0],
-        [0, 1],
-        [0, 1, 2],
-    ]
+    with open_inventory(admitted.path, verify_sha256=True) as reopened:
+        assert _ids(reopened) == [r.record_id for r in records]
+        assert [row["x"].tolist() for row in _rows(reopened)] == [
+            [0],
+            [0, 1],
+            [0, 1, 2],
+        ]
+    admitted.close()
 
 
-@pytest.mark.parametrize("artifact", ["records.tfrecord", "schema.json", "report.json"])
-def test_snapshot_artifact_corruption_is_detected(tmp_path, artifact):
+@pytest.mark.parametrize("artifact", ["records.arrow", "metadata.arrow", "report.json"])
+def test_snapshot_artifact_corruption_is_detected(
+    tmp_path: Path, artifact: str
+) -> None:
     admitted = _admit(tmp_path)
+    admitted.close()
     path = admitted.path / artifact
-    path.write_bytes(path.read_bytes() + b"bad")
+    raw = bytearray(path.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    path.write_bytes(bytes(raw))
     with pytest.raises(InventoryLoadError) as caught:
-        open_inventory(admitted.path)
+        open_inventory(admitted.path, verify_sha256=True)
     assert caught.value.issue["code"] == "snapshot_digest_mismatch"
-    assert caught.value.issue["path"] == str(path)
 
 
-def test_incomplete_snapshot_cannot_be_opened_and_is_not_deleted(tmp_path):
-    path = tmp_path / "snapshot"
-    path.mkdir()
-    (path / "manifest.pending").write_text("{}")
+def test_incomplete_snapshot_and_existing_destination_protection(
+    tmp_path: Path,
+) -> None:
+    pending = tmp_path / "incomplete"
+    pending.mkdir()
+    (pending / "manifest.pending").write_text("{}", encoding="utf-8")
     with pytest.raises(InventoryLoadError, match="invalid_snapshot"):
-        open_inventory(path)
-    assert (path / "manifest.pending").read_text() == "{}"
+        open_inventory(pending)
+    assert (pending / "manifest.pending").read_text(encoding="utf-8") == "{}"
 
-
-def test_existing_destination_is_never_overwritten(tmp_path):
     source = _source(tmp_path)
     admitted = _admit(tmp_path, source)
     contents = {p.name: p.read_bytes() for p in admitted.path.iterdir()}
     with pytest.raises(InventoryLoadError, match="snapshot_exists"):
         _admit(tmp_path, source)
     assert contents == {p.name: p.read_bytes() for p in admitted.path.iterdir()}
-
-
-def test_snapshot_write_failure_cleans_owned_directory(tmp_path, monkeypatch):
-    original = Path.write_bytes
-
-    def fail(path, content):
-        if path.name == "schema.json":
-            raise OSError("disk full")
-        return original(path, content)
-
-    source = _source(tmp_path)
-    monkeypatch.setattr(Path, "write_bytes", fail)
-    with pytest.raises(InventoryLoadError) as caught:
-        _admit(tmp_path, source)
-    assert caught.value.issue["code"] == "snapshot_io"
-    assert caught.value.report["complete"] is False
-    assert not (tmp_path / "snapshot").exists()
-    assert all(Path(r.assets["value"].path).exists() for r in source.splits["test"])
-
-
-def test_snapshot_readback_detects_silently_missing_record(tmp_path, monkeypatch):
-    real_writer = tf.io.TFRecordWriter
-
-    class DroppingWriter:
-        def __init__(self, path):
-            self.writer = real_writer(path)
-            self.writes = 0
-
-        def __enter__(self):
-            return self
-
-        def write(self, value):
-            self.writes += 1
-            if self.writes != 2:
-                self.writer.write(value)
-
-        def __exit__(self, *_):
-            self.writer.close()
-
-    monkeypatch.setattr(tf.io, "TFRecordWriter", DroppingWriter)
-    with pytest.raises(InventoryLoadError, match="snapshot_io") as caught:
-        _admit(tmp_path)
-    assert caught.value.report["complete"] is False
-    assert not (tmp_path / "snapshot").exists()
+    admitted.close()
 
 
 @pytest.mark.parametrize(
     "change", ["disposition", "missing", "count", "selection", "failures"]
 )
-def test_reopen_rejects_inconsistent_report_even_with_updated_digest(tmp_path, change):
+def test_reopen_rejects_inconsistent_report_even_with_updated_digest(
+    tmp_path: Path, change: str
+) -> None:
     admitted = _admit(tmp_path)
-    report = admitted.report
+    admitted.close()
+    report = json.loads((admitted.path / "report.json").read_text(encoding="utf-8"))
     if change == "disposition":
         report["records"][0]["disposition"] = "excluded"
     elif change == "missing":
@@ -499,28 +512,29 @@ def test_reopen_rejects_inconsistent_report_even_with_updated_digest(tmp_path, c
     elif change == "count":
         report["retained_count"] -= 1
     elif change == "selection":
-        report["selection"] = {"inventory_id": "wrong", "transformation_id": "rule"}
+        report["selection"] = {
+            "inventory_id": "wrong",
+            "filters": [{"name": "rule", "version": "1.0"}],
+        }
     else:
         report["failures"] = "invalid failure list"
-    payload = json.dumps(report).encode()
+    payload = json.dumps(report).encode("utf-8")
     (admitted.path / "report.json").write_bytes(payload)
     manifest_path = admitted.path / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["artifacts"]["report.json"] = hashlib.sha256(payload).hexdigest()
-    manifest_path.write_text(json.dumps(manifest))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["fingerprint"] = hashlib.sha256(payload).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(InventoryLoadError, match="invalid_snapshot"):
-        open_inventory(admitted.path)
+        open_inventory(admitted.path, verify_sha256=True)
 
 
-@pytest.mark.parametrize(
-    "kind", ["digest", "metadata", "schema", "identity_schema", "selection"]
-)
-def test_invalid_declarations_fail_before_reading(tmp_path, kind):
-    def unread(*_):
+@pytest.mark.parametrize("kind", ["digest", "metadata", "identity_schema", "selection"])
+def test_invalid_declarations_fail_before_reading(tmp_path: Path, kind: str) -> None:
+    def unread(*_: Any) -> dict[str, Any]:
         pytest.fail("Invalid declarations must fail before payload I/O")
 
     source = _source(tmp_path, [1], reader=unread)
-    options = {}
+    options: dict[str, Any] = {}
     if kind == "digest":
         record = source.splits["test"][0]
         record = replace(
@@ -536,15 +550,15 @@ def test_invalid_declarations_fail_before_reading(tmp_path, kind):
                 ]
             },
         )
-    elif kind == "schema":
-        options["output_signature"] = {"x": tf.TensorSpec(None, tf.int32)}
     elif kind == "identity_schema":
-        options["output_signature"] = {
-            "x": tf.TensorSpec([], tf.int32),
-            "metadata": {"example_id": tf.TensorSpec([], tf.int64)},
-        }
+        options["output_signature"] = BatchSchema(
+            {
+                "x": ArraySpec((), "int32"),
+                "metadata": BatchSchema({"example_id": ArraySpec((), "int64")}),
+            }
+        )
     else:
-        options["selection"] = InventoryFilter("", lambda _: True)
+        options["selection"] = "not-a-filter"
     with pytest.raises(InventoryLoadError) as caught:
         _admit(tmp_path, source, **options)
     assert caught.value.issue["code"] in {
@@ -555,124 +569,68 @@ def test_invalid_declarations_fail_before_reading(tmp_path, kind):
     assert not (tmp_path / "snapshot").exists()
 
 
-def test_validator_mutations_do_not_change_validated_snapshot(tmp_path):
-    def validate(sample):
-        sample["metadata"]["example_id"] = tf.constant("wrong")
-        sample["x"] = tf.constant("wrong dtype")
+def test_validator_mutations_do_not_change_validated_snapshot(tmp_path: Path) -> None:
+    def validate(sample: dict[str, Any]) -> None:
+        sample["metadata"]["example_id"] = "wrong"
+        sample["x"] = "wrong dtype"
 
     source = replace(_source(tmp_path, [1]), validate=validate)
     admitted = _admit(tmp_path, source)
-    assert _ids(admitted.dataset) == ["row-0"]
-    assert _rows(admitted.dataset)[0]["x"] == 1
+    assert _ids(admitted) == ["row-0"]
+    assert int(_rows(admitted)[0]["x"]) == 1
+    admitted.close()
 
 
-def test_load_inventory_normal_raw_numpy_and_epoch_paths(tmp_path):
-    admitted = _admit(tmp_path)
-    options = dict(
-        preprocess_fn=_identity,
-        augment_fn=_identity,
-        late_augment_fn=_identity,
-        postprocess_fn=_identity,
-        map_parallel_calls=1,
-        private_threadpool_size=1,
-        deterministic=True,
-    )
-    batched, count = load_inventory(admitted, "validation", 2, 7, **options)
-    assert count == 2
-    rows = _rows(batched)
-    assert rows[0]["metadata"]["example_id"].tolist() == [b"row-0", b"row-1"]
-    assert rows[1]["metadata"]["example_id"].tolist() == [b"row-2", b""]
-    np.testing.assert_array_equal(rows[1]["padding_mask"], [True, False])
-    raw, tools = load_inventory(admitted, "train", 2, 7, return_raw_ds=True, **options)
-    epoch_a, _ = tools["finalize_epoch"](raw, seed=11, as_numpy=True)
-    epoch_b, _ = tools["finalize_epoch"](raw, seed=11, as_numpy=True)
-    for a, b in zip(epoch_a, epoch_b, strict=True):
-        for left, right in zip(tf.nest.flatten(a), tf.nest.flatten(b), strict=True):
-            np.testing.assert_array_equal(left, right)
-    numpy_rows, _ = load_inventory(
-        admitted, "validation", 2, 7, as_numpy=True, **options
-    )
-    assert isinstance(next(numpy_rows)["x"], np.ndarray)
-
-
-@pytest.mark.parametrize("argument", ["source_filter_fn", "filter_fn"])
-def test_strict_loader_rejects_undeclared_filters(tmp_path, argument):
-    with pytest.raises(ValueError, match="InventoryFilter"):
-        load_inventory(
-            _admit(tmp_path), "validation", 2, 0, **{argument: lambda _: True}
-        )
-
-
-@pytest.mark.parametrize("modality", ["vision", "acoustic"])
-def test_strict_loader_supports_both_modality_pipelines(tmp_path, modality):
-    from justdata.core.registry import get_pipeline
-    import justdata.vision  # noqa: F401
-    import justdata.acoustic  # noqa: F401
-
-    if modality == "vision":
-        sample = {
-            "image": tf.ones([8, 10, 3], tf.uint8),
-            "label": tf.constant(1, tf.int64),
-        }
-        pipeline = get_pipeline(
-            "vision/classification",
-            apply_presets=False,
-            aug_kwargs={"image_size": 8},
-            postproc_kwargs={"image_size": 8, "num_classes": 2},
-        )
-    else:
-        sample = {
-            "waveform": tf.ones([64, 1], tf.float32),
-            "sample_rate": tf.constant(16000, tf.int32),
-            "label": tf.constant(1, tf.int64),
-        }
-        pipeline = get_pipeline("acoustic/identity", apply_presets=False)
+def test_load_inventory_executes_v2_pipeline_and_exports_config(tmp_path: Path) -> None:
+    records = [InventoryRecord(f"inv-{i}", metadata={"ordinal": i}) for i in range(3)]
     source = InventorySource(
-        {"test": [InventoryRecord(f"{modality}-{i}") for i in range(3)]},
-        lambda *_: sample,
+        {"test": records},
+        lambda _p, m: {
+            "features": np.full((4, 4), float(m["ordinal"] + 1), dtype=np.float32),
+            "label": np.int32(m["ordinal"] % 2),
+        },
     )
-    signature = tf.nest.map_structure(
-        lambda value: tf.TensorSpec(value.shape, value.dtype), sample
+    admitted = _admit(
+        tmp_path,
+        source,
+        output_signature={
+            "features": ArraySpec((4, 4), "float32"),
+            "label": ArraySpec((), "int32"),
+        },
     )
-    admitted = _admit(tmp_path, source, output_signature=signature)
-    ds, count = load_inventory(
-        admitted,
-        "validation",
-        2,
-        0,
-        pipeline=pipeline,
+    spec = SyntheticV2Spec(host_scale=2.0)
+    opts = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        seed=7,
+        num_workers=0,
+        drop_remainder=False,
         metadata_mode="full",
-        map_parallel_calls=1,
-        private_threadpool_size=1,
     )
-    assert count == 2
-    batches = _rows(ds)
-    assert batches[0]["metadata"]["example_id"].tolist() == [
-        f"{modality}-0".encode(),
-        f"{modality}-1".encode(),
-    ]
-    np.testing.assert_array_equal(batches[-1]["padding_mask"], [True, False])
-
-
-def test_strict_inventory_loader_exports_executed_configuration(tmp_path):
-    from justdata.core.registry import get_pipeline
-    import justdata.acoustic  # noqa: F401
-
-    admitted = _admit(tmp_path)
-    pipeline = get_pipeline("acoustic/identity", apply_presets=False, overrides={})
-    _dataset, count, config = load_inventory(
-        admitted,
-        "validation",
-        2,
-        7,
-        pipeline=pipeline,
-        return_config=True,
-        map_parallel_calls=1,
-        private_threadpool_size=1,
+    bundle = load_inventory(
+        admitted, spec, loader_options=opts, topology=TopologySpec()
     )
+    assert bundle.cardinality == 2
+    with bundle.iter_host() as it:
+        batches = list(it)
+    assert list(batches[0]["metadata"]["example_id"]) == ["inv-0", "inv-1"]
+    assert list(batches[1]["metadata"]["example_id"]) == ["inv-2", ""]
+    np.testing.assert_array_equal(batches[1]["padding_mask"], [True, False])
 
-    assert count == 2
-    snapshot = config.to_dict()
-    assert snapshot["schema_version"] == 1
-    assert snapshot["pipeline"]["name"] == "acoustic/identity"
-    assert snapshot["execution"]["batching"]["batch_size"] == 2
+    snap = bundle.config.to_dict()
+    assert snap["schema_version"] == 2
+    assert snap["loader_options"]["global_batch_size"] == 2
+
+    # AdmittedInventory rejects pre_filter under load()
+    from justdata.jax.loader import load
+
+    with pytest.raises(ValueError, match="pre_filter"):
+        load(
+            admitted,
+            None,
+            spec,
+            loader_options=opts,
+            topology=TopologySpec(),
+            pre_filter=filter_by_metadata(example_id="inv-0"),
+        )
+    admitted.close()

@@ -1,14 +1,15 @@
 import json
 from uuid import uuid4
 
+import justdata.acoustic  # noqa: F401
 from justdata.acoustic.configs import (
-    AudioPreset,
     AudioPreprocessConfig,
+    AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.acoustic.presets import get_resolved_preset, register_preset
+from justdata.core.registry import PRESET_REGISTRY
 
 
 def make_audio_preset(name: str) -> AudioPreset:
@@ -29,17 +30,18 @@ def make_audio_preset(name: str) -> AudioPreset:
         frontend=FrontendConfig(name="raw_waveform"),
         label_transform=LabelTransformConfig(mode="index", num_classes=10),
         layout="bt",
-        train_augment={"none": True},
+        train_augment={},
     )
 
 
-def test_acoustic_resolved_preset_serializes_and_hashes():
+def test_acoustic_registered_preset_serializes_and_hashes():
     name = f"unit_audio_{uuid4().hex}"
-    register_preset(name, make_audio_preset(name))
+    PRESET_REGISTRY.register(name, make_audio_preset(name))
 
-    resolved = get_resolved_preset(name)
+    resolved = AudioPreset.from_preset(name)
     data = json.loads(resolved.to_json())
 
     assert data["target_sample_rate"] == 16000
     assert data["frontend"]["name"] == "raw_waveform"
-    assert resolved.hash() == get_resolved_preset(name).hash()
+    assert resolved.hash() == AudioPreset.from_preset(name).hash()
+    assert resolved.preset_hash() == AudioPreset.from_preset(name).preset_hash()

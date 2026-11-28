@@ -1,20 +1,28 @@
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
-import tensorflow as tf
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.compat.efficientat import (
+from justdata.acoustic.device.compat.efficientat import efficientat_logmel
+from justdata.acoustic.presets import (
+    dcase2025_task1_dymn_32k_1s,
+    dcase2025_task1_efficientat_32k_1s,
     efficientat_frontend,
-    efficientat_logmel,
 )
-from justdata.core.registry import get_pipeline
+from justdata.core.specs import LoaderOptions
+from justdata.jax.loader import load
+from loader_harness import InMemoryRecordSource
 
 
 pytestmark = pytest.mark.golden
 
 GOLDEN_ROOT = Path(__file__).parent / "golden"
+
+_PRESET_BUILDERS = {
+    "dcase2025_task1_efficientat_32k_1s": dcase2025_task1_efficientat_32k_1s,
+    "dcase2025_task1_dymn_32k_1s": dcase2025_task1_dymn_32k_1s,
+}
 
 
 def _inputs():
@@ -27,10 +35,12 @@ def _inputs():
 
 def test_efficientat_eval_frontend_matches_upstream_fixture():
     waveform, expected = _inputs()
-    actual = efficientat_logmel(tf.constant(waveform[:, None]), efficientat_frontend())
+    actual = efficientat_logmel(
+        jnp.asarray(waveform[:, None], dtype=jnp.float32), efficientat_frontend()
+    )
 
     np.testing.assert_allclose(
-        np.squeeze(actual.numpy(), axis=-1).T,
+        np.squeeze(np.asarray(actual), axis=-1).T,
         expected,
         rtol=3e-3,
         atol=3e-3,
@@ -43,19 +53,29 @@ def test_efficientat_eval_frontend_matches_upstream_fixture():
 )
 def test_efficientat_and_dymn_eval_pipelines_match_upstream_fixture(preset):
     waveform, expected = _inputs()
-    pipeline = get_pipeline(
-        dataset="dcase2025_task1",
-        preset=preset,
-        pipeline_name="acoustic/classification",
+    source = InMemoryRecordSource(
+        records=(
+            {
+                "waveform": np.asarray(waveform, dtype=np.float32),
+                "sample_rate": np.int32(32000),
+                "label": np.int64(0),
+            },
+        ),
+        name=f"golden_{preset}",
     )
-    preprocess, augment, _late_augment, postprocess = pipeline.build(is_training=False)
-    sample = preprocess(
-        {
-            "waveform": tf.constant(waveform),
-            "sample_rate": tf.constant(32000, tf.int32),
-            "label": tf.constant(0, tf.int64),
-        }
+    bundle = load(
+        source,
+        None,
+        _PRESET_BUILDERS[preset](),
+        loader_options=LoaderOptions(
+            mode="eval",
+            global_batch_size=1,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
     )
-    actual = postprocess(augment(sample))["features"].numpy()
+    with bundle.iter_ready() as it:
+        actual = np.asarray(next(it)["features"][0])
 
     np.testing.assert_allclose(actual[0], expected, rtol=3e-3, atol=3e-3)

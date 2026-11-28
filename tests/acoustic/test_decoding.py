@@ -1,7 +1,11 @@
 import numpy as np
-import tensorflow as tf
+import pytest
 
-from justdata.acoustic.decoding import decode_wav_file
+from justdata.acoustic.host.decoding import (
+    AudioDecoder,
+    DecodeAudioTransform,
+    decode_wav_file,
+)
 
 
 def test_decode_wav_float32_range(tmp_path, write_wav_file):
@@ -12,12 +16,11 @@ def test_decode_wav_float32_range(tmp_path, write_wav_file):
 
     waveform, sample_rate = decode_wav_file(path)
 
-    values = waveform.numpy()
-    assert waveform.dtype == tf.float32
-    assert sample_rate.numpy() == 16000
-    assert values.min() >= -1.0
-    assert values.max() <= 1.0
-    assert np.isclose(values[0, 0], -1.0)
+    assert waveform.dtype == np.float32
+    assert int(sample_rate) == 16000
+    assert waveform.min() >= -1.0
+    assert waveform.max() <= 1.0
+    assert np.isclose(waveform[0, 0], -1.0)
 
 
 def test_decode_wav_shape_t_c_for_mono(tmp_path, write_wav_file):
@@ -41,3 +44,22 @@ def test_decode_wav_shape_t_c_for_stereo(tmp_path, write_wav_file):
     waveform, _ = decode_wav_file(path)
 
     assert waveform.shape == (4, 2)
+
+
+def test_audio_decoder_enforces_max_samples_budget(tmp_path, write_wav_file):
+    path = write_wav_file(tmp_path / "long.wav", np.zeros(128, dtype=np.int16))
+    decoder = AudioDecoder(max_samples=32)
+
+    with pytest.raises(ValueError, match="exceed"):
+        decoder.decode_file(path)
+
+
+def test_decode_audio_transform_decodes_path_sample(tmp_path, write_wav_file):
+    path = write_wav_file(tmp_path / "sample.wav", np.arange(8, dtype=np.int16))
+    transform = DecodeAudioTransform()
+
+    result = transform({"path": str(path)})
+
+    assert result["waveform"].shape == (8, 1)
+    assert result["waveform"].dtype == np.float32
+    assert int(result["sample_rate"]) == 16000

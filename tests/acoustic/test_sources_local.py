@@ -1,15 +1,14 @@
 import csv
 
 import numpy as np
-import tensorflow as tf
 
-from justdata.acoustic.sources import load_local_audio_manifest_splits
+from justdata.acoustic.host.sources.local import load_local_audio_manifest_splits
 
 
 def _write_manifest(path, rows):
-    with path.open("w", encoding="utf-8", newline="") as f:
+    with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
-            f,
+            handle,
             fieldnames=[
                 "path",
                 "label",
@@ -54,9 +53,9 @@ def test_local_manifest_loader_cardinality(tmp_path, write_wav_file):
         ],
     )
 
-    ds = load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])[0]
+    src = load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])[0]
 
-    assert tf.data.Dataset.cardinality(ds).numpy() == 1
+    assert len(src) == 1
 
 
 def test_local_manifest_preserves_filename_and_clip_id(tmp_path, write_wav_file):
@@ -79,8 +78,13 @@ def test_local_manifest_preserves_filename_and_clip_id(tmp_path, write_wav_file)
         ],
     )
 
-    ds = load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])[0]
-    sample = next(iter(ds))
+    src = load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])[0]
+    meta = src.get_record_metadata(0)
+    sample = src[0]
 
-    assert sample["filename"].numpy() == b"train.wav"
-    assert sample["clip_id"].numpy() == b"clip-train"
+    assert meta["filename"] == "train.wav"
+    assert meta["clip_id"] == "clip-train"
+    assert sample["metadata"]["filename"] == "train.wav"
+    assert sample["metadata"]["clip_id"] == "clip-train"
+    assert sample["waveform"].shape == (8, 1)
+    assert int(sample["label"]) == 1

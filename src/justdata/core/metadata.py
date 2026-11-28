@@ -1,22 +1,19 @@
+"""Metadata projection, hashing, and main-process JSONL sidecar tracking."""
+
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import hashlib
 import json
+from numbers import Integral
 import os
+from pathlib import Path
 import tempfile
 import threading
-from collections.abc import Mapping
-from numbers import Integral
-from pathlib import Path
-from typing import Any, Iterable, Literal
-
-import numpy as np
-import tensorflow as tf
+from typing import Any, Literal
 
 
 def python_value(value: Any) -> Any:
-    if hasattr(value, "numpy"):
-        value = value.numpy()
     if isinstance(value, bytes):
         return value.decode("utf-8")
     if hasattr(value, "tolist"):
@@ -37,13 +34,10 @@ def get_metadata_value(sample: dict, key: str) -> Any | None:
 
 def _is_numeric_metadata_value(value: Any) -> bool:
     if hasattr(value, "dtype"):
-        dtype = value.dtype
-        if dtype == tf.string:
-            return False
-        kind = getattr(dtype, "kind", None)
+        kind = getattr(value.dtype, "kind", None)
         if kind is not None:
             return kind in {"b", "i", "u", "f", "c"}
-        return True
+        return False
     return isinstance(value, (bool, int, float, complex))
 
 
@@ -81,35 +75,6 @@ def apply_metadata_mode(
     return result
 
 
-def _flatten_metadata(metadata: dict, prefix: tuple[str, ...] = ()):
-    leaves = []
-    for key, value in metadata.items():
-        path = prefix + (key,)
-        if isinstance(value, dict):
-            leaves.extend(_flatten_metadata(value, path))
-        else:
-            leaves.append((path, value))
-    return leaves
-
-
-def _identity_structure(value):
-    if isinstance(value, dict):
-        return {key: _identity_structure(child) for key, child in value.items()}
-    return tf.identity(value)
-
-
-def _attach_metadata(sample: dict, fields: dict[str, tf.Tensor]) -> dict:
-    """Merge numeric transport fields into metadata once they have been computed.
-
-    Every output tensor depends on ``fields`` so a sidecar callback cannot be
-    pruned even when a later stage drops the transport fields.
-    """
-    with tf.control_dependencies(list(fields.values())):
-        result = _identity_structure(sample)
-        result["metadata"] = result["metadata"] | fields
-        return result
-
-
 def json_value(value: Any) -> Any:
     value = python_value(value)
     if isinstance(value, Mapping):
@@ -133,14 +98,6 @@ def _assign_nested(target: dict, path: tuple[str, ...], value: Any) -> None:
     for key in path[:-1]:
         current = current.setdefault(key, {})
     current[path[-1]] = value
-
-
-def _nested_metadata(values_by_path: dict[tuple[str, ...], Any]) -> dict:
-    """Rebuild nested metadata from flattened leaf paths."""
-    nested = {}
-    for path, value in values_by_path.items():
-        _assign_nested(nested, path, value)
-    return nested
 
 
 def _sidecar_example_id(values_by_path: dict[tuple[str, ...], Any]) -> int:
@@ -187,28 +144,20 @@ def _path_lock(path: Path) -> threading.Lock:
         return _path_locks.setdefault(path.resolve(), threading.Lock())
 
 
-def _record_fingerprint(metadata: dict, identity: dict | None) -> np.ndarray:
-    encoded = json.dumps(
-        {"metadata": metadata, "identity": identity},
-        ensure_ascii=False,
-        sort_keys=True,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    digest = hashlib.sha256(encoded).digest()
-    return np.asarray(
-        [
-            int.from_bytes(digest[start : start + 8], "big", signed=True)
-            for start in range(0, 32, 8)
-        ],
-        dtype=np.int64,
-    )
-
-
 _TRANSPORT_FIELDS = {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
 
 
-def _read_v2_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
+def _contains_string(value: Any) -> bool:
+    if isinstance(value, str):
+        return True
+    if isinstance(value, Mapping):
+        return any(_contains_string(child) for child in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_string(child) for child in value)
+    return False
+
+
+def _read_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
     """Read scalar metadata rows directly from ``metadata.arrow`` without opening ``records.arrow``."""
     import pyarrow as pa
     import pyarrow.ipc as pa_ipc
@@ -251,33 +200,15 @@ def _read_v2_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
             rows.append(row)
         return rows
 
-    rows = []
-    for idx in range(num_rows):
-        rows.append({name: column_data[name][idx] for name in table.column_names})
-    return rows
-
-
-def _is_v2_admitted_inventory(admitted: Any) -> bool:
-    import importlib
-
-    try:
-        mod = importlib.import_module("justdata.core._inventory_v2")
-    except ModuleNotFoundError:
-        mod = None
-
-    admitted_v2_cls = getattr(mod, "AdmittedInventory", None)
-    if isinstance(admitted_v2_cls, type) and isinstance(admitted, admitted_v2_cls):
-        return True
-    return (
-        hasattr(admitted, "path")
-        and hasattr(admitted, "report")
-        and isinstance(admitted.report, Mapping)
-        and not hasattr(admitted, "dataset")
-        and (Path(admitted.path) / "metadata.arrow").is_file()
-    )
+    return [
+        {name: column_data[name][idx] for name in table.column_names}
+        for idx in range(num_rows)
+    ]
 
 
 class MetadataSidecar:
+    """Main-process metadata and dynamic view sidecar persisted atomically as JSONL."""
+
     def __init__(
         self,
         *,
@@ -457,7 +388,7 @@ class MetadataSidecar:
         self._closed = True
 
     @classmethod
-    def from_metadata(cls, records: Iterable[Mapping[str, Any]]) -> "MetadataSidecar":
+    def from_metadata(cls, records: Iterable[Mapping[str, Any]]) -> MetadataSidecar:
         """Build a complete immutable source mapping before an iterator is consumed."""
         sidecar = cls(immutable=True)
         for record in records:
@@ -472,23 +403,13 @@ class MetadataSidecar:
         return sidecar
 
     @classmethod
-    def from_inventory(cls, admitted: Any) -> "MetadataSidecar":
+    def from_inventory(cls, admitted: Any) -> MetadataSidecar:
         """Bind admitted source records to complete IDs and verified assets."""
-        if hasattr(admitted, "dataset"):
-            from justdata.core.inventory import AdmittedInventory
+        from justdata.core.inventory import AdmittedInventory
 
-            if not isinstance(admitted, AdmittedInventory):
-                raise TypeError("admitted must be an AdmittedInventory.")
-            rows = [
-                json_value(sample["metadata"])
-                for sample in admitted.dataset.as_numpy_iterator()
-            ]
-        elif _is_v2_admitted_inventory(admitted):
-            rows = [
-                json_value(row) for row in _read_v2_inventory_metadata_rows(admitted)
-            ]
-        else:
+        if not isinstance(admitted, AdmittedInventory):
             raise TypeError("admitted must be an AdmittedInventory.")
+        rows = [json_value(row) for row in _read_inventory_metadata_rows(admitted)]
 
         report = {
             record["record_id"]: record
@@ -609,7 +530,7 @@ class MetadataSidecar:
                     temporary.unlink(missing_ok=True)
 
     @classmethod
-    def read_jsonl(cls, path: str) -> "MetadataSidecar":
+    def read_jsonl(cls, path: str) -> MetadataSidecar:
         sidecar = cls()
         with Path(path).open("r", encoding="utf-8") as handle:
             for line in handle:
@@ -648,288 +569,13 @@ class MetadataSidecar:
         ).hexdigest()
 
 
-def attach_sidecar_writer(
-    ds: tf.data.Dataset,
-    path: str,
-    *,
-    policy: Literal["resume", "create", "overwrite"] = "resume",
-    map_parallel_calls: int = tf.data.AUTOTUNE,
-) -> tf.data.Dataset:
-    output = Path(path)
-    if policy not in {"resume", "create", "overwrite"}:
-        raise ValueError("Unknown sidecar metadata policy.")
-    if policy == "create" and output.exists():
-        raise FileExistsError(f"Sidecar already exists: {output}")
-    if policy == "overwrite":
-        MetadataSidecar().write_jsonl(path, policy="overwrite")
-    elif not output.exists():
-        MetadataSidecar().write_jsonl(path, policy="create")
-
-    def add_writer(sample):
-        metadata = sample.get("metadata")
-        if not isinstance(metadata, dict):
-            raise ValueError("Sidecar transport requires sample metadata.")
-        if _TRANSPORT_FIELDS & metadata.keys():
-            raise ValueError("Sidecar transport field names are reserved.")
-
-        leaves = _flatten_metadata(metadata)
-        all_paths = [leaf_path for leaf_path, _ in leaves]
-        all_values = [value for _, value in leaves]
-
-        def write_record(*values):
-            values_by_path = {
-                leaf_path: python_value(value)
-                for leaf_path, value in zip(all_paths, values)
-            }
-            source_metadata = _nested_metadata(values_by_path)
-            example_id = _sidecar_example_id(values_by_path)
-            pending = MetadataSidecar()
-            pending.add(
-                example_id, source_metadata, identity=_identity(source_metadata)
-            )
-            pending.write_jsonl(str(output), policy="resume")
-            return example_id, _record_fingerprint(
-                source_metadata, pending.identities[example_id]
-            )
-
-        marker, fingerprint = tf.py_function(
-            write_record, all_values, Tout=(tf.int64, tf.int64)
-        )
-        marker.set_shape([])
-        fingerprint.set_shape([4])
-        return _attach_metadata(
-            sample, {"row_id": marker, "row_fingerprint": fingerprint}
-        )
-
-    return ds.map(add_writer, num_parallel_calls=map_parallel_calls)
-
-
-def attach_sidecar_mapping(
-    ds: tf.data.Dataset,
-    sidecar: MetadataSidecar,
-    *,
-    map_parallel_calls: int = tf.data.AUTOTUNE,
-) -> tf.data.Dataset:
-    """Attach verified numeric keys using a detached, complete source mapping."""
-    records = {key: json_value(value) for key, value in sidecar.records.items()}
-    identities = {key: json_value(value) for key, value in sidecar.identities.items()}
-    if len(records) != len(identities):
-        raise ValueError(
-            "Immutable sidecar needs full identity evidence for every row."
-        )
-
-    def bind(sample):
-        metadata = sample.get("metadata")
-        if not isinstance(metadata, dict):
-            raise ValueError("Sidecar transport requires sample metadata.")
-        if _TRANSPORT_FIELDS & metadata.keys():
-            raise ValueError("Sidecar transport field names are reserved.")
-        leaves = _flatten_metadata(metadata)
-        paths = [path for path, _ in leaves]
-
-        def lookup(*values):
-            by_path = {path: python_value(value) for path, value in zip(paths, values)}
-            key = _sidecar_example_id(by_path)
-            supplied = _nested_metadata(by_path)
-            if key not in records:
-                raise ValueError(f"Unknown sidecar ID {key}.")
-            if _identity(supplied) != identities[key]:
-                raise ValueError(f"Conflicting identity for sidecar ID {key}.")
-            for name, value in json_value(supplied).items():
-                if records[key].get(name) != value:
-                    raise ValueError(f"Conflicting metadata for sidecar ID {key}.")
-            return key, _record_fingerprint(records[key], identities[key])
-
-        row_id, fingerprint = tf.py_function(
-            lookup, [value for _, value in leaves], Tout=(tf.int64, tf.int64)
-        )
-        row_id.set_shape([])
-        fingerprint.set_shape([4])
-        return _attach_metadata(
-            sample, {"row_id": row_id, "row_fingerprint": fingerprint}
-        )
-
-    return ds.map(bind, num_parallel_calls=map_parallel_calls)
-
-
-def _contains_string(value: Any) -> bool:
-    if isinstance(value, str):
-        return True
-    if isinstance(value, Mapping):
-        return any(_contains_string(child) for child in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_string(child) for child in value)
-    return False
-
-
-def _require_one_sidecar_source(
-    sidecar: MetadataSidecar | None, path: str | None
-) -> None:
-    if (sidecar is None) == (path is None):
-        raise ValueError(
-            "Choose either a sidecar path or an immutable metadata sidecar."
-        )
-
-
-def attach_sidecar_views(
-    ds: tf.data.Dataset,
-    *,
-    sidecar: MetadataSidecar | None = None,
-    path: str | None = None,
-    map_parallel_calls: int = tf.data.AUTOTUNE,
-) -> tf.data.Dataset:
-    """Persist string view metadata under a distinct numeric view key."""
-    _require_one_sidecar_source(sidecar, path)
-    known = (
-        {}
-        if sidecar is None
-        else {key: json_value(value) for key, value in sidecar.records.items()}
-    )
-    known_views = (
-        {}
-        if sidecar is None
-        else {key: json_value(value) for key, value in sidecar.view_records.items()}
-    )
-
-    def bind(sample):
-        metadata = sample.get("metadata")
-        if not isinstance(metadata, dict) or "row_id" not in metadata:
-            raise ValueError("Sidecar views require metadata.row_id.")
-        if {"view_id", "view_fingerprint"} & metadata.keys():
-            raise ValueError("view_id and view_fingerprint are reserved.")
-        leaves = _flatten_metadata(metadata)
-        paths = [leaf_path for leaf_path, _ in leaves]
-
-        def register(*values):
-            full = _nested_metadata(
-                {
-                    leaf_path: python_value(value)
-                    for leaf_path, value in zip(paths, values)
-                }
-            )
-            source_id = int(full["row_id"])
-            source_records = (
-                known if path is None else MetadataSidecar.read_jsonl(path).records
-            )
-            if source_id not in source_records:
-                raise ValueError(f"Unknown sidecar ID {source_id}.")
-            source = source_records[source_id]
-            dynamic = {
-                name: value
-                for name, value in full.items()
-                if name not in {"row_id", "row_fingerprint"}
-                and (name not in source or source[name] != value)
-            }
-            if not _contains_string(dynamic):
-                return 0, np.zeros(4, dtype=np.int64)
-            view_id = MetadataSidecar.view_key(dynamic)
-            if path is not None:
-                pending = MetadataSidecar()
-                pending.add_view(source_id, view_id, dynamic)
-                pending.write_jsonl(path)
-            elif known_views.get((source_id, view_id)) != dynamic:
-                raise ValueError(
-                    f"Unknown or conflicting sidecar view {(source_id, view_id)}."
-                )
-            return view_id, _record_fingerprint(
-                dynamic, {"source_id": source_id, "view_id": view_id}
-            )
-
-        view_id, fingerprint = tf.py_function(
-            register, [value for _, value in leaves], Tout=(tf.int64, tf.int64)
-        )
-        view_id.set_shape([])
-        fingerprint.set_shape([4])
-        return _attach_metadata(
-            sample, {"view_id": view_id, "view_fingerprint": fingerprint}
-        )
-
-    return ds.map(bind, num_parallel_calls=map_parallel_calls)
-
-
-def _sidecar_fingerprints(
-    sidecar: MetadataSidecar,
-) -> tuple[dict[int, np.ndarray], dict[tuple[int, int], np.ndarray]]:
-    """Fingerprint every source row and view of a sidecar mapping."""
-    rows = {
-        key: _record_fingerprint(value, sidecar.identities.get(key))
-        for key, value in sidecar.records.items()
-    }
-    views = {
-        key: _record_fingerprint(value, {"source_id": key[0], "view_id": key[1]})
-        for key, value in sidecar.view_records.items()
-    }
-    return rows, views
-
-
-def verify_sidecar_keys(
-    ds: tf.data.Dataset,
-    *,
-    sidecar: MetadataSidecar | None = None,
-    path: str | None = None,
-    map_parallel_calls: int = tf.data.AUTOTUNE,
-) -> tf.data.Dataset:
-    """Check joins after caches that can skip the source mapping callback."""
-    _require_one_sidecar_source(sidecar, path)
-    known = ({}, {}) if sidecar is None else _sidecar_fingerprints(sidecar)
-
-    def verify(sample):
-        metadata = sample.get("metadata")
-        if (
-            not isinstance(metadata, dict)
-            or not {
-                "row_id",
-                "row_fingerprint",
-            }
-            <= metadata.keys()
-        ):
-            raise ValueError("Sidecar-backed samples need row_id and row_fingerprint.")
-
-        def check(value, fingerprint, view_value, view_fingerprint):
-            key = int(python_value(value))
-            available, available_views = (
-                known
-                if path is None
-                else _sidecar_fingerprints(MetadataSidecar.read_jsonl(path))
-            )
-            if key not in available:
-                raise ValueError(f"Unknown sidecar ID {key}; rebuild the mapping.")
-            if not np.array_equal(fingerprint, available[key]):
-                raise ValueError(f"Conflicting sidecar mapping for ID {key}.")
-            view_id = int(python_value(view_value))
-            if view_id:
-                view_key = (key, view_id)
-                if view_key not in available_views:
-                    raise ValueError(f"Unknown sidecar view {view_key}.")
-                if not np.array_equal(view_fingerprint, available_views[view_key]):
-                    raise ValueError(f"Conflicting sidecar view {view_key}.")
-            elif not np.array_equal(view_fingerprint, np.zeros(4, dtype=np.int64)):
-                raise ValueError("Invalid empty sidecar view fingerprint.")
-            return key
-
-        marker = tf.py_function(
-            check,
-            [
-                metadata["row_id"],
-                metadata["row_fingerprint"],
-                metadata["view_id"],
-                metadata["view_fingerprint"],
-            ],
-            Tout=tf.int64,
-        )
-        marker.set_shape([])
-        return _attach_metadata(sample, {"row_id": marker})
-
-    return ds.map(verify, num_parallel_calls=map_parallel_calls)
-
-
 def validate_sidecar_usage(
     sidecar: MetadataSidecar | None,
     *,
     metadata_mode: str,
     process_count: int = 1,
 ) -> None:
-    """Enforce v2 sidecar metadata-mode and multi-host immutability invariants."""
+    """Enforce sidecar metadata-mode and multi-host immutability invariants."""
     if sidecar is None:
         return
     if not isinstance(sidecar, MetadataSidecar):
@@ -947,14 +593,10 @@ def validate_sidecar_usage(
 
 
 __all__ = [
+    "MetadataSidecar",
     "apply_metadata_mode",
-    "attach_sidecar_mapping",
-    "attach_sidecar_views",
-    "verify_sidecar_keys",
-    "attach_sidecar_writer",
     "get_metadata_value",
     "json_value",
-    "MetadataSidecar",
     "numeric_metadata",
     "python_value",
     "stable_int64_hash",

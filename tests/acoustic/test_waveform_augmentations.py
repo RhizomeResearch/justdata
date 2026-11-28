@@ -1,9 +1,13 @@
 import numpy as np
-import tensorflow as tf
 
-from augmentation_harness import assert_different_seed_can_change_output
-from justdata.acoustic.augment import (
+from augmentation_harness import (
+    assert_host_transform_different_rng_changes_output,
+    assert_host_transform_same_rng_same_output,
+)
+from justdata.acoustic.host.waveform_augment import (
+    RandomGain,
     additive_noise,
+    build_waveform_augment_transforms,
     codec_simulation,
     dynamic_range_compression,
     make_colored_noise,
@@ -16,32 +20,24 @@ from justdata.acoustic.augment import (
     time_shift,
 )
 from justdata.acoustic.schema import METADATA, SAMPLE_RATE, WAVEFORM
-from justdata.acoustic.tasks import make_augmentations
 
 
-def _waveform(length: int = 2048) -> tf.Tensor:
-    t = tf.linspace(0.0, 1.0, length)
-    x = 0.5 * tf.sin(2.0 * np.pi * 17.0 * t)
-    return x[:, tf.newaxis]
+def _waveform(length: int = 2048) -> np.ndarray:
+    t = np.linspace(0.0, 1.0, length, dtype=np.float32)
+    x = 0.5 * np.sin(2.0 * np.pi * 17.0 * t).astype(np.float32)
+    return x[:, np.newaxis]
 
 
-def test_random_gain_different_seed_different_output():
-    def transform(x, seed, is_training):
-        return random_gain(
-            x,
-            16000,
-            seed=seed,
-            prob=1.0,
-            min_db=-6.0,
-            max_db=6.0,
-            is_training=is_training,
-        )
+def test_random_gain_seed_contract():
+    transform = RandomGain(prob=1.0, min_db=-6.0, max_db=6.0)
+    sample = {WAVEFORM: _waveform(), SAMPLE_RATE: np.int32(16000)}
 
-    assert_different_seed_can_change_output(transform, _waveform())
+    assert_host_transform_same_rng_same_output(transform, sample)
+    assert_host_transform_different_rng_changes_output(transform, sample)
 
 
 def test_random_gain_db_scale_exact_for_forced_gain():
-    audio = tf.constant([[0.25], [-0.5], [1.0]], dtype=tf.float32)
+    audio = np.array([[0.25], [-0.5], [1.0]], dtype=np.float32)
 
     result = random_gain(
         audio,
@@ -52,7 +48,7 @@ def test_random_gain_db_scale_exact_for_forced_gain():
         max_db=6.0,
     )
 
-    np.testing.assert_allclose(result.numpy(), audio.numpy() * (10.0 ** (6.0 / 20.0)))
+    np.testing.assert_allclose(result, audio * (10.0 ** (6.0 / 20.0)), rtol=1e-6)
 
 
 def test_time_shift_roll_preserves_energy():
@@ -68,14 +64,14 @@ def test_time_shift_roll_preserves_energy():
     )
 
     np.testing.assert_allclose(
-        tf.reduce_sum(tf.square(result)).numpy(),
-        tf.reduce_sum(tf.square(audio)).numpy(),
+        np.sum(np.square(result)),
+        np.sum(np.square(audio)),
         rtol=1e-6,
     )
 
 
 def test_time_shift_zero_inserts_zeros():
-    audio = tf.reshape(tf.range(10, dtype=tf.float32), [10, 1])
+    audio = np.arange(10, dtype=np.float32).reshape(10, 1)
 
     result = time_shift(
         audio,
@@ -85,8 +81,8 @@ def test_time_shift_zero_inserts_zeros():
         shift_samples=3,
     )
 
-    np.testing.assert_allclose(result.numpy()[:3, 0], [0.0, 0.0, 0.0])
-    np.testing.assert_allclose(result.numpy()[3:, 0], np.arange(7, dtype=np.float32))
+    np.testing.assert_allclose(result[:3, 0], [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(result[3:, 0], np.arange(7, dtype=np.float32))
 
 
 def test_random_crop_shape():
@@ -110,16 +106,13 @@ def test_additive_noise_snr_close():
         noise_kind="white",
     )
     noise = result - audio
-    snr_db = 10.0 * np.log10(
-        tf.reduce_mean(tf.square(audio)).numpy()
-        / tf.reduce_mean(tf.square(noise)).numpy()
-    )
+    snr_db = 10.0 * np.log10(np.mean(np.square(audio)) / np.mean(np.square(noise)))
 
     assert abs(snr_db - 20.0) < 0.2
 
 
 def test_pink_noise_spectrum_slope_negative():
-    noise = make_colored_noise([8192, 1], seed=[6, 0], kind="pink").numpy()[:, 0]
+    noise = make_colored_noise((8192, 1), seed=[6, 0], kind="pink")[:, 0]
     spectrum = np.fft.rfft(noise)
     power = np.abs(spectrum[1:]) ** 2
     frequencies = np.arange(1, power.shape[0] + 1)
@@ -130,15 +123,15 @@ def test_pink_noise_spectrum_slope_negative():
 
 
 def test_polarity_inversion_sign_flip():
-    audio = tf.constant([[0.25], [-0.5], [1.0]], dtype=tf.float32)
+    audio = np.array([[0.25], [-0.5], [1.0]], dtype=np.float32)
 
     result = polarity_inversion(audio, seed=[7, 0], prob=1.0)
 
-    np.testing.assert_allclose(result.numpy(), -audio.numpy())
+    np.testing.assert_allclose(result, -audio)
 
 
 def test_random_clipping_threshold_respected():
-    audio = tf.constant([[-0.9], [-0.2], [0.2], [0.9]], dtype=tf.float32)
+    audio = np.array([[-0.9], [-0.2], [0.2], [0.9]], dtype=np.float32)
 
     result = random_clipping(
         audio,
@@ -148,12 +141,12 @@ def test_random_clipping_threshold_respected():
         max_threshold=0.3,
     )
 
-    assert np.max(np.abs(result.numpy())) <= 0.300001
-    np.testing.assert_allclose(result.numpy()[:, 0], [-0.3, -0.2, 0.2, 0.3])
+    assert float(np.max(np.abs(result))) <= 0.300001
+    np.testing.assert_allclose(result[:, 0], [-0.3, -0.2, 0.2, 0.3])
 
 
 def test_dynamic_range_compression_reduces_peaks():
-    audio = tf.constant([[0.05], [0.2], [0.9], [-0.95]], dtype=tf.float32)
+    audio = np.array([[0.05], [0.2], [0.9], [-0.95]], dtype=np.float32)
 
     result = dynamic_range_compression(
         audio,
@@ -165,18 +158,18 @@ def test_dynamic_range_compression_reduces_peaks():
         ratio_max=4.0,
     )
 
-    assert tf.reduce_max(tf.abs(result)).numpy() < tf.reduce_max(tf.abs(audio)).numpy()
+    assert float(np.max(np.abs(result))) < float(np.max(np.abs(audio)))
 
 
 def test_rir_convolution_shape():
-    audio = tf.concat([_waveform(128), _waveform(128) * 0.5], axis=1)
+    audio = np.concatenate([_waveform(128), _waveform(128) * 0.5], axis=1)
 
     result = rir_convolution(
         audio,
         16000,
         seed=[10, 0],
         prob=1.0,
-        rir=tf.constant([0.5, 1.0, 0.5], dtype=tf.float32),
+        rir=np.array([0.5, 1.0, 0.5], dtype=np.float32),
     )
 
     assert result.shape == audio.shape
@@ -195,30 +188,29 @@ def test_codec_simulation_no_nan():
 
     for codec in ("mulaw", "alaw", "mp3_proxy"):
         result = codec_simulation(audio, 16000, seed=[12, 0], prob=1.0, codec=codec)
-        assert np.isfinite(result.numpy()).all()
+        assert np.isfinite(result).all()
 
 
-def test_augment_pipeline_preserves_metadata():
+def test_waveform_augment_transforms_preserve_metadata():
     sample = {
         WAVEFORM: _waveform(128),
-        SAMPLE_RATE: tf.constant(16000, dtype=tf.int32),
-        "label": tf.constant(3, dtype=tf.int64),
+        SAMPLE_RATE: np.int32(16000),
+        "label": np.int64(3),
         METADATA: {
-            "clip_id": tf.constant("clip-a"),
-            "fold": tf.constant(2, dtype=tf.int32),
+            "clip_id": "clip-a",
+            "fold": np.int32(2),
         },
     }
-    augment = make_augmentations(
-        waveform_augmentations={
-            "random_gain": {"prob": 1.0, "min_db": 6.0, "max_db": 6.0}
-        },
-        is_training=True,
+    transforms = build_waveform_augment_transforms(
+        {"random_gain": {"prob": 1.0, "min_db": 6.0, "max_db": 6.0}}
     )
+    rng = np.random.Generator(np.random.PCG64(13))
+    result = sample
+    for transform in transforms:
+        result = transform(result, rng if transform.is_stochastic else None)
 
-    result = augment(sample, seed=tf.constant([13, 0], dtype=tf.int32))
-
-    assert result["label"].numpy() == sample["label"].numpy()
+    assert int(result["label"]) == int(sample["label"])
     assert result[METADATA].keys() == sample[METADATA].keys()
-    assert result[METADATA]["clip_id"].numpy() == sample[METADATA]["clip_id"].numpy()
-    assert result[METADATA]["fold"].numpy() == sample[METADATA]["fold"].numpy()
-    assert not np.array_equal(result[WAVEFORM].numpy(), sample[WAVEFORM].numpy())
+    assert result[METADATA]["clip_id"] == sample[METADATA]["clip_id"]
+    assert int(result[METADATA]["fold"]) == int(sample[METADATA]["fold"])
+    assert not np.array_equal(result[WAVEFORM], sample[WAVEFORM])

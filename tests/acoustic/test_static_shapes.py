@@ -3,18 +3,18 @@ from dataclasses import replace
 import pytest
 
 from justdata.acoustic.configs import (
-    AudioPreset,
     AudioPreprocessConfig,
+    AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     MelConfig,
     STFTConfig,
     SegmentStrategyConfig,
+    expected_audio_static_shape,
 )
-from justdata.acoustic.postprocessing import expected_audio_static_shape
 
 
-def _preset(sample_rate: int, duration: float, hop_length: int):
+def _preset(sample_rate: int, duration: float, hop_length: int) -> AudioPreset:
     return AudioPreset(
         name="unit_static",
         input_duration=duration,
@@ -38,7 +38,7 @@ def _preset(sample_rate: int, duration: float, hop_length: int):
                 win_length=400,
                 hop_length=hop_length,
             ),
-            mel=MelConfig(n_mels=64),
+            mel=MelConfig(n_mels=64, filterbank_impl="kaldi_compatible"),
         ),
         label_transform=LabelTransformConfig(mode="index", num_classes=10),
         layout="btf",

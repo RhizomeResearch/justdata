@@ -2,49 +2,48 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-import tensorflow as tf
 
 import justdata.acoustic  # noqa: F401
-from justdata.acoustic.compat.efficientat import DCASE_CLASSES
 from justdata.acoustic.configs import (
     AudioPreset,
     FrontendConfig,
     MelConfig,
+    expected_audio_static_shape,
 )
-from justdata.acoustic.postprocessing import expected_audio_static_shape
-from justdata.acoustic.presets import get_dataset_presets, get_resolved_preset
+from justdata.acoustic.presets import DCASE_CLASSES
 from justdata.acoustic.schema import FEATURES, SAMPLE_RATE, WAVEFORM
-from justdata.core.registry import get_pipeline
-
+from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
+from justdata.core.specs import LoaderOptions
+from justdata.jax.loader import load
 
 EXPECTED_HASHES = {
-    "audio_default_16k_waveform": "7124f208319ef89d",
-    "audio_default_32k_logmel64": "16f8c92045d8d983",
-    "audio_default_32k_logmel128": "6f49846d0426bcd5",
-    "audioset_32k_10s_logmel128": "311f9c6e0359c382",
-    "audioset_32k_10s_logmel64": "314867d1ea97bd98",
-    "audioset_16k_10s_logmel64": "6059a52472ca9f8a",
-    "efficientat_32k_10s_logmel128": "399f8161d8bb5936",
-    "dymn_32k_10s_logmel128": "70bc6a224672a7fa",
-    "dcase2025_task1_efficientat_32k_1s": "cf83407bd742f0b7",
-    "dcase2025_task1_dymn_32k_1s": "9325444075a854a3",
-    "dcase2025_task1_native_44k_1s": "52715459bb61fcd6",
-    "dcase2025_task1_efficientat_32k_1s_zero_pad_to_10s": "ae7f5f75cfa3696e",
-    "dcase2025_task1_efficientat_32k_1s_repeat_to_10s": "aa942a90a1ea3a05",
-    "passt_32k_10s_logmel128": "eb08a69e03151c55",
-    "dcase2025_task1_passt_32k_1s": "0407bd7621aa317d",
-    "dcase2025_task1_passt_32k_1s_zero_pad_to_10s": "97c31dd0bf56ec3e",
-    "dcase2025_task1_passt_32k_1s_repeat_to_10s": "a64def0f1ef35804",
-    "ced_tiny_16k_logmel64": "0acadb6fee016e45",
-    "ced_mini_16k_logmel64": "46bd8555981e360e",
-    "ced_small_16k_logmel64": "614366169b87a8ce",
-    "ced_base_16k_logmel64": "a8ff171e53b635e3",
-    "dcase2025_task1_ced_16k_1s": "720dc02dfcb8d488",
-    "panns_cnn14_32k_10s_logmel64": "97ed26846a8414d0",
-    "panns_cnn14_16k_10s_logmel64": "fb15456c0ed7f41e",
-    "ast_audioset_16k_10s_fbank128": "06eda668ab21fe52",
-    "ast_esc50_16k_5s_fbank128": "9cb6fdc96448c9b8",
-    "ast_speechcommands_16k_1s_fbank128": "3a7ba9da20303687",
+    "ast_audioset_16k_10s_fbank128": "fc9d18f6336f2b0f",
+    "ast_esc50_16k_5s_fbank128": "bb1a55768794d0f9",
+    "ast_speechcommands_16k_1s_fbank128": "ccb100ff9ff829f0",
+    "audio_default_16k_waveform": "a86c17d5c15697ff",
+    "audio_default_32k_logmel128": "daa3c39de8ce239b",
+    "audio_default_32k_logmel64": "1625f251e7ec42df",
+    "audioset_16k_10s_logmel64": "5988ffd652828c48",
+    "audioset_32k_10s_logmel128": "a721d2a15f94b1bc",
+    "audioset_32k_10s_logmel64": "e1636c3e80df8f71",
+    "ced_base_16k_logmel64": "e569fed9bcc4a87d",
+    "ced_mini_16k_logmel64": "e46bc766f7ea0cdc",
+    "ced_small_16k_logmel64": "5767d54ce1eebb63",
+    "ced_tiny_16k_logmel64": "4c92b1c0e984a3cc",
+    "dcase2025_task1_ced_16k_1s": "f23e12ede14ac6ca",
+    "dcase2025_task1_dymn_32k_1s": "2e337d412bacb5d8",
+    "dcase2025_task1_efficientat_32k_1s": "2b77140dd8ef0c8c",
+    "dcase2025_task1_efficientat_32k_1s_repeat_to_10s": "a4fbc26b976fd688",
+    "dcase2025_task1_efficientat_32k_1s_zero_pad_to_10s": "1c3fceeed4576793",
+    "dcase2025_task1_native_44k_1s": "caf8a55d70859a2a",
+    "dcase2025_task1_passt_32k_1s": "a3b76e5ab821520d",
+    "dcase2025_task1_passt_32k_1s_repeat_to_10s": "c76af75ad5e92bd8",
+    "dcase2025_task1_passt_32k_1s_zero_pad_to_10s": "2d5ced5eb8559177",
+    "dymn_32k_10s_logmel128": "d435a2d9d5d5a726",
+    "efficientat_32k_10s_logmel128": "d61c61865a5c7cc8",
+    "panns_cnn14_16k_10s_logmel64": "e63c2e97f1db8a09",
+    "panns_cnn14_32k_10s_logmel64": "eea297a6fead7ea8",
+    "passt_32k_10s_logmel128": "de0d4ba612d865e8",
 }
 
 EXPECTED_SHAPES = {
@@ -79,18 +78,18 @@ EXPECTED_SHAPES = {
 
 
 def _preset(name: str) -> AudioPreset:
-    return AudioPreset.from_dict(get_dataset_presets(name))
+    return AudioPreset.from_preset(name)
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED_HASHES))
 def test_preset_exists_serializes_hashes_and_has_declared_shape(name):
-    raw = get_dataset_presets(name)
-    preset = AudioPreset.from_dict(raw)
+    preset = _preset(name)
+    raw = preset.to_dict()
 
     assert preset.name == name
+    assert preset.preprocess.resampler == "soxr"
     assert AudioPreset.from_json(preset.to_json()) == preset
     assert preset.hash() == EXPECTED_HASHES[name]
-    assert get_resolved_preset(name).hash() == EXPECTED_HASHES[name]
     assert set(raw["frontend"]) <= set(FrontendConfig.__dataclass_fields__)
     assert expected_audio_static_shape(preset) == EXPECTED_SHAPES[name]
 
@@ -179,9 +178,11 @@ def test_efficientat_preset_fields():
     assert preset.target_sample_rate == 32000
     assert preset.preprocess.channel_strategy == "mono_mean"
     assert preset.preprocess.normalize_waveform == "none"
+    assert preset.frontend.stft is not None
     assert preset.frontend.stft.n_fft == 1024
     assert preset.frontend.stft.win_length == 800
     assert preset.frontend.stft.hop_length == 320
+    assert preset.frontend.mel is not None
     assert preset.frontend.mel.n_mels == 128
     assert preset.frontend.mel.f_max == 15000.0
     assert preset.frontend.mel.mel_scale == "htk"
@@ -202,9 +203,11 @@ def test_dymn_preset_aliases_efficientat_frontend():
 def test_passt_preset_win_length_800_not_1024():
     preset = _preset("passt_32k_10s_logmel128")
 
+    assert preset.frontend.stft is not None
     assert preset.frontend.stft.n_fft == 1024
     assert preset.frontend.stft.win_length == 800
     assert preset.frontend.stft.hop_length == 320
+    assert preset.frontend.mel is not None
     assert preset.frontend.mel.mel_scale == "htk"
     assert preset.frontend.mel.mel_norm == "none"
     assert preset.frontend.mel.filterbank_impl == "efficientat_kaldi"
@@ -222,31 +225,56 @@ def test_passt_patchout_not_enabled_eval():
     assert "patchout" not in preset.eval_views
 
 
+class _SingleWaveSource:
+    def __init__(self, waveform: np.ndarray, sample_rate: int = 32000) -> None:
+        self._waveform = waveform
+        self._sample_rate = sample_rate
+
+    def __len__(self) -> int:
+        return 1
+
+    def get_record_metadata(self, index: int) -> dict[str, object]:
+        del index
+        return {"example_id": "wave-0"}
+
+    def __getitem__(self, index: int) -> dict[str, object]:
+        del index
+        return {
+            WAVEFORM: self._waveform,
+            SAMPLE_RATE: np.int32(self._sample_rate),
+            "label": np.int64(0),
+            "metadata": {"example_id": "wave-0"},
+        }
+
+    def source_digest(self) -> str:
+        return "single-wave-passt"
+
+
 def test_passt_assembled_pipeline_applies_patchout_after_frontend():
-    pipeline = get_pipeline(
-        dataset="dcase2025_task1",
-        preset="dcase2025_task1_passt_32k_1s",
-        apply_presets=True,
+    preset = _preset("dcase2025_task1_passt_32k_1s")
+    waveform = np.sin(np.linspace(0.0, 400.0, 32000, dtype=np.float32))[:, None]
+    source = _SingleWaveSource(waveform, sample_rate=32000)
+
+    train_opts = LoaderOptions(
+        global_batch_size=1, mode="train", seed=13, num_workers=0
     )
-    waveform = tf.sin(tf.linspace(0.0, 400.0, 32000))
-    sample = {WAVEFORM: waveform, SAMPLE_RATE: tf.constant(32000, tf.int32)}
+    eval_opts = LoaderOptions(global_batch_size=1, mode="eval", seed=13, num_workers=0)
 
-    preprocess, augment, late_augment, postprocess = pipeline.build(is_training=True)
-    processed = postprocess(augment(preprocess(sample), seed=[7, 2]))
-    batch = tf.nest.map_structure(lambda value: value[tf.newaxis, ...], processed)
-    first = late_augment(batch, seed=[13, 5])
-    second = late_augment(batch, seed=[13, 5])
+    train_bundle_1 = load(source, "dev_train_25", preset, loader_options=train_opts)
+    train_bundle_2 = load(source, "dev_train_25", preset, loader_options=train_opts)
+    eval_bundle = load(source, "dev_test", preset, loader_options=eval_opts)
 
-    assert batch[FEATURES].shape == (1, 1, 128, 100)
+    with train_bundle_1.iter_ready() as it1:
+        first = next(it1)
+    with train_bundle_2.iter_ready() as it2:
+        second = next(it2)
+    with eval_bundle.iter_ready() as it_eval:
+        eval_batch = next(it_eval)
+
+    assert eval_batch[FEATURES].shape == (1, 1, 128, 100)
     assert first[FEATURES].shape == (1, 1, 124, 60)
-    np.testing.assert_array_equal(first[FEATURES], second[FEATURES])
-
-    preprocess, augment, late_augment, postprocess = pipeline.build(is_training=False)
-    processed = postprocess(augment(preprocess(sample), seed=[7, 2]))
-    eval_batch = tf.nest.map_structure(lambda value: value[tf.newaxis, ...], processed)
-
     np.testing.assert_array_equal(
-        late_augment(eval_batch, seed=[13, 5])[FEATURES], eval_batch[FEATURES]
+        np.asarray(first[FEATURES]), np.asarray(second[FEATURES])
     )
 
 
@@ -260,6 +288,7 @@ def test_ced_preset_uses_16k_64mel():
         preset = _preset(name)
         assert preset.target_sample_rate == 16000
         assert preset.frontend.name == "logmel"
+        assert preset.frontend.mel is not None
         assert preset.frontend.mel.n_mels == 64
         assert preset.layout == "btf"
 
@@ -295,6 +324,7 @@ def test_dcase_10s_policy_explicit_in_name():
 
 def test_preset_hash_includes_frontend():
     preset = _preset("efficientat_32k_10s_logmel128")
+    assert preset.frontend.mel is not None
     changed = replace(
         preset,
         frontend=replace(
@@ -315,22 +345,22 @@ def test_preset_hash_includes_duration_policy():
     assert changed.hash() != preset.hash()
 
 
-def test_model_presets_register_with_core_resolver():
-    pipeline = get_pipeline(
-        dataset="audioset",
-        preset="efficientat_32k_10s_logmel128",
-        apply_presets=True,
-    )
+def test_model_presets_register_with_core_registry():
+    preset = PRESET_REGISTRY.get("efficientat_32k_10s_logmel128")
+    info = DATASET_REGISTRY.get("audioset")
 
-    assert pipeline.modality == "acoustic"
-    assert pipeline.kwargs["name"] == "efficientat_32k_10s_logmel128"
-    assert pipeline.kwargs["frontend"]["stft"]["win_length"] == 800
+    assert isinstance(preset, AudioPreset)
+    assert info.modality == "acoustic"
+    assert preset.name == "efficientat_32k_10s_logmel128"
+    assert preset.frontend.stft is not None
+    assert preset.frontend.stft.win_length == 800
 
 
 def test_panns_reference_presets_use_documented_window_hop_and_mel_bins():
     p32 = _preset("panns_cnn14_32k_10s_logmel64")
     p16 = _preset("panns_cnn14_16k_10s_logmel64")
 
+    assert p32.frontend.stft is not None
     assert p32.frontend.stft.sample_rate == 32000
     assert p32.frontend.stft.n_fft == 1024
     assert p32.frontend.stft.hop_length == 320
@@ -340,11 +370,13 @@ def test_panns_reference_presets_use_documented_window_hop_and_mel_bins():
         f_max=14000.0,
         mel_scale="slaney",
         mel_norm="slaney",
-        filterbank_impl="librosa",
+        filterbank_impl="slaney",
     )
+    assert p16.frontend.stft is not None
     assert p16.frontend.stft.sample_rate == 16000
     assert p16.frontend.stft.n_fft == 512
     assert p16.frontend.stft.hop_length == 160
+    assert p16.frontend.mel is not None
     assert p16.frontend.mel.f_max == 8000.0
 
 
@@ -355,6 +387,7 @@ def test_ast_presets_match_official_recipe_constants():
 
     assert audioset.frontend.name == "ast_kaldi_fbank"
     assert audioset.target_sample_rate == 16000
+    assert audioset.frontend.stft is not None
     assert audioset.frontend.stft.n_fft == 512
     assert audioset.frontend.stft.win_length == 400
     assert audioset.frontend.stft.hop_length == 160

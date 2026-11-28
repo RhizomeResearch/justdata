@@ -1,13 +1,25 @@
+"""JAX-free declarative acoustic configs, augmentation configs, and ``AudioPreset`` spec."""
+
 from __future__ import annotations
 
-import dataclasses
-import hashlib
-import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Literal, Self
+from importlib.metadata import PackageNotFoundError, version as package_version
+import math
+from typing import Any, Literal, Self
 
+from justdata.acoustic.schema import FEATURES, WAVEFORM
+from justdata.core.protocols import ArraySpec, BatchSchema, HostTransform
+from justdata.core.specs import (
+    HostStage,
+    PipelinePlan,
+    PipelineSpec,
+    _SerializableConfig,
+)
 
+AudioLayout = Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
+OutputKind = Literal["waveform", "features"]
+AudioDtype = Literal["float32", "float16", "bfloat16"]
 SegmentPadMode = Literal["zero", "repeat", "reflect"]
 DurationPolicy = Literal[
     "keep_1s",
@@ -18,14 +30,38 @@ DurationPolicy = Literal[
     "none",
 ]
 LabelTransformMode = Literal["index", "one_hot", "multi_hot", "text", "event_frames"]
+ResamplerMode = Literal["soxr", "identity"]
+FilterbankImpl = Literal[
+    "kaldi_compatible",
+    "slaney",
+    "htk",
+    "torchaudio",
+    "efficientat_kaldi",
+]
 
-
-def _canonical_json(config: Any) -> str:
-    return json.dumps(dataclasses.asdict(config), sort_keys=True, separators=(",", ":"))
-
-
-def _short_hash(config: Any) -> str:
-    return hashlib.sha256(_canonical_json(config).encode("utf-8")).hexdigest()[:16]
+_SUPPORTED_CUTPOINTS: tuple[str, ...] = (
+    "host_preprocessed",
+    "host_ready",
+    "device_frontend",
+)
+_VALID_START_CUTPOINTS: frozenset[str | None] = frozenset(
+    {None, "host_preprocessed", "host_ready", "device_frontend"}
+)
+_AST_TIME_AXIS: dict[str, int] = {"btf": 0, "bft": 1, "bcft": 2, "btfc": 0}
+_WAVEFORM_AUG_NAMES: frozenset[str] = frozenset(
+    {
+        "random_gain",
+        "random_time_shift",
+        "random_crop",
+        "additive_noise",
+        "polarity_inversion",
+        "random_clipping",
+        "dynamic_range_compression",
+        "rir_convolution",
+        "speed_perturb",
+        "codec_simulation",
+    }
+)
 
 
 def _ensure_literal(field_name: str, value: Any, allowed: set[Any]) -> None:
@@ -39,9 +75,27 @@ def _ensure_positive(field_name: str, value: int | float | None) -> None:
         value is None
         or isinstance(value, bool)
         or not isinstance(value, (int, float))
+        or not math.isfinite(value)
         or value <= 0
     ):
         raise ValueError(f"{field_name} must be positive; got {value!r}")
+
+
+def _ensure_probability(name: str, value: float) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not (0.0 <= value <= 1.0)
+    ):
+        raise ValueError(f"{name} must be in [0, 1]; got {value!r}")
+
+
+def _ensure_order(
+    name_min: str, min_value: float, name_max: str, max_value: float
+) -> None:
+    if min_value > max_value:
+        raise ValueError(f"{name_min} must be <= {name_max}")
 
 
 def _tuple_value(value: Any) -> Any:
@@ -56,34 +110,269 @@ def _tuple_or_scalar_value(value: Any) -> Any:
     return value
 
 
-class _SerializableConfig:
-    __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[Any]]]
+def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _collect_acoustic_backend_versions() -> dict[str, str]:
+    """Return installed audio backend versions without importing JAX or C extensions."""
+    versions: dict[str, str] = {}
+    for pkg in ("soundfile", "soxr", "av"):
+        try:
+            versions[pkg] = package_version(pkg)
+        except PackageNotFoundError:
+            continue
+    return dict(sorted(versions.items()))
+
+
+def _coordinate_schema_fields(
+    *,
+    include_repetition_index: bool = False,
+) -> dict[str, ArraySpec]:
+    fields: dict[str, ArraySpec] = {
+        "padding_mask": ArraySpec((None,), "bool"),
+        "global_record_index": ArraySpec((None,), "int64"),
+        "epoch": ArraySpec((), "int32"),
+        "view": ArraySpec((), "int32"),
+        "batch_index": ArraySpec((), "int64"),
+    }
+    if include_repetition_index:
+        fields["repetition_index"] = ArraySpec((None,), "int32")
+    return fields
+
+
+def compute_num_frames(
+    num_samples: int,
+    *,
+    n_fft: int,
+    win_length: int,
+    hop_length: int,
+    center: bool,
+) -> int:
+    """Compute the number of STFT frames for ``pad_end=False`` framing."""
+    pad = n_fft // 2 if center else 0
+    numerator = num_samples + 2 * pad - win_length
+    if numerator < 0:
+        return 0
+    return 1 + numerator // hop_length
+
+
+def unbatched_shape_for_layout(
+    layout: AudioLayout,
+    *,
+    output_kind: OutputKind,
+    time: int | None,
+    frequency: int | None = None,
+    channels: int | None = None,
+) -> tuple[int | None, ...]:
+    """Return unbatched model input shape for ``layout`` and ``output_kind``."""
+    if output_kind == "waveform":
+        if layout == "bt":
+            return (time,)
+        if layout == "btc":
+            return (time, channels)
+        raise ValueError(f"Layout {layout!r} is not valid for waveform output")
+
+    if output_kind != "features":
+        raise ValueError(f"Unknown acoustic output kind: {output_kind!r}")
+
+    if layout == "btf":
+        return (time, frequency)
+    if layout == "bft":
+        return (frequency, time)
+    if layout == "bcft":
+        return (channels, frequency, time)
+    if layout == "btfc":
+        return (time, frequency, channels)
+    raise ValueError(f"Layout {layout!r} is not valid for feature output")
+
+
+@dataclass(frozen=True)
+class RandomGainConfig(_SerializableConfig):
+    prob: float = 0.5
+    min_db: float = -12.0
+    max_db: float = 12.0
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        _ensure_order("min_db", self.min_db, "max_db", self.max_db)
+        return self
+
+
+@dataclass(frozen=True)
+class RandomTimeShiftConfig(_SerializableConfig):
+    prob: float = 0.5
+    max_shift_seconds: float = 0.5
+    mode: Literal["roll", "zero"] = "roll"
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        if self.max_shift_seconds < 0:
+            raise ValueError("max_shift_seconds must be non-negative")
+        if self.mode not in {"roll", "zero"}:
+            raise ValueError("mode must be one of 'roll' or 'zero'")
+        return self
+
+
+@dataclass(frozen=True)
+class AdditiveNoiseConfig(_SerializableConfig):
+    prob: float = 0.5
+    snr_db_min: float = 5.0
+    snr_db_max: float = 30.0
+    noise_kind: Literal["white", "pink", "brown"] = "white"
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        _ensure_order("snr_db_min", self.snr_db_min, "snr_db_max", self.snr_db_max)
+        if self.noise_kind not in {"white", "pink", "brown"}:
+            raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
+        return self
+
+
+@dataclass(frozen=True)
+class RandomClippingConfig(_SerializableConfig):
+    prob: float = 0.2
+    min_threshold: float = 0.2
+    max_threshold: float = 1.0
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        if self.min_threshold <= 0 or self.max_threshold <= 0:
+            raise ValueError("clipping thresholds must be positive")
+        _ensure_order(
+            "min_threshold",
+            self.min_threshold,
+            "max_threshold",
+            self.max_threshold,
+        )
+        return self
+
+
+@dataclass(frozen=True)
+class DynamicRangeCompressionConfig(_SerializableConfig):
+    prob: float = 0.3
+    threshold_db_min: float = -30.0
+    threshold_db_max: float = -6.0
+    ratio_min: float = 2.0
+    ratio_max: float = 8.0
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        _ensure_order(
+            "threshold_db_min",
+            self.threshold_db_min,
+            "threshold_db_max",
+            self.threshold_db_max,
+        )
+        if self.ratio_min < 1.0 or self.ratio_max < 1.0:
+            raise ValueError("compression ratios must be >= 1")
+        _ensure_order("ratio_min", self.ratio_min, "ratio_max", self.ratio_max)
+        return self
+
+
+@dataclass(frozen=True)
+class RIRConvolutionConfig(_SerializableConfig):
+    prob: float = 0.3
+    rir_dataset: str | None = None
+    normalize_ir: bool = True
+    compensate_delay: bool = True
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        return self
+
+
+@dataclass(frozen=True)
+class SpeedPerturbConfig(_SerializableConfig):
+    prob: float = 0.3
+    rates: tuple[float, ...] = (0.9, 1.0, 1.1)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "rates", tuple(self.rates))
         self.validate()
 
-    def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        if not self.rates:
+            raise ValueError("rates must be non-empty")
+        if any(rate <= 0 for rate in self.rates):
+            raise ValueError("all speed perturb rates must be positive")
+        return self
 
-    def to_json(self) -> str:
-        return _canonical_json(self)
 
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
-        if isinstance(data, cls):
-            return data
-        if not isinstance(data, Mapping):
-            raise TypeError(f"{cls.__name__} requires a mapping or {cls.__name__}")
-        return cls(**data)
+@dataclass(frozen=True)
+class CodecSimulationConfig(_SerializableConfig):
+    prob: float = 0.2
+    codec: Literal["mulaw", "alaw", "mp3_proxy"] = "mulaw"
+    bitrate: int | None = None
 
-    @classmethod
-    def from_json(cls, data: str) -> Self:
-        return cls.from_dict(json.loads(data))
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        if self.codec not in {"mulaw", "alaw", "mp3_proxy"}:
+            raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
+        if self.bitrate is not None and self.bitrate <= 0:
+            raise ValueError("bitrate must be positive when set")
+        return self
 
-    def hash(self) -> str:
-        return _short_hash(self)
 
-    def validate(self) -> _SerializableConfig:
+@dataclass(frozen=True)
+class AudioMixupConfig(_SerializableConfig):
+    alpha: float
+    prob: float
+    label_mode: Literal["single_label", "multi_label", "event_frames"]
+
+    def validate(self) -> Self:
+        if self.alpha <= 0:
+            raise ValueError("alpha must be positive")
+        _ensure_probability("prob", self.prob)
+        if self.label_mode not in {"single_label", "multi_label", "event_frames"}:
+            raise ValueError(
+                "label_mode must be one of 'single_label', 'multi_label', or "
+                "'event_frames'"
+            )
+        return self
+
+
+@dataclass(frozen=True)
+class AudioCutMixSpecConfig(_SerializableConfig):
+    alpha: float
+    prob: float
+    axes: Literal["time", "frequency", "time_frequency"]
+
+    def validate(self) -> Self:
+        if self.alpha <= 0:
+            raise ValueError("alpha must be positive")
+        _ensure_probability("prob", self.prob)
+        if self.axes not in {"time", "frequency", "time_frequency"}:
+            raise ValueError(
+                "axes must be one of 'time', 'frequency', or 'time_frequency'"
+            )
+        return self
+
+
+@dataclass(frozen=True)
+class AudioWavMixConfig(_SerializableConfig):
+    alpha: float
+    prob: float
+
+    def validate(self) -> Self:
+        if self.alpha <= 0:
+            raise ValueError("alpha must be positive")
+        _ensure_probability("prob", self.prob)
+        return self
+
+
+@dataclass(frozen=True)
+class AudioBatchMixStyleConfig(_SerializableConfig):
+    prob: float
+    mix: Literal["global", "frequency", "channel"]
+
+    def validate(self) -> Self:
+        _ensure_probability("prob", self.prob)
+        if self.mix not in {"global", "frequency", "channel"}:
+            raise ValueError("mix must be one of 'global', 'frequency', or 'channel'")
         return self
 
 
@@ -95,15 +384,13 @@ class AudioPreprocessConfig(_SerializableConfig):
     channel_strategy: Literal["mono_mean", "mono_left", "mono_right", "keep"] = (
         "mono_mean"
     )
-    resampler: Literal["tensorflow", "soxr", "kaiser_best", "hf_audio", "identity"] = (
-        "tensorflow"
-    )
+    resampler: ResamplerMode = "soxr"
     normalize_waveform: Literal["none", "peak", "rms", "lufs"] = "none"
     remove_dc_offset: bool = False
     clip_value: float | None = None
     cache_after_resample: bool = True
 
-    def validate(self) -> AudioPreprocessConfig:
+    def validate(self) -> Self:
         _ensure_positive("target_sample_rate", self.target_sample_rate)
         _ensure_literal("dtype", self.dtype, {"float32"})
         _ensure_literal("waveform_range", self.waveform_range, {"[-1,1]"})
@@ -112,11 +399,7 @@ class AudioPreprocessConfig(_SerializableConfig):
             self.channel_strategy,
             {"mono_mean", "mono_left", "mono_right", "keep"},
         )
-        _ensure_literal(
-            "resampler",
-            self.resampler,
-            {"tensorflow", "soxr", "kaiser_best", "hf_audio", "identity"},
-        )
+        _ensure_literal("resampler", self.resampler, {"soxr", "identity"})
         _ensure_literal(
             "normalize_waveform",
             self.normalize_waveform,
@@ -141,7 +424,7 @@ class SegmentStrategyConfig(_SerializableConfig):
     min_duration: float | None = None
     duration_policy: DurationPolicy = "none"
 
-    def validate(self) -> SegmentStrategyConfig:
+    def validate(self) -> Self:
         _ensure_positive("clip_duration", self.clip_duration)
         _ensure_literal(
             "train_mode",
@@ -207,7 +490,7 @@ class STFTConfig(_SerializableConfig):
             object.__setattr__(self, "periodic", None)
         self.validate()
 
-    def validate(self) -> STFTConfig:
+    def validate(self) -> Self:
         _ensure_positive("sample_rate", self.sample_rate)
         _ensure_positive("n_fft", self.n_fft)
         _ensure_positive("win_length", self.win_length)
@@ -230,16 +513,9 @@ class MelConfig(_SerializableConfig):
     f_max: float | None = None
     mel_scale: Literal["htk", "slaney"] = "htk"
     mel_norm: Literal["none", "slaney"] = "none"
-    filterbank_impl: Literal[
-        "tf",
-        "librosa",
-        "torchaudio",
-        "kaldi_compatible",
-        "torchaudio_or_kaldi_compatible",
-        "efficientat_kaldi",
-    ] = "tf"
+    filterbank_impl: FilterbankImpl = "kaldi_compatible"
 
-    def validate(self) -> MelConfig:
+    def validate(self) -> Self:
         _ensure_positive("n_mels", self.n_mels)
         if self.f_min < 0:
             raise ValueError("f_min must be non-negative")
@@ -251,11 +527,10 @@ class MelConfig(_SerializableConfig):
             "filterbank_impl",
             self.filterbank_impl,
             {
-                "tf",
-                "librosa",
-                "torchaudio",
                 "kaldi_compatible",
-                "torchaudio_or_kaldi_compatible",
+                "slaney",
+                "htk",
+                "torchaudio",
                 "efficientat_kaldi",
             },
         )
@@ -275,7 +550,7 @@ class LogCompressionConfig(_SerializableConfig):
     smooth_coef: float = 0.025
     eps: float = 1e-6
 
-    def validate(self) -> LogCompressionConfig:
+    def validate(self) -> Self:
         _ensure_literal("kind", self.kind, {"log", "log10", "db", "pcen"})
         _ensure_positive("amin", self.amin)
         if self.ref != "max":
@@ -321,7 +596,7 @@ class FeatureNormConfig(_SerializableConfig):
         object.__setattr__(self, "axes", _tuple_value(self.axes))
         self.validate()
 
-    def validate(self) -> FeatureNormConfig:
+    def validate(self) -> Self:
         _ensure_literal(
             "kind",
             self.kind,
@@ -377,7 +652,7 @@ class FrontendConfig(_SerializableConfig):
             object.__setattr__(self, "norm", FeatureNormConfig.from_dict(self.norm))
         self.validate()
 
-    def validate(self) -> FrontendConfig:
+    def validate(self) -> Self:
         _ensure_literal(
             "name",
             self.name,
@@ -421,7 +696,7 @@ class LabelTransformConfig(_SerializableConfig):
         object.__setattr__(self, "class_names", _tuple_value(self.class_names))
         self.validate()
 
-    def validate(self) -> LabelTransformConfig:
+    def validate(self) -> Self:
         _ensure_literal(
             "mode", self.mode, {"index", "one_hot", "multi_hot", "text", "event_frames"}
         )
@@ -442,8 +717,174 @@ class LabelTransformConfig(_SerializableConfig):
         return self
 
 
+def frontend_output_kind(frontend: FrontendConfig | Mapping[str, Any]) -> OutputKind:
+    """Return ``'waveform'`` for ``raw_waveform`` frontends and ``'features'`` otherwise."""
+    config = FrontendConfig.from_dict(frontend)
+    return "waveform" if config.name == "raw_waveform" else "features"
+
+
+def default_output_key(frontend: FrontendConfig | Mapping[str, Any]) -> str:
+    """Return canonical model input key (``'waveform'`` or ``'features'``) for ``frontend``."""
+    return WAVEFORM if frontend_output_kind(frontend) == "waveform" else FEATURES
+
+
+def _frequency_bins(frontend: FrontendConfig) -> int | None:
+    if frontend.name == "raw_waveform":
+        return None
+    if frontend.name == "stft_magnitude":
+        if frontend.stft is None:
+            return None
+        return (
+            frontend.stft.n_fft // 2 + 1
+            if frontend.stft.onesided
+            else frontend.stft.n_fft
+        )
+    if frontend.name == "mfcc":
+        return frontend.n_mfcc
+    if frontend.mel is not None:
+        return frontend.mel.n_mels
+    return None
+
+
+def _fixed_eval_view_count(preset: AudioPreset | Mapping[str, Any]) -> int | None:
+    segment = _get_field(preset, "segment")
+    if segment is None:
+        return None
+    duration_policy = _get_field(segment, "duration_policy", "none")
+    if duration_policy == "sliding_windows":
+        raise ValueError(
+            "sliding segmentation has a data-dependent number of views and "
+            "cannot be assigned a fixed shape or batched"
+        )
+    if duration_policy != "none":
+        return None
+    eval_mode = _get_field(segment, "eval_mode")
+    if eval_mode == "sliding":
+        raise ValueError(
+            "sliding segmentation has a data-dependent number of views and "
+            "cannot be assigned a fixed shape or batched"
+        )
+    if eval_mode == "multi_crop":
+        return int(_get_field(segment, "num_views"))
+    return None
+
+
+def expected_audio_static_shape(
+    preset: AudioPreset | Mapping[str, Any],
+) -> tuple[int | None, ...] | None:
+    """Compute the expected unbatched model input shape for ``preset``."""
+    view_count = _fixed_eval_view_count(preset)
+    explicit_shape = _get_field(preset, "static_shape")
+    if explicit_shape is not None:
+        shape = tuple(explicit_shape)
+        return (view_count,) + shape if view_count is not None else shape
+
+    frontend = FrontendConfig.from_dict(_get_field(preset, "frontend"))
+    layout: AudioLayout = _get_field(preset, "layout")
+    output_kind = frontend_output_kind(frontend)
+
+    raw_duration = _get_field(preset, "input_duration")
+    if raw_duration is not None:
+        duration: float | None = float(raw_duration)
+    else:
+        segment = _get_field(preset, "segment")
+        duration = (
+            float(_get_field(segment, "clip_duration")) if segment is not None else None
+        )
+
+    raw_sr = _get_field(preset, "target_sample_rate")
+    if raw_sr is not None:
+        sample_rate: int | None = int(raw_sr)
+    elif frontend.stft is not None:
+        sample_rate = frontend.stft.sample_rate
+    else:
+        preprocess = _get_field(preset, "preprocess")
+        sample_rate = (
+            int(_get_field(preprocess, "target_sample_rate"))
+            if preprocess is not None
+            else None
+        )
+
+    preprocess = _get_field(preset, "preprocess")
+    channels: int | None = (
+        None
+        if (
+            preprocess is not None
+            and _get_field(preprocess, "channel_strategy") == "keep"
+        )
+        else 1
+    )
+
+    if duration is None or sample_rate is None:
+        return None
+
+    num_samples = round(duration * sample_rate)
+    if output_kind == "waveform":
+        time: int | None = num_samples
+        frequency: int | None = None
+    else:
+        if frontend.stft is None:
+            return None
+        time = compute_num_frames(
+            num_samples,
+            n_fft=frontend.stft.n_fft,
+            win_length=frontend.stft.win_length,
+            hop_length=frontend.stft.hop_length,
+            center=frontend.stft.center,
+        )
+        frequency = _frequency_bins(frontend)
+
+    shape = unbatched_shape_for_layout(
+        layout,
+        output_kind=output_kind,
+        time=time,
+        frequency=frequency,
+        channels=channels,
+    )
+    return (view_count,) + shape if view_count is not None else shape
+
+
+def _ast_config_dict(preset: AudioPreset) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    if isinstance(preset.metadata.get("ast"), Mapping):
+        merged.update(preset.metadata["ast"])
+    if isinstance(preset.train_augment.get("ast"), Mapping):
+        merged.update(preset.train_augment["ast"])
+    return merged
+
+
+def _resolve_ast_target_length(
+    layout: AudioLayout,
+    static_shape: Sequence[int | None] | None,
+    ast_cfg: Mapping[str, Any],
+) -> int:
+    if "target_length" in ast_cfg:
+        return int(ast_cfg["target_length"])
+    if static_shape is None:
+        raise ValueError(
+            "AST preset requires static_shape or metadata['ast']['target_length']"
+        )
+    if layout not in _AST_TIME_AXIS:
+        raise ValueError(f"Unsupported AST layout: {layout!r}")
+    target_len = static_shape[_AST_TIME_AXIS[layout]]
+    if target_len is None:
+        raise ValueError("AST preset requires a static time dimension in static_shape")
+    return int(target_len)
+
+
+def _extract_waveform_aug_raw(train_augment: Mapping[str, Any]) -> Any:
+    if not train_augment:
+        return None
+    if "waveform" in train_augment:
+        return train_augment["waveform"]
+    matched = {k: v for k, v in train_augment.items() if k in _WAVEFORM_AUG_NAMES}
+    return matched or None
+
+
 @dataclass(frozen=True)
-class AudioPreset(_SerializableConfig):
+class AudioPreset(PipelineSpec):
+    """Frozen, serializable, JAX-free acoustic ``PipelineSpec`` compiling host & device stages."""
+
     name: str
     input_duration: float | None
     target_sample_rate: int
@@ -451,14 +892,14 @@ class AudioPreset(_SerializableConfig):
     segment: SegmentStrategyConfig
     frontend: FrontendConfig
     label_transform: LabelTransformConfig
-    layout: Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
+    layout: AudioLayout
     output_key: str | None = None
     static_shape: tuple[int | None, ...] | None = None
-    dtype: Literal["float32", "float16", "bfloat16"] = "float32"
+    dtype: AudioDtype = "float32"
     train_augment: dict[str, Any] = field(default_factory=dict)
     eval_views: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
-    metadata_mode: Literal["full", "numeric_only", "none"] = "numeric_only"
+    augment_eval: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.preprocess, Mapping):
@@ -491,7 +932,7 @@ class AudioPreset(_SerializableConfig):
             raise ValueError("AudioPreset requires target_sample_rate")
         return super().from_dict(data)
 
-    def validate(self) -> AudioPreset:
+    def validate(self) -> Self:
         if not self.name:
             raise ValueError("name must be non-empty")
         _ensure_positive("target_sample_rate", self.target_sample_rate)
@@ -517,7 +958,345 @@ class AudioPreset(_SerializableConfig):
         if self.static_shape is not None and not isinstance(self.static_shape, tuple):
             raise ValueError("static_shape must be a tuple or None")
         _ensure_literal("dtype", self.dtype, {"float32", "float16", "bfloat16"})
-        _ensure_literal(
-            "metadata_mode", self.metadata_mode, {"full", "numeric_only", "none"}
-        )
+        if not isinstance(self.augment_eval, bool):
+            raise TypeError(
+                f"augment_eval must be a bool; got {type(self.augment_eval).__name__}."
+            )
         return self
+
+    def backend_versions(self) -> dict[str, str]:
+        return _collect_acoustic_backend_versions()
+
+    def _build_schemas(
+        self,
+        *,
+        mode: Literal["train", "eval"],
+        start_cutpoint: str | None,
+        has_view_axis: bool,
+        host_time_samples: int | None,
+        ast_target_length: int | None,
+    ) -> tuple[BatchSchema, BatchSchema]:
+        coord_fields = _coordinate_schema_fields(include_repetition_index=False)
+        channels: int | None = None if self.preprocess.channel_strategy == "keep" else 1
+        num_views = self.segment.num_views if has_view_axis else None
+        output_kind = frontend_output_kind(self.frontend)
+        resolved_output_key = self.output_key or default_output_key(self.frontend)
+
+        # Canonical device_frontend shape: [T, C] for raw_waveform or [T_frames, F, C] for spectrograms.
+        if output_kind == "waveform":
+            frontend_sample_shape: tuple[int | None, ...] = (
+                host_time_samples,
+                channels,
+            )
+        elif self.frontend.name == "ast_kaldi_fbank":
+            freq_bins = _frequency_bins(self.frontend)
+            frontend_sample_shape = (ast_target_length, freq_bins, channels)
+        else:
+            freq_bins = _frequency_bins(self.frontend)
+            if host_time_samples is None or self.frontend.stft is None:
+                time_frames: int | None = None
+            elif self.frontend.name == "efficientat_logmel":
+                eff_samples = max(host_time_samples - 1, 0)
+                time_frames = compute_num_frames(
+                    eff_samples,
+                    n_fft=self.frontend.stft.n_fft,
+                    win_length=self.frontend.stft.n_fft,
+                    hop_length=self.frontend.stft.hop_length,
+                    center=self.frontend.stft.center,
+                )
+            else:
+                time_frames = compute_num_frames(
+                    host_time_samples,
+                    n_fft=self.frontend.stft.n_fft,
+                    win_length=self.frontend.stft.win_length,
+                    hop_length=self.frontend.stft.hop_length,
+                    center=self.frontend.stft.center,
+                )
+            frontend_sample_shape = (time_frames, freq_bins, channels)
+
+        if start_cutpoint == "device_frontend":
+            feat_shape = (
+                (None, num_views, *frontend_sample_shape)
+                if num_views is not None
+                else (None, *frontend_sample_shape)
+            )
+            host_fields: dict[str, ArraySpec | BatchSchema] = {
+                FEATURES: ArraySpec(feat_shape, "float32"),
+                **coord_fields,
+            }
+        else:
+            wf_shape = (
+                (None, num_views, host_time_samples, channels)
+                if num_views is not None
+                else (None, host_time_samples, channels)
+            )
+            host_fields = {
+                WAVEFORM: ArraySpec(wf_shape, "float32"),
+                "waveform_length": ArraySpec((None,), "int32"),
+                "sample_rate": ArraySpec((None,), "int32"),
+                "duration": ArraySpec((None,), "float32"),
+                **coord_fields,
+            }
+
+        # Device output schema (model-facing layout & dtype).
+        if self.static_shape is not None:
+            unbatched_out: tuple[int | None, ...] = tuple(self.static_shape)
+        elif output_kind == "waveform":
+            unbatched_out = unbatched_shape_for_layout(
+                self.layout,
+                output_kind="waveform",
+                time=frontend_sample_shape[0],
+                channels=channels,
+            )
+        else:
+            unbatched_out = unbatched_shape_for_layout(
+                self.layout,
+                output_kind="features",
+                time=frontend_sample_shape[0],
+                frequency=frontend_sample_shape[1],
+                channels=channels,
+            )
+
+        # When PaSST structured patchout is active in training/augment_eval, time/freq shrink.
+        apply_aug = (mode == "train") or self.augment_eval
+        if (
+            apply_aug
+            and not has_view_axis
+            and output_kind == "features"
+            and isinstance(self.train_augment, Mapping)
+            and (
+                "patchout" in self.train_augment
+                or "passt_patchout" in self.train_augment
+            )
+        ):
+            unbatched_out = tuple(
+                dim if (self.layout == "bcft" and idx == 0) else None
+                for idx, dim in enumerate(unbatched_out)
+            )
+
+        device_out_shape = (
+            (None, num_views, *unbatched_out)
+            if num_views is not None
+            else (None, *unbatched_out)
+        )
+        device_fields: dict[str, ArraySpec | BatchSchema] = {
+            resolved_output_key: ArraySpec(device_out_shape, self.dtype),
+            **coord_fields,
+        }
+        return BatchSchema(host_fields), BatchSchema(device_fields)
+
+    def compile(
+        self,
+        mode: Literal["train", "eval"],
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: Literal["per_device", "global"] = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        """Compile this ``AudioPreset`` into a host/device ``PipelinePlan``."""
+        if mode not in ("train", "eval"):
+            raise ValueError(f"`mode` must be 'train' or 'eval'; got {mode!r}.")
+        if start_cutpoint not in _VALID_START_CUTPOINTS:
+            raise ValueError(
+                f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
+                f"Expected one of {sorted(str(c) for c in _VALID_START_CUTPOINTS if c is not None)} or None."
+            )
+        if mixing_scope not in ("per_device", "global"):
+            raise ValueError(
+                f"Unsupported `mixing_scope`: {mixing_scope!r}; expected 'per_device' or 'global'."
+            )
+        if (
+            isinstance(data_shards, bool)
+            or not isinstance(data_shards, int)
+            or data_shards < 1
+        ):
+            raise ValueError(
+                f"`data_shards` must be a positive integer; got {data_shards!r}."
+            )
+
+        from justdata.acoustic.host.preprocessing import PreprocessWaveformTransform
+        from justdata.acoustic.host.segment import (
+            SegmentWaveformTransform,
+            ast_waveform_buffer_length,
+            min_reflect_stft_length,
+        )
+        from justdata.acoustic.host.waveform_augment import (
+            build_waveform_augment_transforms,
+        )
+
+        is_training = mode == "train"
+        apply_aug = is_training or self.augment_eval
+
+        # Validate sliding rejection unconditionally for static batched pipelines.
+        if self.segment.duration_policy == "sliding_windows" or (
+            self.segment.duration_policy == "none"
+            and (
+                (is_training and self.segment.train_mode == "sliding")
+                or (not is_training and self.segment.eval_mode == "sliding")
+            )
+        ):
+            raise ValueError(
+                "sliding segmentation has a data-dependent number of views and "
+                "cannot be assigned a fixed shape or batched; use generate_eval_views directly."
+            )
+
+        has_view_axis = (
+            not is_training
+            and self.segment.duration_policy == "none"
+            and self.segment.eval_mode == "multi_crop"
+        )
+
+        ast_target_length: int | None = None
+        ast_static_length: int | None = None
+        min_reflect_n_fft: int | None = None
+
+        if self.frontend.name == "ast_kaldi_fbank":
+            ast_cfg = _ast_config_dict(self)
+            ast_target_length = _resolve_ast_target_length(
+                self.layout, self.static_shape, ast_cfg
+            )
+            stft = self.frontend.stft
+            hop_length = 160 if stft is None else stft.hop_length
+            win_length = 400 if stft is None else stft.win_length
+            duration = (
+                self.input_duration
+                if self.input_duration is not None
+                else self.segment.clip_duration
+            )
+            ast_static_length = ast_waveform_buffer_length(
+                duration,
+                self.target_sample_rate,
+                target_length=ast_target_length,
+                hop_length=hop_length,
+                win_length=win_length,
+            )
+        elif (
+            self.frontend.stft is not None
+            and self.frontend.stft.center
+            and self.frontend.stft.pad_mode == "reflect"
+        ):
+            min_reflect_n_fft = self.frontend.stft.n_fft
+
+        preprocess_op = PreprocessWaveformTransform.from_config(self.preprocess)
+        segment_op = SegmentWaveformTransform.from_config(
+            self.segment,
+            is_training=is_training,
+            static_length=ast_static_length,
+            min_reflect_n_fft=min_reflect_n_fft,
+            allow_sliding=False,
+        )
+
+        wf_aug_ops: tuple[HostTransform, ...] = ()
+        if apply_aug and not has_view_axis:
+            raw_wf_augs = _extract_waveform_aug_raw(self.train_augment)
+            if raw_wf_augs is not None:
+                wf_aug_ops = build_waveform_augment_transforms(raw_wf_augs)
+
+        if start_cutpoint is None:
+            host_stage = HostStage(
+                preprocess=(preprocess_op,),
+                augment=(*wf_aug_ops, segment_op),
+            )
+        elif start_cutpoint == "host_preprocessed":
+            host_stage = HostStage(
+                preprocess=(),
+                augment=(*wf_aug_ops, segment_op),
+            )
+        else:
+            host_stage = HostStage(preprocess=(), augment=())
+
+        if ast_static_length is not None:
+            host_time_samples: int | None = ast_static_length
+        elif segment_op.effective_mode == "full":
+            host_time_samples = None
+        else:
+            target_samples = max(
+                int(round(self.segment.clip_duration * float(self.target_sample_rate))),
+                1,
+            )
+            if min_reflect_n_fft is not None:
+                target_samples = max(
+                    target_samples, min_reflect_stft_length(min_reflect_n_fft)
+                )
+            host_time_samples = target_samples
+
+        from justdata.acoustic.device.pipelines import build_acoustic_device_stage
+
+        device_stage = build_acoustic_device_stage(
+            self,
+            mode=mode,
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
+        )
+
+        host_schema, device_schema = self._build_schemas(
+            mode=mode,
+            start_cutpoint=start_cutpoint,
+            has_view_axis=has_view_axis,
+            host_time_samples=host_time_samples,
+            ast_target_length=ast_target_length,
+        )
+
+        view_descriptors: tuple[dict[str, Any], ...] = (
+            tuple(
+                {
+                    "view_index": idx,
+                    "mode": "multi_crop",
+                    "num_views": self.segment.num_views,
+                    "clip_duration": self.segment.clip_duration,
+                }
+                for idx in range(self.segment.num_views)
+            )
+            if has_view_axis
+            else ()
+        )
+
+        return PipelinePlan(
+            host=host_stage,
+            device=device_stage,
+            host_schema=host_schema,
+            device_schema=device_schema,
+            num_repeats=1,
+            supported_cutpoints=_SUPPORTED_CUTPOINTS,
+            view_descriptors=view_descriptors,
+            layout=self.layout,
+        )
+
+
+__all__ = [
+    "AdditiveNoiseConfig",
+    "AudioBatchMixStyleConfig",
+    "AudioCutMixSpecConfig",
+    "AudioDtype",
+    "AudioLayout",
+    "AudioMixupConfig",
+    "AudioPreprocessConfig",
+    "AudioPreset",
+    "AudioWavMixConfig",
+    "CodecSimulationConfig",
+    "DurationPolicy",
+    "DynamicRangeCompressionConfig",
+    "FeatureNormConfig",
+    "FilterbankImpl",
+    "FrontendConfig",
+    "LabelTransformConfig",
+    "LabelTransformMode",
+    "LogCompressionConfig",
+    "MelConfig",
+    "OutputKind",
+    "RIRConvolutionConfig",
+    "RandomClippingConfig",
+    "RandomGainConfig",
+    "RandomTimeShiftConfig",
+    "ResamplerMode",
+    "STFTConfig",
+    "SegmentPadMode",
+    "SegmentStrategyConfig",
+    "SpeedPerturbConfig",
+    "compute_num_frames",
+    "default_output_key",
+    "expected_audio_static_shape",
+    "frontend_output_kind",
+    "unbatched_shape_for_layout",
+]

@@ -1,4 +1,4 @@
-"""Host/device import firewall tests (static TID251, subprocess host isolation, worker guards)."""
+"""Host/device import firewall tests (zero TF/torch/torchcodec, TID251, subprocess & worker isolation)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, Topology
 from loader_harness import make_synthetic_record_source
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CORE_DIR = REPO_ROOT / "src" / "justdata" / "core"
+SRC_JUSTDATA_DIR = REPO_ROOT / "src" / "justdata"
+CORE_DIR = SRC_JUSTDATA_DIR / "core"
 
+BANNED_REPO_IMPORTS = {"tensorflow", "torch", "torchcodec"}
+OPTIONAL_LAZY_TFDS_MODULE = "src/justdata/vision/host/sources/tfds.py"
 BANNED_HOST_IMPORTS = {"jax", "jaxlib", "scipy"}
 FORBIDDEN_WORKER_MODULES = (
     "justdata.jax",
@@ -60,17 +63,67 @@ def _iter_imported_roots(tree: ast.AST, *, top_level_only: bool = False) -> set[
     return roots
 
 
+def _iter_imported_modules(tree: ast.AST) -> set[str]:
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            modules.add(node.module)
+    return modules
+
+
+def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> None:
+    """Zero tensorflow/torch/torchcodec imports anywhere; tensorflow_datasets only lazily in sources/tfds.py."""
+    py_files = sorted(SRC_JUSTDATA_DIR.rglob("*.py"))
+    assert py_files, "Expected Python modules under src/justdata/"
+    violations: list[str] = []
+    for path in py_files:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        all_roots = _iter_imported_roots(tree, top_level_only=False)
+        top_roots = _iter_imported_roots(tree, top_level_only=True)
+        bad = sorted(all_roots & BANNED_REPO_IMPORTS)
+        if bad:
+            violations.append(f"{rel}: {bad}")
+        if "tensorflow_datasets" in top_roots:
+            violations.append(f"{rel}: top-level tensorflow_datasets import")
+        elif "tensorflow_datasets" in all_roots and rel != OPTIONAL_LAZY_TFDS_MODULE:
+            violations.append(
+                f"{rel}: tensorflow_datasets only allowed lazily in {OPTIONAL_LAZY_TFDS_MODULE}"
+            )
+    assert not violations, (
+        "Forbidden legacy ML framework imports found under src/justdata/:\n"
+        + "\n".join(violations)
+    )
+
+
+def test_core_acyclic_from_jax_and_modalities() -> None:
+    """justdata.core must never import justdata.jax, justdata.vision, or justdata.acoustic."""
+    forbidden_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
+    for path in sorted(CORE_DIR.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        mods = _iter_imported_modules(tree)
+        leaked = sorted(
+            m
+            for m in mods
+            if any(m == p or m.startswith(f"{p}.") for p in forbidden_prefixes)
+        )
+        assert not leaked, (
+            f"{path.relative_to(REPO_ROOT)} violates core acyclicity: {leaked}"
+        )
+
+
 def test_static_ast_and_ruff_tid251_host_firewall() -> None:
     """Host packages never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
-    host_dirs = [CORE_DIR]
-    for candidate in (
-        REPO_ROOT / "src" / "justdata" / "vision" / "host",
-        REPO_ROOT / "src" / "justdata" / "acoustic" / "host",
-    ):
-        if candidate.is_dir():
-            host_dirs.append(candidate)
-
+    host_dirs = [
+        CORE_DIR,
+        SRC_JUSTDATA_DIR / "vision" / "host",
+        SRC_JUSTDATA_DIR / "acoustic" / "host",
+    ]
     for directory in host_dirs:
+        assert directory.is_dir(), f"Missing expected host directory: {directory}"
         for path in sorted(directory.rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
             all_roots = _iter_imported_roots(tree, top_level_only=False)
@@ -88,9 +141,17 @@ def test_static_ast_and_ruff_tid251_host_firewall() -> None:
                     f"{path} must not import grain; only justdata.core.engine may import grain."
                 )
 
-    # Verify Ruff TID251 passes on src/justdata/core and rejects banned imports on host paths.
+    # Verify Ruff TID251 passes on all host packages and rejects banned imports on host paths.
     ruff_ok = subprocess.run(
-        ["ruff", "check", "--select", "TID251", "src/justdata/core/"],
+        [
+            "ruff",
+            "check",
+            "--select",
+            "TID251",
+            "src/justdata/core/",
+            "src/justdata/vision/host/",
+            "src/justdata/acoustic/host/",
+        ],
         cwd=os.fspath(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -151,22 +212,34 @@ def test_static_ast_and_ruff_tid251_host_firewall() -> None:
 @pytest.mark.parametrize(
     "import_stmt",
     [
-        "import justdata; assert justdata.__version__ == '2.0.0.dev0'",
+        "import justdata; assert justdata.__version__ == '2.0.0'",
         "from justdata import admit_inventory, open_inventory; assert callable(admit_inventory) and callable(open_inventory)",
         (
             "import justdata.core, justdata.core.protocols, justdata.core.specs, "
-            "justdata.core._storage, justdata.core._replay_v2, justdata.core.engine"
+            "justdata.core._storage, justdata.core.inventory, justdata.core.cache, "
+            "justdata.core.replay, justdata.core.engine"
         ),
+        "import justdata.vision",
+        "import justdata.vision.host",
+        "import justdata.vision.host.sources.hf",
+        "import justdata.acoustic",
+        "import justdata.acoustic.host",
+        "import justdata.acoustic.host.sources.hf",
     ],
 )
 def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
     import_stmt: str,
 ) -> None:
-    """Importing top-level justdata, inventories, or core never loads jax/jaxlib/scipy/grain."""
+    """Importing top-level, core, vision, or acoustic host packages never loads jax/grain/tf/torch."""
     code = (
         "import sys\n"
         f"{import_stmt}\n"
-        "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'grain', 'justdata.jax') if m in sys.modules]\n"
+        "leaked = [\n"
+        "    m for m in (\n"
+        "        'jax', 'jaxlib', 'scipy', 'grain', 'justdata.jax',\n"
+        "        'tensorflow', 'torch', 'torchcodec',\n"
+        "    ) if m in sys.modules\n"
+        "]\n"
         "assert not leaked, f'Leaked modules into host process: {leaked}'\n"
     )
     proc = _run_python_subprocess(code)

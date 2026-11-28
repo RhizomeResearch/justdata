@@ -1,0 +1,60 @@
+# `justdata.acoustic.device.compat`
+
+## Overview
+
+Pure-JAX model-family acoustic compatibility primitives and `DeviceOp`s for recipes whose exact preprocessing or
+pre-STFT mixing differs from the generic frontend path. Contains strictly `__init__.py`, `ast.py` (Audio Spectrogram
+Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families that follow standard `logmel` pipelines
+(such as CED and PANNs) use `../frontends/EGM.md` directly.
+
+## Interface
+
+- **Package Re-Exports (`__init__.py`)**: Re-exports all symbols from `ast.py` and `efficientat.py`.
+- **AST Recipe Ops (`ast.py`)**:
+  - Explicit partner batch keys `[ast.py:AST_MIX_WAVEFORM]`, `[ast.py:AST_MIX_LABEL]`, `[ast.py:AST_MIX_LAMBDA]`.
+  - Functional primitives `[ast.py:ast_waveform_buffer_length]`, `[ast.py:ast_kaldi_fbank]` (re-exported from
+    `../frontends/ast.py`), `[ast.py:ast_pad_or_crop_fbank]`, `[ast.py:ast_normalize_fbank]`,
+    `[ast.py:ast_frequency_mask]`, `[ast.py:ast_time_mask]`, `[ast.py:ast_specaugment]`,
+    `[ast.py:ast_add_noise_and_roll]`, `[ast.py:ast_mix_waveforms]`.
+  - `DeviceOp`s `[ast.py:ASTMixWaveformsOp]` (`scope="per_batch"`, `is_stochastic=True`), `[ast.py:ASTKaldiFbankOp]`,
+    `[ast.py:ASTPadOrCropFbankOp]` (`cutpoint="device_frontend"`), `[ast.py:ASTSpecAugmentOp]`,
+    `[ast.py:ASTNormalizeFbankOp]`, `[ast.py:ASTAddNoiseAndRollOp]`.
+- **EfficientAT / DyMN / PaSST Frontend (`efficientat.py`)**:
+  - `[efficientat.py:efficientat_logmel]`: Computes `0.97`-preemphasized STFT (`frame_length=n_fft`),
+    `efficientat_kaldi` mel projection at `jax.lax.Precision.HIGHEST`, log compression, and optional feature
+    normalization.
+  - `[efficientat.py:EfficientATLogMelOp]`: Deterministic `per_sample` `DeviceOp` tagged with
+    `cutpoint="device_frontend"` supporting single-view `[B, T]`/`[B, T, C]` and multi-view `[B, V, T]`/`[B, V, T, C]`
+    inputs.
+
+## Invariants
+
+- **Minimal Compatibility Surface**: Only AST and EfficientAT/DyMN/PaSST live under `justdata.acoustic.device.compat`
+  (no separate `ced.py`, `panns.py`, or `passt.py` modules).
+- **Exact AST Stage Semantics**:
+  - `ast_mix_waveforms` subtracts valid-span means over `[0, len_a)` / `[0, len_b)` before mixing, aligns partner
+    samples to the primary clip's valid span `len_a`, subtracts the post-mix valid-span mean, and keeps tail samples
+    `>= len_a` strictly `0.0`.
+  - `ASTMixWaveformsOp` executes before `ASTKaldiFbankOp` with `is_stochastic=True` (blocking automatic
+    `device_frontend` caching when active), supports both explicit partner keys and zero-collective scoped batch mixing
+    (`apply_scoped_batch_mix`, `sample_valid_partner_indices`, `sample_beta`), and leaves `padding_mask == False` slots
+    untouched.
+  - `ast_normalize_fbank` computes `(fbank - mean) / (std * 2.0)` without epsilon, matching the upstream AST contract.
+  - `ASTPadOrCropFbankOp` marks the `device_frontend` cutpoint after Kaldi fbank extraction and before
+    `ASTSpecAugmentOp`, `ASTNormalizeFbankOp`, and `ASTAddNoiseAndRollOp`.
+- **EfficientAT / PaSST Golden Parity**: `efficientat_logmel` applies waveform preemphasis `x[1:] - 0.97 * x[:-1]`
+  before centered STFT with `frame_length=n_fft` and projects through `efficientat_kaldi` at `Precision.HIGHEST`,
+  keeping `apply_norm=False` on `EfficientATLogMelOp` when compiled into `DeviceStage` so `device_frontend` caches stay
+  pre-normalization.
+
+## Side Effects
+
+- Pure JAX computations; no filesystem or network I/O (relies on the `@lru_cache` tables in
+  `justdata.acoustic.device.frontends`).
+
+## Verification
+
+- AST and model-family contracts:
+  `uv run pytest tests/acoustic/test_ast_frontend.py tests/acoustic/test_ast_pipeline.py tests/acoustic/test_model_presets.py tests/acoustic/test_golden_fixture_policy.py`
+- Opt-in external golden frontend parity (requires the `golden` extra):
+  `uv run pytest -m golden tests/acoustic/test_golden_ast_frontend.py tests/acoustic/test_golden_efficientat_frontend.py tests/acoustic/test_golden_passt_frontend.py`

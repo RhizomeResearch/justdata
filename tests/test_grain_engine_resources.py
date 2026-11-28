@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore, write_arrow_store
+from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache
 from justdata.core.engine import (
     SHM_MIN_NBYTES,
     ConcatRecordSource,
@@ -238,6 +239,21 @@ def _list_shm_entries() -> set[str]:
     if not os.path.isdir("/dev/shm"):
         return set()
     return set(os.listdir("/dev/shm"))
+
+
+def _list_psm_entries_of_size(nbytes: int) -> set[str]:
+    if not os.path.isdir("/dev/shm"):
+        return set()
+    matches: set[str] = set()
+    for name in os.listdir("/dev/shm"):
+        if not name.startswith("psm_"):
+            continue
+        try:
+            if os.stat(os.path.join("/dev/shm", name)).st_size == nbytes:
+                matches.add(name)
+        except FileNotFoundError:
+            pass
+    return matches
 
 
 def test_engine_lazy_grain_import_firewall() -> None:
@@ -470,6 +486,121 @@ def test_selective_shared_memory_fd_cap_and_zero_shm_leaks() -> None:
     shm_after = _list_shm_entries()
     leaked = {name for name in (shm_after - shm_before) if name.startswith("psm_")}
     assert leaked == set(), f"Leaked /dev/shm segments: {leaked}"
+
+
+def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
+    tmp_path: Path,
+) -> None:
+    """Aborting materialize_host_cache on quota_exceeded or host iter after 1 batch leaks 0 SHM."""
+    # Use a distinct >64 KiB array size (16_411 * 4 = 65_644 bytes) so /dev/shm checks
+    # verify immediate synchronous unlinking without colliding with unrelated processes.
+    sample_elems = 16_411
+    sample_nbytes = sample_elems * 4
+    assert sample_nbytes >= SHM_MIN_NBYTES
+
+    source = _InMemorySource(32, value_shape=(sample_elems,), dtype="float32")
+    plan = _make_plan(2, value_shape=(sample_elems,), dtype="float32")
+    opts = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=2,
+        intra_op_threads=1,
+    )
+
+    # 1. Early CacheError("quota_exceeded") abort after sample 0 during cache materialization.
+    shm_before_cache = _list_psm_entries_of_size(sample_nbytes)
+    policy = CachePolicy(
+        path=tmp_path / "quota_cache",
+        cutpoint="host_preprocessed",
+        max_bytes=1,
+        max_examples=32,
+    )
+    with pytest.raises(CacheError) as exc_info:
+        materialize_host_cache(
+            source,
+            plan,
+            policy,
+            resolved_cutpoint="host_preprocessed",
+            fingerprint="fp_quota_shm_regression",
+            loader_options=opts,
+            topology=TopologySpec(),
+        )
+    assert exc_info.value.code == "quota_exceeded"
+
+    leaked_cache = _list_psm_entries_of_size(sample_nbytes) - shm_before_cache
+    assert leaked_cache == set(), (
+        f"Leaked /dev/shm segments after cache quota_exceeded abort: {leaked_cache}"
+    )
+
+    # 2. Early exit from build_host_iterator after 1 batch (< num_workers) must close all
+    #    prefetched shard workers and leak 0 /dev/shm segments immediately.
+    batch_nbytes = 2 * sample_nbytes
+    shm_before_iter = _list_psm_entries_of_size(batch_nbytes)
+    with build_host_iterator(
+        source, plan, loader_options=opts, topology=TopologySpec()
+    ) as it:
+        first_batch = next(it)
+        assert type(first_batch["x"]) is np.ndarray
+        assert first_batch["x"].nbytes == batch_nbytes
+
+    leaked_iter = _list_psm_entries_of_size(batch_nbytes) - shm_before_iter
+    assert leaked_iter == set(), (
+        f"Leaked /dev/shm segments after 1-batch host iterator abort: {leaked_iter}"
+    )
+
+    # 3. Subprocess resource_tracker check: Python's own per-process-tree tracker must
+    #    report zero leaked shared_memory warnings on early cache quota_exceeded abort.
+    src_store_dir = tmp_path / "src_store"
+    write_arrow_store(
+        src_store_dir,
+        [
+            {
+                "x": np.full((64, 64, 4), float(i), dtype=np.float32),
+                "label": np.int32(i),
+            }
+            for i in range(32)
+        ],
+        schema=CACHE_SCHEMA_V2,
+        fingerprint="fp_sub_src",
+    )
+    sub_cache_dir = tmp_path / "sub_quota_cache"
+    code = (
+        "from pathlib import Path\n"
+        "from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore\n"
+        "from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
+        "from justdata.core.protocols import ArraySpec, BatchSchema\n"
+        "from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
+        "class _Dev:\n"
+        "    is_stochastic = False\n"
+        "    def __call__(self, b, k=None):\n"
+        "        return b\n"
+        "schema = BatchSchema({\n"
+        "    'x': ArraySpec((2, 64, 64, 4), 'float32'),\n"
+        "    'label': ArraySpec((2,), 'int32'),\n"
+        "})\n"
+        "plan = PipelinePlan(host=HostStage(), device=_Dev(), host_schema=schema, device_schema=schema)\n"
+        f"policy = CachePolicy(Path({os.fspath(sub_cache_dir)!r}), cutpoint='host_preprocessed', max_bytes=1, max_examples=32)\n"
+        "opts = LoaderOptions(global_batch_size=2, mode='eval', num_workers=2, per_worker_buffer_size=2, intra_op_threads=1)\n"
+        f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA_V2, mmap=True) as src:\n"
+        "    try:\n"
+        "        materialize_host_cache(src, plan, policy, resolved_cutpoint='host_preprocessed', fingerprint='fp_sub_quota', loader_options=opts, topology=TopologySpec())\n"
+        "    except CacheError as exc:\n"
+        "        assert exc.code == 'quota_exceeded', exc.code\n"
+        "print('QUOTA_SHM_CLEAN')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and "QUOTA_SHM_CLEAN" in proc.stdout, (
+        f"rc={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "resource_tracker" not in proc.stderr, (
+        f"resource_tracker reported leaked SHM:\n{proc.stderr}"
+    )
 
 
 def test_num_workers_zero_vs_four_order_and_pcg64_rng_parity() -> None:

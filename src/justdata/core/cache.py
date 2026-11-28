@@ -474,10 +474,16 @@ def materialize_host_cache(
                 writer.abort()
                 return existing
 
-            for sample in _stream_canonical_host_records(
+            records = _stream_canonical_host_records(
                 source, transforms, loader_options=loader_options
-            ):
-                writer.write(sample)
+            )
+            try:
+                for sample in records:
+                    writer.write(sample)
+            finally:
+                close_fn = getattr(records, "close", None)
+                if callable(close_fn):
+                    close_fn()
             writer.commit()
     except CacheError:
         raise

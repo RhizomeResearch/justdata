@@ -1,39 +1,45 @@
 # DCASE 2025 Task 1
 
-`justdata.acoustic.dcase2025` provides source loading, metadata parsing, split-safety checks, source/target dataset
-helpers, and DCASE metrics for Task 1 acoustic scene classification.
+`justdata.acoustic.dcase2025` provides split-safe dataset builders (`make_source_dataset`, `make_target_dataset`),
+manifest/row parsers, and split-leakage guards (`SplitLeakageError`, `assert_stats_allowed`) for DCASE 2025 Task 1
+acoustic scene classification. All manifest parsing, `DCASE2025RecordSource`, and split-safety symbols are implemented
+JAX-free in `justdata.acoustic.host.sources.dcase2025` and re-exported from `justdata.acoustic.dcase2025` and
+`justdata.acoustic`.
 
 ## Direct EfficientAT 1-second view
 
 ```python
-import justdata.acoustic
-from justdata.core.registry import get_pipeline
-from justdata.core.loader import load_ds
+import justdata
+import justdata.acoustic  # registers acoustic presets and URI source loaders
+from justdata.acoustic import AudioPreset
+from justdata.core import LoaderOptions
 
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-)
+spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
-ds, n = load_ds(
-    dataset_names_arg=["dcase2025:task1"],
-    splits_arg={"dcase2025:task1": ["dev_train_25"]},
-    dataset_type="train",
-    batch_size=64,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    cache_dataset=False,
+bundle = justdata.load(
+    "dcase2025_task1",
+    "dev_train_25",
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=64,
+        mode="train",
+        seed=0,
+        metadata_mode="numeric_only",
+    ),
     data_dir="/path/to/dcase",
-    metadata_mode="numeric_only",
-    as_numpy=True,
 )
+
+with bundle.iter_ready(epoch=0) as batches:
+    batch = next(iter(batches))
+    features = batch["features"]  # float32 [64, 1, 128, 100] on JAX device
+    labels = batch["label"]
+    padding_mask = batch["padding_mask"]
 ```
 
 ## Split safety
 
-Statistics are allowed on `dev_train_25` and blocked on `dev_test` and `eval` by default. This prevents accidental
-target leakage:
+Statistics are allowed on `dev_train_25` and blocked on `dev_test` and `eval` by default (`allow_stats_on_split`),
+raising `SplitLeakageError` to prevent accidental target leakage:
 
 ```python
 from justdata.acoustic.dcase2025 import assert_stats_allowed
@@ -41,62 +47,119 @@ from justdata.acoustic.dcase2025 import assert_stats_allowed
 assert_stats_allowed("dev_train_25")
 ```
 
-Use `allow_override=True` only when a protocol explicitly permits it.
+Use `allow_override=True` only when an experimental protocol explicitly permits it. Device group tables
+(`known_train_devices`, `real_devices`, `simulated_devices`) and manifest parsers (`parse_scene_from_row`,
+`parse_device_from_row`, `parse_city_from_row`, `parse_source_recording_id`) are exported from
+`justdata.acoustic.dcase2025`.
 
 ## Source stats for DCASE device A
 
+`justdata.acoustic.stats.compute_feature_stats` requires a single-host (`topology.process_count == 1`) evaluation-mode
+(`bundle.mode == "eval"`) `PipelineBundle` so preprocessing and frontends are deterministic and `drop_remainder=False`
+retains every real example. Because `make_source_dataset` defaults to `mode="train"` on `"dev_train_25"` when
+`loader_options=None`, pass an explicit eval-mode `LoaderOptions` when building a `stats_bundle`:
+
 ```python
+import justdata.acoustic
 from justdata.acoustic.dcase2025 import make_source_dataset
 from justdata.acoustic.stats import compute_feature_stats
-from justdata.core.registry import get_pipeline
+from justdata.core import LoaderOptions
 
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-    output_key="inputs",
-)
-
-source_ds, n = make_source_dataset(
+stats_bundle = make_source_dataset(
     split="dev_train_25",
     source_domain={"device": "A"},
-    preset="dcase2025_task1_efficientat_32k_1s",
-    pipeline=pipeline,
+    spec="dcase2025_task1_efficientat_32k_1s",
+    loader_options=LoaderOptions(global_batch_size=64, mode="eval"),
     data_dir="/path/to/dcase",
 )
 
+# Defaults: feature_key="features", axes=("time",), groupby="device", cutpoint="device_frontend"
 stats = compute_feature_stats(
-    source_ds,
+    stats_bundle,
     axes=("time",),
     groupby="device",
-    feature_key="inputs",
 )
 ```
 
-`source_domain` and `target_domain` are evaluated on raw manifest records before waveform decoding. For additional
-raw-record selection, pass `source_filter_fn`; it may use only manifest fields. The generic `filter_fn` keeps its
-separate behavior and runs later, after adaptation, preprocessing, and preprocessing-cache lookup, so it may inspect
-canonical or preprocessed fields.
+Why `feature_key="features"` is the default: at `cutpoint="device_frontend"`, every acoustic frontend emits canonical
+`"features"` prior to final `output_key` layout remapping (even for presets whose final model input key is `"inputs"`,
+such as `dcase2025_task1_native_44k_1s`). `compute_feature_stats` validates every split recorded in `bundle.config` via
+`assert_stats_allowed(split, allow_override=allow_override)`, streams valid (`padding_mask == True`) rows through
+`justdata.jax.etl`, joins string `groupby` keys in the main process via `source.get_record_metadata(idx)` (zero strings
+over worker IPC), and accumulates exact `np.float64` Welford/Chan statistics (returning `np.float32` `mean`/`std`
+arrays). Pass `cutpoint=None` and `feature_key=spec.output_key or "features"` if you instead want statistics after full
+post-frontend normalization and layout conversion.
 
-In executable scripts, destructure `make_source_dataset(...)` as `source_ds, n = make_source_dataset(...)`. If the
-selected preset writes model features under `features`, pass a pipeline with `output_key="inputs"` or change
-`feature_key` accordingly.
+## Target datasets and metadata filtering
 
-## Metadata modes
-
-Use `metadata_mode="numeric_only"` for JAX-friendly batches. String metadata can be written to a sidecar JSONL file with
-`sidecar_metadata_path`.
+`make_source_dataset` and `make_target_dataset` both return a `PipelineBundle`:
 
 ```python
-ds, n = load_ds(
-    dataset_names_arg=["dcase2025:task1"],
-    splits_arg={"dcase2025:task1": ["dev_train_25"]},
-    dataset_type="validation",
-    batch_size=64,
-    seed=0,
-    pipeline=pipeline,
-    cache_dataset=False,
+from justdata.acoustic.dcase2025 import make_source_dataset, make_target_dataset
+from justdata.core import LoaderOptions, filter_by_metadata
+
+train_bundle = make_source_dataset(
+    split="dev_train_25",
+    source_domain={"device": "A"},
+    spec="dcase2025_task1_efficientat_32k_1s",
+    loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
+    pre_filter=filter_by_metadata(city_in=("vienna", "lyon")),
     data_dir="/path/to/dcase",
-    metadata_mode="numeric_only",
-    sidecar_metadata_path="dcase_metadata.jsonl",
+)
+
+target_bundle = make_target_dataset(
+    split="dev_test",
+    target_domain={"device": "B"},
+    spec="dcase2025_task1_efficientat_32k_1s",
+    loader_options=LoaderOptions(global_batch_size=64, mode="eval"),
+    data_dir="/path/to/dcase",
 )
 ```
+
+Key filtering rules:
+
+- `source_domain` / `target_domain` are converted to a serializable `MetadataFilter` via `filter_by_metadata(**domain)`.
+  When `pre_filter` is also supplied, they compose via `filter_by_metadata(**domain) & pre_filter`.
+- All filtering runs upfront over manifest metadata (`source.get_record_metadata(i)`) before waveform decoding, building
+  an exact `IndexedRecordSource` whose filter definition and selected-index SHA-256 hash into `ExecutedConfig`,
+  `CachePolicy`, and `ReplayState` v2.
+- Raw anonymous callables and post-index dynamic `filter_fn` are rejected. Use
+  `MetadataFilter(name, version, predicate)` for custom named manifest predicates, or
+  `groupby_metadata(source, "device")` to build per-group `MetadataFilter`s.
+- Default modes when `loader_options=None`: `make_source_dataset` uses `mode="train"` on `"dev_train_25"` (and
+  `mode="eval"` on other splits) with `allow_stats=True`; `make_target_dataset` defaults to `split="dev_test"`,
+  `mode="eval"`, and `allow_stats=False`. Whenever `loader_options` is passed explicitly, its `mode` is honored
+  verbatim.
+
+## Metadata modes and sidecars
+
+`LoaderOptions.metadata_mode` defaults to `"numeric_only"`, keeping batches purely numeric for JAX device transfers. To
+retain string fields (`device`, `city`, `scene`, `filename`, `source_id`) for downstream evaluation joins, attach a
+`MetadataSidecar` (flushed atomically in the main process on iterator `.close()` for single-host runs, or built
+immutably via `MetadataSidecar.from_metadata` for multi-host runs):
+
+```python
+import justdata
+from justdata.acoustic import AudioPreset
+from justdata.core import LoaderOptions, MetadataSidecar
+
+spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+sidecar = MetadataSidecar(path="dcase_metadata.jsonl", policy="resume")
+
+bundle = justdata.load(
+    "dcase2025_task1",
+    "dev_test",
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=64,
+        mode="eval",
+        metadata_mode="numeric_only",
+    ),
+    data_dir="/path/to/dcase",
+    sidecar=sidecar,
+)
+```
+
+For interactive inspection of original strings on host without device transfer, call
+`bundle.iter_host(metadata_mode="full")`. DCASE evaluation metrics (`macro_classwise_accuracy`, `per_device_accuracy`,
+`per_scene_accuracy`, `confusion_matrix`) live in `justdata.acoustic.evals`.

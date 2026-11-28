@@ -2,193 +2,153 @@
 
 ## Overview
 
-`justdata.core` is the modality-neutral execution engine for `justdata`. It provides thread-safe dataset, source,
-adapter, pipeline, and preset registries; the canonical `tf.data` stage orchestrator and batch finalizer; deterministic
-JSON configuration snapshots; quota-enforced TFRecord stage caching; detached metadata sidecar transport and filtering;
-SHA-256-verified offline inventory snapshots; cursor-resumable deterministic epoch replay; and grouped Welford feature
-statistics without importing modality packages or assuming modality-specific sample keys.
+`justdata.core` is the modality-neutral, JAX- and SciPy-free host execution foundation for `justdata`. It defines the
+core protocols and static batch schema contracts; frozen declarative pipeline, topology, and loader specs; thread-safe
+registries and URI prefix source loader dispatch; canonical `ExecutedConfig` v2 snapshots; serializable pre-index
+metadata filters and main-process JSONL sidecars; Arrow IPC v2 random-access storage (`records.arrow` and
+`metadata.arrow`); eager auto-gated stage caching; strict SHA-256-verified offline inventory admission; committed-batch
+replay state; pure-NumPy `float64` Welford feature statistics; and the internal Grain-backed random-access host engine.
 
 ## Interface
 
-- `[__init__.py:__all__]` — Re-exports the 52 package-level public symbols across loading, finalization, registries,
-  sources, adapters, presets, caching, execution, configuration, metadata, filtering, inventory, replay, and statistics.
-- `[loader.py:fetch_ds]` —
-  `fetch_ds(dataset_names, splits_info, data_dir=None, *, source_filter_fn=None, map_parallel_calls=None) -> Optional[tf.data.Dataset]`
-  resolves source loaders and dataset adapters, applies optional pre-adapter `source_filter_fn`, and concatenates splits
-  and datasets in requested order.
-- `[loader.py:load_ds]` — `load_ds(dataset_names_arg, splits_arg, dataset_type, batch_size, seed, ...)` executes the
-  canonical `tf.data` pipeline, returning `(dataset_or_iter, n_batches)` by default, `(raw_ds, tools_dict)` exposing
-  `finalize_fn`, `finalize_epoch`, `postprocess_fn`, and `rng` when `return_raw_ds=True`, and appending `ExecutedConfig`
-  when `return_config=True`.
-- `[finalization.py:finalize_dataset]` — `finalize_dataset(ds, *, postprocess_fn, num_classes, batch_size, ...)` runs
-  post-cache stages (`shuffle` before `postprocess` by default or after `postprocess` + model-input cache when
-  `cache_model_inputs=True`, `batch`, `late_augment`, `pad` with `padding_mask`, `prefetch`, and optional `as_numpy`
-  conversion).
-- `[registry.py:DatasetInfo]`, `[registry.py:register_dataset]`, `[registry.py:get_dataset_info]`,
-  `[registry.py:get_task_for_dataset]` — Frozen dataset metadata record and global dataset registration/lookup helpers
-  with exact-then-longest-prefix matching.
-- `[registry.py:DataPipeline]`, `[registry.py:PipelineFuncs]`, `[registry.py:register_pipeline]`,
-  `[registry.py:get_pipeline]`, `[registry.py:get_pipeline_for_dataset]`, `[registry.py:has_pipeline]`,
-  `[registry.py:list_pipelines]`, `[registry.py:qualified_name]` — Modality-aware
-  `(preprocess, augment, batch_augment, postprocess)` pipeline container, decorator registration, config resolution
-  (`resolve_config`), and callable stage builder (`build`).
-- `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:register_default_source_loader]`,
-  `[sources.py:get_source_loader]`, `[sources.py:load_tfds_splits]`, `[sources.py:source_cache_dir]` — Source loader
-  protocol, prefix/default loader registration, TFDS default split loader, and `~/.cache/justdata` cache directory
-  resolver.
-- `[adapters.py:DatasetAdapter]`, `[adapters.py:register_adapter]`, `[adapters.py:get_adapter]` — Raw-to-canonical
-  sample dictionary adapter protocol and registry with identity fallback (`_default_adapter`) when `required=False`.
-- `[presets.py:ResolvedPreset]`, `[presets.py:register_preset]`, `[presets.py:get_dataset_presets]`,
-  `[presets.py:get_resolved_preset]`, `[presets.py:merge_with_presets]`, `[presets.py:merge_explicit_overrides]`,
-  `[presets.py:canonical_preset_json]`, `[presets.py:preset_hash]` — Modality-scoped preset registry, default-aware and
-  explicit override merging, canonical JSON encoding, and 16-hex SHA-256 preset hashing.
-- `[executed_config.py:ExecutedConfig]`, `[executed_config.py:canonical_config_json]` — Frozen canonical JSON snapshot
-  (`from_dict`, `to_dict`, `to_json`, `to_bytes`) of resolved pipeline and execution parameters.
-- `[config_resolution.py:is_positive_int]`, `[config_resolution.py:reject_unknown_keys]`,
-  `[config_resolution.py:resolve_callable_config]` — Signature-inspected callable parameter validation and deep-copied
-  default binding helpers.
-- `[cache.py:CachePolicy]`, `[cache.py:CachePolicy.status]`, `[cache.py:CacheError]`, `[cache.py:inspect_cache]` —
-  Quota-bounded (`max_bytes`, `max_examples`), fingerprint-verified TFRecord cache policy (`justdata.cache.v1`) with
-  per-stage status lookup, structured `RuntimeError` (`code`, `path`, `message`), and cache directory state inspector
-  (`missing`, `incomplete`, `complete`, `corrupt`).
-- `[execution.py:configure_tensorflow_cpu]` — Configures CPU-only device visibility and TensorFlow intra-op/inter-op
-  thread counts.
-- `[augmentations.py:AugmentationDomain]`, `[augmentations.py:AugmentationMetadata]`,
-  `[augmentations.py:attach_augmentation_metadata]` — Frozen augmentation descriptor (`waveform`, `spectrogram`,
-  `image`, `batch`) and callable metadata attachment helper.
-- `[label_mixing.py:LabelMixMode]`, `[label_mixing.py:apply_label_smoothing]`,
-  `[label_mixing.py:prepare_labels_for_mixing]`, `[label_mixing.py:broadcast_mix_coefficient]`,
-  `[label_mixing.py:blend_prepared_labels]`, `[label_mixing.py:mix_labels]` — Label smoothing and linear/BCE label
-  blending across `single_label`, `multi_label`, and `event_frames` modes.
+- `[__init__.py:__all__]` — Re-exports 48 package-level symbols, keeping 11 Arrow-backed cache and inventory exports
+  lazy via PEP 562 `[__init__.py:__getattr__]` (`AdmittedInventory`, `CacheError`, `CachePolicy`, `InventoryAsset`,
+  `InventoryFilter`, `InventoryLoadError`, `InventoryRecord`, `InventorySource`, `admit_inventory`, `inspect_cache`,
+  `open_inventory`).
+- `[protocols.py:RecordSource]`, `[protocols.py:HostTransform]`, `[protocols.py:DeviceOp]`,
+  `[protocols.py:DeviceTransform]`, `[protocols.py:ArraySpec]`, `[protocols.py:BatchSchema]`,
+  `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]` — Runtime-checkable host/device
+  protocols and immutable, picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`,
+  `from_dict`).
+- `[specs.py:_SerializableConfig]`, `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`,
+  `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]` — Frozen validated config mixin (`to_dict`, `to_json`,
+  `from_dict`, `from_json`, `replace`, `hash`), ordered host stage tuple, compiled host/device plan, abstract
+  preset-resolvable spec (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology,
+  and runtime loader options.
+- `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
+  `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
+  `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
+  `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]` — Thread-safe exact-key registries with
+  explicit aliases and modality-scoped corruption registry lookup.
+- `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
+  `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]` — URI prefix `RecordSource` loader protocol,
+  longest-prefix resolver, and `~/.cache/justdata` cache directory helper.
+- `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
+  `[executed_config.py:canonical_config_json]` — Frozen `schema_version=2` canonical JSON execution snapshot
+  (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`).
+- `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
+  `[filters.py:groupby_metadata]` — Serializable `&`-composable exact and `*_in` pre-index metadata filters evaluated
+  over `RecordSource.get_record_metadata` with deterministic index SHA-256 digests (`select_indices`,
+  `select_with_digest`, `digest_for_indices`, `digest`).
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
-  `[metadata.py:get_metadata_value]`, `[metadata.py:attach_sidecar_writer]`, `[metadata.py:attach_sidecar_mapping]`,
-  `[metadata.py:attach_sidecar_views]`, `[metadata.py:verify_sidecar_keys]` — Sample metadata filtering (`full`,
-  `numeric_only`, `none`), process-stable 63-bit integer hashing, and detached source/view JSONL sidecar binding and
-  post-cache fingerprint verification.
-- `[filters.py:metadata_filter_predicate]`, `[filters.py:filter_by_metadata]`, `[filters.py:groupby_metadata]` — Exact
-  and `<key>_in` membership `tf.data` sample filtering and metadata-keyed dataset grouping.
+  `[metadata.py:get_metadata_value]`, `[metadata.py:validate_sidecar_usage]` — Metadata projection (`full`,
+  `numeric_only`, `none`), process-stable 63-bit integer hashing, and main-process JSONL sidecar tracking
+  (`record_metadata`, `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
+- `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
+  `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
+  `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,
+  `[_storage.py:write_arrow_store]`, `[_storage.py:detect_v1_artifact]`, `[_storage.py:extract_specs_from_schema]`,
+  `[_storage.py:canonical_json_bytes]`, `[_storage.py:file_sha256]` — Internal Arrow IPC v2 record storage, non-blocking
+  locked atomic publisher, and manifest/Arrow integrity verifier.
+- `[cache.py:CachePolicy]`, `[cache.py:CacheError]`, `[cache.py:CacheCutpoint]`, `[cache.py:ResolvedCutpoint]`,
+  `[cache.py:resolve_cache_cutpoint]`, `[cache.py:describe_upstream_host_plan]`, `[cache.py:compute_cache_fingerprint]`,
+  `[cache.py:open_cached_store]`, `[cache.py:materialize_host_cache]`, `[cache.py:inspect_cache]` — Eager, quota-bounded
+  (`max_bytes`, `max_examples`), auto-gated stage-typed disk caching (`justdata.cache.v2`) and full SHA-256 cache state
+  inspection (`missing`, `incomplete`, `complete`, `corrupt`, `unsupported_v1_format`).
 - `[inventory.py:InventoryAsset]`, `[inventory.py:InventoryRecord]`, `[inventory.py:InventorySource]`,
   `[inventory.py:InventoryFilter]`, `[inventory.py:InventoryLoadError]`, `[inventory.py:AdmittedInventory]`,
-  `[inventory.py:admit_inventory]`, `[inventory.py:open_inventory]`, `[inventory.py:load_inventory]` — Offline SHA-256
-  asset verification, TFRecord snapshot admission (`justdata.inventory.v1`), manifest/row integrity verification, and
-  pipeline preparation.
-- `[replay.py:ReplayState]`, `[replay.py:ReplayEpoch]`, `[replay.py:ReplayError]`, `[replay.py:count_real_examples]`,
-  `[replay.py:load_replay_epoch]` — Deterministic, cursor-resumable epoch builder (`justdata.replay.v1`) and batch
-  padding-mask real-example counter.
-- `[stats.py:make_stats_iterator]`, `[stats.py:compute_feature_stats]` — Non-augmented NumPy batch iterator and float64
-  Chan/Welford grouped feature mean/std accumulator.
+  `[inventory.py:admit_inventory]`, `[inventory.py:open_inventory]`, `[inventory.py:manifest_digest]` — Offline
+  SHA-256-verified admission into Arrow IPC v2 snapshots (`justdata.inventory.v2`) implementing `RecordSource` with
+  structured failure attribution (`issue`, `report`).
+- `[replay.py:REPLAY_SCHEMA_V2]`, `[replay.py:ReplayError]`, `[replay.py:ReplayState]`,
+  `[replay.py:canonical_source_digest]`, `[replay.py:collect_backend_versions]`, `[replay.py:count_real_examples]` —
+  Committed-batch replay cursor (`justdata.replay.v2`), exact compatibility checking, monotonic `with_next_batch`
+  advancement, import-free backend version collection, and `padding_mask` valid-row counting.
+- `[stats.py:WelfordAccumulator]`, `[stats.py:accumulate_batch_stats]`, `[stats.py:resolve_batch_axes]` — Layout-aware
+  pure-NumPy `float64` Chan/Welford population mean/std accumulators returning `float32` summaries.
+- `[engine.py:build_host_iterator]`, `[engine.py:iter_canonical_records]`, `[engine.py:HostBatchIterator]`,
+  `[engine.py:HostWorkerError]`, `[engine.py:ConcatRecordSource]`, `[engine.py:IndexedRecordSource]`,
+  `[engine.py:compute_epoch_cardinality]`, `[engine.py:make_host_rng]`, `[engine.py:compute_worker_intra_op_threads]`,
+  `[engine.py:assert_worker_isolation]`, `[engine.py:estimate_shm_batch_bytes]`, `[engine.py:check_dev_shm_preflight]`,
+  `[engine.py:SHM_MIN_NBYTES]` — Internal Grain random-access host engine with block-interleaved sharding, 4-round
+  Feistel shuffling, record-addressed `PCG64` RNG, shared-memory transport (`>= 64 KiB`), and worker thread clamping.
 
 ## Invariants
 
-- **Modality-Neutral Core**: `justdata.core` imports only Python stdlib, `numpy`, `tensorflow`, `tensorflow_datasets`,
-  `loguru`, `justdata.__version__`, and `justdata.core.*`, never importing modality packages or inspecting
-  modality-specific tensor keys (`[loader.py:__version__]`, `[loader.py:_prepare_ds]`, `[finalization.py:_pad_nested]`).
-- **Canonical Stage Order**: Standard pipeline execution follows
-  `('fetch_ds', 'adapter', 'preprocess', 'cache', 'augment', 'shuffle', 'postprocess', 'batch', 'late_augment', 'pad', 'prefetch')`
-  (when `cache_model_inputs=True`, `finalize_dataset` moves `shuffle` after `postprocess` and the model-input cache);
-  `return_raw_ds=True` stops after `cache` (and optional `filter_fn`), with `finalize_epoch` applying `augment_fn` and
-  post-cache stages while `finalize_fn` runs only post-`augment` finalization (`not_applied_by_finalize_fn`)
-  (`[loader.py:_STAGE_ORDER]`, `[loader.py:_RAW_PENDING_STAGES]`, `[loader.py:finalize_epoch]`,
-  `[finalization.py:finalize_dataset]`).
-- **RNG Isolation & Determinism**: Per-sample `seeded_augment` and batch-level `late_augment` never share a stateful
-  `tf.random.Generator`; `_prepare_ds` allocates distinct generators (`from_seed(seed)` vs `.split(1)[0]`) and forces
-  `num_parallel_calls=1` when `deterministic=True`, while `finalize_epoch` splits `seed` into stateless per-example and
-  per-batch indexed seeds via `_seed_for_index` with `reshuffle_each_iteration=False` (`[loader.py:_prepare_ds]`,
-  `[loader.py:finalize_epoch]`, `[finalization.py:_seed_for_index]`, `[finalization.py:finalize_dataset]`).
-- **Batch Padding Contract**: Every finalized batch includes a boolean `padding_mask` of shape `(batch_size,)` (`True`
-  for real examples, `False` for padded rows), padding partial batches along axis `0` with `""` for `tf.string` and `0`
-  for numeric/boolean leaves (`[finalization.py:_pad_dataset]`, `[finalization.py:_pad_nested]`,
-  `[replay.py:count_real_examples]`).
-- **Thread-Safe Duplicate-Rejecting Registries**: Mutations to datasets (`[registry.py:register_dataset]`), pipelines
-  (`[registry.py:register_pipeline]`), adapters (`[adapters.py:register_adapter]`), source loaders
-  (`[sources.py:register_source_loader]`, `[sources.py:register_default_source_loader]`), and modality-scoped presets
-  (`[presets.py:register_preset]`) are guarded by module locks and raise `ValueError` on duplicate registration; lookups
-  match exact keys before longest registered prefix (`[registry.py:get_dataset_info]`, `[adapters.py:get_adapter]`,
-  `[sources.py:get_source_loader]`, `[presets.py:_find_preset]`).
-- **Pipeline & Preset Immutability**: `DatasetInfo`, `ResolvedPreset`, `ExecutedConfig`, `AugmentationMetadata`,
-  `InventoryAsset`, `InventoryRecord`, `InventorySource`, `InventoryFilter`, `AdmittedInventory`, `ReplayState`, and
-  `ReplayEpoch` are frozen dataclasses, and `DataPipeline`, preset helpers, and `ExecutedConfig` deep-copy configuration
-  dicts across caller boundaries (`[registry.py:DataPipeline]`, `[presets.py:get_dataset_presets]`,
-  `[executed_config.py:ExecutedConfig]`, `[config_resolution.py:resolve_callable_config]`).
-- **Canonical JSON & Hashing**: `canonical_config_json` serializes UTF-8 sorted-key compact JSON with `allow_nan=False`
-  (rejecting `NaN`/`Inf` and raising `TypeError` on non-string mapping keys); `_json_bytes` serializes UTF-8 sorted-key
-  compact JSON with `allow_nan=False`; `MetadataSidecar` normalizes mapping keys via `str(key)` in `json_value` and
-  writes sorted-key JSONL with `allow_nan=False`; `preset_hash` hashes sorted-key compact `canonical_preset_json` to 16
-  hex chars; and `stable_int64_hash` produces process-stable integers in `[0, 2**63)`
-  (`[executed_config.py:canonical_config_json]`, `[presets.py:preset_hash]`, `[metadata.py:json_value]`,
-  `[metadata.py:MetadataSidecar.write_jsonl]`, `[metadata.py:stable_int64_hash]`, `[inventory.py:_json_bytes]`).
-- **Cache Safety & Protected Cache Quotas**: `cache_model_inputs=True` with active augmentation requires
-  `allow_train_model_input_cache=True` (and is forbidden under `CachePolicy`, `finalize_epoch`, and
-  `load_replay_epoch`); `protected_cache` requires `callbacks_are_deterministic=True`, known-rank `tf.TensorSpec`
-  leaves, matching `justdata.cache.v1` SHA-256 configuration fingerprints and `records.tfrecord` SHA-256 digests, and
-  incremental plus final enforcement of `max_examples` and `max_bytes` (`[loader.py:_prepare_ds]`,
-  `[cache.py:CachePolicy]`, `[cache.py:inspect_cache]`, `[cache.py:protected_cache]`).
-- **Metadata Mode & Sidecar Integrity**: Sidecar usage (`sidecar_metadata_path` XOR `metadata_sidecar`) requires
-  `metadata_mode == "numeric_only"`, rejects reserved transport keys (`row_id`, `row_fingerprint`, `view_id`,
-  `view_fingerprint`), wraps sample tensors in `tf.control_dependencies` so `tf.data` cannot prune sidecar
-  `tf.py_function` ops, enforces strictly positive `view_id` (`0` reserved for no string view), rejects orphan views,
-  and validates 4x`int64` SHA-256 fingerprints (`[finalization.py:_validate_metadata_options]`,
-  `[metadata.py:_TRANSPORT_FIELDS]`, `[metadata.py:_attach_metadata]`, `[metadata.py:MetadataSidecar]`,
-  `[metadata.py:verify_sidecar_keys]`).
-- **Inventory Snapshot Verification**: `admit_inventory` verifies every requested asset's 64-hex SHA-256 digest before
-  invoking `reader`, `adapter`, `_tensorize`, and `validate`, enforces globally unique `record_id`s and
-  `metadata.example_id` alignment, freezes serialized TFRecords prior to `selection.predicate`, and requires 1-to-1
-  single-threaded readback reconciliation in `_verify_rows` before atomically publishing `manifest.json`;
-  `open_inventory` re-verifies all artifact digests, schema, report partitions, and row order
-  (`[inventory.py:_preflight]`, `[inventory.py:admit_inventory]`, `[inventory.py:_check_report]`,
-  `[inventory.py:_verify_rows]`, `[inventory.py:open_inventory]`).
-- **Replay Qualification & Cursor Monotonicity**: `load_replay_epoch` requires an `AdmittedInventory`, a `DataPipeline`
-  with `ExecutedConfig` v1 resolution, `callbacks_are_stateless=True`, no `drop_remainder` outside `"train"`, and exact
-  runtime/version/digest parity on resume (`ReplayState` `justdata.replay.v1`), asserting total batch cardinality before
-  `.skip(cursor)` and enforcing monotonic `with_next_batch` cursor advancement (`[replay.py:ReplayState]`,
-  `[replay.py:load_replay_epoch]`).
-- **Feature Statistics Semantics**: `make_stats_iterator` disables augmentation even if `augment=True` (retaining
-  `groupby` metadata keys under `numeric_only`), and `compute_feature_stats` accumulates population mean/std in
-  `float64` via Chan's parallel merge before returning `tf.float32` tensors (`[stats.py:make_stats_iterator]`,
-  `[stats.py:_apply_stats_metadata_mode]`, `[stats.py:compute_feature_stats]`).
+- **Strict Import Firewall & Core Acyclicity**: Modules under `justdata.core` never import `jax`, `jaxlib`, `scipy`
+  (enforced by Ruff `TID251`), `tensorflow`, `torch`, `torchcodec`, `justdata.jax`, `justdata.vision`, or
+  `justdata.acoustic`; `grain` is imported strictly lazily inside `[engine.py:build_host_iterator]`,
+  `[engine.py:iter_canonical_records]`, and `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing
+  `justdata.core` or `justdata.core.engine` leaves both `grain` and `jax` out of `sys.modules`.
+- **Static Schemas, Topology & Loader Validation**: `[protocols.py:ArraySpec]` restricts dtypes to
+  `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves;
+  `[protocols.py:BatchSchema]` stores sorted nested fields in `MappingProxyType` with pickle-safe
+  `__getstate__`/`__setstate__`; `[specs.py:TopologySpec]` requires
+  `0 <= effective_dp_process_index < effective_dp_process_count <= process_count`,
+  `effective_data_shards % effective_dp_process_count == 0`, and `global_batch_size` divisible by both
+  `effective_data_shards` and `effective_dp_process_count`; `[specs.py:LoaderOptions]` defaults
+  `effective_drop_remainder` to `mode == 'train'`.
+- **Thread-Safe Duplicate-Rejecting Registries**: `[registry.py:Registry]` synchronizes mutations under `threading.Lock`
+  and rejects duplicate keys, self-referential aliases, and key/alias collisions; `[sources.py:register_source_loader]`
+  and `[sources.py:get_source_loader]` guard `_SOURCE_LOADERS` with `_SOURCE_LOCK` and dispatch by longest registered
+  URI prefix.
+- **Deterministic Random-Access Sharding, Sentinel Padding & Worker Isolation**: `[engine.py:_SlotExecuteTransform]`
+  maps each slot deterministically via block-interleaved indices (`u = b*B_global + d*B_local + i`, or
+  `b*B_global + i*D + d` when `num_repeats > 1`) and 4-round Feistel `index_shuffle` seeded by
+  `SHA-256("justdata.feistel.v2:<run_seed>:<epoch>:<view>")`, derives worker-count-invariant `PCG64` RNGs via
+  `[engine.py:make_host_rng]`, emits sentinel `-1` tail rows (`padding_mask=False`, `global_record_index=-1`,
+  `supervision_valid=False`) reconciled against dynamic `None` dimensions, and never transmits string metadata over
+  multiprocessing IPC (joining `metadata_mode='full'` in the main process); `[engine.py:assert_worker_isolation]`
+  rejects leaked device packages and non-CPU XLA backends while `[engine.py:check_dev_shm_preflight]` fails fast on
+  Linux when `/dev/shm` cannot hold `num_workers * per_worker_buffer_size * estimated_shm_batch_bytes`.
+- **Arrow IPC v2 Integrity, Atomic Publication & v1 Rejection**: `[_storage.py:ArrowRecordWriter]` writes uncompressed
+  little-endian C-contiguous `records.arrow` (`col_0`, `col_1`, ...) and single-RecordBatch `metadata.arrow` into
+  `.<name>.tmp.<pid>` under a non-blocking `FileLock(f"{path}.lock", timeout=0)`, enforces `max_examples` and
+  `max_bytes` incrementally and on `finish_records()`, and publishes via `os.replace` without mutating live mmap'd
+  inodes; `[_storage.py:verify_store]` and `[_storage.py:detect_v1_artifact]` reject legacy `records.tfrecord` or `*.v1`
+  manifests with `code="unsupported_v1_format"`; `[_storage.py:ArrowRecordStore]` pickles only `(path, manifest, mmap)`
+  and re-opens handles lazily per PID/fork.
+- **Auto-Gated Caching & Narrow Fingerprints**: `[cache.py:resolve_cache_cutpoint]` rejects cutpoints downstream of
+  stochastic host or pre-frontend device ops unless `allow_stochastic_freeze=True`
+  (`CacheError("stochastic_upstream")`); `[cache.py:compute_cache_fingerprint]` hashes only
+  `(source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` (adding
+  `(run_seed, epoch=0, view)` only when `froze_stochastic=True`) so changing downstream augmentations, batch size, or
+  worker counts never invalidates a deterministic cache.
+- **Inventory Admission, Replay & Sidecar Safety**: `[inventory.py:admit_inventory]` verifies every asset's 64-hex
+  SHA-256 digest before `reader`/`adapter`/`validate`/`InventoryFilter`, enforces unique `record_id` and
+  `metadata.example_id` equality, commits `report.json` whose SHA-256 is stored as `manifest.fingerprint`, and
+  re-verifies via `[inventory.py:open_inventory]`; `[replay.py:ReplayState]` rejects `justdata.replay.v1`
+  (`"unsupported_v1_format"`), requires exact equality across all fields except `next_batch`, and enforces monotonic
+  `with_next_batch`; `[metadata.py:validate_sidecar_usage]` requires `metadata_mode == "numeric_only"`, forbids mutable
+  `MetadataSidecar` when `process_count > 1`, and rejects reserved `_TRANSPORT_FIELDS` (`row_id`, `row_fingerprint`,
+  `view_id`, `view_fingerprint`).
+- **Canonical JSON & Population Statistics**: `[executed_config.py:canonical_config_json]` and
+  `[_storage.py:canonical_json_bytes]` emit UTF-8 sorted-key compact JSON with `allow_nan=False`;
+  `[specs.py:PipelineSpec.preset_hash]` hashes `"justdata.preset.v2:" + canonical_config_json(self.to_dict())` to a
+  64-hex SHA-256 digest; `[stats.py:WelfordAccumulator]` always includes batch axis `0`, merges moments in `float64`,
+  and returns `float32` population `mean`/`std`.
 
 ## Side Effects
 
-- **In-Memory Global Registry & Lock Mutations**: `register_dataset`, `register_pipeline`, `register_adapter`,
-  `register_source_loader`, `register_default_source_loader` (invoked at import time by
-  `[sources.py:load_tfds_splits]`), `register_preset`, and `_path_lock` acquire module-level `threading.Lock` instances
-  and mutate module-global dictionaries (`[registry.py:_REGISTRY_LOCK]`, `[adapters.py:_ADAPTER_LOCK]`,
-  `[sources.py:_SOURCE_LOCK]`, `[presets.py:_PRESET_LOCK]`, `[metadata.py:_path_lock]`).
-- **Callable Attribute Mutation**: `attach_augmentation_metadata` mutates `augmentation_metadata`, `name`, `domain`,
-  `is_training_only`, and `requires_labels` in place on the target function
-  (`[augmentations.py:attach_augmentation_metadata]`).
-- **Process-Global TensorFlow Runtime & Stateful RNG**: `configure_tensorflow_cpu` mutates global TensorFlow visible GPU
-  devices and intra/inter-op thread pools and initializes logical devices (`[execution.py:configure_tensorflow_cpu]`);
-  `_prepare_ds` allocates and advances stateful `tf.random.Generator` variables (`[loader.py:_prepare_ds]`), while
-  `finalize_dataset` advances a caller-supplied `rng` via `rng.make_seeds(1)` when late augmentation is enabled
-  (`[finalization.py:finalize_dataset]`).
-- **Source Fetching, `CachePolicy` State & Cache Disk I/O**: `fetch_ds` and `load_tfds_splits` read or download external
-  datasets under `~/.cache/justdata` (resolving user home via `Path.expanduser`/`Path.home`); `load_ds`,
-  `finalize_dataset`, `protected_cache`, and `inspect_cache` read/write TFRecord and `tf.data` cache files, mutate
-  caller `CachePolicy._paths`/`_failures` dicts in place, lock directories (`root.mkdir()`), write
-  `schema.json`/`failure.json`, and atomically swap `manifest.pending` to `manifest.json` (`[loader.py:fetch_ds]`,
-  `[sources.py:load_tfds_splits]`, `[sources.py:source_cache_dir]`, `[cache.py:protected_cache]`,
-  `[cache.py:inspect_cache]`, `[_records.py:file_sha256]`, `[_records.py:read_examples]`).
-- **Metadata Sidecar Disk I/O**: `MetadataSidecar.write_jsonl` (eagerly), `attach_sidecar_writer` (during graph
-  construction and `tf.py_function` execution), and `attach_sidecar_views` (inside `tf.py_function`) create parent
-  directories, write sibling temporary files (`NamedTemporaryFile`), `os.fsync` file and directory descriptors, and
-  atomically `os.replace` JSONL sidecars, while `MetadataSidecar.read_jsonl` and `verify_sidecar_keys` read JSONL
-  sidecars from disk (`[metadata.py:MetadataSidecar.write_jsonl]`, `[metadata.py:MetadataSidecar.read_jsonl]`,
-  `[metadata.py:attach_sidecar_writer]`, `[metadata.py:attach_sidecar_views]`, `[metadata.py:verify_sidecar_keys]`).
-- **Inventory & Replay Snapshot I/O**: `admit_inventory` creates `snapshot_dir`, reads source asset bytes, writes
-  `records.tfrecord`, `schema.json`, and `report.json`, atomically replaces `manifest.pending` to `manifest.json`, and
-  deletes `snapshot_dir` via `shutil.rmtree` on pre-publication failure; `open_inventory`, `load_inventory`, and
-  `load_replay_epoch` read and hash snapshot artifacts and query Python/TF/`justdata` runtime versions
-  (`[inventory.py:admit_inventory]`, `[inventory.py:open_inventory]`, `[inventory.py:load_inventory]`,
-  `[replay.py:load_replay_epoch]`, `[replay.py:_runtime]`).
-- **Eager Dataset Consumption & Logging**: `groupby_metadata`, `MetadataSidecar.from_inventory`, `protected_cache` (when
-  `materialization="eager"`), `_verify_rows` (invoked by `admit_inventory`, `open_inventory`, and `load_replay_epoch`),
-  and `compute_feature_stats` eagerly iterate `tf.data.Dataset` streams; `fetch_ds`, `_prepare_ds`, and
-  `make_stats_iterator` emit diagnostics via `loguru.logger` (`[filters.py:groupby_metadata]`,
-  `[metadata.py:MetadataSidecar.from_inventory]`, `[cache.py:protected_cache]`, `[inventory.py:_verify_rows]`,
-  `[stats.py:compute_feature_stats]`, `[loader.py:fetch_ds]`, `[stats.py:make_stats_iterator]`).
+- **In-Memory Registry & Lock Mutations**: `[registry.py:Registry.register]`, `[registry.py:Registry.register_alias]`,
+  `[sources.py:register_source_loader]`, and `[metadata.py:_path_lock]` acquire module/instance `threading.Lock` locks
+  and mutate process-global registration/lock tables.
+- **Worker Process & Native Threadpool Mutation**: `[engine.py:build_host_iterator]` and
+  `[engine.py:iter_canonical_records]` spawn Grain multiprocessing workers when `num_workers > 0`, allocate and unlink
+  POSIX `/dev/shm` `SharedMemoryArray` buffers (flushed via `SharedMemoryArray._del_thread_pool` on close/finalizer),
+  set `os.environ["JAX_PLATFORMS"] = "cpu"`, and clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP
+  (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`, `pa.set_io_thread_count(1)`) thread pools inside
+  worker processes.
+- **Locked Disk I/O & Atomic File/Directory Replacement**: `[_storage.py:ArrowRecordWriter]`,
+  `[cache.py:materialize_host_cache]`, and `[inventory.py:admit_inventory]` create sibling `.lock` files and
+  `.<name>.tmp.<pid>` staging directories, write `records.arrow`, `metadata.arrow`, `manifest.json`, and optional
+  `report.json`, publish atomically via `os.replace`, and clean up staging/backup trees via `shutil.rmtree`;
+  `[_storage.py:ArrowRecordStore]` lazily opens `pyarrow.memory_map` or `pyarrow.OSFile` handles;
+  `[metadata.py:MetadataSidecar.write_jsonl]` creates parent directories, writes a sibling `NamedTemporaryFile`,
+  `os.fsync`s file and directory descriptors, and atomically `os.replace`s the JSONL sidecar.
 
 ## Verification
 
+- Run: `uv run pytest tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage_v2.py`
 - Run: `uv run pytest tests/test_cross_modal_parity.py`

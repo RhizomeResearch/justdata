@@ -1,25 +1,64 @@
+"""Load WILDS FMoW with an auto-gated local-SSD Arrow IPC cache."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import justdata
 import justdata.vision  # noqa: F401
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.core.cache import CachePolicy
+from justdata.core.specs import LoaderOptions
+from justdata.vision.specs import VisionClassificationSpec
 
 
-wilds_ds = "wilds:fmow?split_scheme=time_after_2016"
-pipeline = get_pipeline(dataset="wilds:fmow")
-local_ssd = "/local_ssd/justdata"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--local-ssd",
+        type=Path,
+        default=Path("/local_ssd/justdata"),
+        help="Base local SSD directory for source data and Arrow IPC caches.",
+    )
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-ds, n = load_ds(
-    dataset_names_arg=[wilds_ds],
-    splits_arg={wilds_ds: ["train"]},
-    dataset_type="train",
-    batch_size=32,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=62,
-    data_dir=f"{local_ssd}/sources",
-    cache_dataset=True,
-    cache_path=f"{local_ssd}/decoded/fmow-train",
-    cache_model_inputs=True,
-    model_input_cache_path=f"{local_ssd}/model-inputs/fmow-train-224",
-    allow_train_model_input_cache=True,
-    metadata_mode="numeric_only",
-)
+    wilds_ds = "wilds:fmow?split_scheme=time_after_2016"
+    spec = VisionClassificationSpec.from_preset("wilds:fmow").replace(num_classes=62)
+    # The wilds:fmow preset has deterministic host stages (crop_type="none",
+    # augment_type="none"), so cutpoint="auto" safely caches compact uint8
+    # host_ready records on local SSD without freezing stochastic augmentations.
+    cache_path = args.local_ssd / "cache" / "fmow-train-224"
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache = CachePolicy(
+        cache_path,
+        cutpoint="auto",
+        max_bytes=32 * 1024**3,
+        max_examples=100_000,
+    )
+    bundle = justdata.load(
+        wilds_ds,
+        "train",
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="train",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+        data_dir=args.local_ssd / "sources",
+        cache=cache,
+    )
+    print(bundle.describe())
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+    print(
+        f"batches={bundle.cardinality} image={tuple(first['image'].shape)} "
+        f"label={tuple(first['label'].shape)}"
+    )
+
+
+if __name__ == "__main__":
+    main()

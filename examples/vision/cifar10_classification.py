@@ -1,20 +1,60 @@
+"""Load CIFAR-10 for training with a local Arrow IPC host cache."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import justdata
 import justdata.vision  # noqa: F401
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.core.cache import CachePolicy
+from justdata.core.specs import LoaderOptions
+from justdata.vision.specs import VisionClassificationSpec
 
 
-pipeline = get_pipeline(dataset="cifar10")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("/tmp/justdata-cache/cifar10-train"),
+        help="Directory for the stage-typed Arrow IPC host cache.",
+    )
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-ds, n = load_ds(
-    dataset_names_arg=["cifar10"],
-    splits_arg={"cifar10": ["train"]},
-    dataset_type="train",
-    batch_size=128,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    # CIFAR-10 is small enough for an intentional memory cache.
-    cache_dataset=True,
-    metadata_mode="numeric_only",
-    as_numpy=True,
-)
+    args.cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
+    # CIFAR-10 is small enough to cache decoded host-preprocessed records on local disk;
+    # cutpoint="auto" stops before stochastic training crops and augmentations.
+    cache = CachePolicy(
+        args.cache_dir,
+        cutpoint="auto",
+        max_bytes=512 * 1024**2,
+        max_examples=60_000,
+    )
+    bundle = justdata.load(
+        "hf:cifar10",
+        "train",
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="train",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+        cache=cache,
+    )
+    print(bundle.describe())
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+    print(
+        f"batches={bundle.cardinality} image={tuple(first['image'].shape)} "
+        f"label={tuple(first['label'].shape)}"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1037,24 +1037,22 @@ class _SlotExecuteTransform:
         )
 
 
-def _wrap_large_arrays_in_shm(obj: Any, shm_cls: type[Any]) -> Any:
+def _ensure_large_arrays_contiguous(obj: Any) -> Any:
+    """Ensure >=64 KiB numeric arrays are C-contiguous for Grain's copy_to_shm."""
     if isinstance(obj, dict):
-        return {k: _wrap_large_arrays_in_shm(v, shm_cls) for k, v in obj.items()}
+        return {k: _ensure_large_arrays_contiguous(v) for k, v in obj.items()}
     if isinstance(obj, tuple):
-        return tuple(_wrap_large_arrays_in_shm(v, shm_cls) for v in obj)
+        return tuple(_ensure_large_arrays_contiguous(v) for v in obj)
     if isinstance(obj, list):
-        return [_wrap_large_arrays_in_shm(v, shm_cls) for v in obj]
+        return [_ensure_large_arrays_contiguous(v) for v in obj]
     if (
         isinstance(obj, np.ndarray)
-        and not isinstance(obj, shm_cls)
         and not obj.dtype.hasobject
         and obj.size > 0
         and obj.nbytes >= SHM_MIN_NBYTES
+        and not obj.flags.c_contiguous
     ):
-        contig = np.ascontiguousarray(obj)
-        shm_arr = shm_cls(contig.shape, dtype=contig.dtype)
-        np.copyto(shm_arr, contig, casting="no")
-        return shm_arr
+        return np.ascontiguousarray(obj)
     return obj
 
 
@@ -1159,7 +1157,7 @@ def _batch_samples_with_sentinel_reconciliation(
 
 
 class _PostBatchTransform:
-    """Attach rank-0 batch coordinates and selectively wrap >=64 KiB leaves in SHM."""
+    """Attach rank-0 batch coordinates and prepare >=64 KiB leaves for SHM."""
 
     def __init__(self, *, epoch: int, view: int, use_shared_memory: bool) -> None:
         self._epoch = epoch
@@ -1173,9 +1171,7 @@ class _PostBatchTransform:
         batch["view"] = np.asarray(self._view, dtype=np.int32)
         batch["batch_index"] = np.asarray(batch_idx, dtype=np.int64)
         if self._use_shared_memory:
-            import grain.python as grain_py
-
-            return _wrap_large_arrays_in_shm(batch, grain_py.SharedMemoryArray)
+            return _ensure_large_arrays_contiguous(batch)
         return batch
 
 
@@ -1249,9 +1245,7 @@ class _CanonicalRecordTransform:
             split_name=self._split_name,
         )
         if self._use_shared_memory:
-            import grain.python as grain_py
-
-            return _wrap_large_arrays_in_shm(sample, grain_py.SharedMemoryArray)
+            return _ensure_large_arrays_contiguous(sample)
         return sample
 
 
@@ -1317,16 +1311,132 @@ def _join_full_metadata_batch(
     return result
 
 
+def _unlink_shm_leaves(obj: Any, shm_cls: type[Any] | None) -> None:
+    """Mark queued SharedMemoryArray leaves for unlink or unlink SHM metadata directly."""
+    if obj is None:
+        return
+    if isinstance(obj, dict):
+        for val in obj.values():
+            _unlink_shm_leaves(val, shm_cls)
+        return
+    if isinstance(obj, (tuple, list)):
+        for val in obj:
+            _unlink_shm_leaves(val, shm_cls)
+        return
+    if shm_cls is not None and isinstance(obj, shm_cls):
+        unlink_on_del = getattr(obj, "unlink_on_del", None)
+        if callable(unlink_on_del):
+            unlink_on_del()
+        return
+    close_and_unlink = getattr(obj, "close_and_unlink_shm", None)
+    if callable(close_and_unlink):
+        try:
+            close_and_unlink()
+        except Exception:
+            pass
+
+
+def _drain_iterator_buffers(iterator: Any, shm_cls: type[Any] | None) -> None:
+    if iterator is None:
+        return
+    buf = getattr(iterator, "_buffer", None)
+    get_nowait = getattr(buf, "get_nowait", None)
+    if callable(get_nowait):
+        while True:
+            try:
+                item = get_nowait()
+            except Exception:
+                break
+            _unlink_shm_leaves(item, shm_cls)
+            del item
+
+
+def _close_child_iterator(child_it: Any, shm_cls: type[Any] | None) -> None:
+    if child_it is None:
+        return
+    close_fn = getattr(child_it, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
+    _drain_iterator_buffers(child_it, shm_cls)
+    parent_it = getattr(child_it, "_maybe_nonnative_parent", None)
+    if parent_it is not None and parent_it is not child_it:
+        _close_child_iterator(parent_it, shm_cls)
+
+
 def _finalize_raw_iterator(holder: list[Any], shm_cls: type[Any] | None = None) -> None:
     raw = holder[0] if holder else None
     if raw is not None:
         holder[0] = None
+        # Grain's InterleaveDatasetIterator.close() shuts down its shard-creation executor
+        # with wait=False and cancels futures without closing already-started/completed
+        # shard iterators queued in _prefetch_ds_iter._buffer. Drain and close them before
+        # raw.close() so early aborts (before consuming num_workers items) stop every
+        # worker process and unlink all pre-buffered /dev/shm segments.
+        pending_futures: list[Any] = []
+        prefetch_ds_iter = getattr(raw, "_prefetch_ds_iter", None)
+        if prefetch_ds_iter is not None:
+            lock = getattr(prefetch_ds_iter, "_lock", None)
+            buf = getattr(prefetch_ds_iter, "_buffer", None)
+            if buf is not None:
+                try:
+                    if lock is not None:
+                        with lock:
+                            pending_futures = list(buf)
+                            buf.clear()
+                    else:
+                        pending_futures = list(buf)
+                        buf.clear()
+                except Exception:
+                    pass
+            for fut in pending_futures:
+                cancel_fn = getattr(fut, "cancel", None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        pass
+            executor = getattr(prefetch_ds_iter, "_executor", None)
+            if executor is not None:
+                try:
+                    executor.shutdown(wait=True, cancel_futures=True)
+                except Exception:
+                    pass
+            for fut in pending_futures:
+                cancelled_fn = getattr(fut, "cancelled", None)
+                if callable(cancelled_fn) and cancelled_fn():
+                    continue
+                result_fn = getattr(fut, "result", None)
+                if callable(result_fn):
+                    try:
+                        child_it = result_fn()
+                    except Exception:
+                        child_it = None
+                    _close_child_iterator(child_it, shm_cls)
+            pending_futures.clear()
+
         close_fn = getattr(raw, "close", None)
         if callable(close_fn):
             try:
                 close_fn()
             except Exception:
                 pass
+
+        for attr_name in ("_iterators_in_use", "_exhausted_iterators"):
+            children = getattr(raw, attr_name, None)
+            if isinstance(children, (list, tuple)):
+                for entry in children:
+                    child = (
+                        entry[1]
+                        if isinstance(entry, tuple) and len(entry) == 2
+                        else entry
+                    )
+                    _close_child_iterator(child, shm_cls)
+        _drain_iterator_buffers(raw, shm_cls)
+        del raw
+
     # Flush Grain's 1-thread SharedMemoryArray async unlink pool so /dev/shm cleanup is
     # complete before close() returns.
     if shm_cls is not None:
@@ -1637,7 +1747,9 @@ def build_host_iterator(
         raw_iter: Iterator[dict[str, Any]] = _sync_batches()
         shm_cls = None
     else:
-        iter_ds = map_ds.to_iter_dataset(grain.ReadOptions(num_threads=1))
+        iter_ds = map_ds.to_iter_dataset(
+            grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+        )
         iter_ds = grain_exp.WithOptionsIterDataset(
             iter_ds,
             grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
@@ -1744,7 +1856,9 @@ def iter_canonical_records(
             return self._inner(element)
 
     map_ds = grain.MapDataset.range(num_examples).map(_CanonicalMapAdapter(fn))
-    iter_ds = map_ds.to_iter_dataset(grain.ReadOptions(num_threads=1))
+    iter_ds = map_ds.to_iter_dataset(
+        grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+    )
     iter_ds = grain_exp.WithOptionsIterDataset(
         iter_ds,
         grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
@@ -1756,22 +1870,19 @@ def iter_canonical_records(
         ),
         worker_init_fn=_WorkerInitFn(intra_op_threads),
     )
-    raw_iter = iter(iter_ds)
+    raw_holder: list[Any] = [iter(iter_ds)]
     shm_cls = grain_py.SharedMemoryArray
     try:
-        for sample in raw_iter:
-            yield _unwrap_shm_tree(sample, shm_cls)
-    finally:
-        close_fn = getattr(raw_iter, "close", None)
-        if callable(close_fn):
-            close_fn()
-        del raw_iter
-        del_pool = getattr(shm_cls, "_del_thread_pool", None)
-        if del_pool is not None:
+        while True:
             try:
-                del_pool.apply(lambda: None)
-            except Exception:
-                pass
+                sample = next(raw_holder[0])
+            except StopIteration:
+                break
+            unwrapped = _unwrap_shm_tree(sample, shm_cls)
+            del sample
+            yield unwrapped
+    finally:
+        _finalize_raw_iterator(raw_holder, shm_cls)
 
 
 __all__ = [

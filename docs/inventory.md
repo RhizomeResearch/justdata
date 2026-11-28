@@ -1,99 +1,100 @@
-# Strict local inventory admission (JD-01)
+# Offline inventory admission, caching, and replay
 
-`justdata.core.admit_inventory` validates a finite, resolved inventory before returning a usable dataset. It reads local
-assets, checks their full SHA-256 digests, runs the caller's reader and optional adapter/validator, and writes a
-self-contained disk snapshot. No TFDS or Hugging Face source is resolved or downloaded by this route. Readers and
-callbacks are trusted caller code and must also operate offline.
+`justdata` v2.0 separates two distinct local Arrow IPC storage mechanisms built on `justdata.core._storage`:
 
-Existing `fetch_ds` and `load_ds` retain their legacy behavior and return types. They can skip failed sources and do
-**not** provide this admission guarantee. The new inventory API is always strict and has no permissive mode.
+- **`AdmittedInventory` (`justdata.inventory.v2`):** An **immutable, standalone source-of-truth snapshot** created by
+  `justdata.admit_inventory`. It verifies full SHA-256 digests of local assets, runs caller-supplied decoding, optional
+  adaptation, and domain validation, applies optional post-decode `InventoryFilter` selection with full reporting, and
+  remains self-contained after original upstream files are removed.
+- **`CachePolicy` (`justdata.cache.v2`):** An **ephemeral, stage-keyed acceleration cache** on local SSD that avoids
+  repeating deterministic decode, resample, crop, or acoustic frontend computation across epochs and invalidates
+  automatically when upstream inputs or stage configs change.
 
-## Inputs and ordering
+Both formats use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `manifest.json`, plus `report.json` for
+inventories). Opening legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, or
+`justdata.replay.v1`) fails immediately with `"unsupported_v1_format"`.
 
-All public types and functions below are exported from `justdata.core`:
+______________________________________________________________________
+
+## Inventory admission inputs and ordering
+
+All inventory types and functions below are exported from `justdata.core` (`admit_inventory` and `open_inventory` are
+also lazily re-exported at top-level `justdata`; `load_inventory` and `load_replay_epoch` live in `justdata.jax` and are
+lazily re-exported at top-level `justdata`):
 
 | Interface                                                                                                | Contract                                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `InventoryAsset(path, sha256)`                                                                           | Local file and its expected full SHA-256 hexadecimal digest.                                                                              |
+| :------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `InventoryAsset(path, sha256)`                                                                           | Local file and its expected full 64-char SHA-256 hexadecimal digest.                                                                      |
 | `InventoryRecord(record_id, assets={}, metadata={})`                                                     | Nonempty opaque string ID, named assets, and JSON-compatible reader metadata. IDs must be unique across all requested sources and splits. |
-| `InventorySource(splits, reader, adapter=None, validate=None)`                                           | Explicit split mappings to finite record lists/tuples; one record reader; optional adapter and domain validator.                          |
-| `InventoryFilter(transformation_id, predicate)`                                                          | Named selection returning a scalar boolean for each canonical sample.                                                                     |
-| `admit_inventory(sources, splits_info, *, inventory_id, snapshot_dir, output_signature, selection=None)` | Validate and snapshot the complete request; return an `AdmittedInventory`.                                                                |
-| `open_inventory(snapshot_dir)`                                                                           | Verify and reopen a completed snapshot without the original sources or callbacks.                                                         |
-| `load_inventory(admitted, dataset_type, batch_size, seed, **pipeline_options)`                           | Run the existing preprocessing and finalization machinery on an admitted dataset.                                                         |
+| `InventorySource(splits, reader, adapter=None, validate=None)`                                           | Explicit split mappings to finite record sequences; reader `(bytes_map, metadata) -> dict`; optional callable `adapter` and `validate`.   |
+| `InventoryFilter(name, version, predicate)`                                                              | Named, versioned post-decode selection filter returning a scalar boolean for each canonical sample.                                       |
+| `admit_inventory(sources, splits_info, *, inventory_id, snapshot_dir, output_signature, selection=None)` | Validate all requested records and atomically publish an Arrow IPC v2 `AdmittedInventory`.                                                |
+| `open_inventory(snapshot_dir, *, mmap=True, verify_sha256=True)`                                         | Verify a completed snapshot in the main process and open it lazily without original sources or callbacks.                                 |
+| `load_inventory(admitted, spec, *, loader_options, topology=None, cache=None, sidecar=None)`             | Compile an `AdmittedInventory` with a `PipelineSpec` into a `PipelineBundle` (post-admission `pre_filter` is forbidden).                  |
 
-`sources` maps names to `InventorySource` objects. `splits_info` is an ordered mapping of required source names to
-nonempty split lists. Admission preserves that mapping's order, each requested split's order, and each split's record
-order. Missing sources, missing splits, empty split **declarations**, duplicate requested splits, and duplicate IDs
-fail. A declared split containing an empty record list is intentionally empty and succeeds, including when the complete
-inventory is empty. A tensor signature is required even for empty data.
+`sources` maps names to `InventorySource` objects, and `splits_info` is an ordered mapping of required source names to
+nonempty split lists. Admission preserves source order, split order, and per-split record order. Missing sources,
+missing splits, empty split declarations, duplicate requested splits, and duplicate `record_id`s fail. A declared split
+containing an empty record sequence is intentionally empty and succeeds; an `output_signature` is required even for
+empty inventories.
 
-The reader receives `(payloads, metadata)`: a mapping from asset role to verified `bytes`, and a detached copy of the
-record's metadata. It returns one sample dictionary. It must eagerly decode and validate all external content needed by
-the sample, using the supplied bytes rather than reopening original paths. The library verifies the bytes passed to the
-reader; it cannot audit arbitrary I/O hidden inside caller code. Deferred path-only media samples are outside this
-contract. In-memory fixtures can use records without file assets.
+The `reader(payloads, metadata)` callback receives verified `bytes` keyed by asset role and a detached copy of the
+record's metadata, and returns one NumPy sample dictionary. It must decode content from `payloads` rather than reopening
+filesystem paths. `adapter` accepts a callable or `None` only (global string adapter registration was removed in v2.0).
 
-`adapter=None` explicitly selects an already canonical reader result. A callable adapter runs eagerly; a string selects
-a required registered adapter using the existing exact/longest-prefix lookup. An unknown name fails instead of falling
-back to identity. `get_adapter(name, required=True)` also exposes that lookup directly; its default behavior is
-unchanged.
+`output_signature` is a `BatchSchema` or nested mapping of `ArraySpec(shape, dtype)` leaves (dimensions may be `None`
+for variable-shape arrays). Supported array dtypes are `"bool"`, `"uint8"`, `"uint16"`, `"int16"`, `"int32"`, `"int64"`,
+`"float16"`, `"float32"`, `"float64"`, `"complex64"`, and `"complex128"`; `"string"` is restricted to scalar `shape=()`
+metadata leaves. Admission automatically adds `metadata.example_id: ArraySpec((), "string")` and fails if a reader or
+adapter emits a conflicting `example_id`. The optional `validate(sample)` callback runs after adaptation and schema
+validation; it must return `None` and raise on domain errors.
 
-`output_signature` is a nested dictionary of known-rank `tf.TensorSpec` leaves; dimensions may be `None`. Numeric,
-boolean, and string tensors are supported. It describes the sample after adaptation. Tensor dtypes and shapes are
-checked without numeric casts. The library adds a scalar string `metadata.example_id` to both the signature and records,
-preserving the complete supplied ID. A conflicting reader or adapter ID fails. Other metadata must be included in the
-signature and is preserved as supplied by the reader/adapter.
-
-The optional `validate(sample)` callback checks domain rules after adaptation and tensor validation. It must return
-`None` and raise on invalid data. This is where a product can validate categorical IDs or annotation coverage; the core
-does not prescribe modality fields or a LaRS ontology.
+______________________________________________________________________
 
 ## Runnable offline image/mask example
 
-This example creates synthetic local fixtures and their trusted inventory, then admits and reopens them. For real data,
-use expected digests from the previously resolved immutable inventory; recomputing expected digests from changed files
-at admission would defeat change detection.
+This example creates synthetic local PNG files, admits them into a verified Arrow IPC v2 snapshot, reopens the snapshot
+without the original reader, and loads a `PipelineBundle`:
 
 ```python
 import hashlib
+import io
 import tempfile
 from pathlib import Path
 
-import tensorflow as tf
+import numpy as np
+from PIL import Image
 
+import justdata
+import justdata.vision
 from justdata.core import (
+    ArraySpec,
     InventoryAsset,
     InventoryRecord,
     InventorySource,
-    admit_inventory,
-    load_inventory,
-    open_inventory,
+    LoaderOptions,
 )
+from justdata.vision import DenseGeometryConfig, VisionSegmentationSpec
+from justdata.vision.host.decode import decode_mask_png, decode_rgb_bytes
 
 
 def read_pair(payloads, metadata):
     return {
-        "image": tf.io.decode_png(payloads["rgb"], channels=3),
-        "mask": tf.cast(
-            tf.squeeze(tf.io.decode_png(payloads["annotation"], channels=1), -1),
-            tf.int32,
-        ),
+        "image": decode_rgb_bytes(payloads["rgb"]),
+        "mask": decode_mask_png(payloads["annotation"], dtype=np.uint8)[:, :, 0],
     }
-
-
-def identity(sample, **kwargs):
-    return sample
 
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     assets = {}
-    for role, tensor in {
-        "rgb": tf.ones([8, 10, 3], tf.uint8),
-        "annotation": tf.zeros([8, 10, 1], tf.uint8),
+    for role, array in {
+        "rgb": np.ones((32, 32, 3), dtype=np.uint8),
+        "annotation": np.zeros((32, 32), dtype=np.uint8),
     }.items():
-        content = tf.io.encode_png(tensor).numpy()
+        buf = io.BytesIO()
+        Image.fromarray(array).save(buf, format="PNG")
+        content = buf.getvalue()
         path = root / f"{role}.png"
         path.write_bytes(content)
         assets[role] = InventoryAsset(path, hashlib.sha256(content).hexdigest())
@@ -102,139 +103,219 @@ with tempfile.TemporaryDirectory() as directory:
         splits={"validation": [InventoryRecord("frame/revision-1", assets)]},
         reader=read_pair,
     )
-    admitted = admit_inventory(
+    admitted = justdata.admit_inventory(
         {"reviewed-local": source},
         {"reviewed-local": ["validation"]},
-        inventory_id="synthetic-inventory-v1",
+        inventory_id="synthetic-inventory-v2",
         snapshot_dir=root / "admitted",
         output_signature={
-            "image": tf.TensorSpec([None, None, 3], tf.uint8),
-            "mask": tf.TensorSpec([None, None], tf.int32),
+            "image": ArraySpec((None, None, 3), "uint8"),
+            "mask": ArraySpec((None, None), "uint8"),
         },
     )
-    reopened = open_inventory(admitted.path)
-    batches, n_batches = load_inventory(
-        reopened,
-        dataset_type="validation",
-        batch_size=2,
-        seed=0,
-        preprocess_fn=identity,
-        postprocess_fn=identity,
-        map_parallel_calls=1,
-        private_threadpool_size=1,
+    reopened = justdata.open_inventory(admitted.path)
+    spec = VisionSegmentationSpec(
+        recorded_geometry=True,
+        geometry=DenseGeometryConfig(
+            class_values=(0, 1, 2),
+            ignore_value=255,
+            eval_long_side=32,
+            patch_size=16,
+        ),
+        eval_canvas=(32, 32),
     )
-    batch = next(iter(batches))
-    assert n_batches == 1
-    assert batch["padding_mask"].numpy().tolist() == [True, False]
+    bundle = justdata.load_inventory(
+        reopened,
+        spec,
+        loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=0),
+    )
+    with bundle.iter_ready() as batches:
+        batch = next(iter(batches))
+    assert bundle.cardinality == 1
+    assert batch["padding_mask"].tolist() == [True, False]
     assert reopened.report["retained_count"] == 1
 ```
 
-## Selection, evidence, and failures
+______________________________________________________________________
 
-Pass `selection=InventoryFilter("selection-rule-v1", predicate)` to declare intentional filtering. Every requested
-record is read, decoded, adapted, and validated **before** selection. Exclusion cannot hide missing assets or invalid
-records. A filter exception or a non-scalar/non-boolean result fails admission. A filter retaining zero records is a
-successful, explicitly empty result.
+## Selection, evidence, and failure codes
 
-`admitted.report` is JSON-serializable and includes:
+Pass `selection=InventoryFilter(name, version, predicate)` (or a sequence of `InventoryFilter`s) to declare intentional
+filtering. Every requested record is read, SHA-256-checked, decoded, adapted, and schema/domain-validated **before**
+selection; exclusion cannot hide corrupt or missing records. A filter raising an exception or returning a non-boolean
+fails admission (`filter_failed`). Retaining zero records is a valid, explicitly empty snapshot.
 
-- `schema`, `inventory_id`, `complete`, and the selection's identifier bound to that inventory;
-- requested, retained, and excluded counts, plus ordered IDs for each source/split;
-- ordered per-record evidence with disposition, source, split, reader metadata, asset paths, verified full digests, and
-  byte counts;
-- `snapshot` digests for the TFRecord and tensor schema, and `failures`.
+`admitted.report` (also written to `report.json`) is JSON-serializable and includes:
 
-Every requested ID must appear exactly once as retained or explicitly excluded. The dataset contains retained IDs in
-their original order. Admission rereads the written snapshot to check actual IDs, tensor parsing, and cardinality before
-publishing it. An `InventoryLoadError` supplies a detached partial report with `complete=False` and an `issue`
-dictionary; `error.to_dict()` returns both.
+- `schema` (`"justdata.inventory.v2"`), `inventory_id`, `complete`, and `selection` (`name` and `version` per filter);
+- `requested_count`, `retained_count`, `excluded_count`, `excluded_counts` per filter name, and ordered `splits`
+  entries;
+- ordered `records` evidence with `disposition` (`"retained"` / `"excluded"`), `source`, `split`, `record_id`,
+  `metadata`, and verified `assets` (`role`, `path`, `sha256`, `size_bytes`);
+- `snapshot` digests for `records.arrow` and `metadata.arrow`, and `failures`.
 
-Stable issue codes are `invalid_declaration`, `invalid_splits`, `missing_source`, `missing_split`, `duplicate_id`,
-`unknown_adapter`, `invalid_schema`, `invalid_record`, `asset_read`, `digest_mismatch`, `reader_failed`,
-`adapter_failed`, `filter_failed`, `snapshot_exists`, `snapshot_io`, `snapshot_digest_mismatch`, and `invalid_snapshot`.
-Available context includes `source`, `split`, `record_id`, asset role, path, and expected/actual digests. The original
-exception is retained as `__cause__`. This includes TensorFlow decoding errors raised during iteration inside a reader.
-No log parsing is needed.
+`InventoryLoadError` exposes a structured `.issue` dictionary (with `.issue["code"]` and attribution context) and a
+detached partial `.report` (`complete=False`); `error.to_dict()` returns both. Stable issue codes are
+`invalid_declaration`, `invalid_splits`, `missing_source`, `missing_split`, `duplicate_id`, `invalid_schema`,
+`invalid_record`, `asset_read`, `digest_mismatch`, `reader_failed`, `adapter_failed`, `filter_failed`,
+`snapshot_exists`, `snapshot_io`, `snapshot_digest_mismatch`, `invalid_snapshot`, and `unsupported_v1_format`.
 
-## Snapshot and pipeline lifecycle
+`AdmittedInventory` implements `RecordSource`. To preserve strict declared-population accounting, `load_inventory`,
+`load`, and `load_replay_epoch` all reject `pre_filter` with `ValueError` whenever any input source is an
+`AdmittedInventory`.
 
-The snapshot destination must not exist and its parent must exist. The caller owns its storage and cleanup. Admission
-never replaces an existing snapshot. It streams one record at a time to an uncompressed TFRecord; inventory metadata and
-identity evidence remain in memory. Decoded media can require substantially more disk space than source files.
+______________________________________________________________________
 
-Snapshots contain `records.tfrecord`, `schema.json`, `report.json`, and a final `manifest.json` with full artifact
-digests and format version `justdata.inventory.v1`. The manifest is the atomic completion marker. Readers reject missing
-or incomplete manifests. A caught failure removes only the destination created by that admission. An abrupt process
-termination may leave an incomplete directory, which must be inspected and removed before retry. Opening verifies
-digests and fully scans snapshot records, without executing serialized Python objects or needing the original reader.
+## Arrow IPC v2 storage layout
 
-After admission, changing or removing original source files does not affect the snapshot. Readmission with stale asset
-digests fails. Keep snapshot directories immutable while datasets use them: verification occurs at admission/opening,
-not before every subsequent batch read. Digests provide consistency relative to the local manifest, not proof of origin
-against replacement of the entire package.
+Both `justdata.inventory.v2` snapshots and `justdata.cache.v2` caches share the uncompressed Arrow IPC layout managed by
+`justdata.core._storage`:
 
-`load_inventory` accepts the existing `load_ds` pipeline, caching, execution, metadata, NumPy, and batching controls,
-with the same normal and `return_raw_ds=True` results, including `finalize_epoch`. Source arguments are absent, and both
-`source_filter_fn` and `filter_fn` are rejected; selection must be declared at admission. Further manual dataset
-filtering creates a different population outside the admission report.
+- **`manifest.json`:** Canonical JSON manifest recording `schema`, `count`, byte sizes, SHA-256 digests, `fingerprint`,
+  `metadata_columns`, and positional `columns` with `list[str]` PyTree paths.
+- **`metadata.arrow`:** Single-RecordBatch uncompressed Arrow IPC file storing scalar `metadata` leaves (`large_utf8`,
+  `bool`, `int64`, `float64`) for fast vectorized scans and $O(1)$ main-process `get_record_metadata(idx)` joins without
+  opening `records.arrow`.
+- **`records.arrow`:** Uncompressed Arrow IPC file (`record_batch_size=256`) storing non-`metadata` ndarray leaves under
+  positional columns (`col_0`, `col_1`, ...) of type `struct<data: large_binary, shape: list<item: int64>>` holding
+  C-contiguous little-endian raw bytes.
+- **`report.json`:** Written and SHA-256-bound into `manifest.json` for `justdata.inventory.v2` snapshots.
 
-Report counts describe admitted source records, independently of training shuffle, view expansion, dropped batches, or
-padded rows. `metadata_mode` retains its existing behavior: `numeric_only` removes string IDs and `none` removes
-metadata. To retain a complete mapping before iteration, call `MetadataSidecar.from_inventory(admitted)` and pass the
-result as `metadata_sidecar=` with `metadata_mode="numeric_only"`. Each real batch row receives numeric
-`metadata.row_id` and `metadata.row_fingerprint`; its sidecar record retains the full record ID, source, split, verified
-assets, and supplied metadata. Use `padding_mask` to exclude padded rows from joins. Numeric geometry generated for a
-view stays with its emitted row.
+Storage safety rules:
+
+- **Atomic publishing:** Writers stage into a sibling temp directory under non-blocking `filelock` and publish via
+  atomic `os.replace`. In-place mutation of `records.arrow` is forbidden (protecting memory-mapped workers from
+  `SIGBUS`). `admit_inventory` fails with `snapshot_exists` if `snapshot_dir` already exists.
+- **Main-process verification & lazy worker `mmap`:** `open_inventory` (default `verify_sha256=True`) and
+  `inspect_cache` perform full byte-size and SHA-256 verification once in the main process before spawning workers.
+  `CachePolicy` opens run fast $O(1)$ manifest, byte-size, and Arrow magic/footer checks. `AdmittedInventory` and
+  `ArrowRecordStore` pickle only `(path, manifest, mmap)` and open memory-mapped readers lazily inside each worker. Pass
+  `mmap=False` on network filesystems where memory mapping is unsafe.
+- **Fail-fast v1 rejection:** Opening a v1 `records.tfrecord`, `justdata.inventory.v1`, or `justdata.cache.v1` directory
+  raises `InventoryLoadError` (`issue["code"] == "unsupported_v1_format"`) or `CacheError`
+  (`code == "unsupported_v1_format"`), and `inspect_cache(path)` returns `{"state": "unsupported_v1_format", ...}`.
+
+______________________________________________________________________
+
+## Stage-typed Arrow IPC caches
+
+`CachePolicy` configures eager, quota-bounded local-SSD caching in `justdata.load`, `justdata.load_inventory`, and
+`justdata.load_replay_epoch`:
+
+```python
+from pathlib import Path
+
+import justdata
+from justdata.core import CachePolicy, LoaderOptions, inspect_cache
+
+policy = CachePolicy(
+    Path("/local_ssd/justdata-cache/cifar-eval"),
+    cutpoint="auto",
+    max_bytes=4 * 1024**3,
+    max_examples=100_000,
+    mmap=True,
+    allow_stochastic_freeze=False,
+)
+
+bundle = justdata.load_inventory(
+    admitted,
+    spec,
+    loader_options=LoaderOptions(global_batch_size=64, mode="eval"),
+    cache=policy,
+)
+assert inspect_cache(policy.path)["state"] == "complete"
+```
+
+Cutpoint resolution (`cutpoint="auto"` selects the latest deterministic boundary automatically):
+
+| Cutpoint            | Materialized output                                                                                                              | Auto-selected when                                                                     |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| `host_preprocessed` | Output of `HostStage.preprocess` (decoded RGB images, resampled audio).                                                          | `HostStage.augment` contains any `is_stochastic=True` op (typical training pipelines). |
+| `host_ready`        | Output of full `HostStage` (still compact `uint8` for vision).                                                                   | Deterministic vision pipelines, or deterministic-host acoustic with pre-STFT `WavMix`. |
+| `device_frontend`   | Output of `DeviceStage` prefix through `"device_frontend"` (unbatched, `padding_mask == False` stripped via `justdata.jax.etl`). | Deterministic-host acoustic pipelines without pre-STFT `WavMix`.                       |
+
+Key caching contracts:
+
+- **Eager canonical materialization:** All caches materialize eagerly in canonical `0..N-1` per-sample order before
+  shuffled/sharded iteration begins. Reloading a cache still performs dynamic shuffling, block-interleaved sharding,
+  batching, and tail padding.
+- **Narrow upstream fingerprints:** Cache fingerprints hash only
+  `(source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` — changing
+  training seed, `num_workers`, `global_batch_size`, device count, or downstream device augmentations (`Mixup`,
+  `SpecAugment`) never invalidates an upstream deterministic cache.
+- **Stochastic freeze guard:** Requesting a cutpoint downstream of any `is_stochastic=True` op raises
+  `CacheError(code="stochastic_upstream")` unless `allow_stochastic_freeze=True`. When frozen, eager materialization
+  binds `(run_seed, 0, view)` into the cache fingerprint and `iter_*(epoch != 0)` raises `ValueError`.
+- **Multi-host behavior:** Build caches on node-local SSD or pre-materialize once before launching multi-host jobs.
+  Already-materialized shared caches are reused directly; simultaneous misses from multiple hosts on the same shared
+  path fail fast with `CacheError(code="concurrent_multihost_build")`.
+- **Structured error codes (`CacheError.code`):** `"unsupported_v1_format"`, `"stochastic_upstream"`, `"incompatible"`,
+  `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`, and `"corrupt"`.
+
+______________________________________________________________________
 
 ## Deterministic epoch replay
 
-`load_replay_epoch` accepts an admitted inventory and a registered pipeline with an exported configuration. It verifies
-the snapshot again before building each epoch, derives the epoch seed from the run seed, epoch and view number, and uses
-deterministic maps, indexed augmentation seeds and a fixed shuffle. Set `callbacks_are_stateless=True` only when every
-pipeline stage preserves rows and depends solely on its input and supplied seed. Custom pipelines should include an
-implementation version in their resolved configuration. The library cannot infer callback purity from the declaration.
+`justdata.load_replay_epoch` binds any random-access `RecordSource` (including `AdmittedInventory`, `hf:`, `hf_audio:`,
+`dcase2025:`, `wilds:`, `zenodo:`, or local file sources) to an explicit committed-batch cursor in $O(1)$ time via
+block-interleaved global-batch sharding:
 
 ```python
+import justdata
 from justdata.core import (
-    MetadataSidecar, ReplayState, count_real_examples,
-    load_replay_epoch, open_inventory,
+    LoaderOptions,
+    MetadataSidecar,
+    ReplayState,
+    count_real_examples,
 )
 
-# Restore this state from the same checkpoint as model and optimizer state.
-admitted = open_inventory(snapshot_dir)
-saved_state = ReplayState.from_json(saved_checkpoint["data_state"])
-replay = load_replay_epoch(
-    admitted, "train", batch_size=4, seed=17,
-    pipeline=pipeline, epoch=saved_state.epoch, view=saved_state.view,
-    state=saved_state, callbacks_are_stateless=True,
-    metadata_mode="numeric_only",
-    metadata_sidecar=MetadataSidecar.from_inventory(admitted),
-    as_numpy=True,
+admitted = justdata.open_inventory(snapshot_dir)
+saved_state = ReplayState.from_json(saved_checkpoint["data_state"])  # or None at epoch start
+
+replay = justdata.load_replay_epoch(
+    admitted,
+    None,
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=32,
+        mode="train",
+        seed=17,
+        view=saved_state.view,
+        metadata_mode="numeric_only",
+    ),
+    epoch=saved_state.epoch,
+    state=saved_state,
+    sidecar=MetadataSidecar.from_inventory(admitted),
 )
+bundle = replay.bundle
 state = replay.state
-for batch in replay.batches:
-    train_step(batch)  # Caller-owned successful update and model-state changes.
-    real_rows = int(count_real_examples(batch))
-    state = state.with_next_batch(state.next_batch + 1)
-    save_checkpoint(model, optimizer, data_state=state.to_json())
+
+with bundle.iter_device(sharding=sharding) as batches:
+    for raw_batch in batches:
+        batch = train_step(raw_batch, bundle.run_key)  # caller-owned fused update
+        real_rows = count_real_examples(raw_batch)
+        state = state.with_next_batch(state.next_batch + 1)
+        save_checkpoint(model, optimizer, data_state=state.to_json())
 ```
 
-`train_step` and `save_checkpoint` above are caller-owned functions. Persist the advanced data state atomically with the
-corresponding model and optimizer update. Reading or prefetching a batch does not advance it. At a fresh epoch, omit
-`state` and pass the new epoch and view. `ReplayEpoch.remaining_batches` and `.remaining_examples` report work after the
-committed position. `ReplayState.to_dict()` and `from_dict()` are available for structured checkpoint backends.
+Replay invariants:
 
-The state binds the ordered snapshot digest, complete executed configuration, run seed, epoch, view, batch policy and
-Python, TensorFlow and JustData versions. A changed input order, batch size, map/thread setting or pipeline
-configuration requires a fresh replay state. Use the same implementation and hardware profile when exact tensor equality
-matters. `ReplayError.status` and `.reason` identify incompatible state, invalid positions, and unsupported replay
-without parsing exception text. Undeclared callbacks, opaque configurations, disk pipeline caches and streaming sidecar
-writers are unsupported by this route. Memory preprocessing caches, eligible model-input caches, and immutable metadata
-sidecars are supported. Model-input caches are unavailable when augmentation is active. The route queues one batch after
-the committed-batch skip.
-
-Evaluation retains the final partial batch. `padding_mask=True` identifies each real row; the last batch remains padded
-to the requested shape. `count_real_examples(batch)` works for TensorFlow and NumPy batches even when the underlying
-dataset has unknown cardinality. For dense targets, combine row validity with `pixel_valid_mask`; synthetic zero-filled
-target rows and ignored pixels are excluded from losses and metrics. Training may explicitly set `drop_remainder=True`,
-in which case dropped inputs are excluded from `remaining_examples`.
+- **Bound epoch and cursor:** `ReplayEpoch(bundle, state, remaining_batches, remaining_examples)` binds `bundle` to
+  `(state.epoch, start_batch=state.next_batch)`. `bundle.cardinality` remains `total_batches`, resumed
+  `batch["batch_index"]` starts at `state.next_batch`, and `iter_*(epoch=None)` uses `state.epoch` (passing a different
+  `epoch` raises `ReplayError(status="invalid_replay_cursor", reason="epoch_mismatch")`).
+- **Self-contained PRNG:** Because host `PCG64` and device Threefry RNGs are coordinate-addressed from
+  `(run_seed, epoch, view, ...)` and `bundle.run_key`, `ReplayState` v2 reproduces identical host and device streams on
+  resume without checkpointing running JAX keys.
+- **Compatibility contract (`schema="justdata.replay.v2"`):** `ReplayState` binds `source_digest` (cryptographic
+  manifest digest for `AdmittedInventory`, cache/metadata fingerprint for unadmitted sources), `config_digest`,
+  `run_seed`, `epoch`, `view`, `global_batch_size`, `drop_remainder`, `total_batches`, `next_batch`, `mixing_scope`,
+  `data_shards`, and `backend_versions`. Every field except `next_batch` must match on resume or `load_replay_epoch`
+  raises `ReplayError(status="incompatible_replay", reason="state_mismatch")`.
+- **Unsupported configurations & v1 rejection:** `load_replay_epoch` rejects `CachePolicy(allow_stochastic_freeze=True)`
+  (`reason="stochastic_cache_freeze"`) and mutable streaming sidecars (`reason="streaming_sidecar"`; use an immutable
+  `MetadataSidecar.from_inventory` / `from_metadata`). Loading a `justdata.replay.v1` JSON/dict raises
+  `ReplayError(status="incompatible_replay", reason="unsupported_v1_format")`.
+- **Tail batches:** Evaluation (`drop_remainder=False`) retains all real rows in the final padded batch
+  (`padding_mask=True`); `count_real_examples(batch)` counts real rows across NumPy and JAX batches, and
+  `ReplayEpoch.remaining_examples` reports exact unconsumed real examples.

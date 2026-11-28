@@ -1,5 +1,104 @@
 # Changelog
 
+## 2.0.0 — 2026-11-28
+
+This breaking major release replaces the TensorFlow, `tf.data`, `torch`, and `torchcodec` runtime stack with a **Google
+Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and acoustic pipelines. All 47 built-in
+presets (plus 5 explicit vision aliases), dense recorded-geometry segmentation and panoptic pipelines, vision and audio
+corruptions, DCASE 2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay,
+and all 26 external-oracle golden tests are preserved on the zero-TensorFlow runtime.
+
+See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API upgrade map.
+
+### Breaking Changes
+
+- **New public loading API (`PipelineBundle`, `LoaderOptions`, `TopologySpec`):** `justdata.load`,
+  `justdata.load_inventory`, and `justdata.load_replay_epoch` replace `load_ds`, `fetch_ds`, and `return_raw_ds=True` /
+  `finalize_epoch`. Callers construct an immutable `PipelineBundle` holding zero OS resources and consume
+  context-managed iterators via `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()`, or fuse pure
+  `bundle.device_transform(batch, bundle.run_key)` inside `@eqx.filter_jit` / `jax.jit` training steps. `LoaderOptions`
+  is now the single owner of runtime execution parameters (`global_batch_size` required, `mode`, `seed`, `view`,
+  `num_workers`, `drop_remainder`, `mixing_scope`, `metadata_mode`).
+- **Declarative frozen `PipelineSpec` presets:** Vision and acoustic recipes are frozen `_SerializableConfig`
+  `PipelineSpec` subclasses (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`,
+  `VisionPanopticSpec`, `AudioPreset`) registered in `PRESET_REGISTRY` with 5 explicit exact-key vision aliases
+  (`cifar10`, `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`). Construct and customize presets with
+  `Spec.from_preset(...).replace(...)` instead of `get_pipeline(..., overrides=...)` or `smart_merge`. v2 preset hashes
+  use `spec.preset_hash()` with the `"justdata.preset.v2:"` SHA-256 namespace.
+- **Schema and inventory contract updates:** `ArraySpec` and `BatchSchema` replace `tf.TensorSpec` in
+  `admit_inventory(..., output_signature=...)` and `PipelineBundle.{host_schema,device_schema}`. `InventoryFilter` now
+  takes `(name, version, predicate)` instead of `(transformation_id, predicate)`. `InventorySource.adapter` accepts a
+  callable or `None` only.
+- **Explicit pre-index filtering only:** Post-index dynamic `filter_fn` is removed across all topologies. Load-time
+  filtering uses serializable `MetadataFilter` (`filter_by_metadata`, `groupby_metadata`) via `pre_filter=` on `load`
+  and `load_replay_epoch`, while admitted inventories enforce admission-time `InventoryFilter` and reject `pre_filter`.
+- **Vision API updates:** `EvalViewConfig` inherits `image_size` from `VisionClassificationSpec` (and uses `resize_size`
+  or `val_resize_size`). Dense evaluation batches onto a static patch-aligned `eval_canvas` (with opt-in
+  `justdata.vision.load_bucketed_eval` for multi-aspect datasets) and retrieves original-resolution ground truth on host
+  via `justdata.vision.host.geometry.read_original_mask`. All vision corruption descriptors bump to version `2.0.0`.
+- **Acoustic API updates:** `AudioPreprocessConfig.resampler` is restricted to `Literal["soxr", "identity"] = "soxr"`
+  across all 27 acoustic presets. `MelConfig.filterbank_impl` replaces `"librosa"` with `"slaney"` (updating
+  `panns_frontend()`). `justdata.acoustic.stats.compute_feature_stats` now accepts a single-host eval-mode
+  `PipelineBundle`, validates DCASE split safety, and defaults `feature_key="features"` (was `"inputs"`) and
+  `cutpoint="device_frontend"`. AST presets compile directly through `AudioPreset` without a separate `ast_pipeline`.
+  `justdata.acoustic.corruptions` replaces the old `corruptions/` subpackage for `create_audio_corruption_datasets`.
+- **Versioned v2 storage, cache, config, and replay schemas:** Persisted snapshots (`justdata.inventory.v2`), eager
+  stage-typed caches (`justdata.cache.v2`), executed configs (`schema_version=2`), and replay cursors
+  (`justdata.replay.v2`) use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `manifest.json`). Opening
+  legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, `justdata.replay.v1`) fails
+  fast with `"unsupported_v1_format"`.
+
+### Removed
+
+- Removed `tensorflow`, `tensorflow-datasets`, `torch`, `torchcodec`, and `librosa` from base `justdata`, `[vision]`,
+  `[acoustic]`, and `[hf]` runtime dependencies.
+- Removed the `justdata.audio` v1 compatibility alias for `justdata.acoustic`.
+- Removed `load_ds`, `fetch_ds`, `get_pipeline`, `smart_merge`, `configure_tensorflow_cpu`, `make_stats_iterator`,
+  `ast_pipeline`, `justdata.core.adapters`, `justdata.core.presets`, `justdata.core.loader`, post-index `filter_fn`, v1
+  in-graph lazy cache materialization, and the unused `justdata.vision.tasks.depth` stub.
+
+### Added
+
+- **Acyclic host/device architecture & import firewall:** Separated JAX- and SciPy-free host packages (`justdata.core`,
+  `justdata.vision.host`, `justdata.acoustic.host`) from pure-JAX device packages (`justdata.jax`,
+  `justdata.vision.device`, `justdata.acoustic.device`), enforced via Ruff `TID251`, subprocess isolation tests, and
+  spawned Grain worker guards (including `grain._src.core.tree_lib` CPU-platform locking and per-thread
+  BLAS/OpenMP/PyArrow/OpenCV threadpool clamping).
+- **Grain random-access host engine (`justdata.core.engine`):** Stateless Feistel index shuffling, block-interleaved
+  global-batch sharding with pre-stride sentinel `-1` tail padding, Repeated Augmentation (`num_repeats`), record-
+  addressed `PCG64` host RNG, selective `SharedMemoryArray` IPC (`>= 64 KiB` leaves), Linux `/dev/shm` preflight checks,
+  structured `HostWorkerError` attribution, and buffered main-process `MetadataSidecar` flushing.
+- **Pure-JAX device runtime (`justdata.jax`):** Ordered `DeviceStage` of typed `DeviceOp`s, double-buffered async H2D
+  `DevicePrefetcher` with per-leaf `NamedSharding` and rank-0 scalar replication, coordinate-folded Threefry PRNG,
+  `topology_from_jax` (1D DDP and 2D `(dp, mp)` meshes), `justdata.jax.etl` batched JIT driver, and zero-collective
+  GSPMD `[D, B_local]` `padding_mask`-aware batch mixing via fixed-step log-space Marsaglia-Tsang `sample_beta`.
+- **Vision host/device stack:** Shared Pillow `uint8` decode with 256 MiB / 32,768 px / 64M-pixel header guards across
+  all vision sources, forced `Image(decode=False)` on `hf:`, worker-isolated `wilds:` and optional `[tfds]` ArrayRecord
+  sources, permanent host CPU Pillow `RandAugment`/`TrivialAugment`/`TrivialAugmentWide`
+  (`justdata.vision.host.auto_augment`), pure-JAX photometrics and DINOv2 9×9 separable `GaussianBlur`, compact `int16`
+  `target_index_map` with late device `ExpandTargetIndexMapOp`, OpenCV `restore_dense_scores` /
+  `restore_dense_predictions`, `load_bucketed_eval`, `load_dense_from_files`, `read_original_mask`, and pure-NumPy
+  `np.float64` FFT DST-I Poisson cloning.
+- **Torch-free acoustic host/device stack:** `AudioDecoder` (`soundfile` + optional `[acoustic-ffmpeg]` `av` with 256
+  MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on `hf_audio:`, direct `soxr` resampling,
+  `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames` zero-masking,
+  pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST, EfficientAT/DyMN,
+  PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, and pure-NumPy waveform/spectrogram corruptions.
+- **Auto-gated stage-typed `CachePolicy` v2 & `ReplayState` v2:** Eager canonical Arrow IPC caching across
+  `"host_preprocessed"`, `"host_ready"`, and `"device_frontend"` cutpoints with narrow upstream-only fingerprints, and
+  $O(1)$ committed-batch `ReplayState` v2 resume across built-in sources.
+- **Strict static typing and isolated extras:** Removed `replace-imports-with-any = ["tensorflow.**"]` so
+  `ty check src/` passes cleanly across the entire codebase, and isolated `[golden]` vs. `[wilds]` via
+  `[tool.uv] conflicts` with `pytorch-cpu` scoped exclusively to `[golden]`.
+
+### Compatibility
+
+- All 26 external-oracle golden tests (23 acoustic frontend tests against unmodified `tests/acoustic/golden/` fixtures
+  plus 3 vision Poisson seamless cloning tests) pass with zero skips via `check_report.py --expected 26`.
+- Deterministic numerical parity against v1.7.0 is verified in `tests/test_v1_numerical_parity.py` against
+  `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
+- Users requiring TensorFlow or v1.x APIs should pin `justdata>=1.7,<2.0`.
+
 ## 1.7.0 — 2026-11-16
 
 This release makes null pastes measure compositing seams alone: their background now comes from checked windows at the

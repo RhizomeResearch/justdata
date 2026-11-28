@@ -1,0 +1,67 @@
+# `justdata.acoustic.host.corruptions`
+
+## Overview
+
+Pure-NumPy per-sample acoustic corruption library and registry (zero JAX, SciPy, TensorFlow, or PyTorch) supplying 18
+registered severity-indexed (`1..5`) corruptions spanning additive/background noise, synthetic/explicit room
+reverberation, frequency-domain filters, dynamics, codec/resampling degradation, device impulse responses, and
+time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform` `HostTransform`.
+
+## Interface
+
+- **Registry & HostTransform (`registry.py`, `__init__.py`)**:
+  - Registry API `[registry.py:register_audio_corruption]`, `[registry.py:get_audio_corruption]`,
+    `[registry.py:has_audio_corruption]`, `[registry.py:list_audio_corruptions]`,
+    `[registry.py:corruption_uses_randomness]`.
+  - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`, types
+    `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]`, `[registry.py:SeverityTable]`,
+    `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, and baseline `[registry.py:identity_corruption]` (`"identity"`).
+- **Registered Corruptions (18 entries in `ACOUSTIC_CORRUPTION_REGISTRY`)**:
+  - **Baseline (`registry.py`)**: `"identity"` (deterministic).
+  - **Noise (`noise.py`)**: `[noise.py:additive_white_noise]`, `[noise.py:additive_pink_noise]`,
+    `[noise.py:additive_brown_noise]`, `[noise.py:background_noise]` (all stochastic; tables `WHITE_NOISE_SNR_DB`,
+    `PINK_NOISE_SNR_DB`, `BROWN_NOISE_SNR_DB`, `BACKGROUND_NOISE_SNR_DB`).
+  - **Reverberation (`reverb.py`)**: `[reverb.py:reverb_rir]` (stochastic synthetic exponential-decay tail or explicit
+    `config["rir"]`, `REVERB_RT60_SECONDS`).
+  - **Frequency Filters (`filters.py`)**: `[filters.py:low_pass]`, `[filters.py:high_pass]`, `[filters.py:band_pass]`,
+    `[filters.py:equalization_tilt]` (all deterministic `rfft` filters; tables `LOWPASS_HZ_32K`, `HIGHPASS_HZ_32K`,
+    `BANDPASS_HZ_32K`, `EQUALIZATION_TILT_DB_PER_OCTAVE`).
+  - **Dynamics (`dynamics.py`)**: `[dynamics.py:clipping]`, `[dynamics.py:dynamic_range_compression]` (deterministic;
+    tables `CLIPPING_THRESHOLD`, `DRC_THRESHOLD_DB`, `DRC_RATIO`).
+  - **Codec & Resampling (`codec.py`)**: `[codec.py:codec_compression]` (mu-law quantization, `CODEC_MULAW_LEVELS`,
+    `CODEC_BITRATE_KBPS`), `[codec.py:resampling_degradation]` (antialiased downsample/upsample roundtrip,
+    `RESAMPLING_INTERMEDIATE_HZ_32K`).
+  - **Device IR (`device.py`)**: `[device.py:device_ir]` (deterministic 5-tap or custom IR convolution,
+    `DEVICE_IR_SET`).
+  - **Time-Frequency (`timefreq.py`)**: `[timefreq.py:time_stretch]` (deterministic, `TIME_STRETCH_FACTOR`),
+    `[timefreq.py:pitch_shift]` (deterministic, `PITCH_SHIFT_SEMITONES`), `[timefreq.py:packet_dropout_gaps]`
+    (stochastic, `PACKET_DROPOUT_PROBABILITY`, `PACKET_DROPOUT_GAP_MS`).
+
+## Invariants
+
+- **Strict Host Import Firewall**: Zero `jax`, `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, or `grain`
+  imports. All convolutions, frequency filters, pink-noise shaping, and antialiased resampling use pure NumPy
+  (`justdata.acoustic.host._signal`).
+- **Validated Severity `1..5` & Contiguous `float32` Output**: Every corruption validates scalar integer severity in
+  `1..5` (rejecting booleans and out-of-range values) and returns a contiguous `np.float32` array preserving input rank
+  (`[T]` or `[T, C]`).
+- **Domain & Multi-View Semantics**: `AudioCorruptionTransform` supports `domain="waveform"` (injecting
+  `sample["sample_rate"]` into `config` and corrupting each view of rank-3 `[V, T, C]` multi-crop inputs with
+  view-salted seeds) and `domain="spectrogram"` (operating on `features`), writing `corruption`, `severity`, and
+  `corruption_domain` into `sample["metadata"]`.
+- **Thread-Safe Duplicate-Rejecting Registration**: `register_audio_corruption` registers into
+  `justdata.core.registry.ACOUSTIC_CORRUPTION_REGISTRY` and tracks randomness metadata under `_META_LOCK`; duplicate
+  names fail with a descriptive `ValueError`.
+- **Record-Addressed Seeding**: Stochastic corruptions (`is_stochastic=True`) require an explicit `np.random.Generator`
+  in `AudioCorruptionTransform.__call__` and derive deterministic `PCG64` streams via `SeedSequence`.
+
+## Side Effects
+
+- Importing `justdata.acoustic.host.corruptions` imports all 7 corruption modules and populates the process-global
+  `ACOUSTIC_CORRUPTION_REGISTRY` with all 18 built-in audio corruptions.
+- Corruption execution itself is pure in-memory NumPy array processing.
+
+## Verification
+
+- Registry, operator contracts, and corruption dataset bundles:
+  `uv run pytest tests/acoustic/test_audio_corruption_registry.py tests/acoustic/test_audio_corruptions.py tests/acoustic/test_audio_corruption_datasets.py tests/test_import_firewall.py`

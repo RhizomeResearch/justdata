@@ -1,182 +1,173 @@
 # Presets
 
-Presets are modality-scoped, serializable contracts. They are not just convenience defaults: they define model input
-shape, layout, frontend semantics, label transform, metadata policy, and augmentation policy.
+Presets in `justdata` v2.0 are frozen, validated, canonically serializable `PipelineSpec` dataclasses registered in
+`justdata.core.PRESET_REGISTRY`. They define model input resolution/duration, frontend semantics, crop and augmentation
+policies, label transforms, normalization, and tensor layout while staying strictly seed- and mode-agnostic.
 
-## How to choose a preset
+Runtime execution settings (`global_batch_size`, `mode`, `seed`, `view`, `num_workers`, `per_worker_buffer_size`,
+`intra_op_threads`, `drop_remainder`, `mixing_scope`, `metadata_mode`) are owned solely by `LoaderOptions`.
 
-Start with the checkpoint or model family:
+______________________________________________________________________
 
-| Model family                             | Presets                                                                                                                           |
-| :--------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
-| EfficientAT/DyMN                         | `efficientat_32k_10s_logmel128`, `dymn_32k_10s_logmel128`, `dcase2025_task1_efficientat_32k_1s`, `dcase2025_task1_dymn_32k_1s`    |
-| PaSST                                    | `passt_32k_10s_logmel128`, `dcase2025_task1_passt_32k_1s` and 10 s DCASE padding variants                                         |
-| CED                                      | `ced_tiny_16k_logmel64`, `ced_mini_16k_logmel64`, `ced_small_16k_logmel64`, `ced_base_16k_logmel64`, `dcase2025_task1_ced_16k_1s` |
-| Generic acoustic                         | `audio_default_16k_waveform`, `audio_default_32k_logmel64`, `audio_default_32k_logmel128`, `dcase2025_task1_native_44k_1s`        |
-| Vision classification                    | `cifar`, `cifar100`, `imagenet_resnet`, `imagenet_a1`, `imagenet_a2`, `imagenet_a3`, `dinov2`, WILDS `wilds:*` presets            |
-| Vision semantic or panoptic segmentation | `segmentation_a3` (low), `segmentation_a2` (medium), `segmentation_a1` (high).                                                    |
+## Constructing and customizing presets
 
-Then choose the dataset duration policy. For DCASE Task 1, 1 s direct-view presets preserve the benchmark source
-duration. The 10 s padding variants adapt 1 s clips to checkpoints that require longer input.
-
-## Hashable contracts
-
-Resolved presets expose stable JSON and a short SHA-256 hash:
+Import the modality package first (`justdata.vision` or `justdata.acoustic`) to register its built-in presets, then
+resolve a typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
 
 ```python
 import justdata.acoustic  # noqa: F401
 import justdata.vision  # noqa: F401
-from justdata.acoustic.presets import get_resolved_preset as get_audio_preset
-from justdata.vision.presets import get_resolved_preset as get_vision_preset
+from justdata.acoustic import AudioPreset
+from justdata.vision import VisionClassificationSpec, VisionSegmentationSpec
 
-vision_preset = get_vision_preset("cifar10")
-audio_preset = get_audio_preset("dcase2025_task1_efficientat_32k_1s")
+cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(
+    num_classes=10,
+    num_repeats=3,
+)
 
-print(vision_preset.hash())
-print(audio_preset.hash())
+seg_base = VisionSegmentationSpec.from_preset("segmentation_a2")
+assert seg_base.geometry is not None
+seg_spec = seg_base.replace(
+    geometry=seg_base.geometry.replace(class_values=(0, 1, 2), ignore_value=255),
+    eval_canvas=(576, 1024),
+)
+
+audio_spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 ```
 
-Store the hash in experiment metadata. If the hash changes, rerun compatibility checks because the preprocessing
-contract changed.
+Every `PipelineSpec` inherits from `_SerializableConfig` and validates its full contract on construction and on every
+`.replace(...)` call — replacing v1's `get_pipeline`, `overrides`, and `smart_merge`. `PRESET_REGISTRY` is an exact-key
+thread-safe registry with explicit aliases (no implicit prefix fallback); inspect registered names and aliases with
+`PRESET_REGISTRY.list()` and `PRESET_REGISTRY.aliases()`.
 
-The preset hash identifies the registered preset only. It does not identify loader settings or the complete executed
-pipeline.
+______________________________________________________________________
 
-## Explicit overrides
+## Hashable contracts (`justdata.preset.v2:`)
 
-`get_pipeline(..., overrides={...})` applies an authoritative recursive overlay after legacy smart merging. Values
-remain explicit when they equal the modality default, are `False`, are zero, or are `None` for a field that permits it.
-Mappings preserve siblings; lists, tuples, scalars, and `None` replace the prior value.
+Every `PipelineSpec` serializes deterministically via `canonical_config_json` and computes a namespaced v2 SHA-256
+digest via `preset_hash()`:
 
 ```python
-pipeline = get_pipeline(
-    dataset="cifar10",
-    overrides={
-        "aug_kwargs": {"enable": False, "image_size": 224},
-        "laug_kwargs": {"enable": False},
-        "postproc_kwargs": {
-            "image_size": 224,
-            "val_resize_size": None,
-        },
-    },
-)
+import justdata.acoustic  # noqa: F401
+import justdata.vision  # noqa: F401
+from justdata.acoustic import AudioPreset
+from justdata.vision import VisionClassificationSpec
+
+vision_spec = VisionClassificationSpec.from_preset("cifar10")
+audio_spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+
+print(vision_spec.preset_hash())  # 64-char SHA-256 of "justdata.preset.v2:" + spec.to_json()
+print(audio_spec.preset_hash())
 ```
 
-Passing `overrides={}` enables strict validation while retaining the selected preset unchanged. Built-in pipeline
-resolvers validate top-level and nested keys, required fields, and incompatible settings before source loading. The
-legacy keyword route remains available with its existing smart-merge behavior.
+- `spec.preset_hash()` hashes `"justdata.preset.v2:" + spec.to_json()` with SHA-256 (64 hex characters) so v1 and v2
+  experiment hashes never collide.
+- `spec.to_dict()`, `spec.to_json()`, `Spec.from_dict(...)`, and `Spec.from_json(...)` round-trip specs cleanly.
+- Nested `_SerializableConfig` objects also expose `.hash()` (16-char SHA-256 prefix of `to_json()`).
+- Store `spec.preset_hash()` in experiment metadata; a changed hash means the preprocessing, frontend, or augmentation
+  contract changed.
 
-`is_training` is resolved from the loader's `dataset_type`; it cannot be set in a stage override. The `model_input`
-contract is derived from resolved stages and cannot be overridden directly.
+______________________________________________________________________
+
+## Built-in preset catalog (47 presets + 5 aliases)
+
+`justdata` ships **47 built-in presets** — **20 vision presets** (with **5 explicit exact-key aliases**) and **27
+acoustic presets**.
+
+### Vision presets (20 canonical + 5 aliases)
+
+| Preset                    | Spec Class                 | Aliases                                             | Contract summary                                                                                                                                 |
+| :------------------------ | :------------------------- | :-------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_default`                | `VisionClassificationSpec` | `imagenet`, `imagenette`, `stanford_dogs`, `zenodo` | 224 px, `val_resize_size="auto"` (256 px), `random_resized`, bicubic, RandAugment (`m=9`), Mixup 0.8 / CutMix 1.0, RE 0.25, ImageNet norm, NCHW. |
+| `cifar`                   | `VisionClassificationSpec` | `cifar10`                                           | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-10 norm, NCHW.                              |
+| `cifar100`                | `VisionClassificationSpec` | —                                                   | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-100 norm, NCHW.                             |
+| `imagenet_resnet`         | `VisionClassificationSpec` | —                                                   | 224 px, `val_resize_size="auto"`, `random_resized`, ColorJitter (`0.4/0.4/0.4/0.1`), Mixup 0.2 / CutMix 1.0, RE 0.25, ImageNet norm.             |
+| `imagenet_a1`             | `VisionClassificationSpec` | —                                                   | RSB A1: 224 px, `val_resize_size=None`, RandAugment (`m=7`), Mixup 0.2 / CutMix 1.0, RE 0.35, label smoothing 0.1.                               |
+| `imagenet_a2`             | `VisionClassificationSpec` | —                                                   | RSB A2: 224 px, `val_resize_size=None`, RandAugment (`m=6`), Mixup 0.2 / CutMix 1.0, RE 0.25, label smoothing 0.1.                               |
+| `imagenet_a3`             | `VisionClassificationSpec` | —                                                   | RSB A3: 160 px train / 224 px eval (`val_resize_size=236`), RandAugment (`m=6`, `translate_const=72`), Mixup 0.1 / CutMix 1.0, RE 0.0.           |
+| `dinov2`                  | `VisionDINOv2Spec`         | —                                                   | 2 global (224 px) + 8 local (96 px) crops, ColorJitter, Grayscale, 9×9 separable `GaussianBlur`, Solarize, ImageNet norm.                        |
+| `wilds:camelyon17`        | `VisionClassificationSpec` | —                                                   | 96 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                            |
+| `wilds:fmow`              | `VisionClassificationSpec` | —                                                   | 224 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                           |
+| `wilds:iwildcam`          | `VisionClassificationSpec` | —                                                   | 448 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                           |
+| `wilds:rxrx1`             | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `normalization_mode="per_image"` (benchmark-faithful).                                                             |
+| `wilds:camelyon17_strong` | `VisionClassificationSpec` | —                                                   | 96 px, `random_rot90_hflip`, mild ColorJitter (`0.2/0.2/0.2/0.05`), ImageNet norm.                                                               |
+| `wilds:fmow_strong`       | `VisionClassificationSpec` | —                                                   | 224 px, `resize_random_hflip`, RandAugment (`m=9`), ImageNet norm.                                                                               |
+| `wilds:iwildcam_strong`   | `VisionClassificationSpec` | —                                                   | 448 px, `resize_random_hflip`, RandAugment (`m=9`, `translate_const=203`), ImageNet norm.                                                        |
+| `wilds:rxrx1_strong`      | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `random_erasing_prob=0.25`, `normalization_mode="per_image"`.                                                      |
+| `kitti_road`              | `VisionSegmentationSpec`   | —                                                   | Non-recorded (`recorded_geometry=False`), 224 px, `random_resized`, mask-synced RandAugment, `mask_fill_value=255`.                              |
+| `segmentation_a3`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.8, 1.25]`, no photometric distortion, 1024 px eval cap, patch 16.                                  |
+| `segmentation_a2`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.5, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                               |
+| `segmentation_a1`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.1, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                               |
+
+`segmentation_a1`/`a2`/`a3` store `class_values=()` so callers specialize them with their dataset ontology via
+`.replace(geometry=preset.geometry.replace(class_values=..., ignore_value=...))` (or copy `preset.geometry` into a
+`PanopticGeometryConfig` for `VisionPanopticSpec`). Use `tests/test_vision_preset_contracts.py` as the source of truth
+for pinned vision preset hashes and schemas.
+
+### Acoustic presets (27 canonical)
+
+All 27 acoustic presets use `AudioPreprocessConfig.resampler = "soxr"` and `channel_strategy = "mono_mean"`:
+
+| Model family               | Presets                                                                                                                                                                                                                                  |
+| :------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AST (3)**                | `ast_audioset_16k_10s_fbank128`, `ast_esc50_16k_5s_fbank128`, `ast_speechcommands_16k_1s_fbank128`                                                                                                                                       |
+| **CED (5)**                | `ced_tiny_16k_logmel64`, `ced_mini_16k_logmel64`, `ced_small_16k_logmel64`, `ced_base_16k_logmel64`, `dcase2025_task1_ced_16k_1s`                                                                                                        |
+| **EfficientAT / DyMN (6)** | `efficientat_32k_10s_logmel128`, `dymn_32k_10s_logmel128`, `dcase2025_task1_efficientat_32k_1s`, `dcase2025_task1_dymn_32k_1s`, `dcase2025_task1_efficientat_32k_1s_zero_pad_to_10s`, `dcase2025_task1_efficientat_32k_1s_repeat_to_10s` |
+| **PANNs Cnn14 (2)**        | `panns_cnn14_16k_10s_logmel64`, `panns_cnn14_32k_10s_logmel64`                                                                                                                                                                           |
+| **PaSST (4)**              | `passt_32k_10s_logmel128`, `dcase2025_task1_passt_32k_1s`, `dcase2025_task1_passt_32k_1s_zero_pad_to_10s`, `dcase2025_task1_passt_32k_1s_repeat_to_10s`                                                                                  |
+| **Generic & Native (7)**   | `audio_default_16k_waveform`, `audio_default_32k_logmel64`, `audio_default_32k_logmel128`, `audioset_16k_10s_logmel64`, `audioset_32k_10s_logmel64`, `audioset_32k_10s_logmel128`, `dcase2025_task1_native_44k_1s`                       |
+
+______________________________________________________________________
+
+## Acoustic frontend contracts
+
+- **EfficientAT / DyMN (`efficientat_frontend`):** `32 kHz` mono, `n_fft=1024`, `win_length=800`, `hop_length=320`,
+  symmetric Hann window (`window_periodic=False`), `center=True`, 128 HTK mel bins (`0..15000 Hz`,
+  `filterbank_impl="efficientat_kaldi"`), `log(x + 1e-5)`, affine norm `(scale=0.2, bias=0.9)`, `bcft` layout
+  (`(1, 128, round(duration * 100))`).
+- **PaSST (`passt_frontend`):** Uses the same 32 kHz `efficientat_logmel` frontend and `bcft` layout as EfficientAT,
+  adding `PATCH_GRID` metadata and `train_augment={"patchout": PATCHOUT}` (`structured_frequency=4`,
+  `structured_time=40`).
+- **CED (`ced_frontend`):** `16 kHz` mono, `n_fft=512`, `win_length=512`, `hop_length=160`, periodic Hann window,
+  `center=True`, 64 HTK mel bins (`0..8000 Hz`, `filterbank_impl="torchaudio"`), dB compression (`top_db=120.0`), `btf`
+  layout.
+- **AST (`ast_frontend`):** `16 kHz` mono, `n_fft=512`, `win_length=400`, `hop_length=160`, symmetric Hann window
+  (`window_periodic=False`), `center=False`, 128 HTK mel bins (`f_min=20.0`, `filterbank_impl="kaldi_compatible"`),
+  `ast_kaldi_fbank` with `waveform_length`-masked DC removal and `valid_frames` zero-masking, target-length pad/crop
+  (`1024`/`512`/`128` frames), AST normalization `(x - mean) / (std * 2)`, `btf` layout.
+- **PANNs Cnn14 (`panns_frontend`):** `16 kHz` (`512/160`, `50..8000 Hz`) or `32 kHz` (`1024/320`, `50..14000 Hz`),
+  `center=True`, 64 Slaney mel bins (`mel_scale="slaney"`, `mel_norm="slaney"`, `filterbank_impl="slaney"`), dB
+  compression, `btf` layout.
+- **Native DCASE (`dcase2025_task1_native_44k_1s`):** Preserves `44.1 kHz` audio (`soxr` resampler when inputs differ),
+  128 HTK mel bins (`n_fft=1024`, `hop_length=320`, `f_max=14000 Hz`), `btf` layout, `output_key="inputs"`,
+  `compatibility_status="declared"` (hash- and shape-pinned, not external-oracle certified).
+
+______________________________________________________________________
 
 ## Executed configuration
 
-Use `return_config=True` with `load_ds` or `load_inventory` to append an immutable `ExecutedConfig` to the return tuple.
-The snapshot includes all four pipeline stages, the derived model-input layout, dtype, shape and normalization, and
-loader execution settings such as randomness, shuffle, batching, caches, metadata, concurrency limits, prefetching, and
-NumPy conversion.
-
-`ExecutedConfig.to_json()` uses schema version 1, sorted keys, compact separators, preserved Unicode, finite JSON
-numbers, and JSON arrays for Python sequences. `to_bytes()` returns the exact UTF-8 encoding. Consumers that require a
-full identity should hash and store those bytes:
+Every `PipelineBundle` returned by `load`, `load_inventory`, or `load_replay_epoch` always carries an immutable
+`bundle.config: ExecutedConfig` (`schema_version=2`):
 
 ```python
-import hashlib
+from pathlib import Path
 
-dataset, n_batches, config = load_ds(..., pipeline=pipeline, return_config=True)
-encoded = config.to_bytes()
-digest = hashlib.sha256(encoded).hexdigest()
+bundle = justdata.load("hf:cifar10", "test", cifar_spec, loader_options=options)
+Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
+full_digest = bundle.config.sha256()
 ```
 
-`return_raw_ds=True` returns `(prepared, tools, config)` and records that later stages are pending.
-`finalize_fn(..., return_config=True)` and `finalize_epoch(..., return_config=True)` append snapshots with their actual
-finalization and epoch settings. Opaque callback replacements cannot be exported.
+`ExecutedConfig` records:
 
-The snapshot describes JustData's configured execution. Consumers separately bind source inventories, transformations
-outside JustData, exact library revisions, checkpoints, and other run artifacts.
+- `schema_version` (`2`),
+- `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict),
+- `source` (sources, splits, `source_digest`, `num_examples`, `is_admitted_inventory`),
+- `pre_filter` (filter `to_dict()` and `selected_indices_sha256` digest when set),
+- `loader_options` (including `effective_drop_remainder`),
+- `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),
+- `mixing_scope`, `backend_versions`, optional `cache` / `sidecar` / `replay`, and concrete `host_schema` /
+  `device_schema`.
 
-## Vision contracts
-
-CIFAR presets use 32 px inputs, random padded crop, horizontal flip, TrivialAugmentWide, CIFAR-specific normalization,
-`bchw` layout, and classification labels. `cifar10` resolves through the `cifar` prefix while `cifar100` has its own
-normalization contract.
-
-ImageNet presets use ImageNet mean/std normalization, deterministic validation views, and recipe-specific train
-augmentation:
-
-| Preset            | Contract                                                       |
-| :---------------- | :------------------------------------------------------------- |
-| `_default`        | 224 px ImageNet-style ViT/ConvNeXt recipe with RandAugment.    |
-| `imagenet_resnet` | 224 px legacy ResNet recipe with ColorJitter.                  |
-| `imagenet_a1`     | Heavy RSB recipe for larger ResNets.                           |
-| `imagenet_a2`     | Moderate RSB recipe for standard ResNet-50 training.           |
-| `imagenet_a3`     | Light RSB recipe with 160 px train size and FixRes-style eval. |
-| `dinov2`          | SSL multi-crop contract with global and local crops.           |
-
-WILDS image-classification presets are benchmark-faithful by default:
-
-| Preset             | Contract                                                                                            |
-| :----------------- | :-------------------------------------------------------------------------------------------------- |
-| `wilds:camelyon17` | 96 px, ImageNet normalization, no broad training augmentation or batch mixing.                      |
-| `wilds:fmow`       | 224 px, ImageNet normalization, no broad training augmentation or batch mixing.                     |
-| `wilds:iwildcam`   | 448 px, ImageNet normalization, no broad training augmentation or batch mixing.                     |
-| `wilds:rxrx1`      | 256 px, per-image per-channel standardization, train-only 90-degree rotations and horizontal flips. |
-
-The matching `_strong` presets are opt-in recipes for exploratory training: Camelyon17 adds mild color jitter, FMoW and
-iWildCam add resize/flip plus RandAugment, and RxRx1 adds random erasing. Mixup and CutMix stay disabled for WILDS
-unless explicitly overridden.
-
-Use `tests/test_vision_preset_contracts.py` as the source of truth for pinned vision preset hashes, static shapes,
-normalization, and deterministic eval behavior.
-
-The segmentation presets share a 512 × 512 training crop and deterministic rectangular evaluation view. A3 samples a
-fit-scale factor in `[0.8, 1.25]` without photometric distortion; A2 uses `[0.5, 2.0]` with distortion; A1 uses
-`[0.1, 2.0]` with distortion. A2 is the recommended general starting point. Callers must supply their own semantic
-class/ignore IDs or panoptic category, thing, void and capacity settings. See
-[`vision.md`](vision.md#15-generic-segmentation-augmentation-presets) for the exact geometry and transform order.
-
-## EfficientAT/DyMN contract
-
-EfficientAT and DyMN presets use:
-
-- `target_sample_rate=32000`
-- mono channel folding with `mono_mean`
-- 1024-point STFT, 800-sample window, 320-sample hop
-- 128 HTK mel bins up to 15 kHz
-- Kaldi-compatible filterbank implementation
-- log compression
-- `bcft` layout
-
-DCASE variants use 10 scene classes and a `keep_1s`, zero-pad-to-10s, or repeat-pad-to-10s duration policy.
-
-The generic `dcase2025_task1_native_44k_1s` preset preserves 44.1 kHz audio and uses its declared native log-mel
-contract. It is hash- and shape-pinned, but it does not claim external-reference golden certification.
-
-## PaSST contract
-
-PaSST presets use:
-
-- `target_sample_rate=32000`
-- 1024-point STFT, 800-sample window, 320-sample hop
-- 128 mel bins with Slaney normalization
-- `bcft` layout
-- patchout augmentation metadata for training presets
-
-DCASE variants use the same DCASE 10-class scene label contract as EfficientAT.
-
-## CED contract
-
-CED presets use:
-
-- `target_sample_rate=16000`
-- Kaldi-style fbank frontend
-- 400-point STFT, 400-sample Povey window, 160-sample hop
-- 64 HTK mel bins up to 8 kHz
-- `btf` layout
-
-Use CED presets when matching CED checkpoints or feature extractors.
-
-## Metadata policy
-
-Acoustic presets default to `metadata_mode="numeric_only"` so batches can be converted to NumPy/JAX arrays without
-string leaves. Vision uses the same loader argument and can opt into the same behavior.
+`bundle.config.to_json()` uses sorted keys, compact separators, preserved Unicode, and finite JSON numbers.
+`bundle.config.to_bytes()` returns its exact UTF-8 bytes, and `bundle.config.sha256()` returns the 64-character hex
+digest used to bind `ReplayState` v2 checkpoints.

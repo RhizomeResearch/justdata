@@ -1,150 +1,168 @@
-# Performance checks
+# Benchmarks
 
-For bounded 512-pixel training and 1,024-pixel evaluation input profiles, run
-`uv run python benchmarks/benchmark_input_resources.py`. It emits one JSON line per fresh-process case with native peak
-RSS, device placement, throughput, effective controls, and cache completion. Each case enforces a 1 GiB additional RSS
-ceiling; the 32-record cache case has a separate 1 GiB file budget. Run `uv run python benchmarks/gpu_preflight.py` on a
-JAX GPU host to require JAX GPU computations while TensorFlow exposes only CPUs. It initializes the JAX GPU backend
-before importing JustData, configures TensorFlow, and then compares a matrix product, a convolution, and an FFT on the
-GPU with CPU results. Missing JAX or GPU is an explicit failed qualification, not a CPU pass.
+The `benchmarks/` suite measures v2.0.0 Grain + NumPy + pure-JAX input throughput, host-wait and H2D-wait latency,
+end-to-end Equinox/JAX training step time, bounded host RSS and `/dev/shm` usage, multi-host per-host input scaling
+efficiency, and non-regression against frozen `justdata 1.7.0` TensorFlow pipelines.
 
-## Bounded dense-input check, 2026-09-24
+All v2.0.0 benchmark scripts keep top-level imports strictly host-safe (no top-level `jax`, `equinox`, or `justdata.jax`
+imports) so spawned Grain workers satisfy worker isolation, require zero downloads by generating deterministic synthetic
+fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exit.
 
-The fresh-process resource benchmark passed all 16 streaming cases on an AMD Ryzen 9 7940HS with Python 3.12.14 and
-TensorFlow 2.21.0. Each profile used 32 and 256 synthetic records, batch size 2, prefetch limits 1 and 2, two map
-workers, a two-thread private pool, and one TensorFlow intra-op thread. Every case emitted its declared number of real
-rows. Maximum additional native peak RSS across the four cases per shape was:
+## Suite overview
 
-| Input shape   | Maximum additional peak RSS |
-| ------------- | --------------------------: |
-| 512 × 512     |                    63.2 MiB |
-| 1,024 × 1,024 |                   202.5 MiB |
-| 576 × 1,024   |                   117.2 MiB |
-| 1,024 × 576   |                   117.3 MiB |
+- `benchmarks/gpu_preflight.py`: Verifies that the main process runs JAX on a real GPU (`cuda:0`) while spawned Grain
+  workers remain strictly CPU-only (`worker_non_cpu_backends == 0`, `worker_justdata_jax_loaded == False`) and match CPU
+  reference outputs. Missing GPU hardware is an explicit failure.
+- `benchmarks/benchmark_input_resources.py`: Audits bounded dense-input streaming profiles (`512 × 512`,
+  `1,024 × 1,024`, `576 × 1,024`, `1,024 × 576` across 32 and 256 records and prefetch depths 1 and 2, enforcing a 1 GiB
+  additional peak RSS ceiling and zero leaked `/dev/shm` segments), Arrow IPC v2 (`justdata.cache.v2`) cache
+  materialization and 1-byte `quota_exceeded` abort safety, and simulated `jax.distributed` multi-host per-host input
+  scaling (`P = 1, 2, 4` processes at constant `host_batch_size`, verifying `>= 90%` per-host scaling efficiency).
+- `benchmarks/benchmark_performance.py`: Benchmarks standalone v2.0.0 input pipelines (Grain host workers + async
+  `DevicePrefetcher` H2D + JIT-compiled `device_transform`) across both `cold_disk` (`posix_fadvise` page-cache
+  eviction) and `warm_cache` (mmap-backed `justdata.cache.v2` at `cutpoint="host_preprocessed"`):
+  - `imagenet_classification`: ImageNet-224 classification baseline.
+  - `imagenet_rsb_a2`: ImageNet-224 RSB A2 with host CPU Pillow RandAugment and JAX device Mixup/CutMix/RandomErasing.
+  - `dinov2_10crop`: DINOv2 10-crop SSL with JAX device 9×9 separable `GaussianBlur`.
+  - `dcase_32k_efficientat`: DCASE 32 kHz 10 s acoustic pipeline with JAX `Precision.HIGHEST` EfficientAT STFT/LogMel
+    and SpecAugment.
+- `benchmarks/benchmark_training.py`: Benchmarks end-to-end Equinox/JAX (with identical pure-JAX fallback when `equinox`
+  is absent) training steps fusing `bundle.device_transform` with forward/backward + AdamW updates across ResNet-50
+  (`imagenet_rsb_a2_resnet50`), ViT-B/16 (`imagenet_classification_vit_b16`, `imagenet_rsb_a2_vit_b16`), ViT-S/16
+  student+teacher (`dinov2_10crop_vits16`), and EfficientAT-MobileNet (`dcase_32k_efficientat`).
+- `benchmarks/compare_v1_vs_v2.py`: Pure-stdlib non-regression gate comparing JSON reports produced separately in a
+  frozen `justdata 1.7.0` TensorFlow environment and a `justdata 2.0.0` zero-TensorFlow environment.
 
-All cases stayed below the configured 1 GiB additional RSS ceiling. The 32-record, 512-pixel protected-cache case
-completed with 142,610,848 bytes of cache content; the one-byte quota probe failed with `quota_exceeded` and left an
-incomplete cache rather than a reusable artifact. TensorFlow reported one logical CPU and no visible GPUs on this host.
-The JAX GPU preflight requires a GPU-equipped host and is not covered by these CPU measurements.
+## Running the benchmarks
 
-Run the standalone CPU benchmark from the repository root:
-
-```bash
-uv run python benchmarks/benchmark_performance.py --repeats 5
-```
-
-The benchmark uses synthetic records and temporary PNG/WAV files, requires no downloads, and removes its fixtures when
-finished. It fixes TensorFlow inter-op, intra-op, and private dataset pools to two threads. Output is JSONL with
-separate construction and epoch timings, warmed operation timings, and output hashes. Hashing is outside timed sections;
-temporary fixture directory names are normalized when hashing metadata. Allocation figures use `tracemalloc` and exclude
-TensorFlow's native allocations.
-
-To compare against a saved source tree using the same installed dependencies:
+Run all commands from the repository root:
 
 ```bash
-PYTHONPATH=/path/to/baseline/src uv run python benchmarks/benchmark_performance.py --repeats 5
+# 1. GPU preflight & Grain worker isolation check (GPU host required)
+uv run python benchmarks/gpu_preflight.py
+
+# 2. Bounded dense-input RSS, /dev/shm leak, Arrow IPC cache, and multi-host P=1/2/4 scaling audit
+uv run python benchmarks/benchmark_input_resources.py \
+    --multihost-processes 1 2 4 \
+    --json-out /tmp/resources_report.json
+
+# 3. Standalone input pipeline throughput across cold_disk and warm_cache
+uv run python benchmarks/benchmark_performance.py \
+    --read-modes cold_disk warm_cache \
+    --batch-sizes 64 \
+    --json-out /tmp/v2_perf_report.json
+
+# 4. End-to-end Equinox/JAX training step benchmark
+uv run python benchmarks/benchmark_training.py \
+    --workloads imagenet_rsb_a2_resnet50 imagenet_classification_vit_b16 dinov2_10crop_vits16 dcase_32k_efficientat \
+    --read-modes cold_disk warm_cache \
+    --batch-sizes 64 \
+    --merge-resources-json /tmp/resources_report.json \
+    --json-out /tmp/v2_report.json
 ```
 
-Compare output hashes before interpreting timing differences. Repeat comparisons on an otherwise idle machine; CPU
-scheduling and frequency changes affect small timing differences. These measurements do not establish GPU performance.
+### Two-environment v1.7.0 vs v2.0.0 non-regression gate
 
-## JAX GPU preflight, 2026-09-28
-
-`benchmarks/gpu_preflight.py` passed on an NVIDIA GeForce RTX 4080 (driver 595.99.02) with Python 3.12.14, JustData
-1.2.1, and JAX 0.11.0 with its CUDA 13 plugin, using either `tensorflow` or `tensorflow-cpu` 2.21.0. TensorFlow reported
-no logical GPUs. The matrix product, convolution, and FFT ran on `cuda:0`; their maximum absolute differences from CPU
-results were 4.2e-5, 1.5e-5, and 3.1e-4. With `tensorflow`, the previous preflight, which imported TensorFlow before
-initializing JAX, failed because JAX rejected TensorFlow's cuBLAS stub and fell back to the CPU.
-
-## September 2026 audit
-
-Compared with revision `355465b0`, using Python 3.12.5, TensorFlow 2.21.0 with oneDNN enabled, and an AMD Ryzen 9 7940HS
-CPU. All 11 benchmark output hashes matched. Exact-parity tests additionally cover source schemas, empty splits,
-iteration-time errors, repeated decoding, view metadata, dynamic shapes, and input ownership.
-
-Five-repeat standalone medians:
-
-| Workload                                           | Original | Updated |
-| -------------------------------------------------- | -------: | ------: |
-| 10,000 local audio records, epoch without decoding | 3,934 ms |   24 ms |
-| 10,000 DCASE records, epoch without decoding       | 4,958 ms |   47 ms |
-| 257 PNG records, including decoding                |   176 ms |   89 ms |
-| 257-image evaluation pipeline                      |   419 ms |  334 ms |
-
-Materialized audio records now incur an upfront tensor conversion: construction rose from 21 to 62 ms for 10,000 local
-records and from 26 to 96 ms for DCASE. The epoch savings exceed this setup cost even on the first pass. Only records
-are tensorized; media are still read and decoded during iteration. Conversion failures retain the original generator's
-iteration-time error behavior.
-
-An initial standalone audio-pipeline timing was noisy. Ten paired rounds, alternating original and updated callables in
-one process, confirmed the following medians:
-
-| Workload                                       | Original | Updated |
-| ---------------------------------------------- | -------: | ------: |
-| One 224-pixel evaluation crop                  |   350 µs |  297 µs |
-| Mono convolution, 4,096 samples and five taps  |   244 µs |  210 µs |
-| HF waveform conversion, 320,000 stereo samples |   566 µs |  331 µs |
-| Statistics, 32,000 × 128 float64 observations  | 12.37 ms | 7.79 ms |
-| 257-clip WAV-to-logmel evaluation pipeline     |   307 ms |  252 ms |
-
-Unchanged five-view and stereo-convolution controls were within 2% in the paired comparison. Audio-pipeline construction
-was 445 versus 422 ms. Statistics peak temporary allocations fell from 62.5 to 31.3 MiB; waveform conversion fell from
-7.33 to 4.88 MiB.
-
-The implementation preserves arithmetic and accumulation order. It removes Python callbacks for materialized records,
-bypasses one-item tensor loops, and reuses disposable buffers. Loader stage order, RNG assignment, concurrency defaults,
-preset hashes, frontend kernels, and source validation are unchanged.
-
-## Training follow-up
-
-Run the training benchmarks separately:
+Because `justdata 2.0.0` is strictly TensorFlow-free while `justdata 1.7.0` requires TensorFlow, generate the baseline
+and candidate JSON reports in two separate virtual environments on identical synthetic fixtures, then run the gate:
 
 ```bash
-uv run python benchmarks/benchmark_training.py --repeats 5
-PYTHONPATH=/path/to/baseline/src uv run python benchmarks/benchmark_training.py --repeats 5
+uv run python benchmarks/compare_v1_vs_v2.py \
+    --v1-json /path/to/v1_report.json \
+    --v2-json /path/to/v2_report.json
 ```
 
-These cases cover spectrogram masking with retained waveforms, small and large patchout grids, NCHW/NHWC batch mixing,
-random erasing, solarization, metadata projection, and complete seeded training epochs. TensorFlow inter-op and intra-op
-pools use two threads; dataset pools use four, with one intra-op thread per dataset operation. Each case reports an
-output hash outside the timed loop. Older source trees without `augment_is_stateless` run both epoch cases serially.
+Pass `--resources-json /path/to/resources_report.json` if `multihost_scaling` was not merged into `v2_report.json`. The
+gate enforces:
 
-The fast paths retain the existing arithmetic and RNG streams. Spectrogram masking forwards unchanged batch fields while
-preserving shape validation; patchout uses scattering when the pairwise mask would exceed 64 KiB. Vision mixing
-preserves the public layout heuristic and uses NCHW kernels when erasing is disabled. Random erasing broadcasts a single
-spatial mask across channels, and solarization avoids pixel arithmetic when its gate is off.
+- Zero TensorFlow installation in the v2.0.0 report (`tensorflow_installed == false`).
+- Input throughput (samples/sec) `>= v1.7.0 (deterministic=False)` for every matched `(workload, read_mode, batch_size)`
+  cell.
+- Host-wait latency, H2D-wait latency, and end-to-end training step latency `<= v1.7.0 (deterministic=False)`.
+- `>= 90%` per-host multi-host input scaling efficiency for every `P > 1` run when multi-host data is present.
+- Zero leaked `/dev/shm` segments across every benchmark cell and resource audit.
 
-Metadata projection is fused only when discarded values are passed through or also returned elsewhere. Computed
-discarded values retain the original map boundary so TensorFlow cannot suppress their errors. Sidecar writers and
-postprocessing hooks also retain their stage boundaries. Parallel epoch augmentation requires the caller's explicit
-stateless guarantee, described in the [epoch API](../README.md#reusable-explicitly-seeded-epochs).
+It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0` on full PASS or `1` on any regression.
 
-Compared with the source snapshot after the first audit (`bf2cf41e`), on the same CPU/software described above, all 18
-training output hashes matched. The original benchmark's 11 hashes also matched, including both modality pipelines.
-Five-repeat standalone medians:
+## Verified v1.7.0 vs v2.0.0 GPU benchmark results (2026-11-28)
 
-| Workload                                                            |   Before |   After |
-| ------------------------------------------------------------------- | -------: | ------: |
-| Spectrogram masking, 32 rows retaining 32,000-sample waveforms      |  2.14 ms | 1.37 ms |
-| Same stage retaining 320,000-sample waveforms                       | 13.12 ms | 7.57 ms |
-| Patchout, 12,800 positions and 1,000 dropped positions              |  3.20 ms | 1.18 ms |
-| Mixup, NCHW batch of 32 × 224 × 224 RGB images                      | 10.34 ms | 7.18 ms |
-| CutMix, same batch                                                  | 14.31 ms | 8.44 ms |
-| Seeded 512-image training epoch, serial → four augmentation workers | 1,430 ms |  549 ms |
+### Hardware and software
 
-The unchanged serial epoch measured 1,427 ms after the changes. NHWC mixing controls stayed within 2% in this
-comparison. Small patchout grids retain the pairwise implementation.
+- **Accelerator**: NVIDIA Tesla T4 (15,360 MiB VRAM, driver `580.82.07`), 2 vCPUs, 5.62 GiB `/dev/shm`, Linux `6.6.159`,
+  Python `3.12.3`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
+- **Shared JAX / model stack**: `jax 0.12.1`, `jaxlib 0.12.1`, `equinox 0.13.8`, `numpy 2.5.5`, `pillow 13.0.0`, `fp16`
+  compute precision, `batch_size=64`, `warmup=10`, `steps=40`.
+- **Frozen v1.7.0 environment**: `justdata 1.7.0` (TensorFlow `2.21.0`, `tensorflow_datasets 4.9.10`, CPU-only TF
+  configured after JAX GPU initialization).
+- **v2.0.0 environment**: `justdata 2.0.0` (`grain 0.2.19`, `pyarrow 26.0.1`, `opencv-python-headless 5.1.0.95`,
+  `soundfile 0.14.0`, `soxr 1.1.0`, `workers=2`, **TensorFlow not installed**).
+- **GPU preflight (`benchmarks/gpu_preflight.py`)**: PASS on `cuda:0` (`batches_checked=2`, `max_abs_diff_vs_cpu=0.0`,
+  `worker_non_cpu_backends=0`, `worker_justdata_jax_loaded=false` across 2 spawned Grain workers).
+- **Equinox models**: ResNet-50 (`25,557,032` params), ViT-B/16 (`86,567,656` params), DINOv2 ViT-S/16 (`22,059,904`
+  student params + teacher), and EfficientAT-MobileNet (`1,447,042` params) on identical 512 synthetic 256×256 RGB JPEGs
+  and 256 synthetic 32 kHz 10 s mono PCM-16 WAV clips.
 
-Seven paired rounds alternating original and updated callables confirmed the remaining gains:
+### End-to-end training and input comparison (`B = 64`, `fp16`)
 
-| Workload                                      |   Before |    After |
-| --------------------------------------------- | -------: | -------: |
-| Random erasing, batch of 32, probability 0.25 |  8.02 ms |  7.48 ms |
-| Random erasing, probability 1.0               | 16.06 ms | 13.91 ms |
-| Solarization, batch of 32, probability 0.2    | 15.48 ms |  8.25 ms |
-| Numeric metadata, 10,000 lightweight records  | 89.41 ms | 67.50 ms |
-| No metadata, same records                     | 85.29 ms | 73.42 ms |
+`compare_v1_vs_v2.py` exited `0` (`VERDICT: PASS`) across all 8 workload cells with zero regressions against unthrottled
+`v1.7.0 (deterministic=False)` and zero leaked `/dev/shm` segments:
 
-Always-on solarization was within 2% in the paired comparison. Full-metadata control timings varied in both directions
-between runs; no improvement is claimed for that path. These figures measure CPU input-pipeline work, not end-to-end
-model-training or GPU throughput.
+| Workload                          | Mode         |   B | v1 det=F in/step   | v1 det=T in/step   | v2.0 in/step       | vs det=F (in/step) | vs det=T (in/step) | Host wait (v1F→v2)   | H2D wait (v1F→v2)  | SHM (MiB/leak) | Gate |
+| --------------------------------- | ------------ | --: | ------------------ | ------------------ | ------------------ | ------------------ | ------------------ | -------------------- | ------------------ | -------------- | ---- |
+| `dcase_32k_efficientat`           | `cold_disk`  |  64 | 55.3/s / 1258.51ms | 52.8/s / 1239.70ms | 330.4/s / 186.40ms | 5.98x / 6.75x      | 6.26x / 6.65x      | 1093.88ms -> 16.86ms | 18.78ms -> 14.38ms | 859.4 / 0      | PASS |
+| `dcase_32k_efficientat`           | `warm_cache` |  64 | 68.4/s / 980.98ms  | 67.7/s / 988.29ms  | 391.1/s / 154.60ms | 5.72x / 6.35x      | 5.77x / 6.39x      | 822.51ms -> 0.00ms   | 19.40ms -> 0.00ms  | 859.4 / 0      | PASS |
+| `dinov2_10crop_vits16`            | `cold_disk`  |  64 | 9.6/s / 6894.74ms  | 9.7/s / 7387.12ms  | 181.3/s / 691.14ms | 18.86x / 9.98x     | 18.73x / 10.69x    | 6099.85ms -> 0.00ms  | 55.06ms -> 0.00ms  | 350.6 / 0      | PASS |
+| `dinov2_10crop_vits16`            | `warm_cache` |  64 | 9.6/s / 7075.71ms  | 9.6/s / 7371.11ms  | 203.7/s / 690.77ms | 21.13x / 10.24x    | 21.15x / 10.67x    | 6309.44ms -> 0.00ms  | 45.21ms -> 0.00ms  | 350.6 / 0      | PASS |
+| `imagenet_classification_vit_b16` | `cold_disk`  |  64 | 214.8/s / 479.46ms | 208.3/s / 488.72ms | 470.1/s / 443.41ms | 2.19x / 1.08x      | 2.26x / 1.10x      | 6.76ms -> 0.00ms     | 20.80ms -> 0.00ms  | 101.1 / 0      | PASS |
+| `imagenet_classification_vit_b16` | `warm_cache` |  64 | 243.4/s / 489.40ms | 235.3/s / 490.98ms | 612.5/s / 447.30ms | 2.52x / 1.09x      | 2.60x / 1.10x      | 6.64ms -> 0.00ms     | 19.18ms -> 0.00ms  | 101.1 / 0      | PASS |
+| `imagenet_rsb_a2_resnet50`        | `cold_disk`  |  64 | 92.6/s / 720.16ms  | 87.1/s / 769.12ms  | 302.8/s / 197.47ms | 3.27x / 3.65x      | 3.48x / 3.89x      | 513.82ms -> 0.00ms   | 22.83ms -> 0.00ms  | 101.1 / 0      | PASS |
+| `imagenet_rsb_a2_resnet50`        | `warm_cache` |  64 | 97.3/s / 713.82ms  | 90.8/s / 713.45ms  | 348.7/s / 193.69ms | 3.58x / 3.69x      | 3.84x / 3.68x      | 508.99ms -> 0.00ms   | 21.02ms -> 0.00ms  | 101.1 / 0      | PASS |
+
+Key observations:
+
+- **Input throughput**: v2.0.0 delivers **2.19×–21.13×** higher input throughput than unthrottled
+  `v1.7.0 (deterministic=False)` (and **2.26×–21.15×** vs `v1.7.0 (deterministic=True)`) while remaining fully
+  deterministic by default via record-addressed host `PCG64` and coordinate-folded JAX Threefry RNG.
+- **End-to-end training step latency**: v2.0.0 eliminates input starvation across ResNet-50 RSB A2 (**3.65×–3.69×**
+  faster step), DINOv2 10-crop ViT-S/16 (**9.98×–10.24×** faster step), and DCASE 32 kHz EfficientAT (**6.35×–6.75×**
+  faster step), and reduces GPU-compute-bound ViT-B/16 step latency by **1.08×–1.09×** by overlapping H2D transfers with
+  step execution (`0.00 ms` exposed host and H2D wait).
+
+## Multi-host per-host input scaling and bounded resource audit (2026-11-28)
+
+Measured locally on an AMD Ryzen 9 7940HS (8 physical cores / 16 logical CPUs, Linux `7.3.5`, Python `3.12.16`,
+`justdata 2.0.0`, `jax 0.12.1`, `grain 0.2.19`, zero TensorFlow) via `benchmarks/benchmark_input_resources.py`.
+
+### Simulated `jax.distributed` multi-host scaling (`imagenet_rsb_a2`, `B_host = 32`)
+
+Each simulated host process is pinned to disjoint physical CPU cores (1 Grain worker + 1 main/prefetcher per host,
+constant `host_batch_size=32`, 30 measured batches after warmup):
+
+| Hosts (`P`) | `B_host` | `B_global` | Per-host samp/s | Aggregate samp/s | Scaling efficiency | Peak `/dev/shm` (MiB) | Leaked SHM | Gate |
+| ----------: | -------: | ---------: | --------------: | ---------------: | -----------------: | --------------------: | ---------: | ---- |
+|           1 |       32 |         32 |            48.2 |             48.2 |             100.0% |                  31.9 |          0 | PASS |
+|           2 |       32 |         64 |            47.7 |             95.4 |              99.0% |                  59.4 |          0 | PASS |
+|           4 |       32 |        128 |            48.0 |            192.2 |              99.7% |                 114.5 |          0 | PASS |
+
+Both `P = 2` (**99.0%**) and `P = 4` (**99.7%**) exceed the `>= 90%` per-host scaling efficiency gate with zero leaked
+`/dev/shm` segments.
+
+### Bounded dense-input streaming and Arrow IPC v2 cache check
+
+All 16 fresh-subprocess dense streaming cases (4 shapes × 32 and 256 synthetic records × prefetch depths 1 and 2,
+`batch_size=2`, `num_workers=2`) stayed far below the 1 GiB additional peak RSS ceiling with zero leaked `/dev/shm`
+segments:
+
+| Input shape   | Maximum additional peak RSS | Peak `/dev/shm` | Leaked SHM |
+| ------------- | --------------------------: | --------------: | ---------: |
+| 512 × 512     |                   136.2 MiB |        33.3 MiB |          0 |
+| 1,024 × 1,024 |                   313.8 MiB |        52.3 MiB |          0 |
+| 576 × 1,024   |                   215.9 MiB |        48.2 MiB |          0 |
+| 1,024 × 576   |                   221.6 MiB |        48.2 MiB |          0 |
+
+- **Arrow IPC v2 cache (`justdata.cache.v2`)**: The 32-record, 512 × 512 protected cache build completed cleanly
+  (`state: "complete"`, `67,114,596` bytes total: `67,113,866` bytes `records.arrow` + `730` bytes `metadata.arrow`,
+  `302.9 MiB` additional peak RSS, `24.3 MiB` peak `/dev/shm`, `0` leaked SHM segments).
+- **Multi-worker quota abort safety**: The 1-byte `CachePolicy` quota probe (`num_workers=2`) failed fast with
+  `failure_code: "quota_exceeded"`, left `state: "missing"` (no partial reusable cache), and leaked `0` `/dev/shm`
+  segments.

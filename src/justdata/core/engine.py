@@ -468,6 +468,22 @@ class _WorkerInitFn:
         _apply_worker_thread_limits(intra)
 
 
+def _estimate_tree_shm_bytes(obj: Any) -> int:
+    """Sum bytes of numeric ndarray leaves >= ``SHM_MIN_NBYTES`` in one sample tree."""
+    if isinstance(obj, Mapping):
+        return sum(_estimate_tree_shm_bytes(v) for v in obj.values())
+    if isinstance(obj, (tuple, list)):
+        return sum(_estimate_tree_shm_bytes(v) for v in obj)
+    if (
+        isinstance(obj, np.ndarray)
+        and not obj.dtype.hasobject
+        and obj.size > 0
+        and obj.nbytes >= SHM_MIN_NBYTES
+    ):
+        return int(obj.nbytes)
+    return 0
+
+
 def estimate_shm_batch_bytes(host_schema: BatchSchema, host_batch_size: int) -> int:
     """Estimate bytes per batch that exceed ``SHM_MIN_NBYTES`` (64 KiB) for SHM."""
     total = 0
@@ -614,13 +630,14 @@ def _combined_view_metadata(
     if not view_descriptors:
         return None
     if len(view_descriptors) == 1:
-        return dict(view_descriptors[0])
+        single = dict(view_descriptors[0])
+        return single or None
     return {"views": [dict(desc) for desc in view_descriptors]}
 
 
 def _derive_static_view_id(view_descriptors: tuple[Mapping[str, Any], ...]) -> np.int64:
     view_meta = _combined_view_metadata(view_descriptors)
-    if view_meta is None:
+    if not view_meta:
         return np.int64(0)
     return np.int64(_view_key(view_meta))
 
@@ -1789,6 +1806,7 @@ def iter_canonical_records(
     op_index_offset: int = 0,
     source_name: str = "",
     split_name: str = "",
+    estimated_shm_record_bytes: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Stream canonical ``0..N-1`` unbatched records for host cache materialization."""
     if not isinstance(source, RecordSource):
@@ -1822,10 +1840,22 @@ def iter_canonical_records(
         raise ValueError(f"view must be >= 0; got {view!r}.")
     if not _is_strict_int(op_index_offset) or op_index_offset < 0:
         raise ValueError(f"op_index_offset must be >= 0; got {op_index_offset!r}.")
+    if estimated_shm_record_bytes is not None and (
+        not _is_strict_int(estimated_shm_record_bytes) or estimated_shm_record_bytes < 0
+    ):
+        raise ValueError(
+            "estimated_shm_record_bytes must be a non-negative integer or None; "
+            f"got {estimated_shm_record_bytes!r}."
+        )
 
     num_examples = len(source)
     if num_examples == 0:
-        return
+
+        def _empty() -> Iterator[dict[str, Any]]:
+            if False:
+                yield {}
+
+        return _empty()
 
     fn = _CanonicalRecordTransform(
         source=source,
@@ -1840,49 +1870,67 @@ def iter_canonical_records(
     )
 
     if num_workers == 0:
-        for idx in range(num_examples):
-            yield fn(idx)
-        return
 
-    import grain
-    import grain.experimental as grain_exp
-    import grain.python as grain_py
+        def _sync_records() -> Iterator[dict[str, Any]]:
+            for idx in range(num_examples):
+                yield fn(idx)
 
-    class _CanonicalMapAdapter(grain.transforms.Map):
-        def __init__(self, inner: _CanonicalRecordTransform) -> None:
-            self._inner = inner
+        return _sync_records()
 
-        def map(self, element: int) -> dict[str, Any]:
-            return self._inner(element)
-
-    map_ds = grain.MapDataset.range(num_examples).map(_CanonicalMapAdapter(fn))
-    iter_ds = map_ds.to_iter_dataset(
-        grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+    if estimated_shm_record_bytes is not None:
+        est_shm_bytes = estimated_shm_record_bytes
+    elif sys.platform.startswith("linux") and os.path.exists("/dev/shm"):
+        est_shm_bytes = _estimate_tree_shm_bytes(fn(0))
+    else:
+        est_shm_bytes = 0
+    check_dev_shm_preflight(
+        num_workers=num_workers,
+        per_worker_buffer_size=per_worker_buffer_size,
+        estimated_shm_batch_bytes=est_shm_bytes,
     )
-    iter_ds = grain_exp.WithOptionsIterDataset(
-        iter_ds,
-        grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
-    )
-    iter_ds = iter_ds.mp_prefetch(
-        grain.MultiprocessingOptions(
-            num_workers=num_workers,
-            per_worker_buffer_size=per_worker_buffer_size,
-        ),
-        worker_init_fn=_WorkerInitFn(intra_op_threads),
-    )
-    raw_holder: list[Any] = [iter(iter_ds)]
-    shm_cls = grain_py.SharedMemoryArray
-    try:
-        while True:
-            try:
-                sample = next(raw_holder[0])
-            except StopIteration:
-                break
-            unwrapped = _unwrap_shm_tree(sample, shm_cls)
-            del sample
-            yield unwrapped
-    finally:
-        _finalize_raw_iterator(raw_holder, shm_cls)
+
+    def _mp_records() -> Iterator[dict[str, Any]]:
+        import grain
+        import grain.experimental as grain_exp
+        import grain.python as grain_py
+
+        class _CanonicalMapAdapter(grain.transforms.Map):
+            def __init__(self, inner: _CanonicalRecordTransform) -> None:
+                self._inner = inner
+
+            def map(self, element: int) -> dict[str, Any]:
+                return self._inner(element)
+
+        map_ds = grain.MapDataset.range(num_examples).map(_CanonicalMapAdapter(fn))
+        iter_ds = map_ds.to_iter_dataset(
+            grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+        )
+        iter_ds = grain_exp.WithOptionsIterDataset(
+            iter_ds,
+            grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
+        )
+        iter_ds = iter_ds.mp_prefetch(
+            grain.MultiprocessingOptions(
+                num_workers=num_workers,
+                per_worker_buffer_size=per_worker_buffer_size,
+            ),
+            worker_init_fn=_WorkerInitFn(intra_op_threads),
+        )
+        raw_holder: list[Any] = [iter(iter_ds)]
+        shm_cls = grain_py.SharedMemoryArray
+        try:
+            while True:
+                try:
+                    sample = next(raw_holder[0])
+                except StopIteration:
+                    break
+                unwrapped = _unwrap_shm_tree(sample, shm_cls)
+                del sample
+                yield unwrapped
+        finally:
+            _finalize_raw_iterator(raw_holder, shm_cls)
+
+    return _mp_records()
 
 
 __all__ = [

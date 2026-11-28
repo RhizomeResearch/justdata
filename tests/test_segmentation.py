@@ -137,6 +137,26 @@ def test_v2_segmentation_and_panoptic_spec_validation_invariants():
             color_jitter=ColorJitterConfig(brightness=0.2),
             emit_semantic_targets=False,
         )
+    with pytest.raises(ValueError, match="forbids augment_type='color_jitter'"):
+        VisionSegmentationSpec(
+            recorded_geometry=False,
+            augment_type="color_jitter",
+            emit_semantic_targets=False,
+        )
+    with pytest.raises(ValueError, match="conflicts with ta_config.wide=True"):
+        VisionSegmentationSpec(
+            recorded_geometry=False,
+            augment_type="trivial_augment",
+            ta_config=TrivialAugmentConfig(),
+            emit_semantic_targets=False,
+        )
+    with pytest.raises(ValueError, match="conflicts with ta_config.wide=False"):
+        VisionSegmentationSpec(
+            recorded_geometry=False,
+            augment_type="trivial_augment_wide",
+            ta_config=TrivialAugmentConfig(wide=False),
+            emit_semantic_targets=False,
+        )
     with pytest.raises(ValueError, match="forbids emit_semantic_targets"):
         VisionSegmentationSpec(recorded_geometry=False, emit_semantic_targets=True)
     with pytest.raises(ValueError, match="forbids keep_original_mask"):
@@ -674,3 +694,40 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
             np.testing.assert_array_equal(
                 np.asarray(b1["targets"]["masks"]), np.asarray(b2["targets"]["masks"])
             )
+
+
+def test_v2_expand_target_index_map_host_device_signature_and_parity():
+    import jax.numpy as jnp
+    from justdata.vision.device.targets import (
+        expand_target_index_map as device_expand_target_index_map,
+    )
+    from justdata.vision.host.semantic_targets import (
+        expand_target_index_map as host_expand_target_index_map,
+    )
+
+    idx_2d = np.array([[-1, 0, 2], [1, 2, -1]], dtype=np.int16)
+    valid_2d = np.array([True, False, True], dtype=np.bool_)
+    host_2d = host_expand_target_index_map(
+        idx_2d, max_targets=3, target_valid_mask=valid_2d
+    )
+    dev_2d = np.asarray(
+        device_expand_target_index_map(
+            jnp.asarray(idx_2d), max_targets=3, target_valid_mask=jnp.asarray(valid_2d)
+        )
+    )
+    np.testing.assert_array_equal(host_2d, dev_2d)
+    assert not dev_2d[1].any()
+
+    idx_3d = np.stack([idx_2d, np.full_like(idx_2d, -1)], axis=0)
+    valid_3d = np.array([[True, True, False], [True, True, True]], dtype=np.bool_)
+    host_3d = host_expand_target_index_map(
+        idx_3d, max_targets=3, target_valid_mask=valid_3d
+    )
+    dev_3d = np.asarray(
+        device_expand_target_index_map(
+            jnp.asarray(idx_3d), max_targets=3, target_valid_mask=jnp.asarray(valid_3d)
+        )
+    )
+    np.testing.assert_array_equal(host_3d, dev_3d)
+    assert not dev_3d[0, 2].any()
+    assert not dev_3d[1].any()

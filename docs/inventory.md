@@ -160,9 +160,9 @@ detached partial `.report` (`complete=False`); `error.to_dict()` returns both. S
 `invalid_record`, `asset_read`, `digest_mismatch`, `reader_failed`, `adapter_failed`, `filter_failed`,
 `snapshot_exists`, `snapshot_io`, `snapshot_digest_mismatch`, `invalid_snapshot`, and `unsupported_v1_format`.
 
-`AdmittedInventory` implements `RecordSource`. To preserve strict declared-population accounting, `load_inventory`,
-`load`, and `load_replay_epoch` all reject `pre_filter` with `ValueError` whenever any input source is an
-`AdmittedInventory`.
+`AdmittedInventory` implements `RecordSource`. To preserve strict declared-population accounting, `load_inventory`
+exposes no `pre_filter` parameter (passing `pre_filter=` raises `TypeError`), and `load` and `load_replay_epoch` reject
+`pre_filter` with `ValueError` whenever any input source is an `AdmittedInventory`.
 
 ______________________________________________________________________
 
@@ -188,9 +188,10 @@ Storage safety rules:
   `SIGBUS`). `admit_inventory` fails with `snapshot_exists` if `snapshot_dir` already exists.
 - **Main-process verification & lazy worker `mmap`:** `open_inventory` (default `verify_sha256=True`) and
   `inspect_cache` perform full byte-size and SHA-256 verification once in the main process before spawning workers.
-  `CachePolicy` opens run fast $O(1)$ manifest, byte-size, and Arrow magic/footer checks. `AdmittedInventory` and
-  `ArrowRecordStore` pickle only `(path, manifest, mmap)` and open memory-mapped readers lazily inside each worker. Pass
-  `mmap=False` on network filesystems where memory mapping is unsafe.
+  `CachePolicy` opens run fast $O(1)$ manifest, byte-size, and Arrow magic/footer checks. `ArrowRecordStore` pickles
+  only `(path, manifest, mmap)` and `AdmittedInventory` pickles `(path, report, manifest, schema.to_dict(), mmap)`,
+  opening memory-mapped readers lazily inside each worker. Pass `mmap=False` on network filesystems where memory mapping
+  is unsafe.
 - **Fail-fast v1 rejection:** Opening a v1 `records.tfrecord`, `justdata.inventory.v1`, or `justdata.cache.v1` directory
   raises `InventoryLoadError` (`issue["code"] == "unsupported_v1_format"`) or `CacheError`
   (`code == "unsupported_v1_format"`), and `inspect_cache(path)` returns `{"state": "unsupported_v1_format", ...}`.
@@ -228,11 +229,11 @@ assert inspect_cache(policy.path)["state"] == "complete"
 
 Cutpoint resolution (`cutpoint="auto"` selects the latest deterministic boundary automatically):
 
-| Cutpoint            | Materialized output                                                                                                              | Auto-selected when                                                                     |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| `host_preprocessed` | Output of `HostStage.preprocess` (decoded RGB images, resampled audio).                                                          | `HostStage.augment` contains any `is_stochastic=True` op (typical training pipelines). |
-| `host_ready`        | Output of full `HostStage` (still compact `uint8` for vision).                                                                   | Deterministic vision pipelines, or deterministic-host acoustic with pre-STFT `WavMix`. |
-| `device_frontend`   | Output of `DeviceStage` prefix through `"device_frontend"` (unbatched, `padding_mask == False` stripped via `justdata.jax.etl`). | Deterministic-host acoustic pipelines without pre-STFT `WavMix`.                       |
+| Cutpoint            | Materialized output                                                                                                              | Auto-selected when                                                                                                               |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| `host_preprocessed` | Output of `HostStage.preprocess` (decoded RGB images, resampled audio).                                                          | `HostStage.augment` contains any `is_stochastic=True` op (typical training pipelines).                                           |
+| `host_ready`        | Output of full `HostStage` (still compact `uint8` for vision).                                                                   | Deterministic vision pipelines, or deterministic-host acoustic pipelines with pre-STFT mixing (`WavMix` or `ASTMixWaveformsOp`). |
+| `device_frontend`   | Output of `DeviceStage` prefix through `"device_frontend"` (unbatched, `padding_mask == False` stripped via `justdata.jax.etl`). | Deterministic-host acoustic pipelines without pre-STFT mixing (`WavMix` or `ASTMixWaveformsOp`).                                 |
 
 Key caching contracts:
 
@@ -240,15 +241,19 @@ Key caching contracts:
   shuffled/sharded iteration begins. Reloading a cache still performs dynamic shuffling, block-interleaved sharding,
   batching, and tail padding.
 - **Narrow upstream fingerprints:** Cache fingerprints hash only
-  `(source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` — changing
+  `(schema, source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` — changing
   training seed, `num_workers`, `global_batch_size`, device count, or downstream device augmentations (`Mixup`,
   `SpecAugment`) never invalidates an upstream deterministic cache.
 - **Stochastic freeze guard:** Requesting a cutpoint downstream of any `is_stochastic=True` op raises
   `CacheError(code="stochastic_upstream")` unless `allow_stochastic_freeze=True`. When frozen, eager materialization
-  binds `(run_seed, 0, view)` into the cache fingerprint and `iter_*(epoch != 0)` raises `ValueError`.
-- **Multi-host behavior:** Build caches on node-local SSD or pre-materialize once before launching multi-host jobs.
-  Already-materialized shared caches are reused directly; simultaneous misses from multiple hosts on the same shared
-  path fail fast with `CacheError(code="concurrent_multihost_build")`.
+  binds `"stochastic_freeze": {"run_seed": run_seed, "epoch": 0, "view": view}` into the cache fingerprint and
+  `iter_*(epoch != 0)` raises `ValueError`.
+- **Multi-host behavior:** Host cutpoints (`"host_preprocessed"`, `"host_ready"`) can build independently on node-local
+  SSD or reuse pre-materialized shared caches; simultaneous misses from multiple hosts on the same shared host-cache
+  path fail fast with `CacheError(code="concurrent_multihost_build")`. `"device_frontend"` materialization in
+  `justdata.jax.etl` requires single-host execution (`topology.process_count == 1`), so multi-host jobs must
+  pre-materialize `"device_frontend"` caches once on a single host before reuse (a multi-host cache miss raises
+  `ValueError`).
 - **Structured error codes (`CacheError.code`):** `"unsupported_v1_format"`, `"stochastic_upstream"`, `"incompatible"`,
   `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`, and `"corrupt"`.
 

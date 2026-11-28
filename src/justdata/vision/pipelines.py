@@ -4,28 +4,48 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    import os
+
+    import numpy as np
+
+    from justdata.core.cache import CachePolicy
+    from justdata.core.metadata import MetadataSidecar
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.jax.loader import PipelineBundle
+    from justdata.vision.host.geometry import DenseGeometryConfig
+    from justdata.vision.specs import (
+        ColorJitterConfig,
+        PhotometricDistortionConfig,
+        VisionSegmentationSpec,
+    )
 
 
 def load_dense_from_files(
-    image_paths,
-    config,
+    image_paths: Sequence[str | os.PathLike[str]],
+    config: DenseGeometryConfig | VisionSegmentationSpec,
     *,
-    mask_paths=None,
-    mask_dtype=None,
-    seeds=None,
-    loader_options=None,
-    eval_canvas=None,
-    photometric=None,
-    color_jitter=None,
+    mask_paths: Sequence[str | os.PathLike[str]] | None = None,
+    mask_dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str | None = None,
+    seeds: Sequence[Any] | np.ndarray | None = None,
+    loader_options: LoaderOptions | None = None,
+    eval_canvas: tuple[int, int] | None = None,
+    photometric: PhotometricDistortionConfig | None = None,
+    color_jitter: ColorJitterConfig | None = None,
     emit_semantic_targets: bool = False,
     keep_original_mask: bool = False,
     normalize_image: bool = True,
-    normalization_params=None,
+    normalization_params: (
+        tuple[tuple[float, float, float], tuple[float, float, float]] | None
+    ) = None,
     permute_image: bool = True,
-    topology=None,
-    cache=None,
-    sidecar=None,
-):
+    topology: TopologySpec | None = None,
+    cache: CachePolicy | None = None,
+    sidecar: MetadataSidecar | None = None,
+) -> PipelineBundle:
     """Wrap ``justdata.vision.host.geometry.dense_views_from_files`` in a ``PipelineBundle``.
 
     Accepts either a ``DenseGeometryConfig`` or a ``VisionSegmentationSpec(recorded_geometry=True)``.

@@ -18,8 +18,20 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.host.sources._dcase import DCASE_CLASSES
 from justdata.core.registry import PRESET_REGISTRY
+
+DCASE_CLASSES: tuple[str, ...] = (
+    "airport",
+    "shopping_mall",
+    "metro_station",
+    "street_pedestrian",
+    "public_square",
+    "street_traffic",
+    "tram",
+    "bus",
+    "metro",
+    "park",
+)
 
 AST_REFERENCE_COMMIT = "31088be8a3f6ef96416145c4b8d43c81f99eba7a"
 AST_MIX_WAVEFORM = "ast_mix_waveform"

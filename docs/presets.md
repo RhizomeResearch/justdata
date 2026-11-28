@@ -101,8 +101,10 @@ acoustic presets**.
 
 `segmentation_a1`/`a2`/`a3` store `class_values=()` so callers specialize them with their dataset ontology via
 `.replace(geometry=preset.geometry.replace(class_values=..., ignore_value=...))` (or copy `preset.geometry` into a
-`PanopticGeometryConfig` for `VisionPanopticSpec`). Use `tests/test_vision_preset_contracts.py` as the source of truth
-for pinned vision preset hashes and schemas.
+`PanopticGeometryConfig` for `VisionPanopticSpec`). `tests/test_vision_preset_contracts.py` validates the 16
+classification/SSL vision presets and 5 aliases (hex format, distinctness, round-trip hash stability, normalization, and
+deterministic eval contracts), while the 4 dense segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`) are
+tested in `tests/test_presets.py` and `tests/test_segmentation_presets.py`.
 
 ### Acoustic presets (27 canonical)
 
@@ -162,7 +164,7 @@ full_digest = bundle.config.sha256()
 - `schema_version` (`2`),
 - `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict),
 - `source` (sources, splits, `source_digest`, `num_examples`, `is_admitted_inventory`),
-- `pre_filter` (filter `to_dict()` and `selected_indices_sha256` digest when set),
+- `pre_filter` (`filter` via `to_dict()` and selected-indices SHA-256 `digest` when set),
 - `loader_options` (including `effective_drop_remainder`),
 - `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),
 - `mixing_scope`, `backend_versions`, optional `cache` / `sidecar` / `replay`, and concrete `host_schema` /

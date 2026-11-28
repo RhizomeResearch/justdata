@@ -9,9 +9,9 @@ into ``sys.modules``.
 from __future__ import annotations
 
 import importlib
-import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from justdata.core.sources import source_cache_dir
 
 if TYPE_CHECKING:
     from justdata.acoustic.host.sources._dcase import DCASE_CLASSES
@@ -39,19 +39,6 @@ if TYPE_CHECKING:
         LocalAudioRecordSource,
         load_local_audio_manifest_splits,
     )
-
-
-def source_cache_dir(
-    data_dir: str | os.PathLike[str] | None,
-    *parts: str,
-) -> Path:
-    """Resolve the uniform per-source cache directory under ``data_dir`` or ``~/.cache/justdata``."""
-    root = (
-        Path(data_dir).expanduser()
-        if data_dir is not None
-        else Path.home() / ".cache" / "justdata"
-    )
-    return root.joinpath(*parts)
 
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {

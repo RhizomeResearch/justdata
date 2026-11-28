@@ -527,7 +527,34 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
             topology=topo,
             pre_filter=filter_by_metadata(example_id="inv-0"),
         )
+
+    # ConcatRecordSource wrapping AdmittedInventory also rejects pre_filter.
+    from justdata.core.engine import ConcatRecordSource
+
+    with pytest.raises(ValueError, match="pre_filter"):
+        justdata.load_replay_epoch(
+            ConcatRecordSource([admitted, source]),
+            None,
+            spec,
+            loader_options=opts,
+            epoch=0,
+            topology=topo,
+            pre_filter=filter_by_metadata(example_id="inv-0"),
+        )
     admitted.close()
+
+    # Non-MetadataSidecar objects raise TypeError (not AttributeError).
+    for invalid_sidecar in ("not-a-sidecar", object(), 123):
+        with pytest.raises(TypeError, match="MetadataSidecar"):
+            justdata.load_replay_epoch(
+                source,
+                None,
+                spec,
+                loader_options=opts,
+                epoch=0,
+                topology=topo,
+                sidecar=invalid_sidecar,  # type: ignore[arg-type]
+            )
 
 
 def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(

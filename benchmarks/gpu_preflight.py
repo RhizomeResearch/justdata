@@ -22,7 +22,13 @@ from typing import Any, Literal
 import numpy as np
 
 from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
+from justdata.core.specs import (
+    HostStage,
+    LoaderOptions,
+    PipelinePlan,
+    PipelineSpec,
+    TopologySpec,
+)
 
 
 class _PreflightRecordSource:
@@ -152,11 +158,13 @@ def _collect_batches(
     *,
     num_workers: int,
     num_batches: int = 2,
+    sharding: Any | None = None,
     expected_device: Any | None = None,
 ) -> tuple[list[np.ndarray], set[int], int, int]:
     import jax
 
     from justdata.jax.loader import load
+    from justdata.jax.topology import is_single_device_sharding
 
     options = LoaderOptions(
         global_batch_size=4,
@@ -165,17 +173,28 @@ def _collect_batches(
         per_worker_buffer_size=1,
         metadata_mode="numeric_only",
     )
-    bundle = load(source, None, spec, loader_options=options)
+    is_single_device = sharding is not None and is_single_device_sharding(sharding)
+    topology = TopologySpec() if is_single_device else None
+    bundle = load(source, None, spec, loader_options=options, topology=topology)
     transform = jax.jit(bundle.device_transform)
+    run_key = (
+        jax.device_put(bundle.run_key, sharding) if is_single_device else bundle.run_key
+    )
 
     outputs: list[np.ndarray] = []
     worker_pids: set[int] = set()
     max_non_cpu_backends = 0
     max_jax_loaded = 0
 
-    with bundle.iter_device(prefetch=2, epoch=0) as device_iter:
+    with bundle.iter_device(sharding=sharding, prefetch=2, epoch=0) as device_iter:
         for batch in device_iter:
-            transformed = transform(batch, bundle.run_key)
+            if expected_device is not None:
+                input_devices = batch["image"].devices()
+                if expected_device not in input_devices:
+                    raise RuntimeError(
+                        f"Expected prefetched batch on {expected_device}, got {input_devices}."
+                    )
+            transformed = transform(batch, run_key)
             images = transformed["image"]
             if expected_device is not None:
                 devices = images.devices()
@@ -212,6 +231,8 @@ def run_preflight() -> dict[str, Any]:
     """Execute the multi-worker DevicePrefetcher + JAX JIT preflight check."""
     import jax
 
+    from justdata.jax.topology import make_single_device_sharding
+
     # Initialize JAX in the main process before spawning Grain workers.
     all_devices = jax.devices()
     gpu_devices = [d for d in all_devices if d.platform == "gpu"]
@@ -243,12 +264,15 @@ def run_preflight() -> dict[str, Any]:
     if max_jax_loaded != 0:
         raise RuntimeError("Spawned Grain worker imported `justdata.jax`.")
 
+    cpu_sharding = make_single_device_sharding(cpu_device)
     with jax.default_device(cpu_device):
         cpu_outputs, _cpu_pids, _cpu_non_cpu, _cpu_jax_loaded = _collect_batches(
             source,
             spec,
             num_workers=0,
             num_batches=2,
+            sharding=cpu_sharding,
+            expected_device=cpu_device,
         )
 
     max_abs_diff = 0.0
@@ -266,6 +290,7 @@ def run_preflight() -> dict[str, Any]:
         "worker_non_cpu_backends": max_non_cpu,
         "worker_justdata_jax_loaded": bool(max_jax_loaded),
         "gpu_device": str(active_gpu) if active_gpu is not None else None,
+        "cpu_device": str(cpu_device),
         "batches_checked": len(mp_outputs),
         "max_abs_diff_vs_cpu": max_abs_diff,
     }

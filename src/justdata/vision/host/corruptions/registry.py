@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import numpy as np
 
+from justdata.core.metadata import stable_int64_hash
 from justdata.core.registry import VISION_CORRUPTION_REGISTRY, qualified_name
 
 PlainValue = str | int | float | bool | None | tuple["PlainValue", ...]
@@ -52,27 +53,6 @@ _MINIC_VERSIONS: dict[str, str] = {
     "noise": "2.0.0",
     "weather": "2.0.0",
 }
-
-
-def _python_value(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    if hasattr(value, "tolist"):
-        return _python_value(value.tolist())
-    if isinstance(value, (list, tuple)):
-        return [_python_value(child) for child in value]
-    if hasattr(value, "item"):
-        return value.item()
-    return value
-
-
-def stable_int64_hash(value: Any) -> int:
-    """Return a process-stable non-negative 63-bit hash matching ``justdata.core.metadata``."""
-    resolved = _python_value(value)
-    if resolved is None:
-        resolved = ""
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big", signed=False) & ((1 << 63) - 1)
 
 
 def _plain_value(value: PlainValue) -> Any:

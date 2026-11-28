@@ -187,7 +187,10 @@ class WavMix:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_batch"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -309,7 +312,10 @@ class AudioMixup:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_batch"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -421,7 +427,10 @@ class AudioCutMix:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_batch"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -572,7 +581,10 @@ class BatchMixStyle:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_batch"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(

@@ -384,3 +384,51 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
             severity=2,
             loader_options=opts,
         )
+
+
+def test_v2_vision_host_cache_survives_jax_version_bump(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Vision host-only caches (host_ready / host_preprocessed) are invariant to JAX version changes."""
+    import justdata.jax.loader as loader_mod
+
+    real_collect = loader_mod.collect_backend_versions
+    jax_ver = {"value": "0.12.1"}
+
+    def _patched_versions(extra=None) -> dict[str, str]:
+        versions = real_collect(extra)
+        versions["jax"] = jax_ver["value"]
+        return dict(sorted(versions.items()))
+
+    monkeypatch.setattr(loader_mod, "collect_backend_versions", _patched_versions)
+
+    source = _v2_vision_record_source(4)
+    spec = VisionClassificationSpec(
+        image_size=16,
+        val_resize_size=None,
+        num_classes=5,
+        normalize_image=False,
+    )
+    opts = LoaderOptions(global_batch_size=2, mode="eval", seed=3, num_workers=0)
+    topo = TopologySpec()
+    policy = CachePolicy(
+        tmp_path / "vision_host_ready",
+        cutpoint="auto",
+        max_bytes=32 * 1024 * 1024,
+        max_examples=100,
+    )
+
+    b1 = justdata.load(
+        source, None, spec, loader_options=opts, topology=topo, cache=policy
+    )
+    assert b1.config.to_dict()["cache"]["cutpoint"] == "host_ready"
+
+    jax_ver["value"] = "99.0.0"
+    b2 = justdata.load(
+        source, None, spec, loader_options=opts, topology=topo, cache=policy
+    )
+    assert (
+        b1.config.to_dict()["cache"]["fingerprint"]
+        == b2.config.to_dict()["cache"]["fingerprint"]
+    )

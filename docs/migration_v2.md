@@ -90,8 +90,8 @@ Key changes to update in caller code:
   becomes `mode: Literal["train", "eval"] = "train"` (`drop_remainder` defaults to `True` in `"train"` and `False` in
   `"eval"`). `num_workers=0` runs synchronously and eagerly for debugging.
 - **Explicit URI prefixes:** Unprefixed dataset names (e.g. `"cifar10"`) are no longer routed to TFDS; pass an explicit
-  URI prefix (`"hf:"`, `"hf_audio:"`, `"zenodo:"`, `"local_audio:"`, `"dcase2025:"`, `"wilds:"`, `"tfds:"`) or a
-  `RecordSource` instance.
+  URI prefix (`"hf:"`, `"hf_audio:"`, `"zenodo:"`, `"local_audio:"`, `"dcase2025:"`, `"dcase2025_task1"`, `"wilds:"`,
+  `"tfds:"`) or a `RecordSource` instance.
 - **Immutable `PipelineBundle` & context-managed iterators:** `PipelineBundle` holds zero OS resources (no `.close()`).
   Always iterate `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()` inside a `with` block (or call
   `.close()`) so Grain workers and shared memory clean up promptly.
@@ -140,8 +140,8 @@ output_signature = {"image": ArraySpec((None, None, 3), "uint8")}
 ### `InventoryFilter` and `MetadataFilter` (removal of post-index `filter_fn`)
 
 - **`InventoryFilter` signature changed:** `InventoryFilter(transformation_id, predicate)` ->
-  `InventoryFilter(name, version, predicate)`. Passing `pre_filter` on an `AdmittedInventory` raises `ValueError` across
-  `load_inventory`, `load`, and `load_replay_epoch`.
+  `InventoryFilter(name, version, predicate)`. `load_inventory` omits `pre_filter` (passing `pre_filter=` raises
+  `TypeError`), and `load` and `load_replay_epoch` reject `pre_filter` on an `AdmittedInventory` with `ValueError`.
 - **Dynamic post-index `filter_fn` removed:** Replace `source_filter_fn` and `filter_fn` with load-time serializable
   `MetadataFilter` passed via `pre_filter=` (evaluated upfront over manifest/Arrow metadata before decoding). Raw
   anonymous callables raise `TypeError`:
@@ -216,7 +216,8 @@ ______________________________________________________________________
     `justdata.vision.device.targets.ExpandTargetIndexMapOp`)
 - **`EvalViewConfig` inherits `image_size`:** `EvalViewConfig` no longer carries its own `image_size` field; it inherits
   `VisionClassificationSpec.image_size` and uses `EvalViewConfig.resize_size` (falling back to
-  `VisionClassificationSpec.val_resize_size`, where `"auto"` resolves to `int(image_size / 0.875)`).
+  `VisionClassificationSpec.val_resize_size`, where `"auto"` — or `None` under `mode="resize_crop"` — resolves to
+  `int(image_size / 0.875)`).
 - **Dense evaluation canvases & original masks:** `VisionSegmentationSpec` and `VisionPanopticSpec` pad eval frames onto
   a static patch-aligned `eval_canvas` (1 XLA compile; use `justdata.vision.load_bucketed_eval` for multi-aspect
   bucketing). Batched dense eval omits variable-shape `original_mask`; read ground truth on host via
@@ -280,7 +281,7 @@ stats = compute_feature_stats(stats_bundle, axes=("time",), groupby="device")
   `from justdata.acoustic.corruptions import create_audio_corruption_datasets`. Returns
   `PipelineBundle | list[PipelineBundle]`. When `corruption_domain="spectrogram"`, pass
   `loader_options=LoaderOptions(..., mode="eval")` on a single host and supply exactly one of `cache: CachePolicy` or
-  `cache_dir: Path`.
+  `cache_dir: str | os.PathLike[str]`.
 
 ______________________________________________________________________
 

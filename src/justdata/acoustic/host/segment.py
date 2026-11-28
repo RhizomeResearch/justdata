@@ -146,8 +146,8 @@ def ensure_min_reflect_length(audio: np.ndarray, n_fft: int) -> np.ndarray:
 def ast_waveform_buffer_length(
     input_duration: float,
     sample_rate: int,
-    *,
     target_length: int,
+    *,
     hop_length: int = 160,
     win_length: int = 400,
 ) -> int:

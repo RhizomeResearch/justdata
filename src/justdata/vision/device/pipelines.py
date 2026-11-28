@@ -235,10 +235,11 @@ def build_classification_device_stage(
                 mixing_scope=mixing_scope,
                 data_shards=data_shards,
                 channels_first=eff_permute,
+                keep_hard_label_in_metadata=eff_keep_hard,
             )
         )
     else:
-        record_hard = eff_keep_hard and mode == "eval"
+        record_hard = eff_keep_hard
         eval_smoothing = eff_smoothing if apply_aug else 0.0
         eval_bce = eff_bce if apply_aug else False
         if eff_one_hot or eval_smoothing > 0.0 or eval_bce or record_hard:

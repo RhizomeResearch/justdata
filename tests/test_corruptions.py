@@ -857,3 +857,12 @@ def test_vision_corruption_host_transform_pickling_rng_and_multiview() -> None:
     assert out_multi.shape == (2, 24, 24, 3)
     assert out_multi.dtype == np.uint8
     assert not np.array_equal(out_multi[0], out_multi[1])
+
+
+def test_vision_host_helpers_reuse_core_implementations() -> None:
+    from justdata.core import metadata as core_metadata
+    from justdata.core import sources as core_sources
+    from justdata.vision.host import sources as vision_sources
+
+    assert stable_int64_hash is core_metadata.stable_int64_hash
+    assert vision_sources.source_cache_dir is core_sources.source_cache_dir

@@ -193,7 +193,7 @@ def _validate_wilds_splits(splits: Sequence[str], spec: _WILDSDatasetSpec) -> bo
     if has_labeled and has_unlabeled:
         raise ValueError(
             "WILDS labeled and unlabeled splits must be loaded in separate "
-            "load_ds calls."
+            "load() calls."
         )
     if spec.unlabeled and has_labeled:
         raise ValueError(

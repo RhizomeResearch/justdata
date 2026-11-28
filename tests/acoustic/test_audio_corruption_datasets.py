@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Any, Literal
+from uuid import uuid4
 
 import jax.numpy as jnp
 import numpy as np
@@ -11,6 +12,7 @@ from justdata.acoustic.corruptions import (
     register_audio_corruption,
 )
 from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
+from justdata.corruptions import create_corruption_datasets
 from justdata.core.cache import CachePolicy
 from justdata.core.engine import HostWorkerError
 from justdata.core.metadata import MetadataSidecar
@@ -224,6 +226,7 @@ def test_create_audio_corruption_datasets_adds_metadata(tmp_path):
     loaded = MetadataSidecar.read_jsonl(str(sidecar_path))
     assert loaded.view_records[(0, view_id)] == {
         "corruption": "additive_white_noise",
+        "version": "2.0.0",
         "severity": 2,
         "corruption_domain": "waveform",
     }
@@ -520,3 +523,99 @@ def test_spectrogram_corruption_does_not_receive_waveform_sample_rate(tmp_path):
     with corrupted.iter_ready() as it:
         output = np.asarray(next(it)[FEATURES])
     np.testing.assert_array_equal(output[:, 0, 0], [-1])
+
+
+def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_path):
+    name = f"unit_ds_versioned_{uuid4().hex}"
+
+    @register_audio_corruption(name, version="1.0.0", uses_randomness=False)
+    def _v1(audio_or_features, severity, seed, config=None):
+        del severity, seed, config
+        return np.full_like(audio_or_features, 1.0, dtype=np.float32)
+
+    @register_audio_corruption(name, version="2.0.0", uses_randomness=False)
+    def _v2(audio_or_features, severity, seed, config=None):
+        del severity, seed, config
+        return np.full_like(audio_or_features, 2.0, dtype=np.float32)
+
+    source = _base_source(2)
+    spec = _IdentityAudioSpec(time_dim=32)
+
+    sidecar_path = tmp_path / "versioned_views.jsonl"
+    sidecar = MetadataSidecar(path=sidecar_path)
+    default_bundle = create_audio_corruption_datasets(
+        source,
+        "validation",
+        spec,
+        corruption_types=name,
+        severity=1,
+        loader_options=_eval_opts(batch_size=2),
+        sidecar=sidecar,
+    )
+    v1_bundle = create_corruption_datasets(
+        "acoustic",
+        source,
+        "validation",
+        spec,
+        corruption_types=name,
+        severity=1,
+        loader_options=_eval_opts(batch_size=2),
+        corruption_versions={name: "1.0.0"},
+        sidecar=sidecar,
+    )
+
+    assert default_bundle.spec.preset_hash() != v1_bundle.spec.preset_hash()
+
+    with default_bundle.iter_host(metadata_mode="numeric_only") as it_default:
+        batch_default = next(it_default)
+    with v1_bundle.iter_host(metadata_mode="numeric_only") as it_v1:
+        batch_v1 = next(it_v1)
+
+    np.testing.assert_allclose(np.asarray(batch_default[WAVEFORM]), 2.0)
+    np.testing.assert_allclose(np.asarray(batch_v1[WAVEFORM]), 1.0)
+
+    view_default = int(batch_default[METADATA]["view_id"][0])
+    view_v1 = int(batch_v1[METADATA]["view_id"][0])
+    assert view_default != view_v1
+
+    reloaded = MetadataSidecar.read_jsonl(str(sidecar_path))
+    assert reloaded.view_records[(0, view_default)]["version"] == "2.0.0"
+    assert reloaded.view_records[(0, view_v1)]["version"] == "1.0.0"
+
+    # Spectrogram domain honors corruption_versions too.
+    spec_v1 = create_audio_corruption_datasets(
+        source,
+        "validation",
+        _CountingFrontendSpec(scale=3.0, time_dim=32),
+        corruption_types=name,
+        severity=1,
+        loader_options=_eval_opts(batch_size=2),
+        corruption_domain="spectrogram",
+        corruption_versions={name: "1.0.0"},
+        cache_dir=tmp_path / "spec_cache",
+    )
+    with spec_v1.iter_ready() as it_spec:
+        spec_batch = next(it_spec)
+    np.testing.assert_allclose(np.asarray(spec_batch[FEATURES]), 1.0)
+
+    with pytest.raises(ValueError, match=f"{name}@9.9.9"):
+        create_audio_corruption_datasets(
+            source,
+            "validation",
+            spec,
+            corruption_types=name,
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_versions={name: "9.9.9"},
+        )
+
+    with pytest.raises(TypeError, match="corruption_versions"):
+        create_audio_corruption_datasets(
+            source,
+            "validation",
+            spec,
+            corruption_types=name,
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_versions=["2.0.0"],  # type: ignore[arg-type]
+        )

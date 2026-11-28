@@ -10,9 +10,10 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
 
 ## Suite overview
 
-- `benchmarks/gpu_preflight.py`: Verifies that the main process runs JAX on a real GPU (`cuda:0`) while spawned Grain
-  workers remain strictly CPU-only (`worker_non_cpu_backends == 0`, `worker_justdata_jax_loaded == False`) and match CPU
-  reference outputs. Missing GPU hardware is an explicit failure.
+- `benchmarks/gpu_preflight.py`: Verifies that the main process runs JAX (enforcing GPU placement on `cuda:0` whenever a
+  GPU device is present and skipping GPU-only device assertions on CPU-only hosts) while spawned Grain workers remain
+  strictly CPU-only (`worker_non_cpu_backends == 0`, `worker_justdata_jax_loaded == False`) and match `num_workers=0`
+  CPU reference outputs.
 - `benchmarks/benchmark_input_resources.py`: Audits bounded dense-input streaming profiles (`512 × 512`,
   `1,024 × 1,024`, `576 × 1,024`, `1,024 × 576` across 32 and 256 records and prefetch depths 1 and 2, enforcing a 1 GiB
   additional peak RSS ceiling and zero leaked `/dev/shm` segments), Arrow IPC v2 (`justdata.cache.v2`) cache
@@ -38,12 +39,12 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
 Run all commands from the repository root:
 
 ```bash
-# 1. GPU preflight & Grain worker isolation check (GPU host required)
+# 1. GPU preflight & Grain worker isolation check (enforces GPU placement on GPU hosts; skips GPU-only assertions on CPU-only hosts)
 uv run python benchmarks/gpu_preflight.py
 
 # 2. Bounded dense-input RSS, /dev/shm leak, Arrow IPC cache, and multi-host P=1/2/4 scaling audit
 uv run python benchmarks/benchmark_input_resources.py \
-    --multihost-processes 1 2 4 \
+    --multihost-counts 1 2 4 \
     --json-out /tmp/resources_report.json
 
 # 3. Standalone input pipeline throughput across cold_disk and warm_cache
@@ -72,14 +73,15 @@ uv run python benchmarks/compare_v1_vs_v2.py \
     --v2-json /path/to/v2_report.json
 ```
 
-Pass `--resources-json /path/to/resources_report.json` if `multihost_scaling` was not merged into `v2_report.json`. The
-gate enforces:
+Pass `--resources-json /path/to/resources_report.json` if `multihost_scaling` was not merged into `v2_report.json`, and
+pass `--require-multihost` to fail if `multihost_scaling` (with at least one `P > 1` run) is absent. The gate enforces:
 
 - Zero TensorFlow installation in the v2.0.0 report (`tensorflow_installed == false`).
 - Input throughput (samples/sec) `>= v1.7.0 (deterministic=False)` for every matched `(workload, read_mode, batch_size)`
   cell.
 - Host-wait latency, H2D-wait latency, and end-to-end training step latency `<= v1.7.0 (deterministic=False)`.
-- `>= 90%` per-host multi-host input scaling efficiency for every `P > 1` run when multi-host data is present.
+- `>= 90%` per-host multi-host input scaling efficiency for every `P > 1` run when multi-host data is present (reported
+  explicitly as `SKIPPED` when absent unless `--require-multihost` is set).
 - Zero leaked `/dev/shm` segments across every benchmark cell and resource audit.
 
 It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0` on full PASS or `1` on any regression.
@@ -96,8 +98,9 @@ It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0
   configured after JAX GPU initialization).
 - **v2.0.0 environment**: `justdata 2.0.0` (`grain 0.2.19`, `pyarrow 26.0.1`, `opencv-python-headless 5.1.0.95`,
   `soundfile 0.14.0`, `soxr 1.1.0`, `workers=2`, **TensorFlow not installed**).
-- **GPU preflight (`benchmarks/gpu_preflight.py`)**: PASS on `cuda:0` (`batches_checked=2`, `max_abs_diff_vs_cpu=0.0`,
-  `worker_non_cpu_backends=0`, `worker_justdata_jax_loaded=false` across 2 spawned Grain workers).
+- **GPU preflight (`benchmarks/gpu_preflight.py`)**: PASS on `cuda:0` (`cpu:0` reference, `batches_checked=2`,
+  `max_abs_diff_vs_cpu=4.77e-7`, `worker_non_cpu_backends=0`, `worker_justdata_jax_loaded=false` across 2 spawned Grain
+  workers).
 - **Equinox models**: ResNet-50 (`25,557,032` params), ViT-B/16 (`86,567,656` params), DINOv2 ViT-S/16 (`22,059,904`
   student params + teacher), and EfficientAT-MobileNet (`1,447,042` params) on identical 512 synthetic 256×256 RGB JPEGs
   and 256 synthetic 32 kHz 10 s mono PCM-16 WAV clips.

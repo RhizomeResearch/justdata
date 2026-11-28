@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
-PREFLIGHT = Path(__file__).resolve().parents[1] / "benchmarks" / "gpu_preflight.py"
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PREFLIGHT = REPO_ROOT / "benchmarks" / "gpu_preflight.py"
 
 
 def test_gpu_preflight_top_level_imports_are_host_safe() -> None:
@@ -56,3 +61,90 @@ def test_gpu_preflight_runs_cleanly_with_isolated_grain_workers() -> None:
     assert report["spawned_worker_pids"]
     assert report["main_pid"] not in report["spawned_worker_pids"]
     assert report["max_abs_diff_vs_cpu"] <= 1e-4
+    assert report["cpu_device"]
+
+
+def test_gpu_preflight_cpu_reference_uses_explicit_cpu_sharding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The num_workers=0 reference pass must explicitly shard onto cpu:0 (never sharding=None)."""
+    import jax
+
+    from justdata.jax.loader import PipelineBundle
+    from justdata.jax.topology import is_single_device_sharding
+
+    if str(REPO_ROOT) not in sys.path:
+        monkeypatch.syspath_prepend(str(REPO_ROOT))
+    preflight_mod = importlib.import_module("benchmarks.gpu_preflight")
+
+    cpu_device = jax.devices("cpu")[0]
+    gpu_devices = [d for d in jax.devices() if d.platform == "gpu"]
+    expected_gpu = gpu_devices[0] if gpu_devices else None
+
+    collect_calls: list[dict[str, Any]] = []
+    orig_collect = preflight_mod._collect_batches
+
+    def spy_collect(*args: Any, **kwargs: Any) -> Any:
+        collect_calls.append(dict(kwargs))
+        return orig_collect(*args, **kwargs)
+
+    iter_device_calls: list[tuple[int, Any]] = []
+    orig_iter_device = PipelineBundle.iter_device
+
+    def spy_iter_device(self: PipelineBundle, *args: Any, **kwargs: Any) -> Any:
+        iter_device_calls.append(
+            (self._loader_options.num_workers, kwargs.get("sharding"))
+        )
+        return orig_iter_device(self, *args, **kwargs)
+
+    monkeypatch.setattr(preflight_mod, "_collect_batches", spy_collect)
+    monkeypatch.setattr(PipelineBundle, "iter_device", spy_iter_device)
+
+    report = preflight_mod.run_preflight()
+    assert report["cpu_device"] == str(cpu_device)
+
+    assert len(collect_calls) == 2
+    assert collect_calls[0]["num_workers"] == 2
+    assert collect_calls[0]["expected_device"] == expected_gpu
+
+    cpu_call = collect_calls[1]
+    assert cpu_call["num_workers"] == 0
+    assert cpu_call["expected_device"] == cpu_device
+    assert cpu_call["sharding"] is not None
+    assert is_single_device_sharding(cpu_call["sharding"])
+    assert cpu_call["sharding"].device_set == {cpu_device}
+
+    cpu_iter_calls = [
+        sharding for workers, sharding in iter_device_calls if workers == 0
+    ]
+    assert len(cpu_iter_calls) == 1
+    assert cpu_iter_calls[0] is not None
+    assert is_single_device_sharding(cpu_iter_calls[0])
+    assert cpu_iter_calls[0].device_set == {cpu_device}
+
+
+def test_gpu_preflight_collect_batches_rejects_mismatched_expected_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Device placement checks fail loudly when batches land on an unexpected device."""
+    import jax
+
+    from justdata.jax.topology import make_single_device_sharding
+
+    if str(REPO_ROOT) not in sys.path:
+        monkeypatch.syspath_prepend(str(REPO_ROOT))
+    preflight_mod = importlib.import_module("benchmarks.gpu_preflight")
+
+    cpu_device = jax.devices("cpu")[0]
+    source = preflight_mod._PreflightRecordSource(num_examples=4, height=16, width=16)
+    spec = preflight_mod._PreflightSpec(height=16, width=16)
+
+    with pytest.raises(RuntimeError, match="Expected (prefetched|transformed) batch"):
+        preflight_mod._collect_batches(
+            source,
+            spec,
+            num_workers=0,
+            num_batches=1,
+            sharding=make_single_device_sharding(cpu_device),
+            expected_device="unexpected:0",
+        )

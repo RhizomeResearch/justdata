@@ -147,16 +147,6 @@ def _path_lock(path: Path) -> threading.Lock:
 _TRANSPORT_FIELDS = {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
 
 
-def _contains_string(value: Any) -> bool:
-    if isinstance(value, str):
-        return True
-    if isinstance(value, Mapping):
-        return any(_contains_string(child) for child in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_string(child) for child in value)
-    return False
-
-
 def _read_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
     """Read scalar metadata rows directly from ``metadata.arrow`` without opening ``records.arrow``."""
     import pyarrow as pa
@@ -256,6 +246,8 @@ class MetadataSidecar:
     def add(
         self, example_id: int, metadata: dict, *, identity: dict | None = None
     ) -> None:
+        if self.immutable:
+            raise ValueError("Cannot mutate an immutable MetadataSidecar.")
         if isinstance(example_id, bool) or not isinstance(example_id, Integral):
             raise TypeError("Sidecar key must be an integer.")
         example_id = int(example_id)
@@ -288,6 +280,8 @@ class MetadataSidecar:
 
     def add_view(self, example_id: int, view_id: int, metadata: dict) -> None:
         """Register dynamic metadata under a source and view pair."""
+        if self.immutable:
+            raise ValueError("Cannot mutate an immutable MetadataSidecar.")
         if not all(
             isinstance(value, Integral) and not isinstance(value, bool)
             for value in (example_id, view_id)
@@ -358,7 +352,7 @@ class MetadataSidecar:
             clean_view = json_value(view_metadata)
             if not isinstance(clean_view, dict):
                 raise TypeError("View metadata must be a mapping.")
-            if _contains_string(clean_view):
+            if clean_view:
                 view_id = self.view_key(clean_view)
                 if self.immutable:
                     if self.view_records.get((row_id, view_id)) != clean_view:
@@ -390,7 +384,7 @@ class MetadataSidecar:
     @classmethod
     def from_metadata(cls, records: Iterable[Mapping[str, Any]]) -> MetadataSidecar:
         """Build a complete immutable source mapping before an iterator is consumed."""
-        sidecar = cls(immutable=True)
+        sidecar = cls(immutable=False)
         for record in records:
             metadata = json_value(record)
             if _TRANSPORT_FIELDS & metadata.keys():
@@ -400,6 +394,7 @@ class MetadataSidecar:
             )
             sidecar.add(key, metadata, identity=_identity(metadata))
         sidecar._dirty = False
+        sidecar.immutable = True
         return sidecar
 
     @classmethod
@@ -416,7 +411,7 @@ class MetadataSidecar:
             for record in admitted.report["records"]
             if record["disposition"] == "retained"
         }
-        sidecar = cls(immutable=True)
+        sidecar = cls(immutable=False)
         for metadata in rows:
             if _TRANSPORT_FIELDS & metadata.keys():
                 raise ValueError("Sidecar transport field names are reserved.")
@@ -444,6 +439,7 @@ class MetadataSidecar:
                 "Sidecar inventory count differs from the admitted snapshot."
             )
         sidecar._dirty = False
+        sidecar.immutable = True
         return sidecar
 
     def write_jsonl(

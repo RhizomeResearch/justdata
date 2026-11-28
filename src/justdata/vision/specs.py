@@ -515,6 +515,26 @@ class EvalViewConfig(_SerializableConfig):
         return self.num_views > 1
 
 
+def _validate_trivial_augment_consistency(
+    augment_type: str,
+    ta_config: TrivialAugmentConfig | None,
+) -> None:
+    if ta_config is None:
+        return
+    if augment_type == "trivial_augment" and ta_config.wide:
+        raise ValueError(
+            "augment_type='trivial_augment' conflicts with ta_config.wide=True; "
+            "pass TrivialAugmentConfig(wide=False) or use "
+            "augment_type='trivial_augment_wide'."
+        )
+    if augment_type == "trivial_augment_wide" and not ta_config.wide:
+        raise ValueError(
+            "augment_type='trivial_augment_wide' conflicts with ta_config.wide=False; "
+            "pass TrivialAugmentConfig(wide=True) or use "
+            "augment_type='trivial_augment'."
+        )
+
+
 def _validate_compile_args(
     mode: Literal["train", "eval"],
     start_cutpoint: str | None,
@@ -703,6 +723,7 @@ class VisionClassificationSpec(PipelineSpec):
             "ta_config",
             _coerce_nested_config("ta_config", TrivialAugmentConfig, self.ta_config),
         )
+        _validate_trivial_augment_consistency(self.augment_type, self.ta_config)
         object.__setattr__(
             self,
             "color_jitter",
@@ -799,6 +820,12 @@ class VisionClassificationSpec(PipelineSpec):
         ):
             return self.eval_view_config.resize_size
         if self.val_resize_size == "auto":
+            return int(self.image_size / 0.875)
+        if (
+            self.val_resize_size is None
+            and self.eval_view_config is not None
+            and self.eval_view_config.mode == "resize_crop"
+        ):
             return int(self.image_size / 0.875)
         return self.val_resize_size
 
@@ -1100,7 +1127,7 @@ class VisionClassificationSpec(PipelineSpec):
             )
             augment_ops.append(
                 TrivialAugment(
-                    wide=wide if self.ta_config is None else ta.wide,
+                    wide=wide,
                     cutout_const=ta.cutout_const,
                     translate_const=ta.translate_const,
                     exclude_ops=ta.exclude_ops,
@@ -1584,6 +1611,12 @@ class VisionSegmentationSpec(PipelineSpec):
                 raise ValueError(
                     "VisionSegmentationSpec(recorded_geometry=False) forbids color_jitter."
                 )
+            if self.augment_type == "color_jitter":
+                raise ValueError(
+                    "VisionSegmentationSpec(recorded_geometry=False) forbids "
+                    "augment_type='color_jitter'."
+                )
+            _validate_trivial_augment_consistency(self.augment_type, self.ta_config)
             if self.emit_semantic_targets:
                 raise ValueError(
                     "VisionSegmentationSpec(recorded_geometry=False) forbids emit_semantic_targets=True."
@@ -1815,7 +1848,7 @@ class VisionSegmentationSpec(PipelineSpec):
             )
             augment_ops.append(
                 TrivialAugment(
-                    wide=wide if self.ta_config is None else ta.wide,
+                    wide=wide,
                     cutout_const=ta.cutout_const,
                     translate_const=ta.translate_const,
                     exclude_ops=ta.exclude_ops,

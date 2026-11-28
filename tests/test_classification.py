@@ -194,6 +194,66 @@ def test_v2_classification_eval_view_configs_and_metadata():
             eval_view_config=EvalViewConfig(mode="resize_crop", resize_size=16),
         ).compile("eval")
 
+    # mode="resize_crop" with resize_size=None and val_resize_size=None resolves to int(image_size / 0.875)
+    # consistently across resolved_val_resize_size(), view_descriptors, and runtime resizing.
+    from justdata.vision.host.crops import EvalViewTransform
+
+    expected_auto_resize = int(32 / 0.875)
+    resize_crop_cfg = EvalViewConfig(mode="resize_crop", resize_size=None)
+    resize_crop_spec = VisionClassificationSpec(
+        image_size=32,
+        val_resize_size=None,
+        eval_view_config=resize_crop_cfg,
+        augment_type="none",
+    )
+    assert resize_crop_spec.resolved_val_resize_size() == expected_auto_resize
+    resize_crop_plan = resize_crop_spec.compile("eval")
+    assert resize_crop_plan.view_descriptors[0]["resize_size"] == expected_auto_resize
+    resize_crop_transform = EvalViewTransform.from_config(
+        resize_crop_cfg, image_size=32, val_resize_size=None
+    )
+    assert (
+        resize_crop_transform.view_descriptors[0]["resize_size"] == expected_auto_resize
+    )
+    resize_crop_bundle = justdata.load(
+        source,
+        None,
+        resize_crop_spec,
+        loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
+        topology=TopologySpec(),
+    )
+    with resize_crop_bundle.iter_ready() as it:
+        rc_batch = next(iter(it))
+    np.testing.assert_allclose(
+        np.asarray(rc_batch["view_metadata"]["scale"]),
+        np.full((4, 1), expected_auto_resize / 48.0, dtype=np.float32),
+        rtol=1e-6,
+    )
+
+    # By contrast, mode="center_crop" with both resize sizes None keeps resize_size=None and scale=1.0.
+    center_crop_spec = VisionClassificationSpec(
+        image_size=32,
+        val_resize_size=None,
+        eval_view_config=EvalViewConfig(mode="center_crop", resize_size=None),
+        augment_type="none",
+    )
+    assert center_crop_spec.resolved_val_resize_size() is None
+    assert center_crop_spec.compile("eval").view_descriptors[0]["resize_size"] is None
+    center_crop_bundle = justdata.load(
+        source,
+        None,
+        center_crop_spec,
+        loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
+        topology=TopologySpec(),
+    )
+    with center_crop_bundle.iter_ready() as it:
+        cc_batch = next(iter(it))
+    np.testing.assert_allclose(
+        np.asarray(cc_batch["view_metadata"]["scale"]),
+        np.ones((4, 1), dtype=np.float32),
+        rtol=1e-6,
+    )
+
 
 def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
     import numpy as np
@@ -529,3 +589,115 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
     assert all_pad["label"].shape == (2, 0)
     np.testing.assert_array_equal(all_pad["padding_mask"], [False, False])
     np.testing.assert_array_equal(all_pad["global_record_index"], [-1, -1])
+
+
+def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():
+    import pytest
+    from justdata.vision.host.auto_augment import TrivialAugment
+    from justdata.vision.specs import TrivialAugmentConfig, VisionClassificationSpec
+
+    with pytest.raises(ValueError, match="conflicts with ta_config.wide=True"):
+        VisionClassificationSpec(
+            augment_type="trivial_augment",
+            ta_config=TrivialAugmentConfig(),
+        )
+    with pytest.raises(ValueError, match="conflicts with ta_config.wide=False"):
+        VisionClassificationSpec(
+            augment_type="trivial_augment_wide",
+            ta_config=TrivialAugmentConfig(wide=False),
+        )
+
+    std_plan = VisionClassificationSpec(
+        augment_type="trivial_augment",
+        ta_config=TrivialAugmentConfig(wide=False),
+    ).compile("train")
+    ta_ops = [op for op in std_plan.host.augment if isinstance(op, TrivialAugment)]
+    assert len(ta_ops) == 1
+    assert ta_ops[0].wide is False
+
+
+def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smoothing():
+    import numpy as np
+    import justdata
+    import justdata.vision  # noqa: F401
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    from justdata.vision.specs import VisionClassificationSpec
+
+    source = _make_v2_vision_source(num_examples=4, num_classes=5)
+
+    # Mixup/CutMix training preserves original integer labels in metadata["hard_label"].
+    mix_spec = VisionClassificationSpec(
+        image_size=32,
+        augment_type="none",
+        mixup_alpha=0.8,
+        cutmix_alpha=1.0,
+        num_classes=5,
+        keep_hard_label_in_metadata=True,
+    )
+    mix_bundle = justdata.load(
+        source,
+        None,
+        mix_spec,
+        loader_options=LoaderOptions(
+            global_batch_size=4, mode="train", seed=11, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with mix_bundle.iter_ready() as it:
+        mix_batch = next(iter(it))
+    assert mix_batch["label"].shape == (4, 5)
+    assert mix_batch["label"].dtype == np.float32
+    hard_labels = np.asarray(mix_batch["metadata"]["hard_label"])
+    expected_hard = np.asarray(
+        [source[int(i)]["label"] for i in np.asarray(mix_batch["global_record_index"])],
+        dtype=np.int64,
+    )
+    np.testing.assert_array_equal(hard_labels, expected_hard)
+
+    # keep_hard_label_in_metadata=False omits metadata["hard_label"] during mixing.
+    no_hard_bundle = justdata.load(
+        source,
+        None,
+        mix_spec.replace(keep_hard_label_in_metadata=False),
+        loader_options=LoaderOptions(
+            global_batch_size=4, mode="train", seed=11, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with no_hard_bundle.iter_ready() as it:
+        no_hard_batch = next(iter(it))
+    assert "hard_label" not in no_hard_batch.get("metadata", {})
+
+    # Non-mixing training with label smoothing also preserves metadata["hard_label"].
+    smooth_spec = VisionClassificationSpec(
+        image_size=32,
+        augment_type="none",
+        mixup_alpha=0.0,
+        cutmix_alpha=0.0,
+        label_smoothing=0.1,
+        num_classes=5,
+        keep_hard_label_in_metadata=True,
+    )
+    smooth_bundle = justdata.load(
+        source,
+        None,
+        smooth_spec,
+        loader_options=LoaderOptions(
+            global_batch_size=4, mode="train", seed=11, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with smooth_bundle.iter_ready() as it:
+        smooth_batch = next(iter(it))
+    assert smooth_batch["label"].shape == (4, 5)
+    expected_smooth_hard = np.asarray(
+        [
+            source[int(i)]["label"]
+            for i in np.asarray(smooth_batch["global_record_index"])
+        ],
+        dtype=np.int64,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(smooth_batch["metadata"]["hard_label"]),
+        expected_smooth_hard,
+    )

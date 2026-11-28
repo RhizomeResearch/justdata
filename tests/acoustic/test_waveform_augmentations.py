@@ -4,9 +4,19 @@ from augmentation_harness import (
     assert_host_transform_different_rng_changes_output,
     assert_host_transform_same_rng_same_output,
 )
+from justdata.acoustic.configs import (
+    AudioPreprocessConfig,
+    AudioPreset,
+    FrontendConfig,
+    LabelTransformConfig,
+    SegmentStrategyConfig,
+)
 from justdata.acoustic.host.waveform_augment import (
+    AdditiveNoise,
     RandomGain,
+    RandomTimeShift,
     additive_noise,
+    apply_waveform_augmentations,
     build_waveform_augment_transforms,
     codec_simulation,
     dynamic_range_compression,
@@ -214,3 +224,58 @@ def test_waveform_augment_transforms_preserve_metadata():
     assert result[METADATA]["clip_id"] == sample[METADATA]["clip_id"]
     assert int(result[METADATA]["fold"]) == int(sample[METADATA]["fold"])
     assert not np.array_equal(result[WAVEFORM], sample[WAVEFORM])
+
+
+def test_time_shift_random_time_shift_and_colored_noise_compile_and_run():
+    sample = {
+        WAVEFORM: _waveform(256),
+        SAMPLE_RATE: np.int32(16000),
+    }
+
+    shift_cfg = {"prob": 1.0, "max_shift_seconds": 0.01, "mode": "roll"}
+    t_canonical = build_waveform_augment_transforms({"time_shift": shift_cfg})
+    t_alias = build_waveform_augment_transforms({"random_time_shift": shift_cfg})
+    assert t_canonical == t_alias
+    assert isinstance(t_alias[0], RandomTimeShift)
+
+    out_canonical = apply_waveform_augmentations(
+        sample, {"time_shift": shift_cfg}, seed=[19, 0]
+    )
+    out_alias = apply_waveform_augmentations(
+        sample, {"random_time_shift": shift_cfg}, seed=[19, 0]
+    )
+    np.testing.assert_array_equal(out_canonical[WAVEFORM], out_alias[WAVEFORM])
+
+    colored = build_waveform_augment_transforms(
+        {"colored_noise": {"prob": 1.0, "snr_db_min": 15.0, "snr_db_max": 15.0}}
+    )
+    assert len(colored) == 1
+    assert isinstance(colored[0], AdditiveNoise)
+    assert colored[0].noise_kind == "pink"
+
+    for key, expected_cls in (
+        ("time_shift", RandomTimeShift),
+        ("random_time_shift", RandomTimeShift),
+        ("colored_noise", AdditiveNoise),
+    ):
+        preset = AudioPreset(
+            name=f"unit_wf_{key}",
+            input_duration=1.0,
+            target_sample_rate=16000,
+            preprocess=AudioPreprocessConfig(
+                target_sample_rate=16000, resampler="identity"
+            ),
+            segment=SegmentStrategyConfig(
+                clip_duration=1.0,
+                train_mode="pad_or_crop",
+                eval_mode="center_crop",
+                pad_mode="zero",
+                pad_position="right",
+            ),
+            frontend=FrontendConfig(name="raw_waveform"),
+            label_transform=LabelTransformConfig(mode="index", num_classes=2),
+            layout="bt",
+            train_augment={key: {"prob": 1.0}},
+        )
+        plan = preset.compile("train")
+        assert any(isinstance(op, expected_cls) for op in plan.host.augment)

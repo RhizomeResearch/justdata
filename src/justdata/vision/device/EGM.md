@@ -6,7 +6,7 @@ Pure-JAX device-side vision operations and `DeviceStage` builders for classifica
 semantic segmentation, and panoptic segmentation. This package owns float32 `[0, 1]` scaling, channel normalization,
 NHWC-to-NCHW permutation, pointwise photometric/blur/solarize augmentations, `RandomErasing`, label preparation,
 mesh-agnostic zero-collective Mixup/CutMix, late 4D boolean target mask expansion, and static-shape logit upsampling.
-Host-side CPU Pillow/OpenCV RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md), not here.
+Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md), not here.
 
 ## Interface
 

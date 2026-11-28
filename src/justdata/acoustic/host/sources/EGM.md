@@ -12,7 +12,8 @@ manifest readers, DCASE metadata parsers, and split-leakage guards.
   `<data_dir or ~/.cache/justdata>/<parts...>`) and lazily re-exports all source classes, loaders, DCASE helpers, and
   `[__init__.py:DCASE_CLASSES]` via PEP 562 `__getattr__`.
 - **Shared Manifest & Scene Helpers (`_manifests.py`, `_dcase.py`)**:
-  - `[_dcase.py:DCASE_CLASSES]`: Canonical 10-class tuple for DCASE 2025 Task 1 acoustic scenes.
+  - `[_dcase.py:DCASE_CLASSES]`: Re-export of the canonical 10-class tuple for DCASE 2025 Task 1 acoustic scenes
+    (defined in `justdata.acoustic.presets` so `import justdata.acoustic` keeps `justdata.acoustic.host` lazy).
   - `[_manifests.py:_read_manifest]`: Pure-Python CSV, TSV/TAB, and JSONL manifest parser returning string-normalized
     row dicts and column sets.
 - **Hugging Face Audio (`hf.py`)**:

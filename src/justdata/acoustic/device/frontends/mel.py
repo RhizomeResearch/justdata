@@ -108,8 +108,7 @@ def _mel_weight_matrix_np(
 
     Supports all v2 filterbank implementations:
     ``"kaldi_compatible"``, ``"slaney"``, ``"htk"``, ``"torchaudio"``, and
-    ``"efficientat_kaldi"`` (plus compatibility aliases ``"tf"``, ``"librosa"``,
-    and ``"torchaudio_or_kaldi_compatible"``).
+    ``"efficientat_kaldi"``.
     """
     num_bins = n_fft // 2 + 1
 
@@ -186,60 +185,6 @@ def _mel_weight_matrix_np(
         )
         weights = _triangular_hz_fbanks_f64(frequencies, hz_points, slaney_norm=False)
         weights = np.pad(weights, ((0, 1), (0, 0)), mode="constant")
-        return np.ascontiguousarray(weights, dtype=np.float32)
-
-    if filterbank_impl == "tf":
-        if mel_scale != "htk" or mel_norm != "none":
-            raise ValueError(
-                "TF-compatible mel filters support HTK scale without Slaney normalization"
-            )
-        linear_freqs = np.linspace(
-            0.0, float(sample_rate) / 2.0, num_bins, dtype=np.float64
-        )[1:]
-        spec_bins_mel = _kaldi_hz_to_mel_f64(linear_freqs)[:, None]
-        mel_edges = np.linspace(
-            float(_kaldi_hz_to_mel_f64(f_min)),
-            float(_kaldi_hz_to_mel_f64(f_max)),
-            n_mels + 2,
-            dtype=np.float64,
-        )
-        lower = mel_edges[:-2]
-        center = mel_edges[1:-1]
-        upper = mel_edges[2:]
-        lower_slope = (spec_bins_mel - lower) / np.maximum(center - lower, 1e-12)
-        upper_slope = (upper - spec_bins_mel) / np.maximum(upper - center, 1e-12)
-        weights = np.maximum(0.0, np.minimum(lower_slope, upper_slope))
-        weights = np.pad(weights, ((1, 0), (0, 0)), mode="constant")
-        return np.ascontiguousarray(weights, dtype=np.float32)
-
-    if filterbank_impl in {"librosa", "torchaudio_or_kaldi_compatible"}:
-        frequencies = np.linspace(
-            0.0, float(sample_rate) / 2.0, num_bins, dtype=np.float64
-        )
-        if mel_scale == "htk":
-            mel_points = np.linspace(
-                float(_htk_hz_to_mel_f64(f_min)),
-                float(_htk_hz_to_mel_f64(f_max)),
-                n_mels + 2,
-                dtype=np.float64,
-            )
-            hz_points = _htk_mel_to_hz_f64(mel_points)
-        elif mel_scale == "slaney":
-            mel_points = np.linspace(
-                float(_slaney_hz_to_mel_f64(f_min)),
-                float(_slaney_hz_to_mel_f64(f_max)),
-                n_mels + 2,
-                dtype=np.float64,
-            )
-            hz_points = _slaney_mel_to_hz_f64(mel_points)
-        else:
-            raise ValueError(f"Unknown mel_scale: {mel_scale!r}")
-
-        weights = _triangular_hz_fbanks_f64(
-            frequencies,
-            hz_points,
-            slaney_norm=(mel_norm == "slaney"),
-        )
         return np.ascontiguousarray(weights, dtype=np.float32)
 
     raise ValueError(f"Unknown mel filterbank implementation: {filterbank_impl!r}")

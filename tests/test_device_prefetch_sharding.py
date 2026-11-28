@@ -18,7 +18,7 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from justdata.core.cache import CachePolicy
+from justdata.core.cache import CacheError, CachePolicy
 from justdata.core.inventory import (
     InventoryRecord,
     InventorySource,
@@ -40,11 +40,13 @@ from justdata.jax import (
     load_inventory,
     load_replay_epoch,
     require_key,
+    resolve_device_sharding,
     sample_beta,
     sample_valid_partner_indices,
     smooth_labels,
     topology_from_jax,
 )
+from justdata.jax.etl import materialize_device_cache
 from justdata.jax.topology import make_single_device_sharding
 from loader_harness import SyntheticV2Spec, make_synthetic_record_source
 
@@ -1124,3 +1126,388 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     with pytest.raises(ValueError, match="Conflicting metadata"):
         with conflicting_bundle.iter_ready(prefetch=1) as it_conflict_ready:
             _ = list(it_conflict_ready)
+
+
+def test_resolve_device_sharding_requires_named_sharding_on_multihost() -> None:
+    """Multi-host topologies must reject non-NamedSharding even when shard counts match."""
+    single_sharding = make_single_device_sharding(jax.local_devices()[0])
+    multihost_topo = TopologySpec(
+        process_index=0,
+        process_count=2,
+        local_device_count=1,
+        data_shards=1,
+        dp_process_index=0,
+        dp_process_count=1,
+    )
+
+    with pytest.raises(ValueError, match="NamedSharding"):
+        resolve_device_sharding(single_sharding, multihost_topo)
+
+    source = make_synthetic_record_source(num_examples=4, feature_shape=(2, 2))
+    spec = SyntheticV2Spec(feature_shape=(2, 2))
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    bundle = load(source, None, spec, loader_options=opts, topology=multihost_topo)
+    with pytest.raises(ValueError, match="NamedSharding"):
+        bundle.iter_device(sharding=single_sharding, prefetch=0)
+
+
+def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_lock_hit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify materialize_device_cache supports cutpoint=None, checks topology, maps invalid_path, and re-checks post-lock."""
+    import justdata.jax.etl as etl_mod
+
+    source = make_synthetic_record_source(num_examples=5, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        host_scale=1.5,
+        include_frontend_cutpoint=True,
+    )
+    plan = spec.compile("eval")
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    topo = TopologySpec()
+    fp = "a" * 64
+
+    # 1. resolved_cutpoint=None materializes the full DeviceStage cleanly.
+    full_dir = tmp_path / "full_device_cache"
+    full_policy = CachePolicy(
+        full_dir,
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+    )
+    with materialize_device_cache(
+        source,
+        plan,
+        full_policy,
+        resolved_cutpoint=None,
+        fingerprint=fp,
+        loader_options=opts,
+        topology=topo,
+    ) as store:
+        assert len(store) == 5
+        for idx in range(5):
+            # host_scale=1.5 followed by _FrontendOp scale=2.0 -> 3.0x
+            np.testing.assert_allclose(
+                store[idx]["features"],
+                source[idx]["features"] * np.float32(3.0),
+                atol=1e-5,
+            )
+
+    # 2. Multi-host topology is rejected upfront.
+    with pytest.raises(ValueError, match="process_count == 1"):
+        materialize_device_cache(
+            source,
+            plan,
+            CachePolicy(
+                tmp_path / "multihost_rejected",
+                max_bytes=16 * 1024 * 1024,
+                max_examples=100,
+            ),
+            resolved_cutpoint="device_frontend",
+            fingerprint=fp,
+            loader_options=opts,
+            topology=TopologySpec(process_index=0, process_count=2),
+        )
+
+    # 3. Missing parent directory translates StorageError("invalid_path") -> CacheError("invalid_path").
+    missing_parent_policy = CachePolicy(
+        tmp_path / "does_not_exist" / "cache",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+    )
+    with pytest.raises(CacheError) as path_err:
+        materialize_device_cache(
+            source,
+            plan,
+            missing_parent_policy,
+            resolved_cutpoint="device_frontend",
+            fingerprint=fp,
+            loader_options=opts,
+            topology=topo,
+        )
+    assert path_err.value.code == "invalid_path"
+
+    # 3b. Lock contention translates StorageError("concurrent_build") with single-host diagnostic.
+    from filelock import FileLock
+
+    contended_dir = tmp_path / "contended_device_cache"
+    contended_policy = CachePolicy(
+        contended_dir,
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+    )
+    with FileLock(f"{contended_dir.absolute()}.lock", timeout=0):
+        with pytest.raises(
+            CacheError, match="Another writer currently holds the cache lock for"
+        ) as lock_err:
+            materialize_device_cache(
+                source,
+                plan,
+                contended_policy,
+                resolved_cutpoint="device_frontend",
+                fingerprint=fp,
+                loader_options=opts,
+                topology=topo,
+            )
+    assert lock_err.value.code == "concurrent_multihost_build"
+
+    # 4. Post-lock cache-hit re-check returns existing store without reading source.
+    class _FailOnReadSource:
+        def __len__(self) -> int:
+            return len(source)
+
+        def __getitem__(self, index: int) -> dict[str, Any]:
+            raise AssertionError(
+                f"source[{index}] must not be read on post-lock cache hit"
+            )
+
+        def source_digest(self) -> str:
+            return source.source_digest()
+
+        def get_record_metadata(self, index: int) -> Any:
+            return source.get_record_metadata(index)
+
+    real_open = etl_mod.open_cached_store
+    calls = {"n": 0}
+
+    def _miss_then_hit(policy: CachePolicy, *, expected_fingerprint: str) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return real_open(policy, expected_fingerprint=expected_fingerprint)
+
+    monkeypatch.setattr(etl_mod, "open_cached_store", _miss_then_hit)
+    with materialize_device_cache(
+        _FailOnReadSource(),
+        plan,
+        full_policy,
+        resolved_cutpoint=None,
+        fingerprint=fp,
+        loader_options=opts,
+        topology=topo,
+    ) as reused:
+        assert calls["n"] == 2
+        assert len(reused) == 5
+    assert not list(tmp_path.glob(f".{full_dir.name}.tmp.*"))
+
+
+def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappers(
+    tmp_path: Path,
+) -> None:
+    """pre_filter must be rejected when an AdmittedInventory is wrapped in Concat/IndexedRecordSource."""
+    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+
+    inv_records = [
+        InventoryRecord(
+            record_id=f"wrap-{i}",
+            metadata={"example_id": f"wrap-{i}", "device": "a" if i % 2 == 0 else "b"},
+        )
+        for i in range(4)
+    ]
+
+    def _reader(
+        _payloads: dict[str, bytes], metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        idx = int(str(metadata["example_id"]).split("-")[1])
+        return {
+            "features": np.full((3, 4), float(idx + 1), dtype=np.float32),
+            "label": np.int32(idx % 5),
+            "metadata": dict(metadata),
+        }
+
+    admitted = admit_inventory(
+        {"src": InventorySource(splits={"train": inv_records}, reader=_reader)},
+        {"src": ["train"]},
+        inventory_id="wrapped-inv-test",
+        snapshot_dir=tmp_path / "wrapped_inv",
+        output_signature=BatchSchema(
+            {
+                "features": ArraySpec((3, 4), "float32"),
+                "label": ArraySpec((), "int32"),
+                "metadata": BatchSchema({"device": ArraySpec((), "string")}),
+            }
+        ),
+    )
+    plain = make_synthetic_record_source(num_examples=4, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(feature_shape=(3, 4))
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    topo = TopologySpec()
+    flt = filter_by_metadata(device="a")
+
+    try:
+        concat_src = ConcatRecordSource([admitted, plain])
+        indexed_src = IndexedRecordSource(
+            admitted,
+            np.array([0, 1], dtype=np.int64),
+            pre_filter_digest="b" * 64,
+        )
+        nested_src = ConcatRecordSource([plain, indexed_src])
+
+        for wrapped in (concat_src, indexed_src, nested_src):
+            with pytest.raises(ValueError, match="pre_filter"):
+                load(
+                    wrapped,
+                    None,
+                    spec,
+                    loader_options=opts,
+                    topology=topo,
+                    pre_filter=flt,
+                )
+
+        # load_inventory still requires a direct AdmittedInventory (not a wrapper).
+        with pytest.raises(TypeError, match="AdmittedInventory"):
+            load_inventory(
+                concat_src,  # type: ignore[arg-type]
+                spec,
+                loader_options=opts,
+                topology=topo,
+            )
+    finally:
+        admitted.close()
+
+
+def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host-only caches exclude 'jax' from upstream_backend_versions; device_frontend includes it."""
+    import justdata.jax.loader as loader_mod
+
+    real_collect = loader_mod.collect_backend_versions
+    jax_ver = {"value": "0.12.1"}
+
+    def _patched_versions(extra: Any = None) -> dict[str, str]:
+        versions = real_collect(extra)
+        versions["jax"] = jax_ver["value"]
+        return dict(sorted(versions.items()))
+
+    monkeypatch.setattr(loader_mod, "collect_backend_versions", _patched_versions)
+
+    source = make_synthetic_record_source(num_examples=4, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        host_scale=2.0,
+        include_frontend_cutpoint=True,
+    )
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    topo = TopologySpec()
+
+    for cutpoint in ("host_preprocessed", "host_ready"):
+        jax_ver["value"] = "0.12.1"
+        policy = CachePolicy(
+            tmp_path / f"cache_{cutpoint}",
+            cutpoint=cutpoint,
+            max_bytes=16 * 1024 * 1024,
+            max_examples=100,
+        )
+        b_old = load(
+            source, None, spec, loader_options=opts, topology=topo, cache=policy
+        )
+        jax_ver["value"] = "99.0.0"
+        b_new = load(
+            source, None, spec, loader_options=opts, topology=topo, cache=policy
+        )
+        assert (
+            b_old.config.to_dict()["cache"]["fingerprint"]
+            == b_new.config.to_dict()["cache"]["fingerprint"]
+        )
+
+    jax_ver["value"] = "0.12.1"
+    fe_policy = CachePolicy(
+        tmp_path / "cache_device_frontend",
+        cutpoint="device_frontend",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+    )
+    load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+    jax_ver["value"] = "99.0.0"
+    with pytest.raises(CacheError) as err:
+        load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+    assert err.value.code == "incompatible"
+
+
+def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
+    """Verify jax.jit(bundle.device_transform) and bundle.iter_ready() compile exactly once across batches and sentinel tails."""
+    if not _require_4_devices(
+        "test_xla_single_compilation_across_batches_and_sentinel_tail"
+    ):
+        return
+
+    topo = topology_from_jax()
+    source = make_synthetic_record_source(num_examples=18, feature_shape=(4, 4))
+
+    # 18 examples with global_batch_size=8 -> 3 batches per epoch: [8 valid, 8 valid, 2 valid + 6 sentinel].
+    stoch_spec = SyntheticV2Spec(
+        feature_shape=(4, 4),
+        stochastic_device_sample=True,
+        enable_mix=True,
+    )
+    train_opts = LoaderOptions(
+        global_batch_size=8,
+        mode="train",
+        seed=13,
+        num_workers=1,
+        drop_remainder=False,
+    )
+    stoch_bundle = load(
+        source, None, stoch_spec, loader_options=train_opts, topology=topo
+    )
+    assert stoch_bundle.cardinality == 3
+
+    # (a) Explicit jax.jit(bundle.device_transform) compiles once across 2 epochs (6 batches incl. 2 sentinel tails).
+    trace_calls = {"count": 0}
+
+    @jax.jit
+    def _traced_step(batch: dict[str, Any], key: jax.Array) -> dict[str, Any]:
+        trace_calls["count"] += 1
+        return stoch_bundle.device_transform(batch, key)
+
+    jitted_direct = jax.jit(stoch_bundle.device_transform)
+
+    seen_batches = 0
+    seen_padded_tails = 0
+    for ep in (0, 1):
+        with stoch_bundle.iter_device(prefetch=1, epoch=ep) as dev_it:
+            for dev_batch in dev_it:
+                out_a = _traced_step(dev_batch, stoch_bundle.run_key)
+                out_b = jitted_direct(dev_batch, stoch_bundle.run_key)
+                np.testing.assert_array_equal(
+                    np.asarray(out_a["features"]), np.asarray(out_b["features"])
+                )
+                mask = np.asarray(dev_batch["padding_mask"])
+                if np.any(~mask):
+                    seen_padded_tails += 1
+                seen_batches += 1
+
+    assert seen_batches == 6
+    assert seen_padded_tails == 2
+    assert trace_calls["count"] == 1
+    assert jitted_direct._cache_size() == 1
+
+    # (b) Stochastic bundle.iter_ready() (num_workers=1 -> is_jitted=True) compiles exactly once.
+    with stoch_bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
+        assert ready_it.is_jitted is True
+        ready_batches = list(ready_it)
+        assert len(ready_batches) == 3
+        tail_mask = np.asarray(ready_batches[-1]["padding_mask"])
+        assert np.any(tail_mask) and np.any(~tail_mask)
+        assert ready_it._compiled_with_key._cache_size() == 1
+
+    # (c) Deterministic bundle.iter_ready() (key=None path) also compiles exactly once.
+    det_spec = SyntheticV2Spec(feature_shape=(4, 4), include_frontend_cutpoint=True)
+    eval_opts = LoaderOptions(
+        global_batch_size=8,
+        mode="eval",
+        seed=0,
+        num_workers=1,
+        drop_remainder=False,
+    )
+    det_bundle = load(source, None, det_spec, loader_options=eval_opts, topology=topo)
+    with det_bundle.iter_ready(prefetch=1, epoch=0) as det_ready_it:
+        assert det_ready_it.is_jitted is True
+        det_batches = list(det_ready_it)
+        assert len(det_batches) == 3
+        det_tail_mask = np.asarray(det_batches[-1]["padding_mask"])
+        assert np.any(det_tail_mask) and np.any(~det_tail_mask)
+        assert det_ready_it._compiled._cache_size() == 1

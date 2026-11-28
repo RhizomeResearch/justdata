@@ -91,28 +91,28 @@ def _validate_bool_scalar(value: Any, name: str) -> bool:
 
 def expand_target_index_map(
     target_index_map: np.ndarray,
-    num_targets: int,
+    max_targets: int,
     *,
     target_valid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Expand ``int16[H, W]`` (or ``[B, H, W]``) ``target_index_map`` into boolean masks.
 
-    Indices ``0..num_targets-1`` map to their corresponding slot; ``-1`` (void /
+    Indices ``0..max_targets-1`` map to their corresponding slot; ``-1`` (void /
     unassigned) maps to all-``False``. When ``target_valid_mask`` is supplied,
     inactive slots are additionally masked off.
     """
     if (
-        isinstance(num_targets, bool)
-        or not isinstance(num_targets, int)
-        or num_targets < 1
+        isinstance(max_targets, bool)
+        or not isinstance(max_targets, int)
+        or max_targets < 1
     ):
         raise ValueError(
-            f"num_targets must be a positive integer; got {num_targets!r}."
+            f"max_targets must be a positive integer; got {max_targets!r}."
         )
     idx = np.asarray(target_index_map)
     if not np.issubdtype(idx.dtype, np.integer):
         raise TypeError(f"target_index_map must have integer dtype; got {idx.dtype}.")
-    slots = np.arange(num_targets, dtype=np.int32)
+    slots = np.arange(max_targets, dtype=np.int32)
     idx32 = idx.astype(np.int32, copy=False)
     if idx32.ndim == 2:
         masks = idx32[np.newaxis, :, :] == slots[:, np.newaxis, np.newaxis]

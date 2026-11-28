@@ -55,8 +55,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `augment_type != "none"`, `ra_config`, and `ta_config` (spatial RA/TA would invalidate recorded geometry), and
     rejects mutually non-`None` `photometric` and `color_jitter`.
   - `VisionPanopticSpec` requires `thing_class_values <= class_values`, `max_segments`/`max_targets <= 32767` (compact
-    `int16` index map limit), and `overflow_policy in {"error", "exclude_supervision", "merge_by_category"}`.
-  - `EvalViewConfig` inherits `image_size` from the parent classification spec when omitted.
+    `int16` index map limit), `overflow_policy in {"error", "exclude_supervision", "merge_by_category"}`, and rejects
+    mutually non-`None` `photometric` and `color_jitter`.
+  - `EvalViewConfig` has no `image_size` field and always inherits `image_size` from the parent classification spec.
 - **Static-Shape Dense Eval Buckets**: `load_bucketed_eval` accepts only
   `VisionSegmentationSpec(recorded_geometry=True)` or `VisionPanopticSpec` in eval mode, caps active buckets at
   `MAX_EVAL_BUCKETS = 6`, omits empty buckets deterministically across hosts in caller bucket order, and reads `(H, W)`

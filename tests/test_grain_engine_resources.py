@@ -1054,3 +1054,160 @@ def test_concat_indexed_canonical_trace_and_error_attribution() -> None:
     assert "host_augment[0]:_FailingTransform" == tf_exc.value.stage
     # Attribution is JSON-serializable
     json.dumps(tf_exc.value.attribution)
+
+
+class _InflateToLargeArrayTransform:
+    """Host transform inflating a tiny input into a >=64 KiB array."""
+
+    is_stochastic: bool = False
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None
+    ) -> dict[str, Any]:
+        del rng
+        out = dict(sample)
+        out["x"] = np.zeros((64, 64, 4), dtype=np.float32)  # 64 KiB
+        return out
+
+
+def test_iter_canonical_records_and_host_cache_enforce_dev_shm_preflight(
+    tmp_path: Path,
+) -> None:
+    """iter_canonical_records and materialize_host_cache fail fast on low /dev/shm before spawning."""
+    large_source = _InMemorySource(4, value_shape=(64, 64, 4), dtype="float32")
+    tiny_source = _InMemorySource(4, value_shape=(4,), dtype="float32")
+    tiny_stat = SimpleNamespace(f_bavail=1, f_frsize=4096)  # 4 KiB available
+
+    with pytest.raises(ValueError, match="estimated_shm_record_bytes"):
+        iter_canonical_records(large_source, (), estimated_shm_record_bytes=-1)
+    with pytest.raises(ValueError, match="estimated_shm_record_bytes"):
+        iter_canonical_records(
+            large_source,
+            (),
+            estimated_shm_record_bytes=True,  # type: ignore[arg-type]
+        )
+
+    with (
+        patch("justdata.core.engine.sys.platform", "linux"),
+        patch("justdata.core.engine.os.path.exists", return_value=True),
+        patch("justdata.core.engine.os.statvfs", return_value=tiny_stat),
+    ):
+        # 1. Auto-estimated from sample 0 raw large leaf (fails before spawning workers).
+        with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+            iter_canonical_records(
+                large_source, (), num_workers=2, per_worker_buffer_size=2
+            )
+
+        # 2. Auto-estimated from post-transform sample 0 when transform expands a small input.
+        with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+            iter_canonical_records(
+                tiny_source,
+                (_InflateToLargeArrayTransform(),),
+                num_workers=2,
+                per_worker_buffer_size=2,
+            )
+
+        # 3. Explicit estimated_shm_record_bytes hint avoids reading sample 0 before failing.
+        unreadable_src = _InMemorySource(4, value_shape=(4,), fail_index=0)
+        with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+            iter_canonical_records(
+                unreadable_src,
+                (),
+                num_workers=2,
+                per_worker_buffer_size=2,
+                estimated_shm_record_bytes=SHM_MIN_NBYTES,
+            )
+
+        # 4. Enforced through materialize_host_cache for both host_ready and host_preprocessed,
+        #    leaving no uncommitted target or staging files behind.
+        plan = _make_plan(2, value_shape=(64, 64, 4), dtype="float32")
+        opts = LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            num_workers=2,
+            per_worker_buffer_size=2,
+            intra_op_threads=1,
+        )
+        for cutpoint in ("host_ready", "host_preprocessed"):
+            cache_dir = tmp_path / f"low_shm_{cutpoint}"
+            policy = CachePolicy(
+                cache_dir,
+                cutpoint=cutpoint,
+                max_bytes=16 * 1024 * 1024,
+                max_examples=16,
+            )
+            with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+                materialize_host_cache(
+                    large_source,
+                    plan,
+                    policy,
+                    resolved_cutpoint=cutpoint,
+                    fingerprint=f"fp_low_shm_{cutpoint}",
+                    loader_options=opts,
+                    topology=TopologySpec(),
+                )
+            assert not cache_dir.exists()
+            assert not list(tmp_path.glob(f".{cache_dir.name}.tmp.*"))
+
+
+def test_numeric_only_and_empty_view_descriptors_align_with_sidecar() -> None:
+    """build_host_iterator and MetadataSidecar compute identical view_id for numeric-only/empty views."""
+    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+
+    source = _InMemorySource(4)
+    opts = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=0,
+        drop_remainder=False,
+        metadata_mode="numeric_only",
+    )
+    topo = TopologySpec()
+
+    # Numeric-only non-empty descriptor must yield identical non-zero view_id with or without sidecar.
+    numeric_desc = {"severity": 3, "scale": 0.5}
+    numeric_plan = _make_plan(4, view_descriptors=(numeric_desc,))
+    expected_vid = MetadataSidecar.view_key(numeric_desc)
+    assert expected_vid != 0
+
+    with build_host_iterator(
+        source, numeric_plan, loader_options=opts, topology=topo
+    ) as it_no_sc:
+        batch_no_sc = next(it_no_sc)
+
+    sidecar = MetadataSidecar()
+    with build_host_iterator(
+        source, numeric_plan, loader_options=opts, topology=topo, sidecar=sidecar
+    ) as it_sc:
+        batch_sc = next(it_sc)
+
+    np.testing.assert_array_equal(
+        batch_no_sc["metadata"]["view_id"], np.full((4,), expected_vid, dtype=np.int64)
+    )
+    np.testing.assert_array_equal(
+        batch_sc["metadata"]["view_id"], batch_no_sc["metadata"]["view_id"]
+    )
+    assert len(sidecar.view_records) == 4
+    for i in range(4):
+        rid = stable_int64_hash(f"rec_{i:04d}")
+        assert sidecar.view_records[(rid, expected_vid)] == numeric_desc
+
+    # Empty view descriptor must yield view_id == 0 and zero view_records with or without sidecar.
+    empty_plan = _make_plan(4, view_descriptors=({},))
+    with build_host_iterator(
+        source, empty_plan, loader_options=opts, topology=topo
+    ) as it_empty_no_sc:
+        batch_empty_no_sc = next(it_empty_no_sc)
+    empty_sidecar = MetadataSidecar()
+    with build_host_iterator(
+        source, empty_plan, loader_options=opts, topology=topo, sidecar=empty_sidecar
+    ) as it_empty_sc:
+        batch_empty_sc = next(it_empty_sc)
+
+    np.testing.assert_array_equal(
+        batch_empty_no_sc["metadata"]["view_id"], np.zeros((4,), dtype=np.int64)
+    )
+    np.testing.assert_array_equal(
+        batch_empty_sc["metadata"]["view_id"], np.zeros((4,), dtype=np.int64)
+    )
+    assert empty_sidecar.view_records == {}

@@ -65,6 +65,7 @@ if TYPE_CHECKING:
         apply_audio_corruption,
         get_audio_corruption,
         has_audio_corruption,
+        list_audio_corruption_versions,
         list_audio_corruptions,
         register_audio_corruption,
     )
@@ -407,6 +408,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "justdata.acoustic.host.corruptions",
         "has_audio_corruption",
     ),
+    "list_audio_corruption_versions": (
+        "justdata.acoustic.host.corruptions",
+        "list_audio_corruption_versions",
+    ),
     "list_audio_corruptions": (
         "justdata.acoustic.host.corruptions",
         "list_audio_corruptions",
@@ -556,6 +561,7 @@ __all__ = [
     "infer_duration",
     "keep",
     "known_train_devices",
+    "list_audio_corruption_versions",
     "list_audio_corruptions",
     "load_dcase2025_task1_splits",
     "load_huggingface_audio_splits",

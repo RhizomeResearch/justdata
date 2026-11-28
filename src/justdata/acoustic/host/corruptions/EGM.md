@@ -10,8 +10,10 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
 ## Interface
 
 - **Registry & HostTransform (`registry.py`, `__init__.py`)**:
-  - Registry API `[registry.py:register_audio_corruption]`, `[registry.py:get_audio_corruption]`,
-    `[registry.py:has_audio_corruption]`, `[registry.py:list_audio_corruptions]`,
+  - Registry API `[registry.py:DEFAULT_AUDIO_CORRUPTION_VERSION]` (`"2.0.0"`),
+    `[registry.py:RegisteredAudioCorruption]`, `[registry.py:register_audio_corruption]`,
+    `[registry.py:get_audio_corruption]`, `[registry.py:has_audio_corruption]`, `[registry.py:list_audio_corruptions]`,
+    `[registry.py:list_audio_corruption_versions]`, `[registry.py:resolve_audio_corruption_version]`,
     `[registry.py:corruption_uses_randomness]`.
   - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`, types
     `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]`, `[registry.py:SeverityTable]`,
@@ -45,13 +47,15 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
 - **Validated Severity `1..5` & Contiguous `float32` Output**: Every corruption validates scalar integer severity in
   `1..5` (rejecting booleans and out-of-range values) and returns a contiguous `np.float32` array preserving input rank
   (`[T]` or `[T, C]`).
-- **Domain & Multi-View Semantics**: `AudioCorruptionTransform` supports `domain="waveform"` (injecting
+- **Domain, Versioning & Multi-View Semantics**: `AudioCorruptionTransform` resolves and pins semantic corruption
+  `version` (defaulting to `DEFAULT_AUDIO_CORRUPTION_VERSION = "2.0.0"`), supports `domain="waveform"` (injecting
   `sample["sample_rate"]` into `config` and corrupting each view of rank-3 `[V, T, C]` multi-crop inputs with
-  view-salted seeds) and `domain="spectrogram"` (operating on `features`), writing `corruption`, `severity`, and
-  `corruption_domain` into `sample["metadata"]`.
-- **Thread-Safe Duplicate-Rejecting Registration**: `register_audio_corruption` registers into
-  `justdata.core.registry.ACOUSTIC_CORRUPTION_REGISTRY` and tracks randomness metadata under `_META_LOCK`; duplicate
-  names fail with a descriptive `ValueError`.
+  view-salted seeds) and `domain="spectrogram"` (operating on `features`), writes `corruption`, `corruption_version`,
+  `severity`, and `corruption_domain` into `sample["metadata"]`, and includes `"version"` in `view_descriptor()`.
+- **Thread-Safe Versioned Duplicate-Rejecting Registration**: `register_audio_corruption(..., version="2.0.0")`
+  validates semantic `X.Y.Z` versions and registers `RegisteredAudioCorruption` entries into
+  `justdata.core.registry.ACOUSTIC_CORRUPTION_REGISTRY` under `f"{name}@{version}"` (adding unversioned alias `name` on
+  first registration) under `_META_LOCK`; duplicate `name@version` keys fail with a descriptive `ValueError`.
 - **Record-Addressed Seeding**: Stochastic corruptions (`is_stochastic=True`) require an explicit `np.random.Generator`
   in `AudioCorruptionTransform.__call__` and derive deterministic `PCG64` streams via `SeedSequence`.
 

@@ -36,7 +36,7 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
     `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`) and metadata
-    constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `PATCH_GRID`, `PATCHOUT`).
+    constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`).
   - Registers 27 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
     native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, and AST recipes.
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
@@ -59,9 +59,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
 ## Invariants
 
 - **Zero-JAX Eager Import Firewall**: Importing `justdata.acoustic` (including `configs`, `datasets`, `evals`,
-  `presets`, `schema`) must never import `jax`, `jaxlib`, `scipy`, `grain`, `tensorflow`, `torch`, or `torchcodec`.
-  `AudioPreset.backend_versions()` inspects `soundfile`, `soxr`, and `av` via `importlib.metadata` without importing C
-  extensions or JAX.
+  `presets`, `schema`) must never import `jax`, `jaxlib`, `scipy`, `grain`, `tensorflow`, `torch`, `torchcodec`,
+  `justdata.acoustic.host`, or `justdata.acoustic.device`. `AudioPreset.backend_versions()` inspects `soundfile`,
+  `soxr`, and `av` via `importlib.metadata` without importing C extensions or JAX.
 - **Explicit Namespace**: `justdata.audio` has been removed; all acoustic imports go through `justdata.acoustic.*`.
 - **Three-Cutpoint Compilation**: `AudioPreset.compile(...)` supports
   `("host_preprocessed", "host_ready", "device_frontend")`, validates

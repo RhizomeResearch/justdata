@@ -69,7 +69,7 @@ Every `justdata` v2.0 pipeline crosses a strict **one-way Host-to-Device (H2D) b
 [HostStage (JAX-free: justdata.core, vision.host, acoustic.host)]
    |  1. host_preprocess (deterministic: decode, header/byte guards, format norm, soxr resample)
    |  2. host_augment    (crops, CPU Pillow RA/TA, recorded dense geometry, compact int16 targets,
-   |                      audio segmentation + waveform_length, waveform augmentations, corruptions)
+   |                      waveform augmentations/corruptions -> audio segmentation + waveform_length)
    v
 [Worker Batching & Selective SharedMemoryArray (>= 64 KiB leaves; zero strings over IPC)]
    |
@@ -79,10 +79,11 @@ Every `justdata` v2.0 pipeline crosses a strict **one-way Host-to-Device (H2D) b
 [DeviceStage (Pure JAX: justdata.jax, vision.device, acoustic.device)]
    |  - Vision:   uint8 -> float32 / 255.0 -> photometrics / DINOv2 (9x9 separable GaussianBlur)
    |              -> normalize -> optional NHWC->NCHW -> RandomErasing -> zero-collective [D, B_local]
-   |              padding_mask-aware Mixup/CutMix -> late ExpandTargetIndexMapOp (4D bool masks)
+   |              padding_mask-aware Mixup/CutMix (or PrepareLabelsOp) -> late ExpandTargetIndexMapOp
    |  - Acoustic: optional pre-STFT WavMix / AST waveform mix -> Precision.HIGHEST STFT/Mel/LogMel/
-   |              MFCC/PCEN/Kaldi/AST (valid_frames zero-mask; cutpoint="device_frontend")
-   |              -> SpecAugment / Patchout -> normalization / layout -> AudioMixup / CutMix / MixStyle
+   |              MFCC/PCEN/Kaldi/EfficientAT/AST (valid_frames zero-mask; cutpoint="device_frontend")
+   |              -> norm -> SpecAugment -> layout -> Patchout (AST: SpecAugment -> norm -> noise/roll -> layout)
+   |              -> AudioMixup / CutMix / MixStyle -> dtype cast -> labels
    v
 [JAX / Equinox Model Forward + Backward Step]
    (Dense eval only: compact logits D2H -> host OpenCV restore_dense_scores / restore_dense_predictions)
@@ -100,8 +101,8 @@ Key architectural guarantees:
   inside Grain workers (`justdata.vision.host.auto_augment`), eliminating GPU/TPU step-time overhead while running
   pointwise photometrics, DINOv2 9×9 separable blur, normalization, `RandomErasing`, and batch mixing fused on device.
 - **Zero-collective GSPMD mixing:** Under default `mixing_scope="per_device"`, all mixers (`Mixup`, `CutMix`, `WavMix`,
-  `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) `vmap` over `[D, B_local, ...]` using fixed-step log-space
-  Marsaglia-Tsang `sample_beta` — emitting **zero cross-device HLO collectives** under `NamedSharding`.
+  `ASTMixWaveformsOp`, `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) `vmap` over `[D, B_local, ...]` using fixed-step
+  log-space Marsaglia-Tsang `sample_beta` — emitting **zero cross-device HLO collectives** under `NamedSharding`.
 - **Topology-agnostic determinism:** Host transforms derive `PCG64` RNGs from
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)` and device ops fold coordinates into
   `bundle.run_key`, so `num_workers=0`, multiprocess workers, multi-GPU, and mid-epoch `ReplayState` v2 resumes produce
@@ -129,7 +130,7 @@ functions are accessed):
 | `MetadataFilter` / `MetadataSidecar`       | `justdata.core.{filters,metadata}` | Serializable pre-index metadata filtering (`filter_by_metadata`, `groupby_metadata`) and main-process JSONL sidecars.         |
 
 Import `justdata.vision` or `justdata.acoustic` before resolving built-in presets or URI source loaders (`hf:`,
-`hf_audio:`, `zenodo:`, `local_audio:`, `dcase2025:`, `wilds:`, `tfds:`).
+`hf_audio:`, `zenodo:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`, `wilds:`, `tfds:`).
 
 ______________________________________________________________________
 

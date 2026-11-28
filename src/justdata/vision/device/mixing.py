@@ -326,8 +326,10 @@ class PrepareLabelsOp:
         raw = jnp.asarray(batch[self.label_key])
         out = dict(batch)
 
-        if self.keep_hard_label_in_metadata and _is_sparse_int_labels(
-            raw, self.num_classes
+        if (
+            self.keep_hard_label_in_metadata
+            and self.label_mode == "single_label"
+            and _is_sparse_int_labels(raw, self.num_classes)
         ):
             hard = jnp.squeeze(raw, axis=-1) if raw.ndim == 2 else raw
             existing_meta = batch.get("metadata")
@@ -369,6 +371,7 @@ class MixupCutMixOp:
     mixing_scope: MixingScope = "per_device"
     data_shards: int = 1
     channels_first: bool = False
+    keep_hard_label_in_metadata: bool = True
     image_key: str = "image"
     label_key: str = "label"
     cutpoint: str | None = None
@@ -425,6 +428,8 @@ class MixupCutMixOp:
             )
         if not isinstance(self.channels_first, bool):
             raise TypeError("`channels_first` must be a bool.")
+        if not isinstance(self.keep_hard_label_in_metadata, bool):
+            raise TypeError("`keep_hard_label_in_metadata` must be a bool.")
 
     def _blend_labels(
         self,
@@ -481,6 +486,18 @@ class MixupCutMixOp:
                 )
 
         prepared_batch = dict(batch)
+        if (
+            self.keep_hard_label_in_metadata
+            and self.label_mode == "single_label"
+            and _is_sparse_int_labels(raw_labels, self.num_classes)
+        ):
+            hard = (
+                jnp.squeeze(raw_labels, axis=-1) if raw_labels.ndim == 2 else raw_labels
+            )
+            existing_meta = batch.get("metadata")
+            meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
+            meta["hard_label"] = hard
+            prepared_batch["metadata"] = meta
         prepared_batch[self.label_key] = prepared_labels
 
         if (

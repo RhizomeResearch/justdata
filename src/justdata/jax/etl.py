@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 import os
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -17,6 +18,7 @@ from justdata.core._storage import (
     ArrowRecordWriter,
     StorageError,
 )
+from justdata.core.cache import CacheError, CachePolicy, open_cached_store
 from justdata.core.metadata import numeric_metadata
 from justdata.core.protocols import DeviceTransform, RecordSource
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
@@ -338,24 +340,28 @@ def _translate_storage_error(
     exc: StorageError,
     *,
     path: str,
-) -> Exception:
-    from justdata.core.cache import CacheError
-
+) -> CacheError:
     if exc.code == "quota_exceeded":
         return CacheError("quota_exceeded", path, str(exc))
     if exc.code == "concurrent_build":
-        return CacheError("concurrent_multihost_build", path, str(exc))
+        return CacheError(
+            "concurrent_multihost_build",
+            path,
+            f"Another writer currently holds the cache lock for {path}.",
+        )
     if exc.code == "unsupported_v1_format":
         return CacheError("unsupported_v1_format", path, str(exc))
+    if exc.code == "invalid_path":
+        return CacheError("invalid_path", path, str(exc))
     return CacheError("corrupt", path, str(exc))
 
 
 def materialize_device_cache(
     source: RecordSource,
     plan: PipelinePlan,
-    policy: Any,
+    policy: CachePolicy,
     *,
-    resolved_cutpoint: str,
+    resolved_cutpoint: str | None,
     fingerprint: str,
     loader_options: LoaderOptions,
     topology: TopologySpec,
@@ -364,14 +370,34 @@ def materialize_device_cache(
     source_name: str = "",
     split_name: str = "",
 ) -> ArrowRecordStore:
-    """Materialize a ``device_frontend`` Arrow IPC v2 cache in canonical ``0..N-1`` order.
+    """Materialize a device-stage Arrow IPC v2 cache in canonical ``0..N-1`` order.
 
-    Executes ``HostStage`` followed by local ``jax.jit(DeviceStage.prefix_through(cutpoint))``,
-    unbatches valid rows (stripping ``padding_mask == False`` tail rows), preserves original
-    string/scalar metadata for ``metadata.arrow``, and enforces ``policy.max_bytes`` and
+    Requires single-host execution (``topology.process_count == 1``). Executes
+    ``HostStage`` followed by local
+    ``jax.jit(DeviceStage.prefix_through(resolved_cutpoint))`` (or the full
+    ``DeviceStage`` when ``resolved_cutpoint is None``), unbatches valid rows
+    (stripping ``padding_mask == False`` tail rows), preserves original string/scalar
+    metadata for ``metadata.arrow``, and enforces ``policy.max_bytes`` and
     ``policy.max_examples`` incrementally via ``ArrowRecordWriter``.
     """
-    cache_path = os.fspath(policy.path)
+    if not isinstance(policy, CachePolicy):
+        raise TypeError(f"`policy` must be a CachePolicy, got {type(policy).__name__}.")
+    if not isinstance(topology, TopologySpec):
+        raise TypeError(
+            f"`topology` must be a TopologySpec, got {type(topology).__name__}."
+        )
+    if topology.process_count != 1:
+        raise ValueError(
+            "justdata.jax.etl requires single-host execution (topology.process_count == 1); "
+            f"got process_count={topology.process_count}."
+        )
+
+    existing = open_cached_store(policy, expected_fingerprint=fingerprint)
+    if existing is not None:
+        return existing
+
+    root = Path(policy.path).absolute()
+    cache_path = os.fspath(root)
     device_prefix = _resolve_device_prefix(plan.device, resolved_cutpoint)
     effective_key = (
         run_key if (froze_stochastic or device_prefix.is_stochastic) else None
@@ -384,13 +410,20 @@ def materialize_device_cache(
 
     try:
         with ArrowRecordWriter(
-            policy.path,
+            root,
             schema=CACHE_SCHEMA_V2,
             fingerprint=fingerprint,
             max_examples=policy.max_examples,
             max_bytes=policy.max_bytes,
             reject_if_exists=False,
         ) as writer:
+            # Re-check after acquiring the exclusive build lock in case another writer
+            # published an identical cache while we were checking.
+            existing = open_cached_store(policy, expected_fingerprint=fingerprint)
+            if existing is not None:
+                writer.abort()
+                return existing
+
             for (
                 valid_batch,
                 valid_indices,
@@ -425,11 +458,13 @@ def materialize_device_cache(
                         record["metadata"] = merged_meta
                     writer.write(record)
             writer.commit()
+    except CacheError:
+        raise
     except StorageError as exc:
         raise _translate_storage_error(exc, path=cache_path) from exc
 
     return ArrowRecordStore.open(
-        policy.path,
+        root,
         expected_schema=CACHE_SCHEMA_V2,
         mmap=policy.mmap,
         verify_sha256=False,

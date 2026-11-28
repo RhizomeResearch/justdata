@@ -116,42 +116,55 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
 
 
 def test_static_ast_and_ruff_tid251_host_firewall() -> None:
-    """Host packages never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
+    """Host and eager modality modules never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
     host_dirs = [
         CORE_DIR,
         SRC_JUSTDATA_DIR / "vision" / "host",
         SRC_JUSTDATA_DIR / "acoustic" / "host",
     ]
+    eager_modality_files = [
+        SRC_JUSTDATA_DIR / "vision" / "specs.py",
+        SRC_JUSTDATA_DIR / "vision" / "presets.py",
+        SRC_JUSTDATA_DIR / "vision" / "datasets.py",
+        SRC_JUSTDATA_DIR / "acoustic" / "configs.py",
+        SRC_JUSTDATA_DIR / "acoustic" / "presets.py",
+        SRC_JUSTDATA_DIR / "acoustic" / "datasets.py",
+        SRC_JUSTDATA_DIR / "acoustic" / "schema.py",
+        SRC_JUSTDATA_DIR / "acoustic" / "evals.py",
+    ]
+
+    paths_to_check: list[Path] = []
     for directory in host_dirs:
         assert directory.is_dir(), f"Missing expected host directory: {directory}"
-        for path in sorted(directory.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
-            all_roots = _iter_imported_roots(tree, top_level_only=False)
-            forbidden = all_roots & BANNED_HOST_IMPORTS
-            assert not forbidden, (
-                f"{path} imports banned host modules: {sorted(forbidden)}"
-            )
-            if path.name == "engine.py":
-                top_roots = _iter_imported_roots(tree, top_level_only=True)
-                assert "grain" not in top_roots, (
-                    "src/justdata/core/engine.py must keep `import grain` lazy inside functions."
-                )
-            else:
-                assert "grain" not in all_roots, (
-                    f"{path} must not import grain; only justdata.core.engine may import grain."
-                )
+        paths_to_check.extend(sorted(directory.rglob("*.py")))
+    for path in eager_modality_files:
+        assert path.is_file(), f"Missing expected eager JAX-free modality file: {path}"
+        paths_to_check.append(path)
 
-    # Verify Ruff TID251 passes on all host packages and rejects banned imports on host paths.
+    for path in paths_to_check:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        all_roots = _iter_imported_roots(tree, top_level_only=False)
+        forbidden = all_roots & BANNED_HOST_IMPORTS
+        assert not forbidden, f"{path} imports banned host modules: {sorted(forbidden)}"
+        if path == CORE_DIR / "engine.py":
+            top_roots = _iter_imported_roots(tree, top_level_only=True)
+            assert "grain" not in top_roots, (
+                "src/justdata/core/engine.py must keep `import grain` lazy inside functions."
+            )
+        else:
+            assert "grain" not in all_roots, (
+                f"{path} must not import grain; only justdata.core.engine may import grain."
+            )
+
+    # Verify Ruff TID251 passes on all host packages and eager JAX-free modality modules.
+    tid251_targets = [
+        "src/justdata/core/",
+        "src/justdata/vision/host/",
+        "src/justdata/acoustic/host/",
+        *(path.relative_to(REPO_ROOT).as_posix() for path in eager_modality_files),
+    ]
     ruff_ok = subprocess.run(
-        [
-            "ruff",
-            "check",
-            "--select",
-            "TID251",
-            "src/justdata/core/",
-            "src/justdata/vision/host/",
-            "src/justdata/acoustic/host/",
-        ],
+        ["ruff", "check", "--select", "TID251", *tid251_targets],
         cwd=os.fspath(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -163,6 +176,8 @@ def test_static_ast_and_ruff_tid251_host_firewall() -> None:
         "src/justdata/core/_firewall_probe.py",
         "src/justdata/vision/host/_firewall_probe.py",
         "src/justdata/acoustic/host/_firewall_probe.py",
+        "src/justdata/vision/specs.py",
+        "src/justdata/acoustic/configs.py",
     ):
         rejected = subprocess.run(
             [
@@ -220,6 +235,7 @@ def test_static_ast_and_ruff_tid251_host_firewall() -> None:
             "justdata.core.replay, justdata.core.engine"
         ),
         "import justdata.vision",
+        "import justdata.vision.pipelines",
         "import justdata.vision.host",
         "import justdata.vision.host.sources.hf",
         "import justdata.acoustic",
@@ -241,6 +257,26 @@ def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
         "    ) if m in sys.modules\n"
         "]\n"
         "assert not leaked, f'Leaked modules into host process: {leaked}'\n"
+    )
+    proc = _run_python_subprocess(code)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_acoustic_import_keeps_host_submodule_lazy() -> None:
+    """Importing justdata.acoustic keeps justdata.acoustic.host lazy until accessed."""
+    code = (
+        "import sys\n"
+        "import justdata.acoustic\n"
+        "assert 'justdata.acoustic.host' not in sys.modules\n"
+        "assert 'justdata.acoustic.host.sources' not in sys.modules\n"
+        "assert 'justdata.acoustic.device' not in sys.modules\n"
+        "assert len(justdata.acoustic.DCASE_CLASSES) == 10\n"
+        "host_mod = justdata.acoustic.host\n"
+        "assert 'justdata.acoustic.host' in sys.modules\n"
+        "from justdata.acoustic.host.sources._dcase import DCASE_CLASSES\n"
+        "assert host_mod is not None and DCASE_CLASSES is justdata.acoustic.DCASE_CLASSES\n"
+        "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'grain') if m in sys.modules]\n"
+        "assert not leaked, f'Leaked modules: {leaked}'\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr

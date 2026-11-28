@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import re
 import threading
 from typing import Any, Literal, TypeVar
 
@@ -32,64 +33,179 @@ SeedLike = (
 AudioCorruptionFn = Callable[..., np.ndarray]
 _FnT = TypeVar("_FnT", bound=AudioCorruptionFn)
 
+DEFAULT_AUDIO_CORRUPTION_VERSION: str = "2.0.0"
+_SEMANTIC_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _MAX_SEED = 2**31 - 1
 _META_LOCK = threading.Lock()
-_CORRUPTION_USES_RANDOMNESS: dict[str, bool] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredAudioCorruption:
+    """Versioned entry stored in ``ACOUSTIC_CORRUPTION_REGISTRY``."""
+
+    name: str
+    version: str
+    fn: AudioCorruptionFn
+    uses_randomness: bool = True
+
+
+def _registry_key(name: str, version: str) -> str:
+    return f"{name}@{version}"
+
+
+def _validate_version(version: Any) -> str:
+    if not isinstance(version, str) or _SEMANTIC_VERSION.fullmatch(version) is None:
+        raise ValueError(
+            f"Audio corruption version must use semantic X.Y.Z form; got {version!r}."
+        )
+    return version
 
 
 def register_audio_corruption(
     name: str,
     *,
+    version: str = DEFAULT_AUDIO_CORRUPTION_VERSION,
     uses_randomness: bool = True,
 ) -> Callable[[_FnT], _FnT]:
-    """Register a pure-NumPy audio corruption in ``ACOUSTIC_CORRUPTION_REGISTRY``."""
+    """Register a versioned pure-NumPy audio corruption in ``ACOUSTIC_CORRUPTION_REGISTRY``."""
+    if not isinstance(name, str) or not name or "@" in name:
+        raise ValueError(
+            f"Audio corruption name must be a non-empty string without '@'; got {name!r}."
+        )
+    validated_version = _validate_version(version)
+    key = _registry_key(name, validated_version)
 
     def decorator(fn: _FnT) -> _FnT:
-        try:
-            ACOUSTIC_CORRUPTION_REGISTRY.register(name, fn)
-        except ValueError as exc:
-            if ACOUSTIC_CORRUPTION_REGISTRY.has(name):
-                existing = ACOUSTIC_CORRUPTION_REGISTRY.get(name)
-                owner = (
-                    qualified_name(existing)
-                    if callable(existing)
-                    else type(existing).__name__
-                )
-                raise ValueError(
-                    f"Audio corruption '{name}' already registered by {owner}"
-                ) from exc
-            raise
+        entry = RegisteredAudioCorruption(
+            name=name,
+            version=validated_version,
+            fn=fn,
+            uses_randomness=bool(uses_randomness),
+        )
         with _META_LOCK:
-            _CORRUPTION_USES_RANDOMNESS[name] = bool(uses_randomness)
+            aliases: tuple[str, ...] = (
+                () if ACOUSTIC_CORRUPTION_REGISTRY.has(name) else (name,)
+            )
+            try:
+                ACOUSTIC_CORRUPTION_REGISTRY.register(key, entry, aliases=aliases)
+            except ValueError as exc:
+                if ACOUSTIC_CORRUPTION_REGISTRY.has(key):
+                    existing = ACOUSTIC_CORRUPTION_REGISTRY.get(key)
+                    owner = (
+                        qualified_name(existing.fn)
+                        if isinstance(existing, RegisteredAudioCorruption)
+                        else (
+                            qualified_name(existing)
+                            if callable(existing)
+                            else type(existing).__name__
+                        )
+                    )
+                    raise ValueError(
+                        f"Audio corruption '{key}' already registered by {owner}"
+                    ) from exc
+                raise
         return fn
 
     return decorator
 
 
-def get_audio_corruption(name: str) -> AudioCorruptionFn:
-    """Resolve a registered audio corruption callable by exact name."""
-    try:
-        return ACOUSTIC_CORRUPTION_REGISTRY.get(name)
-    except ValueError as exc:
-        available = ", ".join(ACOUSTIC_CORRUPTION_REGISTRY.list()) or "<none>"
-        raise ValueError(
-            f"Audio corruption '{name}' not found. Available: {available}"
-        ) from exc
-
-
-def has_audio_corruption(name: str) -> bool:
-    return ACOUSTIC_CORRUPTION_REGISTRY.has(name)
-
-
 def list_audio_corruptions() -> tuple[str, ...]:
-    return ACOUSTIC_CORRUPTION_REGISTRY.list()
+    names = {
+        entry.name
+        for _key, entry in ACOUSTIC_CORRUPTION_REGISTRY.items()
+        if isinstance(entry, RegisteredAudioCorruption)
+    }
+    return tuple(sorted(names))
 
 
-def corruption_uses_randomness(name: str) -> bool:
-    if not has_audio_corruption(name):
-        get_audio_corruption(name)
-    with _META_LOCK:
-        return _CORRUPTION_USES_RANDOMNESS.get(name, True)
+def list_audio_corruption_versions(name: str) -> tuple[str, ...]:
+    versions = [
+        entry.version
+        for _key, entry in ACOUSTIC_CORRUPTION_REGISTRY.items()
+        if isinstance(entry, RegisteredAudioCorruption) and entry.name == name
+    ]
+    return tuple(sorted(versions))
+
+
+def _get_registered_audio_corruption(
+    name: str,
+    *,
+    version: str | None = None,
+) -> RegisteredAudioCorruption:
+    if version is not None:
+        if not isinstance(version, str) or not version:
+            raise ValueError(
+                f"Audio corruption version must be a non-empty string; got {version!r}."
+            )
+        key = _registry_key(name, version)
+        try:
+            entry = ACOUSTIC_CORRUPTION_REGISTRY.get(key)
+        except ValueError as exc:
+            versions = list_audio_corruption_versions(name)
+            if versions:
+                raise ValueError(
+                    f"Audio corruption '{key}' not found. "
+                    f"Available versions for '{name}': {list(versions)}"
+                ) from exc
+            available = ", ".join(list_audio_corruptions()) or "<none>"
+            raise ValueError(
+                f"Audio corruption '{name}' not found. Available: {available}"
+            ) from exc
+        if not isinstance(entry, RegisteredAudioCorruption):
+            raise TypeError(
+                f"Unexpected registry entry type for '{key}': {type(entry).__name__}."
+            )
+        return entry
+
+    versions = list_audio_corruption_versions(name)
+    if not versions:
+        available = ", ".join(list_audio_corruptions()) or "<none>"
+        raise ValueError(f"Audio corruption '{name}' not found. Available: {available}")
+    if DEFAULT_AUDIO_CORRUPTION_VERSION in versions:
+        resolved = DEFAULT_AUDIO_CORRUPTION_VERSION
+    elif len(versions) == 1:
+        resolved = versions[0]
+    else:
+        raise ValueError(
+            f"Audio corruption '{name}' has multiple versions {versions}; "
+            "select one with corruption_versions or version."
+        )
+    return _get_registered_audio_corruption(name, version=resolved)
+
+
+def resolve_audio_corruption_version(
+    name: str,
+    requested: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve and validate the registered version for audio corruption ``name``."""
+    if requested is not None and name in requested:
+        version = requested[name]
+        if not isinstance(version, str):
+            raise TypeError(
+                f"Requested version for audio corruption '{name}' must be a string; "
+                f"got {type(version).__name__}."
+            )
+        return _get_registered_audio_corruption(name, version=version).version
+    return _get_registered_audio_corruption(name, version=None).version
+
+
+def get_audio_corruption(
+    name: str,
+    *,
+    version: str | None = None,
+) -> AudioCorruptionFn:
+    """Resolve a registered audio corruption callable by exact name and optional version."""
+    return _get_registered_audio_corruption(name, version=version).fn
+
+
+def has_audio_corruption(name: str, *, version: str | None = None) -> bool:
+    if version is not None:
+        return ACOUSTIC_CORRUPTION_REGISTRY.has(_registry_key(name, version))
+    return bool(list_audio_corruption_versions(name))
+
+
+def corruption_uses_randomness(name: str, *, version: str | None = None) -> bool:
+    return _get_registered_audio_corruption(name, version=version).uses_randomness
 
 
 def _validate_severity(severity: Any) -> int:
@@ -229,6 +345,7 @@ def _metadata_with_corruption(
     sample: Mapping[str, Any],
     *,
     name: str,
+    version: str,
     severity: int,
     domain: str,
 ) -> dict[str, Any]:
@@ -236,6 +353,7 @@ def _metadata_with_corruption(
     current = result.get(METADATA)
     metadata = dict(current) if isinstance(current, Mapping) else {}
     metadata["corruption"] = name
+    metadata["corruption_version"] = version
     metadata["severity"] = np.int32(severity)
     metadata["corruption_domain"] = domain
     result[METADATA] = metadata
@@ -260,10 +378,12 @@ def apply_audio_corruption(
     severity: int,
     seed: SeedLike | None = None,
     config: Mapping[str, Any] | None = None,
+    *,
+    version: str | None = None,
 ) -> np.ndarray:
     """Apply a registered pure-NumPy audio corruption with a validated severity 1..5."""
     sev = _validate_severity(severity)
-    fn = get_audio_corruption(corruption)
+    fn = get_audio_corruption(corruption, version=version)
     seed_key = _normalize_seed(seed)
     return np.ascontiguousarray(
         fn(
@@ -286,11 +406,13 @@ class AudioCorruptionTransform:
     input_key: str | None = None
     config: Mapping[str, Any] | None = None
     salt: int = 0
+    version: str | None = None
 
     def __post_init__(self) -> None:
         if self.domain not in {"waveform", "spectrogram"}:
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
-        get_audio_corruption(self.name)
+        entry = _get_registered_audio_corruption(self.name, version=self.version)
+        object.__setattr__(self, "version", entry.version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
         resolved_key = (
@@ -308,11 +430,13 @@ class AudioCorruptionTransform:
 
     @property
     def is_stochastic(self) -> bool:
-        return corruption_uses_randomness(self.name)
+        return corruption_uses_randomness(self.name, version=self.version)
 
     def view_descriptor(self) -> dict[str, Any]:
+        assert self.version is not None
         return {
             "corruption": self.name,
+            "version": self.version,
             "severity": int(self.severity),
             "corruption_domain": self.domain,
         }
@@ -323,6 +447,7 @@ class AudioCorruptionTransform:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         assert self.input_key is not None
+        assert self.version is not None
         if self.input_key not in sample:
             raise ValueError(
                 f"Audio corruption domain '{self.domain}' requires sample key '{self.input_key}'."
@@ -360,6 +485,7 @@ class AudioCorruptionTransform:
                     self.severity,
                     seed=(*base_seed, view_idx),
                     config=corruption_config,
+                    version=self.version,
                 )
                 for view_idx in range(arr.shape[0])
             ]
@@ -371,6 +497,7 @@ class AudioCorruptionTransform:
                 self.severity,
                 seed=base_seed,
                 config=corruption_config,
+                version=self.version,
             )
 
         updated = dict(sample)
@@ -378,6 +505,7 @@ class AudioCorruptionTransform:
         return _metadata_with_corruption(
             updated,
             name=self.name,
+            version=self.version,
             severity=self.severity,
             domain=self.domain,
         )
@@ -387,6 +515,8 @@ __all__ = [
     "AudioCorruptionFn",
     "AudioCorruptionTransform",
     "CorruptionDomain",
+    "DEFAULT_AUDIO_CORRUPTION_VERSION",
+    "RegisteredAudioCorruption",
     "SeedKey",
     "SeedLike",
     "SeverityTable",
@@ -412,6 +542,8 @@ __all__ = [
     "get_audio_corruption",
     "has_audio_corruption",
     "identity_corruption",
+    "list_audio_corruption_versions",
     "list_audio_corruptions",
     "register_audio_corruption",
+    "resolve_audio_corruption_version",
 ]

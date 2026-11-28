@@ -8,9 +8,9 @@ Uses PEP 562 lazy attribute loading so importing one catalog adapter (for exampl
 from __future__ import annotations
 
 import importlib
-import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from justdata.core.sources import source_cache_dir
 
 if TYPE_CHECKING:
     from justdata.vision.host.sources.files import FilePairRecordSource
@@ -30,19 +30,6 @@ if TYPE_CHECKING:
         ZenodoImageFolderRecordSource,
         load_zenodo_imagefolder_splits,
     )
-
-
-def source_cache_dir(
-    data_dir: str | os.PathLike[str] | None,
-    *parts: str,
-) -> Path:
-    """Resolve the uniform per-source cache directory under ``data_dir`` or ``~/.cache/justdata``."""
-    root = (
-        Path(data_dir).expanduser()
-        if data_dir is not None
-        else Path.home() / ".cache" / "justdata"
-    )
-    return root.joinpath(*parts)
 
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {

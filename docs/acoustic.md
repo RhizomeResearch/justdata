@@ -43,21 +43,24 @@ Every `AudioPreset` compiles via `spec.compile(mode, ...)` into a JAX-free `Host
 pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
 
 ```text
-[RecordSource: hf_audio: / local_audio: / dcase2025: / AdmittedInventory]
+[RecordSource: hf_audio: / local_audio: / dcase2025: / dcase2025_task1 / AdmittedInventory]
    v
 [HostStage (justdata.acoustic.host — zero JAX, zero SciPy, zero Torch)]
    1. host_preprocess: AudioDecoder (soundfile + optional av) -> float32 layout -> soxr resample
                        -> channel strategy -> optional DC removal / peak or rms norm / clip
-   2. host_augment:    segmentation + padding + waveform_length (+ AST static buffer sizing)
-                       -> optional waveform augmentations or waveform corruptions / eval multi_crop
+   2. host_augment:    optional waveform corruptions / waveform augmentations
+                       -> segmentation + padding + waveform_length (+ AST static buffer sizing) / eval multi_crop
    v  === ONE-WAY ASYNC H2D (DevicePrefetcher) ===>
 [DeviceStage (justdata.acoustic.device — pure JAX, Precision.HIGHEST)]
    1. Optional pre-STFT WavMix or ASTMixWaveformsOp (train only)
    2. Frontend: STFT / Mel / LogMel / MFCC / PCEN / Kaldi / EfficientAT / AST (valid_frames mask)
       --> cutpoint="device_frontend"
-   3. Training spectrogram augmentations: SpecAugment / Patchout / ASTSpecAugmentOp
-   4. Feature normalization, AST noise/roll, layout conversion (bt/btc/btf/bft/bcft/btfc), dtype cast, labels
-   5. Zero-collective [D, B_local] padding_mask-aware AudioMixup / AudioCutMix / BatchMixStyle
+   3. Standard path: FeatureNormalizationOp -> SpecAugment (and per-sample spec augs)
+                     -> ConvertAudioLayoutOp (bt/btc/btf/bft/bcft/btfc + output_key) -> Patchout
+                     -> zero-collective [D, B_local] padding_mask-aware batch mixers (AudioMixup / AudioCutMix / BatchMixStyle)
+                     -> dtype cast (CastAudioDtypeOp) -> labels (PrepareAudioLabelsOp)
+      AST path:      ASTSpecAugmentOp -> ASTNormalizeFbankOp -> ASTAddNoiseAndRollOp
+                     -> ConvertAudioLayoutOp -> CastAudioDtypeOp -> PrepareAudioLabelsOp
 ```
 
 ### Host decoding (`AudioDecoder`) and resampling (`soxr`)
@@ -89,9 +92,11 @@ pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
 - **`eval_views` contract:**
   - `eval_mode="multi_crop"` runs per-sample on host emitting `[V, T]` / `[V, T, C]` (batched `[B, V, ...]`) while
     `DeviceStage` `vmap`s over `V` with zero startup scan.
-  - `eval_mode="sliding"` and `duration_policy="sliding_windows"` have data-dependent view counts and are supported
-    **only** via the direct host helper `justdata.acoustic.host.eval_views.generate_eval_views`; static batched
-    `PipelineBundle`s reject them unconditionally with `ValueError`.
+  - `eval_mode="sliding"` and `duration_policy="sliding_windows"` have data-dependent view counts and are supported only
+    via direct host helpers (`justdata.acoustic.host.eval_views.generate_eval_views`,
+    `make_eval_views(..., allow_sliding=True)`, `justdata.acoustic.host.segment.segment_waveform`, and
+    `SegmentWaveformTransform(..., allow_sliding=True)`); static batched `PipelineBundle`s reject them unconditionally
+    with `ValueError`.
   - `drop_short=True` and non-`None` `min_duration` remain rejected during `SegmentStrategyConfig` validation.
 
 ### Pure-JAX device frontends, pre-STFT mixing, and `CachePolicy` cutpoints
@@ -108,9 +113,11 @@ pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
   collectives under `mixing_scope="per_device"`.
 - **Stage-typed caching (`CachePolicy`):** Acoustic plans support all three cutpoints (`"host_preprocessed"`,
   `"host_ready"`, `"device_frontend"`). With `cutpoint="auto"`, stochastic host augmentation stops at
-  `"host_preprocessed"`, deterministic-host pipelines with pre-STFT `WavMix` stop at `"host_ready"`, and
-  deterministic-host pipelines without pre-STFT `WavMix` cache `"device_frontend"` via `justdata.jax.etl` (reloading
-  directly into post-frontend `SpecAugment` / `Patchout` / normalization / mixing).
+  `"host_preprocessed"`, deterministic-host pipelines with pre-STFT mixing (`WavMix` or `ASTMixWaveformsOp`) stop at
+  `"host_ready"`, and deterministic-host pipelines without pre-STFT mixing cache `"device_frontend"` via
+  `justdata.jax.etl` (reloading directly into post-frontend normalization, spectrogram augmentation, layout conversion,
+  `Patchout`, and batch mixing; `"device_frontend"` materialization requires single-host execution, while multi-host
+  jobs reuse pre-materialized caches).
 
 ______________________________________________________________________
 
@@ -179,7 +186,8 @@ bundle = justdata.load(
 
 For operation-exact AST waveform mixup, supply `AST_MIX_WAVEFORM`, `AST_MIX_LABEL`, and `AST_MIX_LAMBDA` fields in input
 samples; `AudioPreset.compile("train")` orders `ASTMixWaveformsOp` -> `ASTKaldiFbankOp` -> `ASTPadOrCropFbankOp`
-(`cutpoint="device_frontend"`) -> `ASTSpecAugmentOp` -> `ASTNormalizeFbankOp` -> `ASTAddNoiseAndRollOp`.
+(`cutpoint="device_frontend"`) -> `ASTSpecAugmentOp` -> `ASTNormalizeFbankOp` -> `ASTAddNoiseAndRollOp` ->
+`ConvertAudioLayoutOp` -> optional `CastAudioDtypeOp` -> optional `PrepareAudioLabelsOp`.
 
 All 12 frozen augmentation config dataclasses (`RandomGainConfig`, `RandomTimeShiftConfig`, `AdditiveNoiseConfig`,
 `RandomClippingConfig`, `DynamicRangeCompressionConfig`, `RIRConvolutionConfig`, `SpeedPerturbConfig`,
@@ -217,9 +225,10 @@ ______________________________________________________________________
 
 ## 7. Golden compatibility tests
 
-All 23 acoustic frontend golden tests (`AST`, `EfficientAT / DyMN`, `PaSST`, `CED Hugging Face`, `PANNs Cnn14`) run in
-pure JAX (`Precision.HIGHEST`) against the unmodified external-oracle fixtures under `tests/acoustic/golden/`. See
-[docs/golden_tests.md](golden_tests.md) for the opt-in `uv sync --extra golden` workflow and 26-test report guard.
+All 23 acoustic golden tests (17 frontend + 6 fixture-policy, covering `AST`, `EfficientAT / DyMN`, `PaSST`,
+`CED Hugging Face`, and `PANNs Cnn14`) run in pure JAX (`Precision.HIGHEST`) against the unmodified external-oracle
+fixtures under `tests/acoustic/golden/`. See [docs/golden_tests.md](golden_tests.md) for the opt-in
+`uv sync --extra golden` workflow and 26-test report guard.
 
 ______________________________________________________________________
 
@@ -232,10 +241,10 @@ All 18 per-sample audio corruption operators live once in pure NumPy under `just
 - `corruption_domain="waveform"` (default): injects `AudioCorruptionTransform` into `HostStage.augment` before
   segmentation and device frontends.
 - `corruption_domain="spectrogram"`: requires `loader_options.mode == "eval"`, `topology.process_count == 1`, and
-  exactly one of `cache: CachePolicy` or `cache_dir: Path` (defaulting `cache_dir` to a 32 GiB / 1M-example
-  `CachePolicy` at `Path(cache_dir) / "spectrogram_base"`). It materializes the full deterministic eval `DeviceStage`
-  once via `justdata.jax.etl`, applies host NumPy `apply_audio_corruption` to the spectrogram feature key, and attaches
-  an empty `DeviceStage(())` to each returned `PipelineBundle`.
+  exactly one of `cache: CachePolicy` or `cache_dir: str | os.PathLike[str]` (defaulting `cache_dir` to a 32 GiB /
+  1M-example `CachePolicy` at `Path(cache_dir) / "spectrogram_base"`). It materializes the full deterministic eval
+  `DeviceStage` once via `justdata.jax.etl`, applies host NumPy `apply_audio_corruption` to the spectrogram feature key,
+  and attaches an empty `DeviceStage(())` to each returned `PipelineBundle`.
 
 ```python
 import justdata
@@ -263,15 +272,15 @@ ______________________________________________________________________
 The cross-modal parity suite in `tests/test_cross_modal_parity.py` enforces identical core contracts across both
 modalities:
 
-| Capability                                       |            Vision |                       Acoustic |
-| :----------------------------------------------- | ----------------: | -----------------------------: |
-| Acyclic `justdata.jax -> justdata.core` firewall |          required |                       required |
-| `justdata.preset.v2:` hashable `PipelineSpec`s   |          required |                       required |
-| Metadata propagation & `MetadataSidecar` views   |          required |                       required |
-| Deterministic eval views & `padding_mask`        |          required |                       required |
-| Record-/coordinate-addressed deterministic RNG   |          required |                       required |
-| Zero-collective `[D, B_local]` `per_device` mix  |          required |                       required |
-| Auto-gated stage-typed Arrow IPC v2 caching      |          required |                       required |
-| Committed-batch `ReplayState` v2 resume          |          required |                       required |
-| Corruption `PipelineBundle` builders             |          required |                       required |
-| External-oracle golden certification             | Poisson (3 tests) | 5 frontend families (23 tests) |
+| Capability                                       |            Vision |                                Acoustic |
+| :----------------------------------------------- | ----------------: | --------------------------------------: |
+| Acyclic `justdata.jax -> justdata.core` firewall |          required |                                required |
+| `justdata.preset.v2:` hashable `PipelineSpec`s   |          required |                                required |
+| Metadata propagation & `MetadataSidecar` views   |          required |                                required |
+| Deterministic eval views & `padding_mask`        |          required |                                required |
+| Record-/coordinate-addressed deterministic RNG   |          required |                                required |
+| Zero-collective `[D, B_local]` `per_device` mix  |          required |                                required |
+| Auto-gated stage-typed Arrow IPC v2 caching      |          required |                                required |
+| Committed-batch `ReplayState` v2 resume          |          required |                                required |
+| Corruption `PipelineBundle` builders             |          required |                                required |
+| External-oracle golden certification             | Poisson (3 tests) | 5 frontend families + policy (23 tests) |

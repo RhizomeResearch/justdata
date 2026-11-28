@@ -19,6 +19,7 @@ from justdata.acoustic.device.labels import (
     is_sparse_int_labels,
     prepare_labels_for_mixing,
 )
+from justdata.acoustic.host.segment import ast_waveform_buffer_length
 from justdata.jax.mixing import (
     MixingScope,
     apply_scoped_batch_mix,
@@ -71,21 +72,6 @@ def _resolve_sample_keys(
     raise ValueError(
         f"{op_name} expected a PRNG key of shape (2,) or ({batch_size}, 2), "
         f"got shape {resolved.shape}."
-    )
-
-
-def ast_waveform_buffer_length(
-    input_duration: float,
-    sample_rate: int,
-    target_length: int,
-    *,
-    hop_length: int = 160,
-    win_length: int = 400,
-) -> int:
-    """Static waveform buffer length ``T`` covering all ``target_length`` Kaldi frames."""
-    return max(
-        int(round(input_duration * sample_rate)),
-        (target_length - 1) * hop_length + win_length,
     )
 
 

@@ -31,11 +31,14 @@ def _validate_key(value: Any, name: str) -> str:
 def expand_target_index_map(
     target_index_map: jax.Array,
     max_targets: int,
+    *,
+    target_valid_mask: jax.Array | None = None,
 ) -> jax.Array:
     """Expand ``target_index_map`` (``int16[H, W]`` or ``int16[B, H, W]``) to bool masks.
 
     Indices ``0..max_targets - 1`` activate the corresponding target slot; ``-1`` (void /
     unassigned) and out-of-range indices map to ``False`` across all ``max_targets`` slots.
+    When ``target_valid_mask`` is supplied, inactive slots are additionally masked off.
     Returns ``bool[T, H, W]`` for 2D inputs or ``bool[B, T, H, W]`` for 3D inputs.
     """
     capacity = _validate_max_targets(max_targets)
@@ -47,9 +50,17 @@ def expand_target_index_map(
     slots = jnp.arange(capacity, dtype=jnp.int32)
     idx32 = index_map.astype(jnp.int32)
     if idx32.ndim == 2:
-        return idx32[None, :, :] == slots[:, None, None]
+        masks = idx32[None, :, :] == slots[:, None, None]
+        if target_valid_mask is not None:
+            valid = jnp.asarray(target_valid_mask, dtype=jnp.bool_)
+            masks = masks & valid[:, None, None]
+        return masks
     if idx32.ndim == 3:
-        return idx32[:, None, :, :] == slots[None, :, None, None]
+        masks = idx32[:, None, :, :] == slots[None, :, None, None]
+        if target_valid_mask is not None:
+            valid = jnp.asarray(target_valid_mask, dtype=jnp.bool_)
+            masks = masks & valid[:, :, None, None]
+        return masks
     raise ValueError(
         "`target_index_map` must have rank 2 [H, W] or rank 3 [B, H, W]; "
         f"got shape {index_map.shape}."

@@ -538,6 +538,64 @@ class TestHostCropsEvalViewsAndDINOv2:
         out_three = three_crop({"image": arr}, None)
         assert out_three["image"].shape == (3, 32, 32, 3)
 
+    def test_eval_view_multi_crop_uses_2d_grid_coverage(self) -> None:
+        arr = _patterned_rgb(64, 80)
+
+        # 2x2 full corner grid for num_crops=4 (max_y=32, max_x=48).
+        four_crop = EvalViewTransform(image_size=32, mode="multi_crop", num_crops=4)
+        boxes_4 = four_crop({"image": arr}, None)["view_metadata"]["crop_box"]
+        np.testing.assert_array_equal(
+            boxes_4,
+            np.array(
+                [
+                    [0, 0, 32, 32],
+                    [0, 48, 32, 32],
+                    [32, 0, 32, 32],
+                    [32, 48, 32, 32],
+                ],
+                dtype=np.int32,
+            ),
+        )
+
+        # 3x3 evenly spaced 2D grid for num_crops=9.
+        nine_crop = EvalViewTransform(image_size=32, mode="multi_crop", num_crops=9)
+        boxes_9 = nine_crop({"image": arr}, None)["view_metadata"]["crop_box"]
+        expected_9 = np.array(
+            [[y, x, 32, 32] for y in (0, 16, 32) for x in (0, 24, 48)],
+            dtype=np.int32,
+        )
+        np.testing.assert_array_equal(boxes_9, expected_9)
+
+        # Non-square num_crops=3 takes first 3 row-major points of 2x2 grid (not 1D diagonal).
+        three_crop = EvalViewTransform(image_size=32, mode="multi_crop", num_crops=3)
+        boxes_3 = three_crop({"image": arr}, None)["view_metadata"]["crop_box"]
+        np.testing.assert_array_equal(
+            boxes_3,
+            np.array(
+                [[0, 0, 32, 32], [0, 48, 32, 32], [32, 0, 32, 32]],
+                dtype=np.int32,
+            ),
+        )
+
+        # 1x2 grid centers vertically while spanning width.
+        two_crop = EvalViewTransform(image_size=32, mode="multi_crop", num_crops=2)
+        boxes_2 = two_crop({"image": arr}, None)["view_metadata"]["crop_box"]
+        np.testing.assert_array_equal(
+            boxes_2,
+            np.array([[16, 0, 32, 32], [16, 48, 32, 32]], dtype=np.int32),
+        )
+
+        # Degenerate 1D slack (height == crop_size) distributes evenly across width without duplicates.
+        wide = _patterned_rgb(32, 80)
+        boxes_wide = three_crop({"image": wide}, None)["view_metadata"]["crop_box"]
+        np.testing.assert_array_equal(
+            boxes_wide,
+            np.array(
+                [[0, 0, 32, 32], [0, 24, 32, 32], [0, 48, 32, 32]],
+                dtype=np.int32,
+            ),
+        )
+
     def test_dinov2_multicrop_transform_shapes_and_determinism(self) -> None:
         arr = _patterned_rgb(128, 128)
         op = DINOv2MultiCropTransform(

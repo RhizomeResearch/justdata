@@ -7,7 +7,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.augment.batch import AudioMixup, audio_mixup
+from justdata.acoustic.device.augment.batch import (
+    AudioCutMix,
+    AudioMixup,
+    BatchMixStyle,
+    WavMix,
+    audio_mixup,
+)
 from justdata.core.protocols import ArraySpec, BatchSchema
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
 from justdata.jax.loader import load
@@ -267,3 +273,45 @@ def test_mixup_per_device_hlo_has_zero_collectives():
     hlo = compiled.as_text()
     for collective in _FORBIDDEN_COLLECTIVES:
         assert collective not in hlo
+
+
+@pytest.mark.parametrize(
+    ("op", "batch"),
+    [
+        (
+            WavMix(alpha=0.8, prob=0.0, label_mode="single_label", num_classes=4),
+            {
+                "waveform": jnp.arange(2 * 8 * 1, dtype=jnp.float32).reshape((2, 8, 1)),
+                "label": jnp.asarray([0, 1], dtype=jnp.int32),
+            },
+        ),
+        (
+            AudioMixup(alpha=0.8, prob=0.0, label_mode="single_label", num_classes=4),
+            {
+                "features": jnp.arange(2 * 4 * 5, dtype=jnp.float32).reshape((2, 4, 5)),
+                "label": jnp.asarray([0, 1], dtype=jnp.int32),
+            },
+        ),
+        (
+            AudioCutMix(alpha=1.0, prob=0.0, label_mode="single_label", num_classes=4),
+            {
+                "features": jnp.arange(2 * 4 * 5, dtype=jnp.float32).reshape((2, 4, 5)),
+                "label": jnp.asarray([0, 1], dtype=jnp.int32),
+            },
+        ),
+        (
+            BatchMixStyle(alpha=0.4, prob=0.0, mix="frequency", layout="btf"),
+            {
+                "features": jnp.arange(2 * 4 * 5, dtype=jnp.float32).reshape((2, 4, 5)),
+            },
+        ),
+    ],
+)
+def test_batch_mixers_prob_zero_are_non_stochastic_noops(op, batch):
+    assert op.is_stochastic is False
+    stage = DeviceStage((op,))
+    assert stage.is_stochastic is False
+
+    out = stage(batch)
+    for key, expected in batch.items():
+        np.testing.assert_array_equal(np.asarray(out[key]), np.asarray(expected))

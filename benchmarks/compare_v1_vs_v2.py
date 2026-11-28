@@ -14,7 +14,8 @@ Enforces the v2.0.0 performance non-regression gate against unthrottled
 - End-to-end training step latency (ms) ``<= v1.7.0 (deterministic=False)``
 - Zero leaked ``/dev/shm`` segments across all v2.0.0 cells and resource audits
 - ``>= 90%`` per-host input scaling efficiency across simulated/real multi-host runs
-  when multi-host scaling data is present
+  when multi-host scaling data is present (reported explicitly as ``SKIPPED`` when
+  absent unless ``--require-multihost`` is passed)
 
 Additionally prints the speedup comparison against ``v1.7.0 (deterministic=True)``.
 Exits ``0`` on full PASS and ``1`` on any regression or validation error.
@@ -128,6 +129,7 @@ def compare_reports(
     resources_data: dict[str, Any] | None = None,
     min_scaling_efficiency: float = 0.90,
     tolerance: float = 0.0,
+    require_multihost: bool = False,
 ) -> tuple[bool, str, list[str]]:
     """Compare v1.7.0 and v2.0.0 benchmark reports and return ``(passed, table, failures)``."""
     v1_map = _index_v1_entries(v1_data)
@@ -299,7 +301,8 @@ def compare_reports(
         if resources_data is not None and resources_data.get("multihost_scaling")
         else v2_data.get("multihost_scaling")
     )
-    if mh_data is not None:
+    mh_runs = mh_data.get("runs", []) if isinstance(mh_data, dict) else []
+    if mh_data is not None and mh_runs:
         mh_headers = [
             "Hosts (P)",
             "B_host",
@@ -312,16 +315,19 @@ def compare_reports(
             "Gate",
         ]
         mh_rows: list[list[str]] = []
-        for run in mh_data.get("runs", []):
+        has_multi_process = False
+        for run in mh_runs:
             p_count = int(run["num_processes"])
             eff = float(run["per_host_scaling_efficiency"])
             leaked = int(run.get("leaked_shm_segments", 0))
             run_fail: list[str] = []
-            if p_count > 1 and eff < min_scaling_efficiency:
-                run_fail.append(
-                    f"multihost P={p_count}: scaling efficiency {eff * 100:.2f}% "
-                    f"< {min_scaling_efficiency * 100:.1f}%"
-                )
+            if p_count > 1:
+                has_multi_process = True
+                if eff < min_scaling_efficiency:
+                    run_fail.append(
+                        f"multihost P={p_count}: scaling efficiency {eff * 100:.2f}% "
+                        f"< {min_scaling_efficiency * 100:.1f}%"
+                    )
             if leaked != 0:
                 run_fail.append(
                     f"multihost P={p_count}: leaked {leaked} /dev/shm segments"
@@ -340,6 +346,10 @@ def compare_reports(
                     "FAIL" if run_fail else "PASS",
                 ]
             )
+        if require_multihost and not has_multi_process:
+            failures.append(
+                "Required multi-host scaling gate needs at least one P > 1 run."
+            )
         sections.extend(
             [
                 "",
@@ -348,6 +358,39 @@ def compare_reports(
                 _format_markdown_table(mh_headers, mh_rows),
             ]
         )
+        mh_status = "verified"
+    elif require_multihost:
+        reason = (
+            "`multihost_scaling` present but contains no runs"
+            if mh_data is not None
+            else "missing `multihost_scaling` data (pass --resources-json or merge resources report into --v2-json)"
+        )
+        failures.append(f"Required multi-host scaling gate failed: {reason}.")
+        sections.extend(
+            [
+                "",
+                "### Multi-Host Per-Host Input Scaling Efficiency",
+                "",
+                f"FAIL: {reason} (`--require-multihost` is set).",
+            ]
+        )
+        mh_status = "FAIL"
+    else:
+        reason = (
+            "`multihost_scaling` present but contains no runs"
+            if mh_data is not None
+            else "`multihost_scaling` data not present in `--v2-json` or `--resources-json`"
+        )
+        sections.extend(
+            [
+                "",
+                "### Multi-Host Per-Host Input Scaling Efficiency",
+                "",
+                f"SKIPPED: {reason} (pass `--require-multihost` to enforce the "
+                f"`>= {min_scaling_efficiency * 100:.0f}%` multi-host scaling gate).",
+            ]
+        )
+        mh_status = "SKIPPED"
 
     if resources_data is not None:
         res_leaked = int(
@@ -361,9 +404,14 @@ def compare_reports(
     passed = len(failures) == 0
     sections.append("")
     if passed:
+        mh_note = (
+            "multi-host scaling verified"
+            if mh_status == "verified"
+            else "multi-host scaling SKIPPED"
+        )
         sections.append(
             f"VERDICT: PASS ({len(matched_keys)} workload cells verified; "
-            "0 regressions vs v1.7.0 deterministic=False; 0 leaked /dev/shm segments)."
+            f"0 regressions vs v1.7.0 deterministic=False; 0 leaked /dev/shm segments; {mh_note})."
         )
     else:
         sections.append(f"VERDICT: FAIL ({len(failures)} check(s) failed):")
@@ -380,6 +428,11 @@ def main() -> None:
     parser.add_argument("--resources-json", type=Path, default=None)
     parser.add_argument("--min-scaling-efficiency", type=float, default=0.90)
     parser.add_argument("--tolerance", type=float, default=0.0)
+    parser.add_argument(
+        "--require-multihost",
+        action="store_true",
+        help="Fail if multi-host scaling data (including at least one P > 1 run) is absent.",
+    )
     parser.add_argument("--markdown-out", type=Path, default=None)
     args = parser.parse_args()
 
@@ -397,6 +450,7 @@ def main() -> None:
         resources_data=resources_data,
         min_scaling_efficiency=args.min_scaling_efficiency,
         tolerance=args.tolerance,
+        require_multihost=args.require_multihost,
     )
     print(output)
     if args.markdown_out is not None:

@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, fields, is_dataclass
 import hashlib
 import importlib
+import math
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -22,8 +23,10 @@ from justdata.core._storage import (
     verify_store,
 )
 from justdata.core.executed_config import canonical_config_json
-from justdata.core.protocols import HostTransform, RecordSource
+from justdata.core.protocols import BatchSchema, HostTransform, RecordSource
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
+
+_SHM_MIN_NBYTES = 65_536
 
 CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
 ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
@@ -377,11 +380,28 @@ def _fallback_iter_canonical_records(
         yield sample
 
 
+def _estimate_record_shm_bytes_from_schema(host_schema: BatchSchema) -> int | None:
+    """Estimate single-record SHM bytes from concrete schema shapes, or None if dynamic."""
+    total = 0
+    for _path, spec in host_schema.to_leaves():
+        if len(spec.shape) == 0 or spec.dtype == "string":
+            continue
+        inner = spec.shape[1:]
+        if any(dim is None for dim in inner):
+            return None
+        concrete_inner = tuple(int(dim) for dim in inner if dim is not None)
+        nbytes = math.prod(concrete_inner) * np.dtype(spec.dtype).itemsize
+        if nbytes >= _SHM_MIN_NBYTES:
+            total += nbytes
+    return total
+
+
 def _stream_canonical_host_records(
     source: RecordSource,
     transforms: Sequence[HostTransform],
     *,
     loader_options: LoaderOptions,
+    estimated_shm_record_bytes: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     try:
         engine_mod = importlib.import_module("justdata.core.engine")
@@ -400,6 +420,7 @@ def _stream_canonical_host_records(
                 run_seed=loader_options.seed,
                 epoch=0,
                 view=loader_options.view,
+                estimated_shm_record_bytes=estimated_shm_record_bytes,
             )
         )
     return _fallback_iter_canonical_records(
@@ -438,13 +459,29 @@ def materialize_host_cache(
         raise TypeError("loader_options must be a LoaderOptions.")
     if not isinstance(topology, TopologySpec):
         raise TypeError("topology must be a TopologySpec.")
-    del froze_stochastic  # Already encoded in fingerprint by caller.
+    if not isinstance(froze_stochastic, bool):
+        raise TypeError("froze_stochastic must be a boolean.")
+
+    transforms: tuple[HostTransform, ...] = (
+        plan.host.preprocess
+        if resolved_cutpoint == "host_preprocessed"
+        else (*plan.host.preprocess, *plan.host.augment)
+    )
+    root = Path(policy.path).absolute()
+    if (
+        froze_stochastic or any(op.is_stochastic for op in transforms)
+    ) and not policy.allow_stochastic_freeze:
+        raise CacheError(
+            "stochastic_upstream",
+            root,
+            f"Cutpoint {resolved_cutpoint!r} freezes a stochastic host transform; "
+            "set allow_stochastic_freeze=True to freeze epoch 0.",
+        )
 
     existing = open_cached_store(policy, expected_fingerprint=fingerprint)
     if existing is not None:
         return existing
 
-    root = Path(policy.path).absolute()
     if not root.parent.is_dir():
         raise CacheError(
             "invalid_path",
@@ -452,10 +489,10 @@ def materialize_host_cache(
             f"Cache parent directory does not exist: {root.parent}",
         )
 
-    transforms: tuple[HostTransform, ...] = (
-        plan.host.preprocess
-        if resolved_cutpoint == "host_preprocessed"
-        else (*plan.host.preprocess, *plan.host.augment)
+    est_shm_record_bytes: int | None = (
+        _estimate_record_shm_bytes_from_schema(plan.host_schema)
+        if resolved_cutpoint == "host_ready"
+        else None
     )
 
     try:
@@ -475,7 +512,10 @@ def materialize_host_cache(
                 return existing
 
             records = _stream_canonical_host_records(
-                source, transforms, loader_options=loader_options
+                source,
+                transforms,
+                loader_options=loader_options,
+                estimated_shm_record_bytes=est_shm_record_bytes,
             )
             try:
                 for sample in records:

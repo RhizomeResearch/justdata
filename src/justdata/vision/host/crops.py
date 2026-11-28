@@ -133,6 +133,17 @@ def eval_view_count(
     return base_crops * (2 if include_flip else 1)
 
 
+def _resolve_eval_view_resize_size(
+    image_size: int,
+    resize_size: int | Literal["auto"] | None,
+    mode: EvalViewMode,
+) -> int | None:
+    resolved = resolve_eval_resize_size(image_size, resize_size)
+    if resolved is None and mode == "resize_crop":
+        return int(image_size / 0.875)
+    return resolved
+
+
 def eval_view_descriptors(
     image_size: int,
     *,
@@ -143,7 +154,7 @@ def eval_view_descriptors(
     interpolation: InterpolationMode = "bilinear",
 ) -> tuple[dict[str, Any], ...]:
     """Return deterministic view descriptors matching ``EvalViewTransform`` ordering."""
-    resolved_resize = resolve_eval_resize_size(image_size, resize_size)
+    resolved_resize = _resolve_eval_view_resize_size(image_size, resize_size, mode)
     base_crops = num_crops if mode == "multi_crop" else 1
     if mode != "multi_crop" or base_crops == 1:
         crop_names = ("center",)
@@ -529,8 +540,27 @@ def _eval_view_crop_boxes(
             dtype=np.int32,
         )
 
-    ys = np.round(np.linspace(0.0, float(max_y), num_crops)).astype(np.int32)
-    xs = np.round(np.linspace(0.0, float(max_x), num_crops)).astype(np.int32)
+    if max_y == 0 and max_x > 0:
+        rows, cols = 1, num_crops
+    elif max_x == 0 and max_y > 0:
+        rows, cols = num_crops, 1
+    else:
+        cols = math.ceil(math.sqrt(num_crops))
+        rows = math.ceil(num_crops / cols)
+
+    row_ys = (
+        np.array([center_y], dtype=np.int32)
+        if rows == 1
+        else np.round(np.linspace(0.0, float(max_y), rows)).astype(np.int32)
+    )
+    col_xs = (
+        np.array([center_x], dtype=np.int32)
+        if cols == 1
+        else np.round(np.linspace(0.0, float(max_x), cols)).astype(np.int32)
+    )
+    grid_y, grid_x = np.meshgrid(row_ys, col_xs, indexing="ij")
+    ys = grid_y.reshape(-1)[:num_crops]
+    xs = grid_x.reshape(-1)[:num_crops]
     sizes = np.full((num_crops,), crop_size, dtype=np.int32)
     return np.stack([ys, xs, sizes, sizes], axis=1)
 
@@ -636,18 +666,15 @@ class EvalViewTransform:
         )
 
     def _resize_image(self, image: np.ndarray) -> tuple[np.ndarray, float]:
-        resolved_resize = resolve_eval_resize_size(self.image_size, self.resize_size)
+        resolved_resize = _resolve_eval_view_resize_size(
+            self.image_size, self.resize_size, self.mode
+        )
         h, w = int(image.shape[0]), int(image.shape[1])
         min_side = min(h, w)
 
-        if self.mode == "resize_crop" or resolved_resize is not None:
-            target = (
-                resolved_resize
-                if resolved_resize is not None
-                else int(self.image_size / 0.875)
-            )
+        if resolved_resize is not None:
             return resize_short_side_uint8(
-                image, target, interpolation=self.interpolation
+                image, resolved_resize, interpolation=self.interpolation
             )
 
         if min_side < self.image_size:

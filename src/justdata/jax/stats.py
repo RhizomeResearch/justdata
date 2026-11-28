@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from justdata.core.metadata import python_value
 from justdata.core.stats import WelfordAccumulator
 from justdata.jax.etl import iter_valid_device_batches
+
+if TYPE_CHECKING:
+    from justdata.jax.loader import PipelineBundle
 
 
 def _normalize_axes(axes: Sequence[str | int]) -> tuple[str | int, ...]:
@@ -55,7 +58,7 @@ def _hashable_group_value(value: Any) -> Any:
 
 
 def compute_feature_stats(
-    bundle: Any,
+    bundle: PipelineBundle,
     *,
     feature_key: str,
     axes: Sequence[str | int],

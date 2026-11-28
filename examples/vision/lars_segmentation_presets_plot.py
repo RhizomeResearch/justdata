@@ -56,10 +56,10 @@ def _batch_single_sample(sample: dict[str, Any], row_index: int) -> dict[str, An
         else:
             batched[key] = jnp.asarray(value)[None]
     batched["padding_mask"] = jnp.array([True], dtype=jnp.bool_)
-    batched["global_record_index"] = jnp.array([row_index], dtype=jnp.int32)
+    batched["global_record_index"] = np.array([row_index], dtype=np.int64)
     batched["epoch"] = jnp.asarray(0, dtype=jnp.int32)
     batched["view"] = jnp.asarray(0, dtype=jnp.int32)
-    batched["batch_index"] = jnp.asarray(row_index, dtype=jnp.int32)
+    batched["batch_index"] = np.asarray(row_index, dtype=np.int64)
     return batched
 
 

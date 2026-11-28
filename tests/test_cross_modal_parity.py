@@ -587,3 +587,91 @@ def test_docs_and_examples_cover_both_modalities() -> None:
     for vision_example, acoustic_example in example_pairs:
         assert (REPO_ROOT / vision_example).is_file()
         assert (REPO_ROOT / acoustic_example).is_file()
+
+
+@pytest.mark.parametrize("modality", ["vision", "acoustic"])
+def test_cross_modal_single_xla_compilation_across_batches_and_sentinel_tail(
+    modality: str,
+) -> None:
+    """Both vision and acoustic DeviceStage + iter_ready compile exactly once across full and sentinel-padded tail batches."""
+    source = _vision_source(5) if modality == "vision" else _acoustic_source(5)
+    if modality == "vision":
+        spec = _vision_spec().replace(mixup_alpha=0.8)
+        output_key = "image"
+    else:
+        spec = _acoustic_spec()
+        output_key = "features"
+    topo = TopologySpec()
+
+    # 5 examples with global_batch_size=2 -> 3 batches: [True, True], [True, True], [True, False].
+    for mode in ("eval", "train"):
+        opts = LoaderOptions(
+            global_batch_size=2,
+            mode=mode,
+            seed=11,
+            num_workers=1,
+            drop_remainder=False,
+        )
+        bundle = justdata.load(source, None, spec, loader_options=opts, topology=topo)
+        assert bundle.cardinality == 3
+
+        # 1. Explicit jax.jit(bundle.device_transform) compiles once with zero recompilations.
+        trace_calls = {"count": 0}
+        if bundle.device_transform.is_stochastic:
+
+            @jax.jit
+            def _traced_stoch(b: dict, k: jax.Array) -> dict:
+                trace_calls["count"] += 1
+                return bundle.device_transform(b, k)
+
+            jitted_direct = jax.jit(bundle.device_transform)
+            with bundle.iter_device(prefetch=1, epoch=0) as dev_it:
+                dev_batches = list(dev_it)
+            assert len(dev_batches) == 3
+            np.testing.assert_array_equal(
+                np.asarray(dev_batches[-1]["padding_mask"]), [True, False]
+            )
+            for dev_batch in dev_batches:
+                out_a = _traced_stoch(dev_batch, bundle.run_key)
+                out_b = jitted_direct(dev_batch, bundle.run_key)
+                np.testing.assert_array_equal(
+                    np.asarray(out_a[output_key]), np.asarray(out_b[output_key])
+                )
+        else:
+
+            @jax.jit
+            def _traced_det(b: dict) -> dict:
+                trace_calls["count"] += 1
+                return bundle.device_transform(b, None)
+
+            jitted_direct = jax.jit(lambda b: bundle.device_transform(b, None))
+            with bundle.iter_device(prefetch=1, epoch=0) as dev_it:
+                dev_batches = list(dev_it)
+            assert len(dev_batches) == 3
+            np.testing.assert_array_equal(
+                np.asarray(dev_batches[-1]["padding_mask"]), [True, False]
+            )
+            for dev_batch in dev_batches:
+                out_a = _traced_det(dev_batch)
+                out_b = jitted_direct(dev_batch)
+                np.testing.assert_array_equal(
+                    np.asarray(out_a[output_key]), np.asarray(out_b[output_key])
+                )
+
+        assert trace_calls["count"] == 1
+        assert jitted_direct._cache_size() == 1
+
+        # 2. bundle.iter_ready() compiles exactly once across full and sentinel-padded tail batches.
+        with bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
+            assert ready_it.is_jitted is True
+            ready_batches = list(ready_it)
+            assert len(ready_batches) == 3
+            np.testing.assert_array_equal(
+                np.asarray(ready_batches[-1]["padding_mask"]), [True, False]
+            )
+            compiled_fn = (
+                ready_it._compiled_with_key
+                if ready_it._key is not None
+                else ready_it._compiled
+            )
+            assert compiled_fn._cache_size() == 1

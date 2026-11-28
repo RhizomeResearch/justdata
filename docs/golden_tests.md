@@ -85,7 +85,9 @@ uv sync
 
 The report guard requires **exactly 26 tests and zero skips**:
 
-- **23 acoustic frontend golden tests** (`tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py`)
+- **23 acoustic golden tests**: 17 frontend tests across
+  `tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py` plus 6 fixture-policy tests in
+  `tests/acoustic/test_golden_fixture_policy.py`
 - **3 vision Poisson seamless cloning golden tests** (`tests/test_golden_poisson.py`)
 
 The GitLab `golden` job is manual because of dependency cost, but it is not allowed to fail and is required before PyPI
@@ -98,9 +100,11 @@ tag publication.
   sizes (passing `mask.copy()` because OpenCV 5 mutates the mask array in-place). OpenCV solves in `float32` and
   `justdata` in `float64`, and both truncate toward zero, so the test allows at most 1 `uint8` level of difference on
   fewer than 0.1% of pixels.
-- Vision preset contracts live in `tests/test_vision_preset_contracts.py` (pinning `justdata.preset.v2:` hashes, static
-  schemas, normalization, and deterministic eval behavior); no vision preset currently claims a golden certification
-  level.
+- Vision preset contracts live in `tests/test_vision_preset_contracts.py` (validating the 16 classification/SSL vision
+  presets and 5 aliases for `justdata.preset.v2:` hex format, distinctness, round-trip hash stability, normalization,
+  and deterministic eval contracts) and in `tests/test_presets.py` / `tests/test_segmentation_presets.py` (covering the
+  4 dense segmentation presets `kitti_road`, `segmentation_a1`, `segmentation_a2`, and `segmentation_a3`); no vision
+  preset currently claims a golden certification level.
 - Deterministic v1.7.0-vs-v2.0 numerical parity (`float32` scale/norm, `float64` geometry & Welford stats, Pillow
   `center_crop`, dense replay/restoration, and `2.0.0` corruptions) is verified in the default non-golden suite by
   `tests/test_v1_numerical_parity.py` against `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.

@@ -72,13 +72,13 @@ entrypoints.
   `per_device` `[D, B_local]` `vmap`; `[mixing.py:sample_valid_partner_indices]` and
   `[mixing.py:_invoke_local_with_mask_guard]` ensure padded rows (`padding_mask == False`) are never chosen as mix
   partners and padded rows or shards with `<= 1` valid row remain exact identities.
-- **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_build_bundle]` and `[loader.py:load_inventory]`
-  forbid `pre_filter` on `AdmittedInventory`; `[loader.py:load_replay_epoch]` forbids
-  `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies exact `ReplayState` parity, and rejects
-  mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:iter_valid_device_batches]` and
-  `[stats.py:compute_feature_stats]` require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats);
-  `[prefetch.py:ReadyBatchIterator]` JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when
-  `num_workers == 0`.
+- **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_build_bundle]` rejects `pre_filter` on
+  `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
+  `[loader.py:load_replay_epoch]` forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies
+  exact `ReplayState` parity, and rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`);
+  `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]`, and `[stats.py:compute_feature_stats]`
+  require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]`
+  JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
 
 ## Side Effects
 

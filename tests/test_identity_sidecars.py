@@ -456,9 +456,10 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
     blur_view = corruption_view_descriptor(blur_desc, severity=3, domain="image")
 
     records = [source.get_record_metadata(i) for i in range(len(source))]
-    valid_sidecar = MetadataSidecar.from_metadata(records)
+    valid_sidecar = MetadataSidecar()
     for rec in records:
-        valid_sidecar.add_view_metadata(stable_int64_hash(rec["example_id"]), blur_view)
+        valid_sidecar.record_metadata(rec, view_metadata=blur_view)
+    valid_sidecar.immutable = True
 
     cache = CachePolicy(
         tmp_path / "blur_cache",
@@ -579,3 +580,96 @@ def test_corrupted_vision_spec_json_and_dict_roundtrip() -> None:
     }
     with pytest.raises(TypeError, match="PipelineSpec"):
         CorruptedVisionSpec.from_dict(non_spec_justdata)
+
+
+def test_immutable_sidecar_rejects_direct_mutation_and_aligns_numeric_views(
+    tmp_path: Path,
+) -> None:
+    # 1. Direct construction with immutable=True rejects add/add_view/add_view_metadata.
+    empty_imm = MetadataSidecar(immutable=True)
+    with pytest.raises(ValueError, match="immutable"):
+        empty_imm.add(1, {"example_id": 1}, identity={"example_id": 1})
+    with pytest.raises(ValueError, match="immutable"):
+        empty_imm.add_view(1, 2, {"severity": 1})
+    with pytest.raises(ValueError, match="immutable"):
+        empty_imm.add_view_metadata(1, {"severity": 1})
+
+    # 2. from_metadata finishes populating and locks immutability.
+    from_meta = MetadataSidecar.from_metadata([{"example_id": "a", "tag": "x"}])
+    assert from_meta.immutable is True
+    orig_digest = from_meta.digest()
+    with pytest.raises(ValueError, match="immutable"):
+        from_meta.add(99, {"example_id": 99}, identity={"example_id": 99})
+    with pytest.raises(ValueError, match="immutable"):
+        from_meta.add_view(stable_int64_hash("a"), 7, {"severity": 2})
+    with pytest.raises(ValueError, match="immutable"):
+        from_meta.add_view_metadata(stable_int64_hash("a"), {"severity": 2})
+    assert from_meta.digest() == orig_digest
+
+    # 3. from_inventory finishes populating and locks immutability.
+    payload = tmp_path / "sample.bin"
+    payload.write_bytes(b"abc")
+    digest = hashlib.sha256(b"abc").hexdigest()
+    inv_src = InventorySource(
+        splits={
+            "eval": [
+                InventoryRecord(
+                    "inv-a",
+                    assets={"payload": InventoryAsset(payload, digest)},
+                    metadata={"quality": 3},
+                )
+            ]
+        },
+        reader=lambda _p, _m: {
+            "features": np.ones((2, 2), dtype=np.float32),
+            "label": np.int32(0),
+        },
+    )
+    admitted = admit_inventory(
+        {"src": inv_src},
+        {"src": ["eval"]},
+        inventory_id="imm-inv",
+        snapshot_dir=tmp_path / "imm_inv",
+        output_signature={
+            "features": ArraySpec((2, 2), "float32"),
+            "label": ArraySpec((), "int32"),
+        },
+    )
+    try:
+        from_inv = MetadataSidecar.from_inventory(admitted)
+        assert from_inv.immutable is True
+        inv_digest = from_inv.digest()
+        with pytest.raises(ValueError, match="immutable"):
+            from_inv.add(10, {"example_id": 10}, identity={"example_id": 10})
+        with pytest.raises(ValueError, match="immutable"):
+            from_inv.add_view_metadata(stable_int64_hash("inv-a"), {"severity": 1})
+        assert from_inv.digest() == inv_digest
+    finally:
+        admitted.close()
+
+    # 4. record_metadata records and validates numeric-only non-empty views, and ignores {}.
+    numeric_view = {"severity": 2, "crop_index": 1}
+    expected_vid = MetadataSidecar.view_key(numeric_view)
+    sc = MetadataSidecar()
+    row_id, vid = sc.record_metadata(
+        {"example_id": "rec-0", "score": 1}, view_metadata=numeric_view
+    )
+    assert vid == expected_vid
+    assert sc.view_records[(row_id, expected_vid)] == numeric_view
+
+    row_id_empty, vid_empty = sc.record_metadata(
+        {"example_id": "rec-0", "score": 1}, view_metadata={}
+    )
+    assert row_id_empty == row_id
+    assert vid_empty == 0
+    assert len(sc.view_records) == 1
+
+    sc.immutable = True
+    assert sc.record_metadata(
+        {"example_id": "rec-0", "score": 1}, view_metadata=numeric_view
+    ) == (row_id, expected_vid)
+    with pytest.raises(ValueError, match="Unknown or conflicting sidecar view"):
+        sc.record_metadata(
+            {"example_id": "rec-0", "score": 1},
+            view_metadata={"severity": 3, "crop_index": 1},
+        )

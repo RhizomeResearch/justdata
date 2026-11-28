@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import importlib
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, overload
 
 from justdata.acoustic.configs import (
     AudioPreset,
@@ -15,12 +15,15 @@ from justdata.acoustic.configs import (
     frontend_output_kind,
 )
 from justdata.acoustic.host.corruptions import (
+    DEFAULT_AUDIO_CORRUPTION_VERSION,
     AudioCorruptionTransform,
     apply_audio_corruption,
     get_audio_corruption,
     has_audio_corruption,
+    list_audio_corruption_versions,
     list_audio_corruptions,
     register_audio_corruption,
+    resolve_audio_corruption_version,
 )
 from justdata.acoustic.host.corruptions.registry import _validate_severity
 from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
@@ -115,6 +118,7 @@ class CorruptedAudioSpec(PipelineSpec):
     severity: int
     corruption_domain: Literal["waveform", "spectrogram"] = "waveform"
     corruption_config: tuple[tuple[str, Any], ...] | None = None
+    corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
 
     def __post_init__(self) -> None:
         if isinstance(self.corruption_config, Mapping):
@@ -138,7 +142,9 @@ class CorruptedAudioSpec(PipelineSpec):
             )
         if not isinstance(self.corruption_name, str) or not self.corruption_name:
             raise ValueError("corruption_name must be a non-empty string.")
-        get_audio_corruption(self.corruption_name)
+        if not isinstance(self.corruption_version, str) or not self.corruption_version:
+            raise ValueError("corruption_version must be a non-empty string.")
+        get_audio_corruption(self.corruption_name, version=self.corruption_version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
         if self.corruption_domain not in ("waveform", "spectrogram"):
@@ -199,6 +205,7 @@ class CorruptedAudioSpec(PipelineSpec):
             severity=self.severity,
             domain=self.corruption_domain,
             config=_thaw_config_mapping(self.corruption_config),
+            version=self.corruption_version,
         )
         base_plan = self.base_spec.compile(
             mode,
@@ -242,6 +249,7 @@ class CorruptedSpectrogramSpec(PipelineSpec):
     severity: int
     input_key: str = "features"
     corruption_config: tuple[tuple[str, Any], ...] | None = None
+    corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
 
     def __post_init__(self) -> None:
         if isinstance(self.corruption_config, Mapping):
@@ -265,7 +273,9 @@ class CorruptedSpectrogramSpec(PipelineSpec):
             )
         if not isinstance(self.corruption_name, str) or not self.corruption_name:
             raise ValueError("corruption_name must be a non-empty string.")
-        get_audio_corruption(self.corruption_name)
+        if not isinstance(self.corruption_version, str) or not self.corruption_version:
+            raise ValueError("corruption_version must be a non-empty string.")
+        get_audio_corruption(self.corruption_name, version=self.corruption_version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
         if not isinstance(self.input_key, str) or not self.input_key:
@@ -339,6 +349,7 @@ class CorruptedSpectrogramSpec(PipelineSpec):
             domain="spectrogram",
             input_key=self.input_key,
             config=_thaw_config_mapping(self.corruption_config),
+            version=self.corruption_version,
         )
         view_desc = transform.view_descriptor()
         if base_plan.view_descriptors:
@@ -454,7 +465,7 @@ def _materialize_spectrogram_base(
         active_source,
         base_plan,
         policy,
-        resolved_cutpoint=cast(str, None),
+        resolved_cutpoint=None,
         fingerprint=fingerprint,
         loader_options=loader_options,
         topology=topology,
@@ -476,6 +487,7 @@ def create_audio_corruption_datasets(
     loader_options: LoaderOptions,
     corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
+    corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
@@ -496,6 +508,7 @@ def create_audio_corruption_datasets(
     loader_options: LoaderOptions,
     corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
+    corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
@@ -515,6 +528,7 @@ def create_audio_corruption_datasets(
     loader_options: LoaderOptions,
     corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
+    corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
@@ -529,7 +543,8 @@ def create_audio_corruption_datasets(
     ``loader_options.mode == "eval"``, single-host topology (``process_count == 1``), and
     exactly one of ``cache`` or ``cache_dir``; materializes the full deterministic eval
     ``DeviceStage`` once via ``justdata.jax.etl`` and attaches ``DeviceStage(())`` to each
-    returned ``PipelineBundle``.
+    returned ``PipelineBundle``. Built-in acoustic corruptions resolve to version
+    ``"2.0.0"`` by default unless overridden via ``corruption_versions``.
     """
     from justdata.core.cache import CachePolicy
     from justdata.jax.loader import load
@@ -563,11 +578,15 @@ def create_audio_corruption_datasets(
                     f"Each corruption type must be a non-empty string; got {item!r}."
                 )
 
-    for name in c_list:
-        get_audio_corruption(name)
-
     if corruption_configs is not None and not isinstance(corruption_configs, Mapping):
         raise TypeError("corruption_configs must be a mapping or None.")
+    if corruption_versions is not None and not isinstance(corruption_versions, Mapping):
+        raise TypeError("corruption_versions must be a mapping or None.")
+
+    resolved_corruptions = [
+        (name, resolve_audio_corruption_version(name, corruption_versions))
+        for name in c_list
+    ]
 
     if corruption_domain == "waveform":
         if cache_dir is not None:
@@ -576,7 +595,7 @@ def create_audio_corruption_datasets(
                 "pass `cache: CachePolicy` for waveform corruptions."
             )
         bundles: list[PipelineBundle] = []
-        for name in c_list:
+        for name, version in resolved_corruptions:
             cfg = (
                 corruption_configs.get(name) if corruption_configs is not None else None
             )
@@ -586,6 +605,7 @@ def create_audio_corruption_datasets(
                 severity=validated_severity,
                 corruption_domain="waveform",
                 corruption_config=_freeze_config_mapping(cfg),
+                corruption_version=version,
             )
             bundles.append(
                 load(
@@ -658,7 +678,7 @@ def create_audio_corruption_datasets(
     )
 
     spec_bundles: list[PipelineBundle] = []
-    for name in c_list:
+    for name, version in resolved_corruptions:
         cfg = corruption_configs.get(name) if corruption_configs is not None else None
         wrapped_spec = CorruptedSpectrogramSpec(
             base_spec=spec,
@@ -666,6 +686,7 @@ def create_audio_corruption_datasets(
             severity=validated_severity,
             input_key=output_key,
             corruption_config=_freeze_config_mapping(cfg),
+            corruption_version=version,
         )
         spec_bundles.append(
             load(
@@ -687,6 +708,7 @@ __all__ = [
     "create_audio_corruption_datasets",
     "get_audio_corruption",
     "has_audio_corruption",
+    "list_audio_corruption_versions",
     "list_audio_corruptions",
     "register_audio_corruption",
 ]

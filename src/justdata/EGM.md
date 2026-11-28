@@ -73,8 +73,8 @@ flowchart TD
     geometry and target packing, Poisson blending, compositing, filters, color spaces, and horizon geometry.
     - `./vision/host/corruptions/EGM.md`: 19 pure-CPU Mini-C, standard, and continuous-strength photometric corruptions
       and stack composition.
-    - `./vision/host/sources/EGM.md`: Picklable `RecordSource` adapters for Hugging Face (`hf:`), Zenodo (`zenodo:`),
-      WILDS (`wilds:`), and lazy TFDS (`tfds:`).
+    - `./vision/host/sources/EGM.md`: Picklable `RecordSource` adapters for local file pairs (`files.py`,
+      `FilePairRecordSource`), Hugging Face (`hf:`), Zenodo (`zenodo:`), WILDS (`wilds:`), and lazy TFDS (`tfds:`).
   - `./vision/device/EGM.md`: Pure-JAX normalization, photometric distortion, color jitter, solarize/blur, random
     erasing, zero-collective Mixup/CutMix, late target index expansion, and logit upsampling ops.
 - `./acoustic/EGM.md`: Acoustic modality root (`AudioSample` schema, `AudioPreset` specs, 27 built-in presets, dataset
@@ -82,7 +82,7 @@ flowchart TD
   - `./acoustic/host/EGM.md`: JAX-free CPU `soundfile`/`av` decoding, `soxr` resampling, channel selection,
     preprocessing, segmentation, eval views, metadata encoding, and 10 waveform augmentations.
     - `./acoustic/host/sources/EGM.md`: Hugging Face (`hf_audio:` forcing `Audio(decode=False)`), local manifest
-      (`local_audio:`), and DCASE 2025 Task 1 (`dcase2025:`) `RecordSource`s.
+      (`local_audio:`), and DCASE 2025 Task 1 (`dcase2025:` / `dcase2025_task1`) `RecordSource`s.
     - `./acoustic/host/corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and
       `AudioCorruptionTransform`.
   - `./acoustic/device/EGM.md`: Pure-JAX `DeviceStage` compiler, feature normalization, layout/dtype conversion, and

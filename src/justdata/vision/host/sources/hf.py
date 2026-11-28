@@ -142,15 +142,19 @@ class HFVisionRecordSource:
         if mask_dtype not in ("uint8", "uint16"):
             raise ValueError("mask_dtype must be 'uint8' or 'uint16'.")
 
+        col_names = tuple(getattr(dataset, "column_names", ()) or ())
         cast_cols = [image_column]
+        mask_targets: list[tuple[str, str]] = []
         if mask_column is not None:
             cast_cols.append(mask_column)
+            mask_targets.append((mask_column, "mask"))
         else:
-            col_names = getattr(dataset, "column_names", ()) or ()
             if "mask" in col_names:
                 cast_cols.append("mask")
+                mask_targets.append(("mask", "mask"))
             if "panoptic_mask" in col_names:
                 cast_cols.append("panoptic_mask")
+                mask_targets.append(("panoptic_mask", "panoptic_mask"))
 
         self._dataset = _force_undecoded_image_columns(
             dataset, cast_cols, datasets_mod=_datasets_mod
@@ -159,7 +163,12 @@ class HFVisionRecordSource:
         self._split = str(split)
         self._image_column = str(image_column)
         self._label_column = str(label_column)
-        self._mask_column = mask_column
+        self._mask_column = (
+            mask_column
+            if mask_column is not None
+            else ("mask" if "mask" in col_names else None)
+        )
+        self._mask_targets: tuple[tuple[str, str], ...] = tuple(mask_targets)
         self._mask_dtype: Literal["uint8", "uint16"] = mask_dtype
         self._max_bytes = max_bytes
         self._max_dim = max_dim
@@ -231,16 +240,17 @@ class HFVisionRecordSource:
             else:
                 record["label"] = label_arr
 
-        if self._mask_column is not None and self._mask_column in row:
-            raw_mask = row[self._mask_column]
-            if raw_mask is not None:
-                record["mask"] = decode_mask_payload(
-                    raw_mask,
-                    dtype=self._mask_dtype,
-                    max_bytes=self._max_bytes,
-                    max_dim=self._max_dim,
-                    max_pixels=self._max_pixels,
-                )
+        for col_name, out_key in self._mask_targets:
+            if col_name in row:
+                raw_mask = row[col_name]
+                if raw_mask is not None:
+                    record[out_key] = decode_mask_payload(
+                        raw_mask,
+                        dtype=self._mask_dtype,
+                        max_bytes=self._max_bytes,
+                        max_dim=self._max_dim,
+                        max_pixels=self._max_pixels,
+                    )
         return record
 
     def source_digest(self) -> str:

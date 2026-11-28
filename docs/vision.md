@@ -70,7 +70,7 @@ into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
    2. Photometrics: PhotometricDistortionOp (source_valid_mask-masked contrast + CONSTANT restore)
       or unmasked ColorJitterOp or DINOv2PhotometricOp (ColorJitter, Grayscale, 9x9 separable GaussianBlur, Solarize)
    3. NormalizeImage (mean_std or per_image) -> optional PermuteNHWCToNCHW
-   4. RandomErasingOp -> zero-collective [D, B_local] padding_mask-aware MixupCutMixOp + smooth_labels
+   4. RandomErasingOp -> zero-collective [D, B_local] padding_mask-aware MixupCutMixOp (or PrepareLabelsOp)
    5. Late ExpandTargetIndexMapOp (expands int16[B, H, W] -> bool[B, T, H, W] targets["masks"])
 ```
 
@@ -99,8 +99,11 @@ input throughput.
   `resize_random_hflip`, `random_rot90_hflip`) live in `justdata.vision.host.crops` with record-addressed `PCG64` RNG.
 - `EvalViewConfig(mode="center_crop"|"resize_crop"|"multi_crop", resize_size=None, num_crops=1, include_flip=False, interpolation="bilinear")`
   inherits target `image_size` from `VisionClassificationSpec.image_size` (using `resize_size` when set else
-  `val_resize_size`, where `"auto"` resolves to `int(image_size / 0.875)`). `mode="multi_crop"` emits `[B, V, H, W, 3]`
-  (`V = num_crops * (2 if include_flip else 1)`), with `DeviceStage` `vmap`-ing over `V`.
+  `val_resize_size`, where `"auto"` — or `None` under `mode="resize_crop"` — resolves to `int(image_size / 0.875)`).
+  Every mode emits `view_metadata` (`crop_box`, `scale`, `flip`, `view_index`); multi-view 5D `[B, V, H, W, 3]` output
+  (with `DeviceStage` `vmap`-ing over `V`) is emitted whenever `num_views > 1`
+  (`V = (num_crops if mode == "multi_crop" else 1) * (2 if include_flip else 1)`), while `V == 1` emits 4D
+  `[B, H, W, 3]`.
 - **Stage-typed caching (`CachePolicy`):** Vision plans support `"host_preprocessed"` (auto-selected when
   `HostStage.augment` is stochastic) and `"host_ready"` (auto-selected for deterministic vision pipelines, keeping
   cached images 4× smaller as `uint8`).
@@ -235,8 +238,10 @@ ______________________________________________________________________
 - `tests/test_golden_poisson.py` provides **3 golden tests** comparing pure-NumPy `np.float64`
   `justdata.vision.host.poisson.seamless_clone` against pinned `opencv-python-headless==5.0.0.93`
   `cv2.seamlessClone(NORMAL_CLONE)` (part of the 26-test golden suite in [docs/golden_tests.md](golden_tests.md)).
-- `tests/test_vision_preset_contracts.py` pins all 20 vision preset hashes (`justdata.preset.v2:`), schemas,
-  normalization, and deterministic eval contracts.
+- `tests/test_vision_preset_contracts.py` validates the 16 classification/SSL vision presets and 5 aliases
+  (`justdata.preset.v2:` hex format, distinctness, round-trip hash stability, normalization, and deterministic eval
+  contracts), while the 4 dense segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`) are tested in
+  `tests/test_presets.py` and `tests/test_segmentation_presets.py`.
 - `tests/test_v1_numerical_parity.py` verifies v2.0 deterministic numerical parity against frozen v1.7.0 snapshots in
   `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
 
@@ -393,9 +398,9 @@ spec = VisionSegmentationSpec(
   pads to fit `train_crop_size`, crops uniformly, flips horizontally with `horizontal_flip_probability`, and pads to
   `patch_size`.
 - **Static `eval_canvas` and opt-in `load_bucketed_eval`:** Evaluation caps the longer side at `eval_long_side` (without
-  upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (`None` defaults to the patch-aligned
-  square derived from `eval_long_side`; pass an explicit patch-aligned `(H, W)` rectangle such as `(576, 1024)` for 16:9
-  frames). For mixed-aspect evaluation sets, call
+  upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (when `None`, falls back to
+  `geometry.eval_canvas` before defaulting to the patch-aligned square derived from `eval_long_side`; pass an explicit
+  patch-aligned `(H, W)` rectangle such as `(576, 1024)` for 16:9 frames). For mixed-aspect evaluation sets, call
   `justdata.vision.load_bucketed_eval(source, split, spec, loader_options=..., buckets=[...])` to partition records
   using manifest `(H, W)` dimensions from `get_record_metadata` into $K \le 6$ fixed-canvas `PipelineBundle`s iterated
   in lockstep across hosts (empty buckets omitted consistently across all hosts).
@@ -437,18 +442,21 @@ Direct host helpers in `justdata.vision.host.geometry`:
 
 When `emit_semantic_targets=True`, host workers run `justdata.vision.host.semantic_targets.semantic_map_to_targets` and
 emit 1D target metadata (`class_ids`, `class_indices`, `target_valid_mask`, `num_targets`, `supervision_valid`) plus a
-compact 2D **`target_index_map: int16[H, W]`** (`0..T-1`, `-1` for void/ignore). At the **end** of `DeviceStage`,
-`ExpandTargetIndexMapOp` (`justdata.vision.device.targets`) expands `target_index_map` into 4D boolean
-`targets["masks"]` (`[B, T, H, W]`) while retaining `target_index_map` for index-aware losses.
+compact 2D **`target_index_map: int16[H, W]`** (sparse `class_values` slot indices `0..len(class_values)-1`, `-1` for
+void/ignore). At the **end** of `DeviceStage`, `ExpandTargetIndexMapOp` (`justdata.vision.device.targets`) expands
+`target_index_map` into 4D boolean `targets["masks"]` (`[B, T, H, W]`) while retaining `target_index_map` for
+index-aware losses.
 
 ### Original-coordinate scoring
 
 `justdata.vision.host.geometry.restore_dense_scores(scores, record, *, from_model_input=False)` and
 `restore_dense_predictions(logits, record, *, from_model_input=False)` run on the main host process using OpenCV
-`cv2.INTER_LINEAR` (`half_pixel_centers=True`, matching v1.7 TF eager bilinear within `atol <= 1e-4`), unpadding
-`post_padding` to `resized_size` before resizing to `original_size`. Transfer compact patch-grid logits D2H (up to
-`256×` smaller than canvas resolution at `patch_size=16`) to avoid XLA recompilations. When static-shape device canvas
-upsampling is desired inside JIT, call `justdata.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
+`cv2.INTER_LINEAR` (`half_pixel_centers=True`, matching v1.7 TF eager bilinear within `atol <= 1e-4`): by default
+(`from_model_input=False`), they first bilinearly resize `scores` to `model_input_size` (skipped when
+`from_model_input=True`, which requires `scores` already at `model_input_size`), slice off `post_padding` to
+`resized_size`, and bilinearly resize to `original_size`. Transfer compact patch-grid logits D2H (up to `256×` smaller
+than canvas resolution at `patch_size=16`) to avoid XLA recompilations. When static-shape device canvas upsampling is
+desired inside JIT, call `justdata.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
 
 ______________________________________________________________________
 
@@ -462,8 +470,8 @@ Source samples provide `image`, `panoptic_mask` (`int64` HW; `decode_panoptic_rg
 - Host workers run `justdata.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values`
   order then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
   `("error", "exclude_supervision", "merge_by_category")`, and tracking `num_overflow_things`) and ship compact
-  `int16[H, W]` `target_index_map` over IPC/PCIe — cutting mask transport volume by `(T / 2)×` (32×–64× for
-  `max_targets=64..128`).
+  `int16[H, W]` `target_index_map` (contiguously packed `0..count-1`, `-1` for void) over IPC/PCIe — cutting mask
+  transport volume by `(T / 2)×` (32×–64× for `max_targets=64..128`).
 - `ExpandTargetIndexMapOp` expands `target_index_map` to `targets["masks"]` (`bool [B, max_targets, H, W]`) at the end
   of `DeviceStage`.
 - Direct host helpers `sample_panoptic_geometry`, `replay_panoptic_geometry`, `panoptic_map_to_targets`, and

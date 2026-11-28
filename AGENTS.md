@@ -135,9 +135,9 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   `RandomErasing`, `Mixup`/`CutMix`, and late `ExpandTargetIndexMapOp` on JAX device.
 - **GSPMD Zero-Collective Mixing:** `jax.random.beta` inside `jax.vmap` over `[D, B_local]` lowers through
   `jax.random.gamma`'s rejection `while_loop` and inserts cross-device `all-reduce` collectives under GSPMD
-  `NamedSharding`. All batch mixers (`Mixup`, `CutMix`, `WavMix`, `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) must use
-  fixed-step log-space Marsaglia-Tsang `justdata.jax.mixing.sample_beta` via `apply_scoped_batch_mix` so
-  `mixing_scope="per_device"` compiles with zero HLO collectives.
+  `NamedSharding`. All batch mixers (`Mixup`, `CutMix`, `WavMix`, `ASTMixWaveformsOp`, `AudioMixup`, `AudioCutMix`,
+  `BatchMixStyle`) must use fixed-step log-space Marsaglia-Tsang `justdata.jax.mixing.sample_beta` via
+  `apply_scoped_batch_mix` so `mixing_scope="per_device"` compiles with zero HLO collectives.
 - Keep host RNG record-addressed via `PCG64`
   (`(run_seed, epoch, view, global_record_index, repetition_index, op_index)`) and device RNG coordinate-folded via JAX
   Threefry (`fold_sample_keys` / `fold_batch_key`) so `num_workers=0` matches multiprocess execution and mid-epoch

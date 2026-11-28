@@ -1368,6 +1368,15 @@ class CodecSimulation:
         return _update_sample_waveform(sample, self.waveform_key, out)
 
 
+_WAVEFORM_AUGMENT_ALIASES: dict[str, str] = {
+    "random_time_shift": "time_shift",
+}
+
+
+def _canonical_waveform_augment_name(name: str) -> str:
+    return _WAVEFORM_AUGMENT_ALIASES.get(name, name)
+
+
 def normalize_waveform_augment_specs(
     augmentations: Mapping[str, Any] | Sequence[Any] | str | None,
 ) -> list[dict[str, Any]]:
@@ -1375,17 +1384,17 @@ def normalize_waveform_augment_specs(
     if augmentations is None:
         return []
     if isinstance(augmentations, str):
-        return [{"name": augmentations}]
+        return [{"name": _canonical_waveform_augment_name(augmentations)}]
     if isinstance(augmentations, Mapping):
         if "name" in augmentations:
             spec = dict(augmentations)
-            spec["name"] = str(spec["name"])
+            spec["name"] = _canonical_waveform_augment_name(str(spec["name"]))
             return [spec]
         specs: list[dict[str, Any]] = []
         for name, value in augmentations.items():
             if value is None or value is False:
                 continue
-            key = str(name)
+            key = _canonical_waveform_augment_name(str(name))
             if value is True:
                 specs.append({"name": key})
             elif isinstance(value, Mapping):
@@ -1403,6 +1412,7 @@ def normalize_waveform_augment_specs(
 _WAVEFORM_AUGMENT_FNS: dict[str, Callable[..., np.ndarray]] = {
     "random_gain": random_gain,
     "time_shift": time_shift,
+    "random_time_shift": time_shift,
     "random_crop": random_crop,
     "additive_noise": additive_noise,
     "colored_noise": colored_noise,
@@ -1425,7 +1435,7 @@ def build_waveform_augment_transforms(
     transforms: list[HostTransform] = []
     for spec in specs:
         kwargs = dict(spec)
-        name = kwargs.pop("name")
+        name = _canonical_waveform_augment_name(kwargs.pop("name"))
         cfg = kwargs.pop("config", None)
         merged = _config_data(cfg, kwargs, defaults={}) if cfg is not None else kwargs
         if name == "random_gain":

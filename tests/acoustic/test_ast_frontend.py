@@ -13,6 +13,9 @@ from justdata.acoustic.device.compat.ast import (
     ast_waveform_buffer_length,
 )
 from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
+from justdata.acoustic.host.segment import (
+    ast_waveform_buffer_length as host_ast_waveform_buffer_length,
+)
 from justdata.acoustic.presets import ast_frontend
 
 
@@ -140,4 +143,9 @@ def test_ast_mix_waveforms_with_static_buffer_lengths_and_buffer_formula():
     ref = ast_mix_waveforms(wf_a[:4], wf_b[:2], 0.25)
     np.testing.assert_allclose(np.asarray(mixed[:4]), np.asarray(ref), atol=1e-6)
     np.testing.assert_array_equal(np.asarray(mixed[4:]), 0.0)
+    assert ast_waveform_buffer_length is host_ast_waveform_buffer_length
     assert ast_waveform_buffer_length(1.0, 16000, 128) == (128 - 1) * 160 + 400
+    assert (
+        ast_waveform_buffer_length(1.0, 16000, target_length=128)
+        == (128 - 1) * 160 + 400
+    )

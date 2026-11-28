@@ -401,7 +401,7 @@ def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) ->
     assert "label" not in sample
     assert sample["metadata"]["split"] == "test_unlabeled"
 
-    with pytest.raises(ValueError, match="separate load_ds calls"):
+    with pytest.raises(ValueError, match=r"separate load\(\) calls"):
         load_wilds_vision_splits("wilds:camelyon17", ["train", "test_unlabeled"])
     with pytest.raises(ValueError, match="object detection"):
         load_wilds_vision_splits("wilds:globalwheat", ["train"])

@@ -14,8 +14,11 @@ from justdata.acoustic.device.frontends import (
     DEVICE_FRONTENDS,
     get_device_frontend,
 )
+from justdata.acoustic.host.sources import (
+    source_cache_dir as acoustic_source_cache_dir,
+)
 from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
-from justdata.core.sources import get_source_loader
+from justdata.core.sources import get_source_loader, source_cache_dir
 
 
 def test_registry_duplicate_name_raises():
@@ -65,3 +68,4 @@ def test_acoustic_datasets_presets_and_source_loaders_registered():
         "dcase2025_task1",
     ):
         assert callable(get_source_loader(uri))
+    assert acoustic_source_cache_dir is source_cache_dir

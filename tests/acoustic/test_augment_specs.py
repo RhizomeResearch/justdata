@@ -71,6 +71,22 @@ def test_waveform_does_not_resolve_other_stage_aliases(name):
         assert normalize_waveform_augment_specs(source) == [{"name": name}]
 
 
+def test_waveform_random_time_shift_alias_normalizes_to_time_shift():
+    for source in (
+        "random_time_shift",
+        {"name": "random_time_shift"},
+        {"random_time_shift": True},
+    ):
+        assert normalize_waveform_augment_specs(source) == [{"name": "time_shift"}]
+
+    assert normalize_waveform_augment_specs(
+        {"random_time_shift": {"prob": 1.0, "mode": "zero"}}
+    ) == [{"name": "time_shift", "prob": 1.0, "mode": "zero"}]
+    assert normalize_waveform_augment_specs({"colored_noise": {"prob": 0.5}}) == [
+        {"name": "colored_noise", "prob": 0.5}
+    ]
+
+
 def test_patchout_alias_maps_to_passt_patchout():
     assert _normalize_spec_specs({"patchout": True}) == [{"name": "passt_patchout"}]
     assert _normalize_spec_specs("patchout") == [{"name": "passt_patchout"}]

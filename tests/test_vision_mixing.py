@@ -413,6 +413,50 @@ class TestMixupCutMixOp:
         assert not np.any(np.isnan(np.asarray(out_nan["image"])[mask_np]))
         assert not np.any(np.isnan(np.asarray(out_nan["label"])[mask_np]))
 
+    def test_keep_hard_label_in_metadata_preserves_original_sparse_labels(self) -> None:
+        rng = np.random.default_rng(23)
+        images = jnp.asarray(
+            rng.uniform(-1.0, 1.0, size=(4, 8, 8, 3)), dtype=jnp.float32
+        )
+        labels = jnp.array([0, 2, 4, 1], dtype=jnp.int32)
+        cam_ids = jnp.array([10, 11, 12, 13], dtype=jnp.int32)
+        key = jax.random.key(31)
+
+        op_keep = MixupCutMixOp(
+            mixup_alpha=0.8,
+            cutmix_alpha=0.0,
+            mix_prob=1.0,
+            num_classes=5,
+            mixing_scope="per_device",
+            data_shards=2,
+            keep_hard_label_in_metadata=True,
+        )
+        out_keep = jax.jit(op_keep)(
+            {"image": images, "label": labels, "metadata": {"camera_id": cam_ids}},
+            key,
+        )
+        assert out_keep["label"].shape == (4, 5)
+        np.testing.assert_array_equal(
+            np.asarray(out_keep["metadata"]["hard_label"]),
+            np.array([0, 2, 4, 1], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(out_keep["metadata"]["camera_id"]),
+            np.asarray(cam_ids),
+        )
+
+        op_drop = MixupCutMixOp(
+            mixup_alpha=0.8,
+            cutmix_alpha=0.0,
+            mix_prob=1.0,
+            num_classes=5,
+            mixing_scope="per_device",
+            data_shards=2,
+            keep_hard_label_in_metadata=False,
+        )
+        out_drop = jax.jit(op_drop)({"image": images, "label": labels}, key)
+        assert "metadata" not in out_drop
+
 
 def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
     """Verify MixupCutMixOp and full classification DeviceStage emit zero HLO collectives on 4 devices."""

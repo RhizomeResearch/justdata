@@ -95,7 +95,7 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   URI prefix.
 - **Deterministic Random-Access Sharding, Sentinel Padding & Worker Isolation**: `[engine.py:_SlotExecuteTransform]`
   maps each slot deterministically via block-interleaved indices (`u = b*B_global + d*B_local + i`, or
-  `b*B_global + i*D + d` when `num_repeats > 1`) and 4-round Feistel `index_shuffle` seeded by
+  `b*B_global + i*D + d` when `num_repeats > 1`) and (in `mode="train"`) 4-round Feistel `index_shuffle` seeded by
   `SHA-256("justdata.feistel.v2:<run_seed>:<epoch>:<view>")`, derives worker-count-invariant `PCG64` RNGs via
   `[engine.py:make_host_rng]`, emits sentinel `-1` tail rows (`padding_mask=False`, `global_record_index=-1`,
   `supervision_valid=False`) reconciled against dynamic `None` dimensions, and never transmits string metadata over
@@ -112,9 +112,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - **Auto-Gated Caching & Narrow Fingerprints**: `[cache.py:resolve_cache_cutpoint]` rejects cutpoints downstream of
   stochastic host or pre-frontend device ops unless `allow_stochastic_freeze=True`
   (`CacheError("stochastic_upstream")`); `[cache.py:compute_cache_fingerprint]` hashes only
-  `(source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` (adding
-  `(run_seed, epoch=0, view)` only when `froze_stochastic=True`) so changing downstream augmentations, batch size, or
-  worker counts never invalidates a deterministic cache.
+  `(schema, source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` (adding
+  `stochastic_freeze: (run_seed, epoch=0, view)` only when `froze_stochastic=True`) so changing downstream
+  augmentations, batch size, or worker counts never invalidates a deterministic cache.
 - **Inventory Admission, Replay & Sidecar Safety**: `[inventory.py:admit_inventory]` verifies every asset's 64-hex
   SHA-256 digest before `reader`/`adapter`/`validate`/`InventoryFilter`, enforces unique `record_id` and
   `metadata.example_id` equality, commits `report.json` whose SHA-256 is stored as `manifest.fingerprint`, and
@@ -137,7 +137,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - **Worker Process & Native Threadpool Mutation**: `[engine.py:build_host_iterator]` and
   `[engine.py:iter_canonical_records]` spawn Grain multiprocessing workers when `num_workers > 0`, allocate and unlink
   POSIX `/dev/shm` `SharedMemoryArray` buffers (flushed via `SharedMemoryArray._del_thread_pool` on close/finalizer),
-  set `os.environ["JAX_PLATFORMS"] = "cpu"`, and clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP
+  set `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
+  `sys.modules.get("jax")` in `[engine.py:assert_worker_isolation]`, and clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP
   (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`, `pa.set_io_thread_count(1)`) thread pools inside
   worker processes.
 - **Locked Disk I/O & Atomic File/Directory Replacement**: `[_storage.py:ArrowRecordWriter]`,

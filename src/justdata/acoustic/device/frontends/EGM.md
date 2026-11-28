@@ -30,10 +30,10 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
 ## Invariants
 
 - **Host-`float64` Precomputation & `Precision.HIGHEST`**: STFT windows (`hann`, `hamming`, `povey`, `rectangular`), Mel
-  filterbanks (`kaldi_compatible`, `slaney`, `htk`, `torchaudio`, `efficientat_kaldi`, plus compatibility aliases `tf`,
-  `librosa`, `torchaudio_or_kaldi_compatible`), AST Kaldi mel banks, and DCT-II bases are computed in host `np.float64`,
-  cast to `np.float32`, and cached via `@lru_cache(maxsize=64)`. All spectrum-to-mel and mel-to-MFCC projections enforce
-  `jax.lax.Precision.HIGHEST` to preserve golden parity on TensorCore/TPU hardware.
+  filterbanks (`kaldi_compatible`, `slaney`, `htk`, `torchaudio`, `efficientat_kaldi`), AST Kaldi mel banks, and DCT-II
+  bases are computed in host `np.float64`, cast to `np.float32`, and cached via `@lru_cache(maxsize=64)`. All
+  spectrum-to-mel and mel-to-MFCC projections enforce `jax.lax.Precision.HIGHEST` to preserve golden parity on
+  TensorCore/TPU hardware.
 - **Static-Shape Framing & Reflection Safety**: `frame_signal` uses `pad_end=False` via `jax.vmap` over
   `jax.lax.dynamic_slice_in_dim`; `reflect_or_constant_pad` falls back to constant zero padding when `T <= pad`;
   `mel_spectrogram` requires `onesided=True` and `f_max <= sample_rate / 2`.

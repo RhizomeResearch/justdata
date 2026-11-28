@@ -30,6 +30,11 @@ def resolve_device_sharding(
 ) -> Sharding:
     """Resolve default single-device/1D sharding or validate an explicit ``Sharding``."""
     if sharding is not None:
+        if topology.process_count > 1 and not isinstance(sharding, NamedSharding):
+            raise ValueError(
+                "An explicit `NamedSharding` is required for `iter_device`/`iter_ready` "
+                f"when `topology.process_count > 1`; got {type(sharding).__name__}."
+            )
         validate_sharding_for_topology(sharding, topology)
         return sharding
 

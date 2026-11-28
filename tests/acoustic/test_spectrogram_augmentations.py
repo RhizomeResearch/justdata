@@ -24,7 +24,11 @@ from justdata.acoustic.device.augment.batch import (
 from justdata.acoustic.device.augment.patchout import Patchout
 from justdata.acoustic.device.augment.spectrogram import (
     FrequencyMaskOp,
+    MelBinShiftOp,
+    RandomEQOp,
     SpecAugment,
+    SpectrogramTimeRollOp,
+    TimeFrequencyErasingOp,
     TimeMaskOp,
     frequency_mask,
     mel_bin_shift,
@@ -421,4 +425,28 @@ def test_device_stage_composes_spec_and_batch_ops_under_jit(
     np.testing.assert_array_equal(
         np.asarray(jitted[METADATA]["nested"]["weight"]),
         np.asarray(batch[METADATA]["nested"]["weight"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        SpecAugment(freq_mask_max_width=4, time_mask_max_width=4, prob=0.0),
+        FrequencyMaskOp(max_width=4, prob=0.0),
+        TimeMaskOp(max_width=4, prob=0.0),
+        SpectrogramTimeRollOp(max_shift=4, prob=0.0),
+        MelBinShiftOp(max_bins=4, prob=0.0),
+        TimeFrequencyErasingOp(max_time_width=4, max_freq_width=4, prob=0.0),
+        RandomEQOp(num_bands=2, prob=0.0),
+    ],
+)
+def test_spectrogram_ops_prob_zero_are_non_stochastic_noops(op):
+    assert op.is_stochastic is False
+    stage = DeviceStage((op,))
+    assert stage.is_stochastic is False
+
+    batch = {FEATURES: jnp.arange(2 * 6 * 8, dtype=jnp.float32).reshape((2, 6, 8))}
+    out = stage(batch)
+    np.testing.assert_array_equal(
+        np.asarray(out[FEATURES]), np.asarray(batch[FEATURES])
     )

@@ -80,9 +80,10 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   concatenated waveform, routing WAV/FLAC/OGG via `soundfile` and MP4/M4A/AAC/WebM containers via optional `av`
   (`allow_ffmpeg=True`).
 - **Static Batching & STFT Safety**:
-  - `SegmentWaveformTransform` and `AudioEvalViewsTransform` unconditionally reject `sliding` /
-    `duration_policy="sliding_windows"` in static batched pipelines (call `generate_eval_views` directly for unbatched
-    sliding evaluation) and reject unsupported `drop_short` / `min_duration`.
+  - `AudioEvalViewsTransform` and default `SegmentWaveformTransform(allow_sliding=False)` (as compiled by `AudioPreset`)
+    reject `sliding` / `duration_policy="sliding_windows"` in static batched pipelines (direct host-level sliding
+    evaluation is exposed via `generate_eval_views`, `segment_waveform`, `make_eval_views(..., allow_sliding=True)`, and
+    `SegmentWaveformTransform(..., allow_sliding=True)`) and reject unsupported `drop_short` / `min_duration`.
   - `segment.py` pads clips shorter than `n_fft // 2 + 1` via `ensure_min_reflect_length` when center-reflect STFT is
     used, computes static AST buffers via `ast_waveform_buffer_length`, emits `waveform_length`, and keeps
     `sample["metadata"]` scalar-valued for `ArrowRecordWriter` compatibility.

@@ -31,7 +31,8 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
   callable or `None` only.
 - **Explicit pre-index filtering only:** Post-index dynamic `filter_fn` is removed across all topologies. Load-time
   filtering uses serializable `MetadataFilter` (`filter_by_metadata`, `groupby_metadata`) via `pre_filter=` on `load`
-  and `load_replay_epoch`, while admitted inventories enforce admission-time `InventoryFilter` and reject `pre_filter`.
+  and `load_replay_epoch`, while admitted inventories enforce admission-time `InventoryFilter` and forbid post-admission
+  `pre_filter` (`load_inventory` omits `pre_filter`; `load` and `load_replay_epoch` raise `ValueError`).
 - **Vision API updates:** `EvalViewConfig` inherits `image_size` from `VisionClassificationSpec` (and uses `resize_size`
   or `val_resize_size`). Dense evaluation batches onto a static patch-aligned `eval_canvas` (with opt-in
   `justdata.vision.load_bucketed_eval` for multi-aspect datasets) and retrieves original-resolution ground truth on host
@@ -93,8 +94,9 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
 
 ### Compatibility
 
-- All 26 external-oracle golden tests (23 acoustic frontend tests against unmodified `tests/acoustic/golden/` fixtures
-  plus 3 vision Poisson seamless cloning tests) pass with zero skips via `check_report.py --expected 26`.
+- All 26 external-oracle golden tests — 23 acoustic golden tests (17 frontend + 6 fixture-policy) against unmodified
+  `tests/acoustic/golden/` fixtures plus 3 vision Poisson seamless cloning tests — pass with zero skips via
+  `check_report.py --expected 26`.
 - Deterministic numerical parity against v1.7.0 is verified in `tests/test_v1_numerical_parity.py` against
   `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
 - Users requiring TensorFlow or v1.x APIs should pin `justdata>=1.7,<2.0`.
@@ -348,8 +350,8 @@ improvements across vision, acoustic, and shared data pipelines.
 
 - `tools["finalize_epoch"]` for datasets prepared with `load_ds(..., return_raw_ds=True)`. Reuse loader and graph
   preparation while choosing an explicit seed for each complete epoch. With `deterministic=True`, repeating a seed
-  reproduces augmentation and shuffle independently of earlier iterator consumption. See
-  [reusable epochs](README.md#reusable-explicitly-seeded-epochs).
+  reproduces augmentation and shuffle independently of earlier iterator consumption. Replaced in v2.0.0 by
+  `bundle.iter_*(epoch=...)` and [deterministic epoch replay](docs/inventory.md#deterministic-epoch-replay).
 - Optional `augment_is_stateless=True` on `finalize_epoch` to parallelize per-sample augmentation while retaining output
   order and indexed seeds with `deterministic=True`. The callback must depend only on its sample and supplied seed,
   without stateful RNG, mutable state, or side effects. The default remains `False`.

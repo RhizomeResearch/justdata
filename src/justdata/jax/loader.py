@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 import os
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -40,6 +40,11 @@ from justdata.jax.prefetch import (
 from justdata.jax.stages import DeviceStage
 from justdata.jax.topology import topology_from_jax
 
+if TYPE_CHECKING:
+    from justdata.core.cache import CachePolicy
+    from justdata.core.engine import HostBatchIterator
+    from justdata.core.inventory import AdmittedInventory
+
 
 def _specialize_schema(schema: BatchSchema, batch_size: int) -> BatchSchema:
     """Bind leading ``None`` batch dims on rank >= 1 leaves while keeping rank-0 scalars."""
@@ -54,9 +59,16 @@ def _specialize_schema(schema: BatchSchema, batch_size: int) -> BatchSchema:
 
 
 def _is_admitted_inventory(obj: Any) -> bool:
+    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
     from justdata.core.inventory import AdmittedInventory
 
-    return isinstance(obj, AdmittedInventory)
+    if isinstance(obj, AdmittedInventory):
+        return True
+    if isinstance(obj, ConcatRecordSource):
+        return any(_is_admitted_inventory(child) for child in obj.sources)
+    if isinstance(obj, IndexedRecordSource):
+        return _is_admitted_inventory(obj.source)
+    return False
 
 
 def _normalize_splits(
@@ -292,7 +304,7 @@ class PipelineBundle:
         *,
         epoch: int | None = None,
         metadata_mode: Literal["none", "numeric_only", "full"] | None = None,
-    ) -> Any:
+    ) -> HostBatchIterator:
         """Return a context-managed ``HostBatchIterator`` yielding host NumPy batches."""
         from justdata.core.engine import build_host_iterator
 
@@ -470,7 +482,7 @@ def _build_bundle(
     loader_options: LoaderOptions,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
-    cache: Any | None = None,
+    cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> tuple[PipelineBundle, str, str | None, int, dict[str, str]]:
@@ -556,11 +568,16 @@ def _build_bundle(
             ),
         )
         upstream_desc = _upstream_plan_descriptor(full_plan, resolved_cutpoint)
+        upstream_backend_versions = (
+            {k: v for k, v in backend_versions.items() if k != "jax"}
+            if resolved_cutpoint in ("host_preprocessed", "host_ready")
+            else backend_versions
+        )
         fingerprint = compute_cache_fingerprint(
             source_digest=raw_source_digest,
             pre_filter_digest=pre_filter_digest,
             upstream_stage_plan_json=upstream_desc,
-            upstream_backend_versions=backend_versions,
+            upstream_backend_versions=upstream_backend_versions,
             cutpoint=resolved_cutpoint,
             froze_stochastic=froze_stochastic,
             run_seed=loader_options.seed,
@@ -683,7 +700,7 @@ def load(
     loader_options: LoaderOptions,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
-    cache: Any | None = None,
+    cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> PipelineBundle:
@@ -703,16 +720,18 @@ def load(
 
 
 def load_inventory(
-    admitted: Any,
+    admitted: AdmittedInventory,
     spec: PipelineSpec,
     *,
     loader_options: LoaderOptions,
     topology: TopologySpec | None = None,
-    cache: Any | None = None,
+    cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
 ) -> PipelineBundle:
     """Load an ``AdmittedInventory`` into a ``PipelineBundle`` (post-admission filtering forbidden)."""
-    if not _is_admitted_inventory(admitted):
+    from justdata.core.inventory import AdmittedInventory
+
+    if not isinstance(admitted, AdmittedInventory):
         raise TypeError(
             f"`admitted` must be a v2 AdmittedInventory, got {type(admitted).__name__}."
         )
@@ -738,7 +757,7 @@ def load_replay_epoch(
     state: ReplayState | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
-    cache: Any | None = None,
+    cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> ReplayEpoch:
@@ -759,13 +778,18 @@ def load_replay_epoch(
             "stochastic_cache_freeze",
             "load_replay_epoch does not support CachePolicy(allow_stochastic_freeze=True).",
         )
-    if sidecar is not None and not sidecar.immutable:
-        raise ReplayError(
-            "unsupported_replay",
-            "streaming_sidecar",
-            "load_replay_epoch requires an immutable MetadataSidecar (from_inventory/from_metadata) "
-            "or sidecar=None.",
-        )
+    if sidecar is not None:
+        if not isinstance(sidecar, MetadataSidecar):
+            raise TypeError(
+                f"`sidecar` must be a MetadataSidecar or None, got {type(sidecar).__name__}."
+            )
+        if not sidecar.immutable:
+            raise ReplayError(
+                "unsupported_replay",
+                "streaming_sidecar",
+                "load_replay_epoch requires an immutable MetadataSidecar (from_inventory/from_metadata) "
+                "or sidecar=None.",
+            )
 
     bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions = (
         _build_bundle(

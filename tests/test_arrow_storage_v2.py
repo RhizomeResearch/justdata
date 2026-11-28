@@ -43,7 +43,7 @@ from justdata.core._storage import (
     StorageError,
     write_arrow_store,
 )
-from justdata.core.filters import filter_by_metadata
+from justdata.core.filters import MetadataFilter, filter_by_metadata, groupby_metadata
 from justdata.core.metadata import MetadataSidecar, stable_int64_hash
 from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
@@ -707,3 +707,263 @@ def test_core_immutable_contracts_pickle_roundtrip_across_protocols() -> None:
         restored_flt = pickle.loads(pickle.dumps(flt, protocol=protocol))
         assert restored_flt == flt
         assert restored_flt.to_dict() == flt.to_dict()
+
+
+class _MetadataParitySource:
+    """Plain in-memory RecordSource mirroring an Arrow store for exact filter/groupby parity."""
+
+    def __init__(self, samples: list[dict[str, Any]]) -> None:
+        self._samples = samples
+
+    def __len__(self) -> int:
+        return len(self._samples)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return dict(self._samples[index])
+
+    def get_record_metadata(self, index: int) -> dict[str, Any]:
+        return dict(self._samples[index].get("metadata", {}))
+
+    def source_digest(self) -> str:
+        return "parity-src"
+
+
+def test_arrow_vectorized_metadata_filter_and_groupby_parity_without_opening_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vectorized PyArrow filtering/grouping matches Python parity without opening records.arrow."""
+    big_int = (1 << 53) + 1
+    samples: list[dict[str, Any]] = [
+        {
+            "x": np.asarray([i, i + 1], dtype=np.int32),
+            "metadata": {
+                "example_id": f"rec-{i}",
+                "device": ("A", "B", None, "A", "S1", "B")[i],
+                "scene": ("bus", "airport", "bus", "park", "bus", None)[i],
+                "rank": (1, 3, 0, big_int, None, 3)[i],
+                "score": (1.0, 3.0, 2.5, float(1 << 53), None, 3.5)[i],
+                "active": (True, False, True, None, False, True)[i],
+                "metadata": {"inner_tag": ("t0", "t1", "t0", "t2", None, "t1")[i]},
+                "sensor": {"camera": f"cam-{i % 2}"},
+            },
+        }
+        for i in range(6)
+    ]
+    store_dir = tmp_path / "filter_store"
+    write_arrow_store(store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="d" * 64)
+
+    # Mirror the exact metadata dict shape ArrowRecordStore produces (None for missing scalars).
+    with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as ref_store:
+        ref_samples = [
+            {"x": samples[i]["x"], "metadata": ref_store.get_record_metadata(i)}
+            for i in range(len(ref_store))
+        ]
+    plain = _MetadataParitySource(ref_samples)
+
+    filters: list[MetadataFilter] = [
+        filter_by_metadata(device="A"),
+        filter_by_metadata(device=None),
+        filter_by_metadata(device_in=("B", "S1")),
+        filter_by_metadata(device_in=("A", None)),
+        filter_by_metadata(device_in=(None,)),
+        filter_by_metadata(device_in=()),
+        filter_by_metadata(active=True),
+        filter_by_metadata(active=1),  # int must NOT match bool column
+        filter_by_metadata(rank=True),  # bool must NOT match int64 column
+        filter_by_metadata(rank=3),
+        filter_by_metadata(rank=3.0),  # exact integer float matches int64
+        filter_by_metadata(rank=3.5),  # fractional float must NOT match int64
+        filter_by_metadata(rank=float(1 << 53)),  # must NOT match (1 << 53) + 1
+        filter_by_metadata(rank=big_int),
+        filter_by_metadata(rank_in=(1, 3.0, True, "bad", None)),
+        filter_by_metadata(score=3),  # exact int matches float64
+        filter_by_metadata(score=big_int),  # inexact int must NOT match float(1 << 53)
+        filter_by_metadata(score=2.5),
+        filter_by_metadata(score_in=(1, 2.5, None, False)),
+        filter_by_metadata(inner_tag="t0"),  # ("metadata", "inner_tag") fallback
+        filter_by_metadata(missing_col="x"),
+        filter_by_metadata(missing_col=None),
+        filter_by_metadata(device="A") & filter_by_metadata(scene_in=("bus", "park")),
+        filter_by_metadata(active=True) & filter_by_metadata(rank_in=(0, 1, 3)),
+        MetadataFilter(
+            name="custom_pred",
+            version="1",
+            predicate=lambda m: m.get("device") == "A" and m.get("rank") == 1,
+        ),
+        filter_by_metadata(device="A")
+        & MetadataFilter(
+            name="pred_with_criteria",
+            version="1",
+            predicate=lambda m: m.get("scene") == "park",
+        ),
+        filter_by_metadata(sensor={"camera": "cam-0"}),  # nested mapping fallback
+    ]
+
+    with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
+
+        def _forbid_records_open(self: ArrowRecordStore) -> None:
+            raise AssertionError(
+                "records.arrow must never be opened during filtering/grouping"
+            )
+
+        monkeypatch.setattr(
+            ArrowRecordStore, "_ensure_records_open_locked", _forbid_records_open
+        )
+
+        # Verify declarative criteria never call per-row get_record_metadata on Arrow stores.
+        row_meta_calls = 0
+        orig_get_meta = store.get_record_metadata
+
+        def _counting_get_meta(index: int) -> dict[str, Any]:
+            nonlocal row_meta_calls
+            row_meta_calls += 1
+            return orig_get_meta(index)
+
+        monkeypatch.setattr(store, "get_record_metadata", _counting_get_meta)
+
+        for flt in filters:
+            is_vectorized = not flt._has_predicate() and not (
+                flt.criteria is not None and "sensor" in flt.criteria
+            )
+            calls_before = row_meta_calls
+            arrow_idx, arrow_digest = flt.select_with_digest(store)
+            plain_idx, plain_digest = flt.select_with_digest(plain)
+            np.testing.assert_array_equal(arrow_idx, plain_idx)
+            assert arrow_idx.dtype == np.int64
+            assert arrow_digest == plain_digest
+            if is_vectorized:
+                assert row_meta_calls == calls_before
+
+        for group_keys in (
+            "device",
+            "rank",
+            "active",
+            "inner_tag",
+            "missing_col",
+            ["device", "scene"],
+            ["device", "missing_col"],
+        ):
+            calls_before = row_meta_calls
+            arrow_groups = groupby_metadata(store, group_keys)
+            plain_groups = groupby_metadata(plain, group_keys)
+            assert row_meta_calls == calls_before
+            assert list(arrow_groups.keys()) == list(plain_groups.keys())
+            for k in plain_groups:
+                assert arrow_groups[k].to_dict() == plain_groups[k].to_dict()
+                np.testing.assert_array_equal(
+                    arrow_groups[k].select_indices(store),
+                    plain_groups[k].select_indices(plain),
+                )
+
+        assert store._records_source is None
+
+    # Verify AdmittedInventory also uses vectorized metadata.arrow scans without opening records.arrow.
+    inv_src = _build_source(tmp_path, [10, 20, 30, 40], prefix="invf")
+    admitted = admit_inventory(
+        {"src": inv_src},
+        {"src": ["test"]},
+        inventory_id="filter-inv",
+        snapshot_dir=tmp_path / "filter_inv",
+        output_signature={
+            "x": ArraySpec((), "int32"),
+            "metadata": {"ordinal": ArraySpec((), "int64")},
+        },
+    )
+    try:
+        inv_idx = filter_by_metadata(ordinal_in=(1, 3)).select_indices(admitted)
+        np.testing.assert_array_equal(inv_idx, np.array([1, 3], dtype=np.int64))
+        inv_groups = groupby_metadata(admitted, "ordinal")
+        assert list(inv_groups.keys()) == [0, 1, 2, 3]
+        assert admitted._get_store()._records_source is None
+    finally:
+        admitted.close()
+
+    # Empty store parity.
+    empty_dir = tmp_path / "empty_filter_store"
+    empty_schema = BatchSchema(
+        {
+            "x": ArraySpec((), "int32"),
+            "metadata": BatchSchema({"device": ArraySpec((), "string")}),
+        }
+    )
+    write_arrow_store(
+        empty_dir,
+        [],
+        schema=CACHE_SCHEMA_V2,
+        fingerprint="e" * 64,
+        schema_spec=empty_schema,
+    )
+    with ArrowRecordStore.open(empty_dir, mmap=True, verify_sha256=True) as empty_store:
+        np.testing.assert_array_equal(
+            filter_by_metadata(device="A").select_indices(empty_store),
+            np.empty((0,), dtype=np.int64),
+        )
+        assert groupby_metadata(empty_store, "device") == {}
+        assert empty_store._records_source is None
+
+
+def test_materialize_host_cache_single_host_contention_and_froze_stochastic_validation(
+    tmp_path: Path,
+) -> None:
+    """Single-host lock contention maps to concurrent_multihost_build; froze_stochastic is validated."""
+    source = _InMemorySource([1, 2, 3])
+    opts = LoaderOptions(global_batch_size=2, num_workers=0, seed=0)
+
+    # Single-host contention uses concurrent_multihost_build with single-host diagnostic message.
+    det_plan = _make_plan(preprocess=(_ScaleOp(factor=2),))
+    contended_single = tmp_path / "contended_single"
+    lock = FileLock(f"{contended_single.absolute()}.lock", timeout=0)
+    with lock:
+        with pytest.raises(CacheError, match="Another writer currently holds") as err:
+            materialize_host_cache(
+                source,
+                det_plan,
+                CachePolicy(contended_single, max_bytes=1_000_000, max_examples=16),
+                resolved_cutpoint="host_ready",
+                fingerprint="f" * 64,
+                loader_options=opts,
+                topology=TopologySpec(process_index=0, process_count=1),
+            )
+    assert err.value.code == "concurrent_multihost_build"
+
+    # froze_stochastic rejects non-bool values and requires policy.allow_stochastic_freeze=True.
+    policy_no_freeze = CachePolicy(
+        tmp_path / "no_freeze", max_bytes=1_000_000, max_examples=16
+    )
+    with pytest.raises(TypeError, match="froze_stochastic"):
+        materialize_host_cache(
+            source,
+            det_plan,
+            policy_no_freeze,
+            resolved_cutpoint="host_ready",
+            fingerprint="f" * 64,
+            loader_options=opts,
+            topology=TopologySpec(),
+            froze_stochastic="yes",  # type: ignore[arg-type]
+        )
+    with pytest.raises(CacheError) as freeze_flag_err:
+        materialize_host_cache(
+            source,
+            det_plan,
+            policy_no_freeze,
+            resolved_cutpoint="host_ready",
+            fingerprint="f" * 64,
+            loader_options=opts,
+            topology=TopologySpec(),
+            froze_stochastic=True,
+        )
+    assert freeze_flag_err.value.code == "stochastic_upstream"
+
+    stoch_plan = _make_plan(preprocess=(_ScaleOp(),), augment=(_NoiseOp(),))
+    with pytest.raises(CacheError) as stoch_op_err:
+        materialize_host_cache(
+            source,
+            stoch_plan,
+            policy_no_freeze,
+            resolved_cutpoint="host_ready",
+            fingerprint="f" * 64,
+            loader_options=opts,
+            topology=TopologySpec(),
+            froze_stochastic=False,
+        )
+    assert stoch_op_err.value.code == "stochastic_upstream"

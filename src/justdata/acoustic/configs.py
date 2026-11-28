@@ -51,9 +51,11 @@ _AST_TIME_AXIS: dict[str, int] = {"btf": 0, "bft": 1, "bcft": 2, "btfc": 0}
 _WAVEFORM_AUG_NAMES: frozenset[str] = frozenset(
     {
         "random_gain",
+        "time_shift",
         "random_time_shift",
         "random_crop",
         "additive_noise",
+        "colored_noise",
         "polarity_inversion",
         "random_clipping",
         "dynamic_range_compression",

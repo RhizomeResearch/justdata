@@ -2,17 +2,6 @@
 
 from __future__ import annotations
 
-DCASE_CLASSES: tuple[str, ...] = (
-    "airport",
-    "shopping_mall",
-    "metro_station",
-    "street_pedestrian",
-    "public_square",
-    "street_traffic",
-    "tram",
-    "bus",
-    "metro",
-    "park",
-)
+from justdata.acoustic.presets import DCASE_CLASSES
 
 __all__ = ["DCASE_CLASSES"]

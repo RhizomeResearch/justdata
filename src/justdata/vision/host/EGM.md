@@ -63,7 +63,8 @@ and dataset record sources.
 - **Subdirectories**:
   - `./corruptions/EGM.md`: 19 registered Mini-C, standard, and continuous-strength photometric image corruptions and
     stack execution.
-  - `./sources/EGM.md`: `RecordSource` adapters for Hugging Face, Zenodo, WILDS, and lazy TFDS vision datasets.
+  - `./sources/EGM.md`: `RecordSource` adapters for local file pairs (`files.py`, `FilePairRecordSource`), Hugging Face,
+    Zenodo, WILDS, and lazy TFDS vision datasets.
 
 ## Invariants
 
@@ -82,8 +83,9 @@ and dataset record sources.
   - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `geometry_record` payloads, and
     `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` (chunked at 512 channels) while enforcing
     `is_training=False`, unflipped, no pre-pad, and full eval crop.
-  - `semantic_targets.py` and `panoptic_targets.py` pack masks into compact `int16[H, W]` `target_index_map` arrays
-    (`-1` for void, cap `32767` targets); `decode_panoptic_rgb` uses exact `R + 256*G + 65536*B` (`int64`).
+  - `semantic_targets.py` (sparse `class_values` slot indices `0..len(class_values)-1`) and `panoptic_targets.py`
+    (contiguously packed active target indices `0..count-1`) store masks as compact `int16[H, W]` `target_index_map`
+    arrays (`-1` for void, cap `32767` targets); `decode_panoptic_rgb` uses exact `R + 256*G + 65536*B` (`int64`).
 - **Non-Mutating Numerical Primitives**: `poisson.py` solves 2D Dirichlet Poisson systems in pure-NumPy `float64` DST-I
   (`ERODE_ITERATIONS = 3`) without mutating caller masks; `filters.py` uses reflect-101 padding (`cv2.filter2D` / 2D
   `rfft`) preserving input dtypes; `compositing.py` (`COMPOSITE_VERSION = "2.1.0"`) runs stateless PCG64

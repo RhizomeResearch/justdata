@@ -70,3 +70,16 @@ def test_mel_invalid_fmax_above_nyquist_raises():
                 MelConfig(n_mels=64, f_max=9000.0, filterbank_impl="kaldi_compatible")
             )
         )
+
+
+@pytest.mark.parametrize(
+    "retired_impl",
+    ["tf", "librosa", "torchaudio_or_kaldi_compatible"],
+)
+def test_mel_weight_matrix_rejects_retired_legacy_filterbank_impls(retired_impl):
+    cfg = {
+        "stft": {"sample_rate": 16000, "n_fft": 400},
+        "mel": {"n_mels": 40, "filterbank_impl": retired_impl},
+    }
+    with pytest.raises(ValueError, match="Unknown mel filterbank implementation"):
+        mel_weight_matrix(cfg)

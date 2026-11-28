@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
+import math
+import sys
 from types import MappingProxyType
 from typing import Any
 
@@ -13,6 +15,254 @@ import numpy as np
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.metadata import python_value
 from justdata.core.protocols import RecordSource
+
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+_FALLBACK = object()
+_ALL_FALSE = object()
+_UNSUPPORTED_COLUMN = object()
+
+
+def _resolve_arrow_store(source: RecordSource) -> Any | None:
+    """Return the underlying ``ArrowRecordStore`` for Arrow-backed sources without eager pyarrow imports."""
+    storage_mod = sys.modules.get("justdata.core._storage")
+    if storage_mod is not None and isinstance(source, storage_mod.ArrowRecordStore):
+        return source
+    inv_mod = sys.modules.get("justdata.core.inventory")
+    if inv_mod is not None and isinstance(source, inv_mod.AdmittedInventory):
+        return source._get_store()
+    return None
+
+
+def _resolve_arrow_metadata_column(store: Any, key: str) -> Any:
+    """Resolve ``key`` against ``store.metadata_columns`` matching ``_lookup_metadata_key``.
+
+    Returns a ``MetadataColumnSpec`` for a scalar leaf, ``None`` if the key is absent,
+    or ``_UNSUPPORTED_COLUMN`` if the key refers to a nested metadata mapping.
+    """
+    cols = store.metadata_columns
+    by_path = {col.path: col for col in cols}
+    direct = by_path.get((key,))
+    if direct is not None:
+        return direct
+    if any(len(col.path) > 1 and col.path[0] == key for col in cols):
+        return _UNSUPPORTED_COLUMN
+
+    nested = by_path.get(("metadata", key))
+    if nested is not None:
+        return nested
+    if any(
+        len(col.path) > 2 and col.path[0] == "metadata" and col.path[1] == key
+        for col in cols
+    ):
+        return _UNSUPPORTED_COLUMN
+    return None
+
+
+def _coerce_arrow_scalar(
+    expected: Any,
+    col_type: Any,
+    pa: Any,
+) -> tuple[bool, Any]:
+    """Map a non-None Python criterion value to an Arrow-compatible value matching ``_scalar_equal``."""
+    if pa.types.is_boolean(col_type):
+        if isinstance(expected, bool):
+            return True, expected
+        return False, None
+    if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+        if isinstance(expected, str):
+            return True, expected
+        return False, None
+    if pa.types.is_integer(col_type):
+        if isinstance(expected, bool):
+            return False, None
+        if isinstance(expected, int):
+            if _INT64_MIN <= expected <= _INT64_MAX:
+                return True, expected
+            return False, None
+        if isinstance(expected, float):
+            if math.isfinite(expected) and expected.is_integer():
+                iv = int(expected)
+                if _INT64_MIN <= iv <= _INT64_MAX:
+                    return True, iv
+            return False, None
+        return False, None
+    if pa.types.is_floating(col_type):
+        if isinstance(expected, bool):
+            return False, None
+        if isinstance(expected, float):
+            if math.isnan(expected):
+                return False, None
+            return True, expected
+        if isinstance(expected, int):
+            try:
+                fv = float(expected)
+            except OverflowError:
+                return False, None
+            if math.isfinite(fv) and int(fv) == expected:
+                return True, fv
+            return False, None
+        return False, None
+    return False, _FALLBACK
+
+
+def _eval_arrow_criterion(
+    store: Any,
+    criterion: str,
+    expected: Any,
+    pa: Any,
+    pc: Any,
+) -> Any:
+    """Evaluate one declarative criterion via PyArrow compute over ``metadata.arrow``."""
+    key, membership = _criterion_parts(criterion)
+    col_spec = _resolve_arrow_metadata_column(store, key)
+    if col_spec is _UNSUPPORTED_COLUMN:
+        return _FALLBACK
+    if col_spec is None:
+        return _ALL_FALSE
+
+    col = store.get_metadata_column(col_spec.path)
+    col_type = col.type
+
+    if membership:
+        if not expected:
+            return _ALL_FALSE
+        match_null = False
+        typed_values: list[Any] = []
+        for opt in expected:
+            if opt is None:
+                match_null = True
+                continue
+            ok, coerced = _coerce_arrow_scalar(opt, col_type, pa)
+            if coerced is _FALLBACK:
+                return _FALLBACK
+            if ok:
+                typed_values.append(coerced)
+        if not typed_values and not match_null:
+            return _ALL_FALSE
+        mask: Any = None
+        if typed_values:
+            value_set = pa.array(typed_values, type=col_type)
+            mask = pc.fill_null(pc.is_in(col, value_set=value_set), False)
+        if match_null:
+            null_mask = pc.is_null(col)
+            mask = null_mask if mask is None else pc.or_(mask, null_mask)
+        return mask
+
+    if expected is None:
+        return pc.is_null(col)
+
+    ok, coerced = _coerce_arrow_scalar(expected, col_type, pa)
+    if coerced is _FALLBACK:
+        return _FALLBACK
+    if not ok:
+        return _ALL_FALSE
+    return pc.fill_null(pc.equal(col, pa.scalar(coerced, type=col_type)), False)
+
+
+def _eval_arrow_filter_mask(
+    flt: MetadataFilter,
+    store: Any,
+    pa: Any,
+    pc: Any,
+) -> Any:
+    """Return a non-null Arrow bool mask, ``None`` (all true), ``_ALL_FALSE``, or ``_FALLBACK``."""
+    if flt.children:
+        combined: Any = None
+        for child in flt.children:
+            child_mask = _eval_arrow_filter_mask(child, store, pa, pc)
+            if child_mask is _FALLBACK:
+                return _FALLBACK
+            if child_mask is _ALL_FALSE:
+                return _ALL_FALSE
+            if child_mask is not None:
+                combined = (
+                    child_mask if combined is None else pc.and_(combined, child_mask)
+                )
+        return combined
+
+    if flt.predicate is not None:
+        return _FALLBACK
+
+    if flt.criteria is None:
+        return None
+
+    combined = None
+    for criterion, expected in flt.criteria.items():
+        crit_mask = _eval_arrow_criterion(store, criterion, expected, pa, pc)
+        if crit_mask is _FALLBACK:
+            return _FALLBACK
+        if crit_mask is _ALL_FALSE:
+            return _ALL_FALSE
+        combined = crit_mask if combined is None else pc.and_(combined, crit_mask)
+    return combined
+
+
+def _select_indices_arrow(flt: MetadataFilter, store: Any) -> np.ndarray | None:
+    """Vectorized PyArrow ``select_indices`` over ``metadata.arrow``, or ``None`` to fall back."""
+    if flt._has_predicate():
+        return None
+
+    n_rows = len(store)
+    if n_rows == 0:
+        # Ensure closed stores raise consistently with get_record_metadata.
+        store.read_metadata_batch()
+        return np.empty((0,), dtype=np.int64)
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    # Validate store is open without opening records.arrow.
+    store.read_metadata_batch()
+    mask = _eval_arrow_filter_mask(flt, store, pa, pc)
+    if mask is _FALLBACK:
+        return None
+    if mask is _ALL_FALSE:
+        return np.empty((0,), dtype=np.int64)
+    if mask is None:
+        return np.arange(n_rows, dtype=np.int64)
+    mask_np = mask.to_numpy(zero_copy_only=False)
+    return np.flatnonzero(mask_np).astype(np.int64, copy=False)
+
+
+def _groupby_metadata_arrow(
+    store: Any,
+    normalized_keys: tuple[str, ...],
+) -> dict[Any, MetadataFilter] | None:
+    """Columnar PyArrow ``groupby_metadata`` over ``metadata.arrow``, or ``None`` to fall back."""
+    n_rows = len(store)
+    table = store.read_metadata_table()
+    if n_rows == 0:
+        return {}
+
+    col_specs: list[Any | None] = []
+    for key in normalized_keys:
+        resolved = _resolve_arrow_metadata_column(store, key)
+        if resolved is _UNSUPPORTED_COLUMN:
+            return None
+        col_specs.append(resolved)
+
+    if len(normalized_keys) == 1:
+        key_name = normalized_keys[0]
+        spec = col_specs[0]
+        unique_vals: list[Any] = (
+            [None] if spec is None else table.column(spec.id).unique().to_pylist()
+        )
+        filter_groups: dict[Any, MetadataFilter] = {}
+        for val in unique_vals:
+            if val not in filter_groups:
+                filter_groups[val] = filter_by_metadata(**{key_name: val})
+        return filter_groups
+
+    col_lists = [
+        [None] * n_rows if spec is None else table.column(spec.id).to_pylist()
+        for spec in col_specs
+    ]
+    filter_groups = {}
+    for row_tuple in dict.fromkeys(zip(*col_lists, strict=True)):
+        criteria = dict(zip(normalized_keys, row_tuple, strict=True))
+        filter_groups[row_tuple] = filter_by_metadata(**criteria)
+    return filter_groups
 
 
 def _criterion_parts(name: str) -> tuple[str, bool]:
@@ -191,12 +441,28 @@ class MetadataFilter:
                 return False
         return True
 
+    def _has_predicate(self) -> bool:
+        if self.children:
+            return any(child._has_predicate() for child in self.children)
+        return self.predicate is not None
+
     def select_indices(self, source: RecordSource) -> np.ndarray:
-        """Evaluate this filter over ``source.get_record_metadata(i)`` and return ``int64`` indices."""
+        """Evaluate this filter over ``source`` metadata and return ``int64`` indices.
+
+        Uses vectorized PyArrow compute scans over ``metadata.arrow`` when ``source``
+        is backed by an ``ArrowRecordStore`` or ``AdmittedInventory`` and no custom
+        ``predicate`` is present, falling back to ``source.get_record_metadata(index)``
+        otherwise.
+        """
         if not isinstance(source, RecordSource):
             raise TypeError(
                 f"select_indices requires a RecordSource; got {type(source).__name__}."
             )
+        arrow_store = _resolve_arrow_store(source)
+        if arrow_store is not None:
+            vectorized = _select_indices_arrow(self, arrow_store)
+            if vectorized is not None:
+                return vectorized
         selected = [
             index
             for index in range(len(source))
@@ -278,6 +544,12 @@ def groupby_metadata(
         raise TypeError(
             f"groupby_metadata expects a RecordSource; got {type(source).__name__}."
         )
+
+    arrow_store = _resolve_arrow_store(source)
+    if arrow_store is not None:
+        vectorized = _groupby_metadata_arrow(arrow_store, normalized_keys)
+        if vectorized is not None:
+            return vectorized
 
     group_tuples: list[tuple[Any, ...]] = []
     seen_tuples: set[tuple[Any, ...]] = set()

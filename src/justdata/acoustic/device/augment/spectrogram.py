@@ -559,7 +559,10 @@ class SpecAugment:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.freq_mask_max_width, name="freq_mask_max_width")
@@ -581,6 +584,8 @@ class SpecAugment:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -615,7 +620,10 @@ class FrequencyMaskOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_width, name="max_width")
@@ -628,6 +636,8 @@ class FrequencyMaskOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -656,7 +666,10 @@ class TimeMaskOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_width, name="max_width")
@@ -669,6 +682,8 @@ class TimeMaskOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -697,7 +712,10 @@ class SpectrogramTimeRollOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_shift, name="max_shift")
@@ -708,6 +726,8 @@ class SpectrogramTimeRollOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -737,7 +757,10 @@ class MelBinShiftOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_bins, name="max_bins")
@@ -748,6 +771,8 @@ class MelBinShiftOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -778,7 +803,10 @@ class TimeFrequencyErasingOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_time_width, name="max_time_width")
@@ -792,6 +820,8 @@ class TimeFrequencyErasingOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,
@@ -824,7 +854,10 @@ class RandomEQOp:
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
-    is_stochastic: bool = True
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
 
     def __post_init__(self) -> None:
         if isinstance(self.num_bands, bool) or self.num_bands < 0:
@@ -841,6 +874,8 @@ class RandomEQOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
         return _apply_per_sample_masked(
             batch,
             self.feature_key,

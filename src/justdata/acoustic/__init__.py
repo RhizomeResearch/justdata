@@ -118,6 +118,7 @@ if TYPE_CHECKING:
         create_audio_corruption_datasets,
         get_audio_corruption,
         has_audio_corruption,
+        list_audio_corruption_versions,
         list_audio_corruptions,
         register_audio_corruption,
     )
@@ -199,6 +200,10 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "known_train_devices": (
         "justdata.acoustic.host.sources.dcase2025",
         "known_train_devices",
+    ),
+    "list_audio_corruption_versions": (
+        "justdata.acoustic.corruptions",
+        "list_audio_corruption_versions",
     ),
     "list_audio_corruptions": (
         "justdata.acoustic.corruptions",
@@ -348,6 +353,7 @@ __all__ = [
     "has_audio_corruption",
     "host",
     "known_train_devices",
+    "list_audio_corruption_versions",
     "list_audio_corruptions",
     "load_dcase2025_task1_splits",
     "macro_classwise_accuracy",

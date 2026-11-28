@@ -12,9 +12,11 @@ from justdata.acoustic.host.corruptions import (
     timefreq,
 )
 from justdata.acoustic.host.corruptions.registry import (
+    DEFAULT_AUDIO_CORRUPTION_VERSION,
     AudioCorruptionFn,
     AudioCorruptionTransform,
     CorruptionDomain,
+    RegisteredAudioCorruption,
     SeedKey,
     SeedLike,
     SeverityTable,
@@ -23,14 +25,18 @@ from justdata.acoustic.host.corruptions.registry import (
     get_audio_corruption,
     has_audio_corruption,
     identity_corruption,
+    list_audio_corruption_versions,
     list_audio_corruptions,
     register_audio_corruption,
+    resolve_audio_corruption_version,
 )
 
 __all__ = [
     "AudioCorruptionFn",
     "AudioCorruptionTransform",
     "CorruptionDomain",
+    "DEFAULT_AUDIO_CORRUPTION_VERSION",
+    "RegisteredAudioCorruption",
     "SeedKey",
     "SeedLike",
     "SeverityTable",
@@ -43,9 +49,11 @@ __all__ = [
     "get_audio_corruption",
     "has_audio_corruption",
     "identity_corruption",
+    "list_audio_corruption_versions",
     "list_audio_corruptions",
     "noise",
     "register_audio_corruption",
+    "resolve_audio_corruption_version",
     "reverb",
     "timefreq",
 ]

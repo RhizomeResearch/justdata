@@ -536,3 +536,244 @@ def test_load_ds_applies_metadata_mode_to_wilds_source_metadata(
                 b"2010-01-02T03:04:05Z",
             ],
         )
+
+
+# ---------------------------------------------------------------------------
+# v2 worker-isolated WILDS RecordSource (justdata.vision.host.sources.wilds)
+# ---------------------------------------------------------------------------
+
+import pickle as _pickle  # noqa: E402
+
+from PIL import Image as _PILImage  # noqa: E402
+
+from justdata.core.engine import build_host_iterator  # noqa: E402
+from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource  # noqa: E402
+from justdata.core.specs import (  # noqa: E402
+    HostStage,
+    LoaderOptions,
+    PipelinePlan,
+    TopologySpec,
+)
+from justdata.vision.host import decode as _host_decode  # noqa: E402
+from justdata.vision.host.sources.wilds import (  # noqa: E402
+    WILDSVisionRecordSource,
+    load_wilds_vision_splits as load_wilds_v2_splits,
+)
+from test_vision_host_auto_augment import (  # noqa: E402
+    NoopHostDeviceTransform as _WILDSNoopDeviceTransform,
+    WorkerIsolationAuditTransform as _WILDSWorkerIsolationAuditTransform,
+)
+
+
+class _FakeDiskWILDSDataset(FakeWILDSDataset):
+    """WILDS-like dataset backed by real on-disk PNGs + y_array + metadata_array."""
+
+    def __init__(self, root_dir: Path, **kwargs):
+        super().__init__(**kwargs)
+        self._data_dir = root_dir
+        self._input_array = np.array(
+            [f"patches/img_{i}.png" for i in range(6)], dtype=object
+        )
+        (root_dir / "patches").mkdir(parents=True, exist_ok=True)
+        for i in range(6):
+            arr = np.full((8, 8, 3), 20 + i * 10, dtype=np.uint8)
+            _PILImage.fromarray(arr, mode="RGB").save(
+                root_dir / "patches" / f"img_{i}.png"
+            )
+        self.y_array = np.array([i % 2 for i in range(6)], dtype=np.int64)
+        self.metadata_array = np.array(
+            [[2016 + i, 2, i % 2, 1] for i in range(6)], dtype=np.int64
+        )
+
+    def get_subset(self, split, transform=None):
+        assert transform is None
+        subset = FakeWILDSSubset(split, unlabeled=split.endswith("_unlabeled"))
+        subset.indices = np.array([1, 3, 4], dtype=np.int64)
+        return subset
+
+
+def test_v2_wilds_source_parses_options_and_fmow_source_metadata(monkeypatch):
+    _install_fake_fmow_source(monkeypatch)
+    selector = (
+        "wilds:fmow?split_scheme=official&version=1.1&download=false"
+        "&source_metadata=timestamp,location_id"
+    )
+    train_src, val_src = load_wilds_v2_splits(selector, ["train", "val"])
+    assert isinstance(train_src, WILDSVisionRecordSource)
+    assert isinstance(train_src, RecordSource)
+    assert len(train_src) == 4
+    assert len(val_src) == 3
+
+    expected = {
+        0: ("airport_000000000000000000001", "2010-01-02T03:04:05Z"),
+        1: (
+            "ground_transportation_station_000000000000123",
+            "2011-02-07T02:48:56+05:30",
+        ),
+        2: ("oil_or_gas_facility_42", "2012-03-04T05:06:07.890Z"),
+        3: ("airport_0007", "2013-04-05T06:07:08.123456-04:00"),
+    }
+    for src in (train_src, val_src):
+        for i in range(len(src)):
+            sample = src[i]
+            assert sample["image"].shape == (8, 8, 3)
+            assert sample["image"].dtype == np.uint8
+            w_idx = int(sample["metadata"]["wilds_index"])
+            assert (
+                sample["metadata"]["wilds_source"]["location_id"] == expected[w_idx][0]
+            )
+            assert sample["metadata"]["wilds_source"]["timestamp"] == expected[w_idx][1]
+            # get_record_metadata matches without decoding pixels
+            assert src.get_record_metadata(i) == sample["metadata"]
+
+    assert train_src.source_digest() != val_src.source_digest()
+
+    # Validation errors preserved
+    with pytest.raises(ValueError, match="Target-equivalent"):
+        load_wilds_v2_splits("wilds:fmow?source_metadata=y", ["train"])
+    with pytest.raises(ValueError, match="only for the 'fmow' dataset"):
+        load_wilds_v2_splits("wilds:camelyon17?source_metadata=location_id", ["train"])
+    with pytest.raises(ValueError, match="separate load_ds calls"):
+        load_wilds_v2_splits("wilds:camelyon17", ["train", "test_unlabeled"])
+    with pytest.raises(ValueError, match="object detection"):
+        load_wilds_v2_splits("wilds:globalwheat", ["train"])
+
+
+def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
+    monkeypatch, tmp_path
+):
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
+
+    def get_dataset(**kwargs):
+        return disk_ds
+
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=get_dataset),
+    )
+
+    (src,) = load_wilds_v2_splits(
+        "wilds:camelyon17?split_scheme=official",
+        ["train"],
+        data_dir=tmp_path / "cache",
+    )
+    assert src.is_path_backed is True
+    assert len(src) == 3
+
+    # Decode guards apply on __getitem__
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 16)
+    with pytest.raises(ValueError, match="decoded pixels"):
+        _ = src[0]
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 64_000_000)
+
+    # Pickle round-trip has zero wilds/torch references
+    restored = _pickle.loads(_pickle.dumps(src))
+    np.testing.assert_array_equal(restored[0]["image"], src[0]["image"])
+
+    # Run inside spawned Grain workers (num_workers=2) and assert torch/wilds absent
+    schema = BatchSchema(
+        {
+            "image": ArraySpec((None, 8, 8, 3), "uint8"),
+            "label": ArraySpec((None,), "int64"),
+            "worker_pid": ArraySpec((None,), "int64"),
+        }
+    )
+    plan = PipelinePlan(
+        host=HostStage(preprocess=(_WILDSWorkerIsolationAuditTransform(),)),
+        device=_WILDSNoopDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+    )
+    options = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
+        metadata_mode="numeric_only",
+    )
+    main_pid = os.getpid()
+    worker_pids: set[int] = set()
+    wilds_indices_seen: list[int] = []
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=options,
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        for batch in host_iter:
+            valid = np.asarray(batch["padding_mask"])
+            worker_pids.update(
+                int(p) for p in np.asarray(batch["worker_pid"])[valid].tolist()
+            )
+            wilds_indices_seen.extend(
+                int(x)
+                for x in np.asarray(batch["metadata"]["wilds_index"])[valid].tolist()
+            )
+            assert "year" in batch["metadata"]["wilds"]
+
+    assert sorted(wilds_indices_seen) == [1, 3, 4]
+    assert any(pid != main_pid for pid in worker_pids)
+
+
+def test_v2_wilds_in_memory_fmow_source_metadata_numeric_only_vs_full_in_workers(
+    monkeypatch,
+):
+    _install_fake_fmow_source(monkeypatch)
+    (src,) = load_wilds_v2_splits(
+        "wilds:fmow?source_metadata=location_id,timestamp",
+        ["train"],
+    )
+    assert src.is_path_backed is False
+
+    schema = BatchSchema(
+        {
+            "image": ArraySpec((None, 8, 8, 3), "uint8"),
+            "label": ArraySpec((None,), "int64"),
+            "worker_pid": ArraySpec((None,), "int64"),
+        }
+    )
+    plan = PipelinePlan(
+        host=HostStage(preprocess=(_WILDSWorkerIsolationAuditTransform(),)),
+        device=_WILDSNoopDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+    )
+
+    # numeric_only omits string wilds_source while preserving wilds_index + wilds
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            num_workers=2,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        batch = next(iter(host_iter))
+        assert "wilds_source" not in batch["metadata"]
+        assert "wilds_index" in batch["metadata"]
+
+    # full metadata is joined on main thread without crossing worker IPC
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=LoaderOptions(
+            global_batch_size=2, mode="eval", num_workers=2, metadata_mode="full"
+        ),
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        batch = next(iter(host_iter))
+        assert (
+            batch["metadata"]["wilds_source"]["location_id"][0]
+            == "oil_or_gas_facility_42"
+        )
+        assert (
+            batch["metadata"]["wilds_source"]["timestamp"][0]
+            == "2012-03-04T05:06:07.890Z"
+        )

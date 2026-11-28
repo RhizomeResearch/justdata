@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import importlib
 import os
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Optional, Protocol, Union
+from typing import TYPE_CHECKING, Optional, Protocol, Union
 
 import numpy as np
-import tensorflow as tf
-import tensorflow_datasets as tfds
 
 from justdata.core.protocols import RecordSource
+
+if TYPE_CHECKING:
+    import tensorflow as tf
 
 
 class SourceLoader(Protocol):
@@ -36,6 +38,7 @@ class _LegacySourceLoader(Protocol):
 
 _SOURCE_LOCK = threading.Lock()
 _PREFIX_LOADERS: dict[str, _LegacySourceLoader] = {}
+_LAZY_SOURCE_LOADER_MODULES: dict[str, str] = {}
 _DEFAULT_LOADER: Optional[_LegacySourceLoader] = None
 
 _RECORD_SOURCE_LOCK = threading.Lock()
@@ -48,6 +51,8 @@ def _dataset_from_materialized_records(
     output_signature: dict,
 ) -> tf.data.Dataset:
     """Tensorize an existing finite snapshot of scalar records, without media I/O."""
+    import tensorflow as tf
+
     specs = tf.nest.flatten(output_signature)
     columns = [[] for _ in specs]
     try:
@@ -153,10 +158,52 @@ def register_default_source_loader(fn: _LegacySourceLoader) -> _LegacySourceLoad
     return fn
 
 
+def register_lazy_source_loader_module(prefix: str, module_name: str) -> None:
+    """Register a module to import lazily when ``get_source_loader`` matches ``prefix``."""
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("Source loader prefix must be a non-empty string.")
+    if not isinstance(module_name, str) or not module_name:
+        raise ValueError("Lazy source loader module_name must be a non-empty string.")
+    with _SOURCE_LOCK:
+        existing = _LAZY_SOURCE_LOADER_MODULES.get(prefix)
+        if existing is not None and existing != module_name:
+            raise ValueError(
+                f"Lazy source loader for prefix '{prefix}' already points to '{existing}'."
+            )
+        _LAZY_SOURCE_LOADER_MODULES[prefix] = module_name
+
+
 def get_source_loader(dataset_name: str) -> _LegacySourceLoader:
     with _SOURCE_LOCK:
         prefix_loaders = tuple(_PREFIX_LOADERS.items())
+        lazy_modules = tuple(_LAZY_SOURCE_LOADER_MODULES.items())
         default_loader = _DEFAULT_LOADER
+
+    eager_match_len = max(
+        (
+            len(prefix)
+            for prefix, _ in prefix_loaders
+            if dataset_name.startswith(prefix)
+        ),
+        default=-1,
+    )
+    modules_to_import: list[str] = []
+    for prefix, module_name in sorted(
+        lazy_modules, key=lambda kv: len(kv[0]), reverse=True
+    ):
+        if (
+            dataset_name.startswith(prefix)
+            and len(prefix) > eager_match_len
+            and module_name not in modules_to_import
+        ):
+            modules_to_import.append(module_name)
+
+    if modules_to_import:
+        for module_name in modules_to_import:
+            importlib.import_module(module_name)
+        with _SOURCE_LOCK:
+            prefix_loaders = tuple(_PREFIX_LOADERS.items())
+            default_loader = _DEFAULT_LOADER
 
     for prefix, loader in sorted(
         prefix_loaders, key=lambda kv: len(kv[0]), reverse=True
@@ -175,6 +222,8 @@ def load_tfds_splits(
     splits: list[str],
     data_dir: Union[None, str, os.PathLike] = None,
 ) -> list[tf.data.Dataset]:
+    import tensorflow_datasets as tfds
+
     return [
         tfds.load(
             dataset_name,

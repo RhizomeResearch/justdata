@@ -800,8 +800,8 @@ def _apply_host_transforms(
         ("host_augment", augment),
     ):
         for local_idx, op in enumerate(ops):
-            rng = (
-                make_host_rng(
+            if op.is_stochastic:
+                rng: np.random.Generator | None = make_host_rng(
                     run_seed=run_seed,
                     epoch=epoch,
                     view=view,
@@ -809,9 +809,9 @@ def _apply_host_transforms(
                     repetition_index=repetition_index,
                     op_index=op_idx,
                 )
-                if op.is_stochastic
-                else None
-            )
+                op_idx += 1
+            else:
+                rng = None
             try:
                 sample = op(sample, rng)
             except HostWorkerError:
@@ -831,7 +831,6 @@ def _apply_host_transforms(
                     worker_pid=os.getpid(),
                     stage=stage_name,
                 ) from exc
-            op_idx += 1
     return sample
 
 
@@ -1079,6 +1078,84 @@ def _unwrap_shm_tree(obj: Any, shm_cls: type[Any] | None) -> Any:
                 pass
         return arr
     return obj
+
+
+def _zero_like_tree(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _zero_like_tree(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_zero_like_tree(v) for v in value)
+    if isinstance(value, list):
+        return [_zero_like_tree(v) for v in value]
+    arr = np.asarray(value)
+    return np.zeros_like(arr)
+
+
+def _stack_tree_with_sentinels(
+    values: Sequence[Any],
+    valid_flags: Sequence[bool],
+    first_valid_idx: int | None,
+) -> Any:
+    ref = values[first_valid_idx] if first_valid_idx is not None else values[0]
+    if isinstance(ref, Mapping):
+        out: dict[str, Any] = {}
+        for key in ref:
+            children: list[Any] = []
+            for idx, item in enumerate(values):
+                if isinstance(item, Mapping) and key in item:
+                    children.append(item[key])
+                elif not valid_flags[idx] and first_valid_idx is not None:
+                    children.append(_zero_like_tree(ref[key]))
+                else:
+                    raise ValueError(
+                        f"Batch sample {idx} is missing required key {key!r}."
+                    )
+            out[key] = _stack_tree_with_sentinels(
+                children, valid_flags, first_valid_idx
+            )
+        return out
+    if isinstance(ref, tuple):
+        return tuple(
+            _stack_tree_with_sentinels(
+                [item[k] for item in values], valid_flags, first_valid_idx
+            )
+            for k in range(len(ref))
+        )
+    if isinstance(ref, list):
+        return [
+            _stack_tree_with_sentinels(
+                [item[k] for item in values], valid_flags, first_valid_idx
+            )
+            for k in range(len(ref))
+        ]
+
+    ref_arr = np.asarray(ref)
+    arrays: list[np.ndarray] = []
+    for idx, val in enumerate(values):
+        arr = np.asarray(val)
+        if not valid_flags[idx] and first_valid_idx is not None:
+            if arr.shape != ref_arr.shape or arr.dtype != ref_arr.dtype:
+                arr = np.zeros_like(ref_arr)
+        elif arr.shape != ref_arr.shape:
+            raise ValueError(
+                f"Expected all valid batch elements to have shape {ref_arr.shape}; "
+                f"got {arr.shape} at index {idx}."
+            )
+        arrays.append(arr)
+    return np.stack(arrays, axis=0)
+
+
+def _batch_samples_with_sentinel_reconciliation(
+    samples: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Stack per-sample dicts, reconciling sentinel rows against dynamic ``None`` dims."""
+    if not samples:
+        raise ValueError("Cannot batch an empty sequence of samples.")
+    valid_flags = [bool(sample.get("padding_mask", True)) for sample in samples]
+    first_valid_idx = next(
+        (idx for idx, is_valid in enumerate(valid_flags) if is_valid), None
+    )
+    return _stack_tree_with_sentinels(samples, valid_flags, first_valid_idx)
 
 
 class _PostBatchTransform:
@@ -1538,7 +1615,11 @@ def build_host_iterator(
     map_ds = (
         grain.MapDataset.range(total_slots)
         .map(_SlotMapAdapter(slot_fn))
-        .batch(host_batch_size, drop_remainder=False)
+        .batch(
+            host_batch_size,
+            drop_remainder=False,
+            batch_fn=_batch_samples_with_sentinel_reconciliation,
+        )
         .map(_PostBatchMapAdapter(post_batch_fn))
     )
 

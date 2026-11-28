@@ -637,3 +637,235 @@ def test_load_ds_accepts_zenodo_imagefolder_source(monkeypatch, tmp_path):
     np.testing.assert_array_equal(batch["metadata"]["class_index"].numpy(), [1, 2])
     np.testing.assert_array_equal(batch["metadata"]["hard_label"].numpy(), [1, 2])
     np.testing.assert_array_equal(batch["padding_mask"].numpy(), [True, True])
+
+
+# ---------------------------------------------------------------------------
+# v2 host Zenodo RecordSource (justdata.vision.host.sources.zenodo)
+# ---------------------------------------------------------------------------
+
+import os as _os  # noqa: E402
+import pickle as _pickle  # noqa: E402
+
+from PIL import Image as _PILImage  # noqa: E402
+
+from justdata.core.engine import build_host_iterator  # noqa: E402
+from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource  # noqa: E402
+from justdata.core.specs import (  # noqa: E402
+    HostStage,
+    LoaderOptions,
+    PipelinePlan,
+    TopologySpec,
+)
+from justdata.vision.host import decode as _host_decode  # noqa: E402
+from justdata.vision.host.sources import zenodo as host_zenodo  # noqa: E402
+from test_vision_host_auto_augment import (  # noqa: E402
+    NoopHostDeviceTransform as _ZenodoNoopDeviceTransform,
+    WorkerIsolationAuditTransform as _ZenodoWorkerAuditTransform,
+)
+
+
+def _pil_png_bytes(value: int, *, size: tuple[int, int] = (4, 4)) -> bytes:
+    buf = io.BytesIO()
+    arr = np.full((size[0], size[1], 3), value, dtype=np.uint8)
+    _PILImage.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum):
+    def fetch_record(record_id):
+        assert record_id == "123"
+        return {
+            "files": [
+                {
+                    "key": "tiny.zip",
+                    "checksum": f"md5:{checksum}",
+                    "size": archive_path.stat().st_size,
+                    "links": {"content": "https://zenodo.org/api/files/unit/tiny.zip"},
+                }
+            ]
+        }
+
+    monkeypatch.setattr(host_zenodo, "_fetch_zenodo_record", fetch_record)
+
+    def download_file(url, target, *, expected_size, checksum):
+        assert url.startswith("https://zenodo.org/")
+        assert expected_size == archive_path.stat().st_size
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive_path, target)
+
+    monkeypatch.setattr(host_zenodo, "_download_file", download_file)
+
+
+def test_v2_zenodo_spec_and_origin_security_rules():
+    spec = host_zenodo._parse_zenodo_spec(DATASET)
+    assert spec.record_id == "123"
+    assert spec.filename == "tiny.zip"
+
+    for bad in (
+        "zenodo:123",
+        "zenodo:123?file=tiny.zip&root=data",
+        "zenodo:abc?file=tiny.zip",
+        "zenodo:0?file=tiny.zip",
+        "zenodo:123?file=../tiny.zip",
+        "zenodo:123?file=/tmp/tiny.zip",
+        "zenodo:123?file=dir/tiny.zip",
+        "zenodo:123?file=dir%5Ctiny.zip",
+    ):
+        with pytest.raises(ValueError):
+            host_zenodo._parse_zenodo_spec(bad)
+
+    for bad_url in (
+        "http://zenodo.org/file.zip",
+        "https://example.com/file.zip",
+        "https://zenodo.org.evil.example/file.zip",
+        "https://user@zenodo.org/file.zip",
+        "https://zenodo.org:444/file.zip",
+    ):
+        with pytest.raises(ValueError, match="https://zenodo.org origin"):
+            host_zenodo._zenodo_download_url(spec, {"links": {"content": bad_url}})
+
+
+def test_v2_zenodo_download_and_archive_preflight_security(monkeypatch, tmp_path):
+    # Size / checksum / timeout failures leave no partial files
+    target = tmp_path / "dl.zip"
+    monkeypatch.setattr(
+        host_zenodo.urllib.request,
+        "urlopen",
+        lambda url, timeout: _DownloadResponse(b"oversized"),
+    )
+    with pytest.raises(ValueError, match="byte limit"):
+        host_zenodo._download_file(
+            "https://zenodo.org/file", target, expected_size=4, checksum=None
+        )
+    assert not target.exists()
+    assert not _download_staging_files(target)
+
+    # ZIP path traversal, symlink, duplicate path, expanded size & member budgets
+    escape_zip = tmp_path / "escape.zip"
+    _write_zip(escape_zip, [("../escape.txt", b"payload")])
+    with pytest.raises(ValueError, match="member path|escapes"):
+        host_zenodo._extract_archive(escape_zip, tmp_path / "out-escape")
+
+    link_zip = tmp_path / "link.zip"
+    member = zipfile.ZipInfo("hostile-link")
+    member.create_system = 3
+    member.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(link_zip, "w") as archive:
+        archive.writestr(member, "target")
+    with pytest.raises(ValueError, match="link.*hostile-link"):
+        host_zenodo._extract_archive(link_zip, tmp_path / "out-link")
+
+    # TAR symlink & hardlink rejection
+    for member_type in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+        tar_path = tmp_path / f"hostile-{member_type!r}.tar"
+        tinfo = tarfile.TarInfo("hostile-tar-member")
+        tinfo.type = member_type
+        tinfo.linkname = "target"
+        _write_tar(tar_path, [(tinfo, None)])
+        with pytest.raises(ValueError, match="link|special file"):
+            host_zenodo._extract_archive(tar_path, tmp_path / f"out-{member_type!r}")
+
+    # Budget check
+    budget_zip = tmp_path / "budget.zip"
+    _write_zip(budget_zip, [("a.txt", b"12"), ("b.txt", b"34")])
+    monkeypatch.setattr(host_zenodo, "_ZENODO_MAX_EXTRACTED_BYTES", 3)
+    with pytest.raises(ValueError, match="expanded size"):
+        host_zenodo._extract_archive(budget_zip, tmp_path / "out-budget")
+
+
+def test_v2_zenodo_image_validation_shares_decode_header_guards(monkeypatch, tmp_path):
+    path = tmp_path / "img.png"
+    path.write_bytes(_pil_png_bytes(1, size=(4, 4)))
+
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_BYTES", 1)
+    with pytest.raises(ValueError, match="encoded-file limit"):
+        host_zenodo._validate_image_file(path)
+
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_BYTES", 256 * 1024**2)
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 15)
+    with pytest.raises(ValueError, match="decoded pixels"):
+        host_zenodo._validate_image_file(path)
+
+
+def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
+    monkeypatch, tmp_path
+):
+    archive_path, checksum = _write_tiny_imagefolder_zip(tmp_path)
+    _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
+
+    data_dir = tmp_path / "cache"
+    train_src, val_src = host_zenodo.load_zenodo_imagefolder_splits(
+        DATASET, ["train", "val"], data_dir=data_dir
+    )
+    assert isinstance(train_src, RecordSource)
+    assert isinstance(val_src, RecordSource)
+    assert len(train_src) == 3
+    assert len(val_src) == 2
+
+    # Archive-wide class vocabulary matches separate loads
+    (val_only,) = host_zenodo.load_zenodo_imagefolder_splits(
+        DATASET, ["val"], data_dir=data_dir
+    )
+    assert [int(train_src[i]["label"]) for i in range(len(train_src))] == [0, 1, 2]
+    assert [int(val_src[i]["label"]) for i in range(len(val_src))] == [1, 2]
+    assert [int(val_only[i]["label"]) for i in range(len(val_only))] == [1, 2]
+    assert val_src.source_digest() == val_only.source_digest()
+    assert train_src.source_digest() != val_src.source_digest()
+
+    # Metadata available without pixel decode; strings are str, class_index is int64
+    meta0 = train_src.get_record_metadata(0)
+    assert meta0["dataset"] == DATASET
+    assert meta0["record_id"] == "123"
+    assert meta0["archive"] == "tiny.zip"
+    assert meta0["split"] == "train"
+    assert meta0["class_name"] == "class_a"
+    assert meta0["class_index"] == np.int64(0)
+    assert meta0["example_id"] == "train/class_a/train_class_a.png"
+
+    # Pickle round-trip + Grain spawned workers
+    restored = _pickle.loads(_pickle.dumps(train_src))
+    np.testing.assert_array_equal(restored[0]["image"], train_src[0]["image"])
+
+    schema = BatchSchema(
+        {
+            "image": ArraySpec((None, 4, 4, 3), "uint8"),
+            "label": ArraySpec((None,), "int64"),
+            "worker_pid": ArraySpec((None,), "int64"),
+        }
+    )
+    plan = PipelinePlan(
+        host=HostStage(preprocess=(_ZenodoWorkerAuditTransform(),)),
+        device=_ZenodoNoopDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+    )
+    options = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
+        metadata_mode="numeric_only",
+    )
+    main_pid = _os.getpid()
+    worker_pids: set[int] = set()
+    labels_seen: list[int] = []
+    with build_host_iterator(
+        train_src,
+        plan,
+        loader_options=options,
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        for batch in host_iter:
+            valid = np.asarray(batch["padding_mask"])
+            worker_pids.update(
+                int(p) for p in np.asarray(batch["worker_pid"])[valid].tolist()
+            )
+            labels_seen.extend(
+                int(x) for x in np.asarray(batch["label"])[valid].tolist()
+            )
+            assert "class_index" in batch["metadata"]
+            assert "class_name" not in batch["metadata"]
+
+    assert sorted(labels_seen) == [0, 1, 2]
+    assert any(pid != main_pid for pid in worker_pids)

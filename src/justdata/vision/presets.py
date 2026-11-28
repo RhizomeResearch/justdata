@@ -9,6 +9,15 @@ from justdata.core.presets import (
     merge_with_presets as _merge_with_presets,
     register_preset as _register_preset,
 )
+from justdata.core.registry import PRESET_REGISTRY
+from justdata.vision.specs import (
+    IMAGENET_NORM,
+    ColorJitterConfig,
+    RandAugmentConfig,
+    TrivialAugmentConfig,
+    VisionClassificationSpec,
+    VisionDINOv2Spec,
+)
 
 
 def _normalization_contract(postproc_kwargs: Dict[str, Any]) -> Dict[str, Any]:
@@ -529,3 +538,407 @@ def merge_with_presets(
     return _merge_with_presets(
         dataset, user_kwargs, modality="vision", overrides=overrides
     )
+
+
+# ---------------------------------------------------------------------------
+# v2.0 PipelineSpec presets (registered in PRESET_REGISTRY; JAX-free)
+# ---------------------------------------------------------------------------
+
+
+def _register_v2_vision_presets() -> None:
+    PRESET_REGISTRY.register(
+        "_default",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size="auto",
+            crop_type="random_resized",
+            interpolation="bicubic",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=9.0,
+                cutout_const=40.0,
+                translate_const=101.0,
+            ),
+            mixup_alpha=0.8,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+        aliases=("imagenet", "imagenette", "stanford_dogs", "zenodo"),
+    )
+
+    PRESET_REGISTRY.register(
+        "cifar",
+        VisionClassificationSpec(
+            image_size=32,
+            val_resize_size=None,
+            crop_type="random_pad",
+            padding=4,
+            pad_mode="CONSTANT",
+            interpolation="bilinear",
+            augment_type="trivial_augment_wide",
+            ta_config=TrivialAugmentConfig(wide=True),
+            mixup_alpha=0.8,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=_CIFAR10_NORM,
+            permute_image=True,
+        ),
+        aliases=("cifar10",),
+    )
+
+    PRESET_REGISTRY.register(
+        "cifar100",
+        VisionClassificationSpec(
+            image_size=32,
+            val_resize_size=None,
+            crop_type="random_pad",
+            padding=4,
+            pad_mode="CONSTANT",
+            interpolation="bilinear",
+            augment_type="trivial_augment_wide",
+            ta_config=TrivialAugmentConfig(wide=True),
+            mixup_alpha=0.8,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=_CIFAR100_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "imagenet_resnet",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size="auto",
+            crop_type="random_resized",
+            interpolation="bicubic",
+            augment_type="color_jitter",
+            color_jitter=ColorJitterConfig(
+                brightness=0.4,
+                contrast=0.4,
+                saturation=0.4,
+                hue=0.1,
+                probability=1.0,
+            ),
+            mixup_alpha=0.2,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "imagenet_a1",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size=None,
+            crop_type="random_resized",
+            interpolation="bicubic",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=7.0,
+                cutout_const=40.0,
+                translate_const=101.0,
+            ),
+            mixup_alpha=0.2,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.35,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "imagenet_a2",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size=None,
+            crop_type="random_resized",
+            interpolation="bicubic",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=6.0,
+                cutout_const=40.0,
+                translate_const=101.0,
+            ),
+            mixup_alpha=0.2,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "imagenet_a3",
+        VisionClassificationSpec(
+            image_size=224,
+            train_image_size=160,
+            val_resize_size=236,
+            crop_type="random_resized",
+            interpolation="bicubic",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=6.0,
+                cutout_const=40.0,
+                translate_const=72.0,
+            ),
+            mixup_alpha=0.1,
+            cutmix_alpha=1.0,
+            mix_prob=1.0,
+            switch_prob=0.5,
+            label_smoothing=0.1,
+            bce_target=False,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "dinov2",
+        VisionDINOv2Spec(
+            global_crop_size=224,
+            local_crop_size=96,
+            n_global_crops=2,
+            n_local_crops=8,
+            global_crop_scale=(0.32, 1.0),
+            local_crop_scale=(0.05, 0.32),
+            interpolation="bicubic",
+            color_jitter=ColorJitterConfig(
+                brightness=0.4,
+                contrast=0.4,
+                saturation=0.2,
+                hue=0.1,
+                probability=0.8,
+            ),
+            grayscale_prob=0.2,
+            global_blur_probs=(1.0, 0.1),
+            local_blur_prob=0.5,
+            global_solarize_probs=(0.0, 0.2),
+            local_solarize_prob=0.0,
+            blur_sigma_range=(0.1, 2.0),
+            normalize_image=True,
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:camelyon17",
+        VisionClassificationSpec(
+            image_size=96,
+            val_resize_size=None,
+            crop_type="none",
+            interpolation="bilinear",
+            augment_type="none",
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:fmow",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size=None,
+            crop_type="none",
+            interpolation="bilinear",
+            augment_type="none",
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:iwildcam",
+        VisionClassificationSpec(
+            image_size=448,
+            val_resize_size=None,
+            crop_type="none",
+            interpolation="bilinear",
+            augment_type="none",
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:rxrx1",
+        VisionClassificationSpec(
+            image_size=256,
+            val_resize_size=None,
+            crop_type="random_rot90_hflip",
+            interpolation="bilinear",
+            augment_type="none",
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="per_image",
+            normalization_params=None,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:camelyon17_strong",
+        VisionClassificationSpec(
+            image_size=96,
+            val_resize_size=None,
+            crop_type="random_rot90_hflip",
+            interpolation="bilinear",
+            augment_type="color_jitter",
+            color_jitter=ColorJitterConfig(
+                brightness=0.2,
+                contrast=0.2,
+                saturation=0.2,
+                hue=0.05,
+                probability=1.0,
+            ),
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:fmow_strong",
+        VisionClassificationSpec(
+            image_size=224,
+            val_resize_size=None,
+            crop_type="resize_random_hflip",
+            interpolation="bilinear",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=9.0,
+                cutout_const=40.0,
+                translate_const=101.0,
+            ),
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:iwildcam_strong",
+        VisionClassificationSpec(
+            image_size=448,
+            val_resize_size=None,
+            crop_type="resize_random_hflip",
+            interpolation="bilinear",
+            augment_type="rand_augment",
+            ra_config=RandAugmentConfig(
+                num_layers=2,
+                magnitude=9.0,
+                cutout_const=80.0,
+                translate_const=203.0,
+            ),
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.0,
+            normalize_image=True,
+            normalization_mode="mean_std",
+            normalization_params=IMAGENET_NORM,
+            permute_image=True,
+        ),
+    )
+
+    PRESET_REGISTRY.register(
+        "wilds:rxrx1_strong",
+        VisionClassificationSpec(
+            image_size=256,
+            val_resize_size=None,
+            crop_type="random_rot90_hflip",
+            interpolation="bilinear",
+            augment_type="none",
+            mixup_alpha=0.0,
+            cutmix_alpha=0.0,
+            label_smoothing=0.0,
+            random_erasing_prob=0.25,
+            normalize_image=True,
+            normalization_mode="per_image",
+            normalization_params=None,
+            permute_image=True,
+        ),
+    )
+
+
+_register_v2_vision_presets()

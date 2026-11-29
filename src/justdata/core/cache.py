@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, fields, is_dataclass
 import hashlib
-import importlib
 import math
 import os
 from pathlib import Path
@@ -355,31 +354,6 @@ def open_cached_store(
     return store
 
 
-def _fallback_iter_canonical_records(
-    source: RecordSource,
-    transforms: Sequence[HostTransform],
-    *,
-    run_seed: int,
-    epoch: int,
-    view: int,
-) -> Iterator[dict[str, Any]]:
-    """Synchronous canonical 0..N-1 transform runner used only if core.engine is absent."""
-    for index in range(len(source)):
-        sample = source[index]
-        for op_index, transform in enumerate(transforms):
-            if transform.is_stochastic:
-                seq = np.random.SeedSequence(
-                    [run_seed, epoch, view, index, 0, op_index]
-                )
-                rng: np.random.Generator | None = np.random.Generator(
-                    np.random.PCG64(seq)
-                )
-            else:
-                rng = None
-            sample = transform(sample, rng)
-        yield sample
-
-
 def _estimate_record_shm_bytes_from_schema(host_schema: BatchSchema) -> int | None:
     """Estimate single-record SHM bytes from concrete schema shapes, or None if dynamic."""
     total = 0
@@ -403,32 +377,21 @@ def _stream_canonical_host_records(
     loader_options: LoaderOptions,
     estimated_shm_record_bytes: int | None = None,
 ) -> Iterator[dict[str, Any]]:
-    try:
-        engine_mod = importlib.import_module("justdata.core.engine")
-    except ModuleNotFoundError:
-        engine_mod = None
+    # Imported lazily so importing justdata.core.cache stays free of the engine module.
+    from justdata.core.engine import iter_canonical_records
 
-    iter_fn = getattr(engine_mod, "iter_canonical_records", None)
-    if callable(iter_fn):
-        return iter(
-            iter_fn(
-                source,
-                transforms,
-                num_workers=loader_options.num_workers,
-                per_worker_buffer_size=loader_options.per_worker_buffer_size,
-                intra_op_threads=loader_options.intra_op_threads,
-                run_seed=loader_options.seed,
-                epoch=0,
-                view=loader_options.view,
-                estimated_shm_record_bytes=estimated_shm_record_bytes,
-            )
+    return iter(
+        iter_canonical_records(
+            source,
+            transforms,
+            num_workers=loader_options.num_workers,
+            per_worker_buffer_size=loader_options.per_worker_buffer_size,
+            intra_op_threads=loader_options.intra_op_threads,
+            run_seed=loader_options.seed,
+            epoch=0,
+            view=loader_options.view,
+            estimated_shm_record_bytes=estimated_shm_record_bytes,
         )
-    return _fallback_iter_canonical_records(
-        source,
-        transforms,
-        run_seed=loader_options.seed,
-        epoch=0,
-        view=loader_options.view,
     )
 
 

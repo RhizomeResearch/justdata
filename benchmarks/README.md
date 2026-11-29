@@ -74,7 +74,10 @@ uv run python benchmarks/compare_v1_vs_v2.py \
 ```
 
 Pass `--resources-json /path/to/resources_report.json` if `multihost_scaling` was not merged into `v2_report.json`, and
-pass `--require-multihost` to fail if `multihost_scaling` (with at least one `P > 1` run) is absent. The gate enforces:
+pass `--require-multihost` to fail if `multihost_scaling` (with at least one `P > 1` run) is absent. Pass
+`--markdown-out /path/to/report.md` to also write the report to a file. `--min-scaling-efficiency` (default `0.90`) sets
+the multi-host threshold, and `--tolerance` (default `0.0`) is a fractional allowance that relaxes every throughput and
+latency comparison; keep it at `0.0` for the release gate. The gate enforces:
 
 - Zero TensorFlow installation in the v2.0.0 report (`tensorflow_installed == false`).
 - Input throughput (samples/sec) `>= v1.7.0 (deterministic=False)` for every matched `(workload, read_mode, batch_size)`

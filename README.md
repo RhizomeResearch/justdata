@@ -100,7 +100,7 @@ Key architectural guarantees:
 - **Locked CPU Pillow RA/TA backend:** `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` run on host CPU Pillow
   inside Grain workers (`justdata.vision.host.auto_augment`), eliminating GPU/TPU step-time overhead while running
   pointwise photometrics, DINOv2 9×9 separable blur, normalization, `RandomErasing`, and batch mixing fused on device.
-- **Zero-collective GSPMD mixing:** Under default `mixing_scope="per_device"`, all mixers (`Mixup`, `CutMix`, `WavMix`,
+- **Zero-collective GSPMD mixing:** Under default `mixing_scope="per_device"`, all mixers (`MixupCutMixOp`, `WavMix`,
   `ASTMixWaveformsOp`, `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) `vmap` over `[D, B_local, ...]` using fixed-step
   log-space Marsaglia-Tsang `sample_beta` — emitting **zero cross-device HLO collectives** under `NamedSharding`.
 - **Topology-agnostic determinism:** Host transforms derive `PCG64` RNGs from

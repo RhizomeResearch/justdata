@@ -128,11 +128,10 @@ external-oracle certification (`golden`) behind optional extras, and retire v1 s
    [`tests/test_golden_poisson.py`](../../tests/test_golden_poisson.py) — while preserving all v1.7 untrusted-media
    limits (including Zenodo—an open scientific archive hosting dataset tar/zip artifacts) and DCASE 2025 split-leakage
    guards.
-1. **Codebase simplification and full static typing:** Remove `replace-imports-with-any = ["tensorflow.**"]` once legacy
-   TensorFlow modules are deleted so `ty check src/` passes with zero type errors across the source tree. Retire
-   `justdata.audio` (v1 compatibility alias), `smart_merge`, `core/presets.py`, `core/adapters.py`, 35-parameter
-   `load_ds`, closure factories, and the 18 mutable global registries in favor of frozen `_SerializableConfig` specs and
-   minimal registries.
+1. **Codebase simplification and full static typing:** `ty check src/` passes with zero type errors across the source
+   tree and no `replace-imports-with-any` entries. Retire `justdata.audio` (v1 compatibility alias), `smart_merge`,
+   `core/presets.py`, `core/adapters.py`, 35-parameter `load_ds`, closure factories, and the 18 mutable global
+   registries in favor of frozen `_SerializableConfig` specs and minimal registries.
 
 ## Non-Goals
 
@@ -180,7 +179,8 @@ external-oracle certification (`golden`) behind optional extras, and retire v1 s
   `worker_init_fn` executes, so `os.environ.setdefault("JAX_PLATFORMS", "cpu")` alone is ignored;
   [`assert_worker_isolation()`](../../src/justdata/core/engine.py) therefore additionally calls
   `jax_config.update("jax_platforms", "cpu")` via `sys.modules.get("jax")` (staying Ruff `TID251`-clean) and verifies
-  zero non-CPU XLA backends via both private `jax._src.xla_bridge._backends` and `jax.extend.backend.backends()`.
+  zero non-CPU XLA backends by reading the private `jax._src.xla_bridge._backends` cache (never calling the public
+  `jax.extend.backend.backends()`, which initializes XLA clients when none exist).
 
 ## Critical User Journeys (CUJs)
 
@@ -288,8 +288,8 @@ layers:
    `jax.tree_util` inside spawned workers before `worker_init_fn` executes,
    [`assert_worker_isolation()`](../../src/justdata/core/engine.py) calls
    `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
-   `sys.modules.get("jax")` (remaining Ruff `TID251`-clean) and asserts zero non-CPU XLA backends are initialized via
-   both `jax._src.xla_bridge._backends` and `jax.extend.backend.backends()`.
+   `sys.modules.get("jax")` (remaining Ruff `TID251`-clean) and asserts zero non-CPU XLA backends are initialized by
+   reading `jax._src.xla_bridge._backends` (never the initializing `jax.extend.backend.backends()`).
 
 Top-level [`src/justdata/__init__.py`](../../src/justdata/__init__.py),
 [`src/justdata/core/__init__.py`](../../src/justdata/core/__init__.py),
@@ -440,7 +440,7 @@ ONLINE TRAINING / EVALUATION (Strict One-Way H2D)
 [DeviceStage: ordered tuple of DeviceOp -> pure (batch, key=None) -> batch]
    |  - Acoustic (non-AST): optional pre-STFT WavMix -> STFT/Mel/Kaldi/EfficientAT
    |                        (cutpoint="device_frontend", canonical [B, T, F, C] or [B, T, C])
-   |                        -> FeatureNormalizationOp -> per-sample spectrogram augs (SpecAugment+)
+   |                        -> optional FeatureNormalizationOp -> per-sample spectrogram augs (SpecAugment+)
    |                        -> ConvertAudioLayoutOp (layout + output_key) -> Patchout
    |                        -> AudioMixup/AudioCutMix/BatchMixStyle (0-collective sample_beta)
    |                        -> optional CastAudioDtypeOp -> optional PrepareAudioLabelsOp
@@ -590,7 +590,7 @@ def load_replay_epoch(
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,          # unconditionally rejects allow_stochastic_freeze=True
-    sidecar: MetadataSidecar | None = None,
+    sidecar: MetadataSidecar | None = None,    # immutable only; mutable raises "streaming_sidecar"
     pre_filter: MetadataFilter | None = None,  # rejects AdmittedInventory inputs
 ) -> ReplayEpoch: ...
 # ReplayEpoch(bundle: PipelineBundle, state: ReplayState, remaining_batches: int, remaining_examples: int)
@@ -645,8 +645,9 @@ class PipelineBundle:
 Key ergonomics and safety rules:
 
 - **Immutable descriptor vs. iterator lifecycles:** `PipelineBundle` holds zero OS resources (no `.close()` method);
-  `HostBatchIterator`, `DeviceBatchIterator`, and `ReadyBatchIterator` are context managers with `.close()` and
-  `weakref.finalize` teardown.
+  `HostBatchIterator`, `DeviceBatchIterator`, and `ReadyBatchIterator` are context managers with `.close()`;
+  `HostBatchIterator` and `ReadyBatchIterator` register `weakref.finalize` teardown, while `DeviceBatchIterator` relies
+  on the finalizer of the `DevicePrefetcher` it wraps.
 - **PRNG key safety:** Calling `bundle.device_transform(batch, key=None)` directly raises `ValueError` naming active
   stochastic ops when `is_stochastic` is `True` (deterministic `eval` transforms accept `key=None`). In
   `bundle.iter_ready(key=None)`, `key=None` defaults to `self.run_key` when stochastic so notebooks and eval loops work
@@ -801,7 +802,8 @@ without re-hashing the file (verification runs once in the main process prior to
     flush once atomically on iterator `.close()` (preventing $O(N^2)$ disk rewrites). Whenever
     `topology.process_count > 1`, `validate_sidecar_usage` rejects *all* mutable sidecars (`not sidecar.immutable`,
     including in-memory `MetadataSidecar(path=None)`) with `ValueError` in favor of precomputed immutable sidecars
-    (`MetadataSidecar.from_inventory` / `from_metadata`), and any attached sidecar requires
+    (`MetadataSidecar.from_inventory` / `from_metadata`); `load_replay_epoch` rejects every mutable sidecar on any
+    topology (`ReplayError("unsupported_replay", "streaming_sidecar", ...)`), and any attached sidecar requires
     `metadata_mode="numeric_only"` (so `iter_host(metadata_mode="full" | "none")` with a sidecar raises `ValueError`).
     During `iter_device`, `DevicePrefetcher` retains a small host-side `(global_record_index, view_id, padding_mask)`
     tuple alongside each prefetched device batch so sidecar updates never force a D2H sync stall.
@@ -856,7 +858,8 @@ without re-hashing the file (verification runs once in the main process prior to
     `[B, ...]` leaves (including `sample_rate: int32[B]`, `waveform_length: int32[B]`, `padding_mask: bool[B]`) across
     the batch axis while replicating rank-0 scalars (`epoch`, `view`, `batch_index`); `DevicePrefetcher`,
     `DeviceBatchIterator`, and `ReadyBatchIterator` expose `.sharding` (plus `.is_jitted` on `ReadyBatchIterator`). A
-    background thread (`prefetch=2` default; `prefetch=0` runs synchronously on the consumer thread with no background
+    background thread (`prefetch=2` default, staging at most `prefetch` device batches ahead of the consumer by
+    reserving a slot before each H2D transfer; `prefetch=0` runs synchronously on the consumer thread with no background
     thread) performs async per-leaf device placement on single-host runs and process-local global array assembly with
     explicit global shapes on multi-host runs (`process_count > 1`), emitting `"justdata.h2d"`,
     `"justdata.prefetch_wait"`, and `"justdata.device_transform"` `TraceAnnotation` spans. `DevicePrefetcher.__init__`
@@ -1099,8 +1102,7 @@ without re-hashing the file (verification runs once in the main process prior to
     `"tfds:"` URI registration in [`src/justdata/vision/datasets.py`](../../src/justdata/vision/datasets.py)), and
     [`sources/wilds.py`](../../src/justdata/vision/host/sources/wilds.py) (supporting URI query params `download`,
     `source_metadata`, `split_scheme`, `unlabeled`, `version`, an FMoW `pd.to_datetime` pandas compatibility shim, and
-    building path/metadata tables in the main process so `torch` is never imported in workers). The unused, unregistered
-    v1 stub `src/justdata/vision/tasks/depth.py` is deleted.
+    building path/metadata tables in the main process so `torch` is never imported in workers).
 - **Device pure-JAX scaling, photometrics, DINOv2, mixing & late mask expansion:**
   - `DeviceStage` ([`src/justdata/vision/device/pipelines.py`](../../src/justdata/vision/device/pipelines.py), exporting
     `build_classification_device_stage`, `build_dinov2_device_stage`, `build_segmentation_device_stage`, and
@@ -1165,7 +1167,9 @@ without re-hashing the file (verification runs once in the main process prior to
     operators (`identity`, `codec_compression`, `resampling_degradation`, `device_ir`, `clipping`,
     `dynamic_range_compression`, `low_pass`, `high_pass`, `band_pass`, `equalization_tilt`, `additive_white_noise`,
     `additive_pink_noise`, `additive_brown_noise`, `background_noise`, `reverb_rir`, `time_stretch`, `pitch_shift`,
-    `packet_dropout_gaps` with 5-level severity tables) live once in pure NumPy inside
+    `packet_dropout_gaps` with 5-level severity tables such as `WHITE_NOISE_SNR_DB`, `REVERB_RT60_SECONDS`,
+    `CODEC_BITRATE_KBPS`, and `TIME_STRETCH_FACTOR` defined as module constants in each operator module, which are the
+    source of truth for version `2.0.0` outputs) live once in pure NumPy inside
     [`justdata.acoustic.host.corruptions`](../../src/justdata/acoustic/host/corruptions/__init__.py) (zero `scipy`, zero
     JAX duplication; exporting `DEFAULT_AUDIO_CORRUPTION_VERSION = "2.0.0"`, `resolve_audio_corruption_version`, and
     `corruption_uses_randomness`; registered via `register_audio_corruption(..., version="2.0.0")` under
@@ -1197,7 +1201,9 @@ without re-hashing the file (verification runs once in the main process prior to
     `AudioPreprocessConfig.normalize_waveform` retains `"lufs"` in config validation and rejects it at runtime in
     `PreprocessWaveformTransform` / `normalize_waveform`, while
     `AudioPreprocessConfig.cache_after_resample: bool = True` and `STFTConfig.periodic: bool | None = None` (normalized
-    into `window_periodic`) are retained to preserve all 27 pinned acoustic preset hashes.
+    into `window_periodic`) are retained so the hashes of all 27 built-in acoustic presets do not change (their `hash()`
+    and `preset_hash()` values are pinned in
+    [`tests/acoustic/test_model_presets.py`](../../tests/acoustic/test_model_presets.py)).
 - **Device ordered `DeviceOp` acoustic pipelines & golden-certified frontends:**
   - Static STFT windows (all 4 windows: `hann`, `hamming`, `povey`, `rectangular`, constructed in `np.float64` on host
     before casting to `float32`) and all 5 mel filterbanks (`kaldi_compatible`, `slaney`, `htk`, `torchaudio`,
@@ -1263,20 +1269,20 @@ without re-hashing the file (verification runs once in the main process prior to
     change, opening the existing cache raises `CacheError(code="incompatible")` and it must be removed or relocated
     before rebuilding.
 - **Arrow IPC v2 schema ([`src/justdata/core/_storage.py`](../../src/justdata/core/_storage.py)):**
-  - Replaces `core/_records.py` with a single uncompressed Arrow IPC layout (optional LZ4/Zstd compression is deferred
-    to `Future Improvements`), exporting schema/file constants (`INVENTORY_SCHEMA_V2`, `CACHE_SCHEMA_V2`,
-    `VALID_SCHEMAS_V2`, `V1_SCHEMAS`, `MANIFEST_FILE`, `METADATA_FILE`, `RECORDS_FILE`, `LEGACY_RECORDS_FILE`,
-    `DEFAULT_RECORD_BATCH_SIZE = 256`, `SUPPORTED_ARRAY_DTYPES`, `SUPPORTED_METADATA_DTYPES`), `StorageError` (exposing
-    `.code`, `.message`, `.path`, `.details` across 8 error codes: `concurrent_build`, `corrupt_artifact`,
-    `invalid_path`, `invalid_schema`, `missing_artifact`, `quota_exceeded`, `snapshot_exists`, `unsupported_v1_format`),
-    `ColumnSpec`, `MetadataColumnSpec`, `StoreManifest`, `StagedRecordsSummary`, `ArrowRecordWriter` (`write`,
-    `write_many`, `finish_records`, `write_extra_json`, `commit`, `abort`, `close`), `ArrowRecordStore` (with fork-PID
-    reset, single-RecordBatch caching, `read_metadata_batch`, `read_metadata_table`, and `get_metadata_column`), and
-    helpers (`canonical_json_bytes`, `detect_v1_artifact`, `extract_specs_from_schema`, `file_sha256`,
-    `metadata_arrow_type`, `record_column_arrow_type`, `open_store`, `verify_store`, `write_arrow_store`).
-    Scalar/metadata columns (`SUPPORTED_METADATA_DTYPES`, excluding `uint64`) live in a separated `metadata.arrow` file
-    (using synthetic `"__meta_0"`, `"__meta_1"`, ... IDs for nested metadata paths, enabling fast vectorized PyArrow
-    `pre_filter` scans and main-process `get_record_metadata(idx)` joins for `groupby`, `MetadataSidecar`, and
+  - Defines a single uncompressed Arrow IPC layout (optional LZ4/Zstd compression is deferred to `Future Improvements`),
+    exporting schema/file constants (`INVENTORY_SCHEMA_V2`, `CACHE_SCHEMA_V2`, `VALID_SCHEMAS_V2`, `V1_SCHEMAS`,
+    `MANIFEST_FILE`, `METADATA_FILE`, `RECORDS_FILE`, `LEGACY_RECORDS_FILE`, `DEFAULT_RECORD_BATCH_SIZE = 256`,
+    `SUPPORTED_ARRAY_DTYPES`, `SUPPORTED_METADATA_DTYPES`), `StorageError` (exposing `.code`, `.message`, `.path`,
+    `.details` across 8 error codes: `concurrent_build`, `corrupt_artifact`, `invalid_path`, `invalid_schema`,
+    `missing_artifact`, `quota_exceeded`, `snapshot_exists`, `unsupported_v1_format`), `ColumnSpec`,
+    `MetadataColumnSpec`, `StoreManifest`, `StagedRecordsSummary`, `ArrowRecordWriter` (`write`, `write_many`,
+    `finish_records`, `write_extra_json`, `commit`, `abort`, `close`), `ArrowRecordStore` (with fork-PID reset,
+    single-RecordBatch caching, `read_metadata_batch`, `read_metadata_table`, and `get_metadata_column`), and helpers
+    (`canonical_json_bytes`, `detect_v1_artifact`, `extract_specs_from_schema`, `file_sha256`, `metadata_arrow_type`,
+    `record_column_arrow_type`, `open_store`, `verify_store`, `write_arrow_store`). Scalar/metadata columns
+    (`SUPPORTED_METADATA_DTYPES`, excluding `uint64`) live in a separated `metadata.arrow` file (using synthetic
+    `"__meta_0"`, `"__meta_1"`, ... IDs for nested metadata paths, enabling fast vectorized PyArrow `pre_filter` scans
+    and main-process `get_record_metadata(idx)` joins for `groupby`, `MetadataSidecar`, and
     `iter_host(metadata_mode="full")` on cache hits), while variable-shape ndarrays (`image`, `mask`, `waveform`, with
     `SUPPORTED_ARRAY_DTYPES` also covering `"int8"`, `"uint32"`, and `"uint64"` beyond `ArraySpec`'s 11 canonical
     dtypes) live in binary `records.arrow` with dtypes and nested PyTree key paths in `manifest.json`, opened via
@@ -1493,7 +1499,7 @@ ______________________________________________________________________
 | **`pyarrow.memory_map` `SIGBUS`, startup hash cost & multi-host cache collisions** | Truncating a mapped `records.arrow` kills workers with `SIGBUS`; per-open SHA-256 stalls multi-hundred-GB caches; concurrent multi-host builds on a shared path race. | Forbid in-place mutation (sibling temp dir + atomic `os.replace`), verify once in the main process (full SHA-256 on `open_inventory` / `inspect_cache`; fast $O(1)$ manifest/size/footer checks on `CachePolicy` open), expose `mmap=False` for network filesystems, and scope host-cutpoint `CachePolicy` builds to node-local SSD under non-blocking `filelock` (multi-host clusters reuse pre-materialized shared caches—including `"device_frontend"`—directly, or fail fast with `CacheError(code="concurrent_multihost_build")` on simultaneous host-cutpoint misses). |
 | **Untrusted media decode bombs across all vision & audio sources**                 | Decompression bombs in `hf:`, local files, `wilds:`, or WAV/FLAC/MP4 streams could OOM workers before truncation.                                                     | Force `Image(decode=False)` in [`vision.host.sources.hf`](../../src/justdata/vision/host/sources/hf.py) and `Audio(decode=False)` in [`acoustic.host.sources.hf`](../../src/justdata/acoustic/host/sources/hf.py), enforce 256 MiB / 32,768 px / 64M-pixel Pillow guards in shared [`justdata.vision.host.decode`](../../src/justdata/vision/host/decode.py), and enforce a 256 MiB / max-sample decoded audio budget via header inspection + bounded chunk reads in [`justdata.acoustic.host.decoding`](../../src/justdata/acoustic/host/decoding.py).                      |
 | **`/dev/shm` leaks on `SIGKILL` & `DevicePrefetcher` teardown deadlocks**          | `weakref.finalize` cannot run on `SIGKILL` or C segfaults; consumer exceptions can block background prefetch enqueues indefinitely.                                   | Reclaim segments on normal/exception exit via `.close()` + `weakref.finalize`, enforce Linux `/dev/shm` preflight caps before worker launch, and tear down `DevicePrefetcher` with an event-driven non-blocking drain loop that re-raises worker/H2D exceptions on the consumer thread.                                                                                                                                                                                                                                                                                      |
-| **Spawned-worker JAX imports (`__main__` scripts or Grain `tree_lib`)**            | Custom host classes in a JAX-importing `__main__` script or `grain==0.2.19`'s `tree_lib` could load `jax` and initialize CUDA inside workers.                         | Enforce static `ruff TID251` + subprocess import tests on host and eager spec/registration modules, assert device packages (`justdata.jax`, `*.device`) stay absent after worker unpickle, and call `os.environ.setdefault("JAX_PLATFORMS", "cpu")` + `jax_config.update("jax_platforms", "cpu")` via `sys.modules.get("jax")` in `assert_worker_isolation()`, verifying zero non-CPU XLA backends via both `jax._src.xla_bridge._backends` and `jax.extend.backend.backends()`.                                                                                             |
+| **Spawned-worker JAX imports (`__main__` scripts or Grain `tree_lib`)**            | Custom host classes in a JAX-importing `__main__` script or `grain==0.2.19`'s `tree_lib` could load `jax` and initialize CUDA inside workers.                         | Enforce static `ruff TID251` + subprocess import tests on host and eager spec/registration modules, assert device packages (`justdata.jax`, `*.device`) stay absent after worker unpickle, and call `os.environ.setdefault("JAX_PLATFORMS", "cpu")` + `jax_config.update("jax_platforms", "cpu")` via `sys.modules.get("jax")` in `assert_worker_isolation()`, verifying zero non-CPU XLA backends by reading `jax._src.xla_bridge._backends` (never the initializing `jax.extend.backend.backends()`).                                                                      |
 | **HBM OOM under `prefetch=2` & worker-side batching latency/RAM**                  | Large DINOv2/1024px batches inflate HBM with 2 in-flight buffers; worker-side `.batch(host_batch_size)` serializes first-batch decode on one worker.                  | Expose `prefetch=1` (and synchronous `prefetch=0`) escape hatches on `iter_device()`, wrap only `>= 64 KiB` leaves via `WithOptionsIterDataset(min_shm_size=65_536)` (capping SHM FDs to 2–6/batch), and document `num_workers=4, per_worker_buffer_size=2` defaults and memory tuning.                                                                                                                                                                                                                                                                                      |
 | **Removal of post-index dynamic `filter_fn` & lazy cache mode**                    | Pipelines filtering on decoded tensor values or relying on v1 in-graph lazy caching require migration.                                                                | Provide load-time serializable `MetadataFilter` (`pre_filter`), admission-time post-decode `InventoryFilter`, and eager canonical Arrow IPC `CachePolicy` builds, preserving exact cardinality and $O(1)$ seeking.                                                                                                                                                                                                                                                                                                                                                           |
 | **TFDS `ArrayRecord`-only scope & Python 3.13/NixOS `array-record` wheel lag**     | TFRecord-only TFDS datasets do not load without conversion; `array-record` wheels are unavailable on Windows (`sys_platform != 'win32'`).                             | Keep `[tfds]` strictly optional (`array-record>=0.8.1; sys_platform != 'win32'`); document `[hf]` and `admit_inventory` Arrow IPC as primary zero-TF paths when `array-record` is unavailable on a target platform.                                                                                                                                                                                                                                                                                                                                                          |
@@ -1528,8 +1534,8 @@ ______________________________________________________________________
 - **Bandwidth and memory bounds:** Image batches cross IPC and PCIe as `uint8` (4× smaller than `float32`); panoptic and
   semantic batches cross as 2D `int16` `target_index_map` (`(T / 2)×` smaller than 4D boolean masks per Section 6.1) and
   expand at the end of `DeviceStage`; dense evaluation transfers compact logits D2H (Section 6.1) for host restoration.
-  A Linux `/dev/shm` free-space preflight check bounds host shared memory, and `DevicePrefetcher` caps in-flight HBM
-  buffers (default `prefetch=2`, configurable to `1` for large DINOv2/1024px batches).
+  A Linux `/dev/shm` free-space preflight check bounds host shared memory, and `DevicePrefetcher` caps H2D-staged HBM
+  batches awaiting the consumer at `prefetch` (default `2`, configurable to `1` for large DINOv2/1024px batches).
 - **Bounded XLA compilations:** Every `PipelineBundle` has one immutable `host_schema` and `device_schema` and triggers
   1 XLA compilation for `DeviceStage` (opt-in `load_bucketed_eval` runs $K \le 6$ independent single-shape bundles).
 
@@ -1560,8 +1566,8 @@ ______________________________________________________________________
 - **Rollout:** v1 receives no maintenance branch; `v1.7.0` is the final v1 release tag. Build v2.0 via
   pre-implementation validation gates followed by six vertical slices (`Slice 0` Build/CI -> `Slice 1` Core & JAX ->
   `Slice 2` Vision classification and SSL -> `Slice 3` Vision Dense/Panoptic & Corruptions -> `Slice 4` Acoustic, Golden
-  & TF Dependency Cutover -> `Slice 5` Cross-Modal Parity, Benchmarks, Examples & Docs), with each slice passing its own
-  unit tests and static checks before moving to the next.
+  & Zero-TensorFlow Packaging -> `Slice 5` Cross-Modal Parity, Benchmarks, Examples & Docs), with each slice passing its
+  own unit tests and static checks before moving to the next.
 - **Backward incompatibility handling:** v2.0 bumps all persisted schema identifiers (`justdata.inventory.v2`,
   `justdata.cache.v2`, `justdata.replay.v2`, `ExecutedConfig` `schema_version=2`, corruption descriptors `2.0.0`) and
   namespaces v2 preset hashes so v1 and v2 experiments never collide. Opening v1 artifacts fails immediately with
@@ -1614,26 +1620,9 @@ ______________________________________________________________________
 ## Detailed Implementation Plan
 
 Implementation proceeds from the `v1.7.0` tag with no v1 maintenance branch. Every file touched across build/CI, `src/`,
-`tests/`, `benchmarks/`, `examples/`, and `docs/` is enumerated below in vertical-slice order (Slice 0 through Slice 5).
-To keep `uv run ty check src/` and the full `uv run pytest` suite passing at the end of every slice, Slice 0 through
-Slice 3 follow a **uniform additive coexistence contract** ahead of a **single atomic cutover in Slice 4**:
+`tests/`, `benchmarks/`, `examples/`, and `docs/` is enumerated below in vertical-slice order (Slice 0 through Slice 5),
+and every slice keeps `uv run ty check src/` and the full `uv run pytest` suite passing.
 
-- Slice 0 adds v2 runtime dependencies and Ruff `TID251` while retaining transitional TensorFlow, `tensorflow-datasets`,
-  `librosa`, `torch`, `torchcodec`, `datasets[audio]`, and `replace-imports-with-any = ["tensorflow.**"]`.
-- Through Slice 3, all 115 legacy TensorFlow files (9 `core/`, 45 `vision/`, 2 `audio/`, and 59 `acoustic/`), all legacy
-  v1 public symbols and registries in shared `core/*.py`, `vision/*.py`, and
-  [`src/justdata/corruptions.py`](../../src/justdata/corruptions.py), and all existing v1 helpers in
-  [`tests/conftest.py`](../../tests/conftest.py), [`tests/loader_harness.py`](../../tests/loader_harness.py), and
-  [`tests/augmentation_harness.py`](../../tests/augmentation_harness.py) remain intact. Breaking same-name core
-  replacements (`inventory`, `cache`, `replay`) stage in `src/justdata/core/_inventory_v2.py`,
-  `src/justdata/core/_cache_v2.py`, and `src/justdata/core/_replay_v2.py` during Slices 1–3 so unmigrated v1 callers and
-  tests continue running without symbol collisions.
-- Slice 4 promotes `_inventory_v2.py`, `_cache_v2.py`, and `_replay_v2.py` into
-  [`src/justdata/core/inventory.py`](../../src/justdata/core/inventory.py),
-  [`src/justdata/core/cache.py`](../../src/justdata/core/cache.py), and
-  [`src/justdata/core/replay.py`](../../src/justdata/core/replay.py), deletes all 115 legacy TensorFlow files, migrates
-  all remaining v1 test suites, and switches packaging, `ty`,
-  [`tests/test_import_firewall.py`](../../tests/test_import_firewall.py), and CI checks to zero-TensorFlow enforcement.
 - `EGM.md` files under `src/justdata/**/` are per-directory Elephant-Goldfish Model (EGM) architecture blueprints
   documenting each package's exported interface, invariants, side effects, and subdirectory boundaries.
 
@@ -1652,8 +1641,8 @@ All four Stage 0 validation gates passed prior to Slice 0 and locked the v2.0.0 
      `mp_prefetch` workers before `worker_init_fn` executes; therefore
      [`assert_worker_isolation()`](../../src/justdata/core/engine.py) calls
      `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
-     `sys.modules.get("jax")` and verifies zero non-CPU XLA backends via both `jax._src.xla_bridge._backends` and
-     `jax.extend.backend.backends()`.
+     `sys.modules.get("jax")` and verifies zero non-CPU XLA backends by reading `jax._src.xla_bridge._backends` (never
+     the initializing `jax.extend.backend.backends()`).
 1. **Hugging Face PyTorch-Free Audio Decode Gate — Passed:** Confirmed `datasets` `Audio(decode=False)` -> `soundfile`
    (WAV/FLAC/OGG) and optional `av` (MP4/M4A/AAC/WebM) execute inside spawned Grain workers with zero `torch` imports.
 1. **Acoustic Golden Parity Gate — Passed:** Verified all 5 pure-JAX acoustic frontends (`jax.lax.Precision.HIGHEST`,
@@ -1679,30 +1668,29 @@ All four Stage 0 validation gates passed prior to Slice 0 and locked the v2.0.0 
 
 ### Target Files to Create, Modify, or Delete
 
-#### Slice 0 — Build, Environment & Transitional Setup
+#### Slice 0 — Build & Environment Setup
 
 1. **[`pyproject.toml`](../../pyproject.toml) [Modify] and [`src/justdata/__init__.py`](../../src/justdata/__init__.py)
    [Modify]**
-   - **Type / Scope:** Package metadata, transitional dependency extras, dev dependency group, Ruff `TID251`, and `ty`
-     config.
+   - **Type / Scope:** Package metadata, dependency extras, dev dependency group, Ruff `TID251`, and `ty` config.
    - **Proposed Changes:**
      - **Version sync:** Set both [`pyproject.toml`](../../pyproject.toml) `version` and top-level
-       [`src/justdata/__init__.py`](../../src/justdata/__init__.py) `__version__ = "2.0.0.dev0"` (preserving a top-level
+       [`src/justdata/__init__.py`](../../src/justdata/__init__.py) `__version__ = "2.0.0"` (preserving a top-level
        string literal compatible with `runpy.run_path` in
-       [`tests/doctor/check_release_version.py`](../../tests/doctor/check_release_version.py); finalized to `"2.0.0"` at
-       Slice 4 cutover).
-     - **Core dependencies (transitional -> finalized in Slice 4):** Add `grain>=0.2,<0.3`, `numpy`, `pyarrow`, `jax`
-       (platform-neutral), `loguru>=0.7.3`, `filelock>=3.20`, and `threadpoolctl` alongside transitional
-       `tensorflow>=2.18.1` and `tensorflow-datasets>=4.9.9` (both removed at Slice 4 cutover).
-     - **Optional extras & `[dependency-groups].dev` (transitional -> finalized in Slice 4):** Replace
-       `datasets[vision]>=4.5.0` with plain `datasets>=4.5.0` and add `opencv-python-headless` across `[vision]`
-       (retaining `pillow>=12.2.0`), `[project.optional-dependencies].dev`, and `[dependency-groups].dev` while
-       retaining transitional `datasets[audio]`, `librosa`, `torch`, and `torchcodec` until Slice 4 cutover. Define
-       `[hf] = ["datasets>=4.5.0"]`, `[acoustic-ffmpeg] = ["av"]`,
+       [`tests/doctor/check_release_version.py`](../../tests/doctor/check_release_version.py)).
+     - **Core dependencies:** `filelock>=3.20`, `grain>=0.2,<0.3`, `jax` (platform-neutral), `loguru>=0.7.3`, `numpy`,
+       `pyarrow`, and `threadpoolctl`, with no `tensorflow`, `tensorflow-datasets`, `torch`, or `torchcodec`.
+     - **Optional extras & dev dependencies:** `[vision] = ["pillow>=12.2.0", "opencv-python-headless"]`,
+       `[acoustic] = ["soundfile>=0.12", "soxr>=0.5"]`, `[acoustic-ffmpeg] = ["av"]`, `[hf] = ["datasets>=4.5.0"]`,
        `[tfds] = ["tensorflow-datasets>=4.9.9", "array-record>=0.8.1; sys_platform != 'win32'"]`, `[wilds]`
-       (`wilds>=2.0.0`, resolving standard PyPI `torch` wheels), and `[golden]` preserving existing exact oracle pins
-       (`opencv-python-headless==5.0.0.93`, `torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`). Keep
-       `[tool.uv.sources]` `pytorch-cpu` active for transitional `torch` through Slice 3.
+       (`wilds>=2.0.0`, resolving standard PyPI `torch` wheels), and `[golden]` with exact oracle pins
+       (`opencv-python-headless==5.0.0.93`, `torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`). Both
+       `[project.optional-dependencies].dev` and `[dependency-groups].dev` (the latter also including
+       `{ include-group = "lint" }`) are
+       `["datasets>=4.5.0", "matplotlib>=3.10.8", "opencv-python-headless", "pillow>=12.2.0", "pytest>=9.0.2", "soundfile>=0.12", "soxr>=0.5"]`.
+       `[tool.uv] conflicts = [[{"extra": "golden"}, {"extra": "wilds"}]]` scopes the `pytorch-cpu` index to `[golden]`
+       through `[tool.uv.sources]` `torch = { index = "pytorch-cpu", extra = "golden" }` and
+       `torchaudio = { index = "pytorch-cpu", extra = "golden" }`.
      - **Ruff `TID251` host import firewall:** Set `[tool.ruff.lint] select = ["E4", "E7", "E9", "F", "TID251"]`, ban
        `"jax"`, `"jaxlib"`, and `"scipy"` in `[tool.ruff.lint.flake8-tidy-imports.banned-api]`, and configure
        `[tool.ruff.lint.per-file-ignores]` to exempt `"TID251"` only on `"src/justdata/jax/**"`,
@@ -1711,13 +1699,12 @@ All four Stage 0 validation gates passed prior to Slice 0 and locked the v2.0.0 
        `"src/justdata/vision/eval_buckets.py"`, `"src/justdata/vision/pipelines.py"`,
        `"src/justdata/acoustic/__init__.py"`, `"src/justdata/acoustic/corruptions.py"`,
        `"src/justdata/acoustic/dcase2025.py"`, `"src/justdata/acoustic/stats.py"`, `"tests/**"`, `"benchmarks/**"`, and
-       `"examples/**"`. (Because `per-file-ignores` suppresses `TID251` per file, root `TID251` remains dedicated to the
-       host `jax`/`jaxlib`/`scipy` ban across all slices while the unconditional `src/justdata/**`-wide
-       `tensorflow`/`torch`/`torchcodec` static AST ban activates in
-       [`tests/test_import_firewall.py`](../../tests/test_import_firewall.py) at Slice 4.)
+       `"examples/**"`. (Because `per-file-ignores` suppresses `TID251` per file, root `TID251` stays dedicated to the
+       host `jax`/`jaxlib`/`scipy` ban, while the unconditional `src/justdata/**`-wide `tensorflow`/`torch`/`torchcodec`
+       static AST ban lives in [`tests/test_import_firewall.py`](../../tests/test_import_firewall.py).)
      - **`ty` analysis config:** Set
        `[tool.ty.analysis] allowed-unresolved-imports = ["av", "array_record", "array_record.**", "datasets", "tensorflow_datasets", "wilds"]`
-       while retaining `replace-imports-with-any = ["tensorflow.**"]` until Slice 4 cutover.
+       with no `replace-imports-with-any` entries.
 1. **[`uv.lock`](../../uv.lock) [Modify]**
    - **Type / Scope:** Dependency lockfile.
    - **Proposed Changes:** Regenerate via the pinned `uv@0.11.16 lock` procedure in [AGENTS.md](../../AGENTS.md)
@@ -1738,17 +1725,12 @@ All four Stage 0 validation gates passed prior to Slice 0 and locked the v2.0.0 
 
 #### Slice 1 — Modality-Neutral Core (`src/justdata/core/`) and Pure-JAX Runtime (`src/justdata/jax/`)
 
-Legacy v1 `core/` modules (`_records.py`, `execution.py`, `config_resolution.py`, `finalization.py`, `label_mixing.py`,
-`augmentations.py`, `adapters.py`, `presets.py`, `loader.py`, plus untouched v1 `inventory.py`, `cache.py`, and
-`replay.py`), legacy v1 entrypoints in shared `core/*.py` files, and `src/justdata/audio/` remain intact through Slice 3
-and are replaced/deleted atomically in Slice 4 once all modalities migrate.
-
 1. **[`src/justdata/__init__.py`](../../src/justdata/__init__.py) [Modify]**
    - **Type / Scope:** Top-level package entrypoints (PEP 562 lazy `__getattr__`).
-   - **Proposed Changes:** Lazily expose `admit_inventory`, `open_inventory` (from `justdata.core._inventory_v2` in
-     Slices 1–3, promoted to [`justdata.core.inventory`](../../src/justdata/core/inventory.py) in Slice 4), `load`,
-     `load_inventory`, `load_replay_epoch`, `compute_feature_stats`, `PipelineBundle`, `ReplayEpoch`, and
-     `create_corruption_datasets` without pulling `jax` into spawned host workers.
+   - **Proposed Changes:** Lazily expose `admit_inventory`, `open_inventory` (from
+     [`justdata.core.inventory`](../../src/justdata/core/inventory.py)), `load`, `load_inventory`, `load_replay_epoch`,
+     `compute_feature_stats`, `PipelineBundle`, `ReplayEpoch`, and `create_corruption_datasets` without pulling `jax`
+     into spawned host workers.
 1. **[`src/justdata/core/protocols.py`](../../src/justdata/core/protocols.py) [Create]**
    - **Type / Scope:** Modality-neutral core typing contracts (JAX-, `scipy`-, and `grain`-free).
    - **Proposed Changes:**
@@ -1772,8 +1754,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
      `DatasetInfo(name: str, modality: Literal["vision", "acoustic"], task_type: str, default_preset: str)`), and plain
      `Registry[Any]` modality corruption registries (`VISION_CORRUPTION_REGISTRY`, `ACOUSTIC_CORRUPTION_REGISTRY`,
      `CORRUPTION_REGISTRIES`, `get_corruption_registry`; descriptor versioning lives in the modality corruption
-     registries). Isolate legacy v1 `_DATASETS` on private `_LegacyDatasetInfo` and retain legacy `DataPipeline`,
-     `register_pipeline`, `register_dataset`, and `get_dataset_info` helpers until Slice 4 cutover deletes them.
+     registries).
 1. **[`src/justdata/core/specs.py`](../../src/justdata/core/specs.py) [Create]**
    - **Type / Scope:** JAX-free declarative specs, `TopologySpec`, `LoaderOptions`, `HostStage`, and `PipelinePlan`.
    - **Proposed Changes:**
@@ -1851,7 +1832,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `assert_worker_isolation()` (asserting `"justdata.jax"`, `"justdata.vision.device"`, and
        `"justdata.acoustic.device"` are absent from `sys.modules`, calling
        `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
-       `sys.modules.get("jax")`, and inspecting both `jax._src.xla_bridge._backends` and
+       `sys.modules.get("jax")`, and reading `jax._src.xla_bridge._backends` without calling the initializing
        `jax.extend.backend.backends()`). Compute `cpu_budget = len(os.sched_getaffinity(0))` (falling back to
        `os.cpu_count() or 1`) and
        `intra = compute_worker_intra_op_threads(num_workers, loader_options.intra_op_threads)` (validating `>= 1`),
@@ -1869,8 +1850,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `estimate_shm_batch_bytes`, `iter_canonical_records`, `make_host_rng`), and return context-managed
        `HostBatchIterator` with `.close()` and `weakref.finalize`.
 1. **[`src/justdata/core/_storage.py`](../../src/justdata/core/_storage.py) [Create]**
-   - **Type / Scope:** Internal Arrow IPC v2 reader/writer and manifest verification (JAX-free; supersedes
-     `src/justdata/core/_records.py`, deleted at Slice 4 cutover).
+   - **Type / Scope:** Internal Arrow IPC v2 reader/writer and manifest verification (JAX-free).
    - **Proposed Changes:**
      - **Partitioning & wire schema:** Write `sample.get("metadata", {})` scalar leaves (`SUPPORTED_METADATA_DTYPES`:
        `string`, `bool`, integer excluding `uint64`, float) into single-RecordBatch uncompressed `metadata.arrow` (using
@@ -1921,10 +1901,8 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
      `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),
      `mixing_scope`, `backend_versions`, plus optional `cache`, `sidecar`, `replay`, `host_schema`, and `device_schema`
      keys when present.
-1. **`src/justdata/core/_replay_v2.py` [Create]** *(promoted to
-   [`src/justdata/core/replay.py`](../../src/justdata/core/replay.py) at Slice 4 cutover)*
-   - **Type / Scope:** Modality-neutral committed-batch replay state (JAX-free; keeps legacy
-     [`src/justdata/core/replay.py`](../../src/justdata/core/replay.py) untouched through Slice 3).
+1. **[`src/justdata/core/replay.py`](../../src/justdata/core/replay.py) [Modify]**
+   - **Type / Scope:** Modality-neutral committed-batch replay state (JAX-free).
    - **Proposed Changes:**
      - Bump schema to `REPLAY_SCHEMA_V2 = "justdata.replay.v2"` and define `ReplayEpoch` exclusively in
        [`justdata.jax.loader`](../../src/justdata/jax/loader.py) (not in `core`).
@@ -1967,9 +1945,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
      - Buffer incremental updates in main-process RAM and flush atomically (`temporary file + os.fsync + os.replace`
        plus parent `O_DIRECTORY` `os.fsync`) on normal exhaustion or explicit `.close()`, skipping disk flush when
        exiting a `with` block via an unhandled exception. Update `MetadataSidecar.from_inventory(admitted)` to read
-       `metadata.arrow` directly for v2 `AdmittedInventory` without decoding `records.arrow` while retaining the
-       `hasattr(admitted, "dataset")` legacy branch and TensorFlow `py_function` helpers until Slice 4 cutover deletes
-       them.
+       `metadata.arrow` directly for v2 `AdmittedInventory` without decoding `records.arrow`.
 1. **[`src/justdata/core/filters.py`](../../src/justdata/core/filters.py) [Modify],
    [`src/justdata/core/sources.py`](../../src/justdata/core/sources.py) [Modify], and
    [`src/justdata/core/stats.py`](../../src/justdata/core/stats.py) [Modify]**
@@ -1988,17 +1964,12 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `set`/`frozenset` values canonically via `canonical_config_json`) and
        `groupby_metadata(source: RecordSource, keys: str | Sequence[str]) -> dict[Any, MetadataFilter]` (accelerated via
        columnar PyArrow `_groupby_metadata_arrow` over `metadata.arrow`) returning per-group `MetadataFilter`s usable
-       directly as `pre_filter=` in `load(...)`, retaining `metadata_filter_predicate` and transitional
-       `isinstance(..., tf.data.Dataset)` dispatch branches until Slice 4 cutover deletes them.
+       directly as `pre_filter=` in `load(...)`.
      - [`justdata.core.sources`](../../src/justdata/core/sources.py): Retain
        `source_cache_dir(data_dir, *parts) -> Path`, `list_source_prefixes`, and longest-prefix URI resolution; define
        the `SourceLoader` protocol
        `(dataset_name: str, splits: Sequence[str], *, data_dir: str | os.PathLike[str] | None = None) -> list[RecordSource]`
-       with `register_record_source_loader` / `get_record_source_loader` isolated from legacy `_SOURCE_LOADERS` through
-       Slice 3 so Slice 2/3 URI registrations do not collide with legacy `vision/sources.py` (promoted to
-       `register_source_loader` / `get_source_loader` at Slice 4 cutover when `load_tfds_splits`,
-       `_dataset_from_materialized_records`, and `register_default_source_loader` are deleted and unprefixed URI strings
-       raise `ValueError`).
+       with `register_source_loader` / `get_source_loader` (unprefixed URI strings raise `ValueError`).
      - [`justdata.core.stats`](../../src/justdata/core/stats.py): Export pure-NumPy `np.float64` `WelfordAccumulator`
        (with `merge()`) and `accumulate_batch_stats` / `resolve_batch_axes` supporting layouts `"bt"`, `"btc"`, `"btf"`,
        `"bft"`, `"bcft"`, `"btfc"`, `"bhwc"`, `"bchw"` (plus named axes `"batch"`, `"height"`, `"width"`, `"time"`,
@@ -2006,16 +1977,12 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        providing `layout=None` fallbacks for `"time"`, `"frequency"`, and `"channel"`) over rank-preserving `[N_g, ...]`
        valid-row batch arrays returning
        `{"mean": np.asarray(mean, dtype=np.float32), "std": np.asarray(np.sqrt(variance), dtype=np.float32), "count": int, "axes": axes, "feature_key": feature_key}`
-       with no `batch_transform` callback. Retain legacy `import tensorflow as tf`, `compute_feature_stats`,
-       `make_stats_iterator`, and `_apply_stats_metadata_mode` only until Slice 4 cutover deletes them.
-1. **`src/justdata/core/_inventory_v2.py` [Create] and `src/justdata/core/_cache_v2.py` [Create]** *(promoted to
-   [`src/justdata/core/inventory.py`](../../src/justdata/core/inventory.py) and
-   [`src/justdata/core/cache.py`](../../src/justdata/core/cache.py) at Slice 4 cutover)*
-   - **Type / Scope:** Strict offline inventories and eager auto-gated stage-typed disk caches (JAX-free; keeps legacy
-     [`src/justdata/core/inventory.py`](../../src/justdata/core/inventory.py) and
-     [`src/justdata/core/cache.py`](../../src/justdata/core/cache.py) untouched through Slice 3).
+       with no `batch_transform` callback.
+1. **[`src/justdata/core/inventory.py`](../../src/justdata/core/inventory.py) [Modify] and
+   [`src/justdata/core/cache.py`](../../src/justdata/core/cache.py) [Modify]**
+   - **Type / Scope:** Strict offline inventories and eager auto-gated stage-typed disk caches (JAX-free).
    - **Proposed Changes:**
-     - `justdata.core._inventory_v2`: Implement
+     - [`justdata.core.inventory`](../../src/justdata/core/inventory.py): Implement
        `admit_inventory(sources: Mapping[str, InventorySource], splits_info: Mapping[str, Sequence[str]], *, inventory_id: str, snapshot_dir: str | os.PathLike[str], output_signature: Mapping[str, Any] | BatchSchema, selection: InventoryFilter | Sequence[InventoryFilter] | None = None) -> AdmittedInventory`,
        `open_inventory(snapshot_dir, *, mmap=True, verify_sha256=True) -> AdmittedInventory` (verifying `report.json`
        SHA-256 via `"snapshot_digest_mismatch"` and `metadata.arrow` `example_id` ordering), and `manifest_digest()`,
@@ -2032,7 +1999,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `AdmittedInventory(path: Path, report: dict[str, Any], manifest: dict[str, Any], schema: BatchSchema, mmap: bool = True)`
        implementing `RecordSource` plus context manager `.close()`/`__enter__`/`__exit__` and 5-tuple `__getstate__`
        `(path, report, manifest, schema.to_dict(), mmap)`.
-     - `justdata.core._cache_v2`: Implement eager-only
+     - [`justdata.core.cache`](../../src/justdata/core/cache.py): Implement eager-only
        `CachePolicy(path: Path | str, *, cutpoint="auto", max_bytes, max_examples, mmap=True, allow_stochastic_freeze=False)`,
        `CacheCutpoint`, `ResolvedCutpoint`, `CacheError` (`"unsupported_v1_format"`, `"stochastic_upstream"`,
        `"incompatible"`, `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`,
@@ -2056,18 +2023,16 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
 1. **[`src/justdata/core/__init__.py`](../../src/justdata/core/__init__.py) [Modify]**
    - **Type / Scope:** JAX-free core exports (with PEP 562 lazy `__getattr__` for the 11 Arrow-backed `cache` /
      `inventory` exports).
-   - **Proposed Changes:** Add new v2 exports `ArraySpec`, `BatchSchema`, `RecordSource`, `HostTransform`, `DeviceOp`,
+   - **Proposed Changes:** Export `ArraySpec`, `BatchSchema`, `RecordSource`, `HostTransform`, `DeviceOp`,
      `DeviceTransform`, `_SerializableConfig`, `PipelineSpec`, `TopologySpec`, `LoaderOptions`, `HostStage`,
      `PipelinePlan`, `Registry`, `DatasetInfo`, `PRESET_REGISTRY`, `DATASET_REGISTRY`, `VISION_CORRUPTION_REGISTRY`,
      `ACOUSTIC_CORRUPTION_REGISTRY`, `CORRUPTION_REGISTRIES`, `get_corruption_registry`, `MetadataFilter`,
-     `apply_metadata_mode`, `numeric_metadata`, `WelfordAccumulator`, `accumulate_batch_stats`, and `source_cache_dir`
-     alongside all existing v1 re-exports in Slice 1; at the Slice 4 cutover, switch `CacheError`, `CachePolicy`,
-     `inspect_cache`, `AdmittedInventory`, `InventoryAsset`, `InventoryFilter`, `InventoryLoadError`, `InventoryRecord`,
-     `InventorySource`, `admit_inventory`, `open_inventory`, `ReplayError`, `ReplayState`, `count_real_examples`,
-     `filter_by_metadata`, `groupby_metadata`, `MetadataSidecar`, `stable_int64_hash`, `ExecutedConfig`,
-     `canonical_config_json`, `get_source_loader`, and `register_source_loader` exclusively to their v2 implementations
-     while keeping the 11 Arrow-backed cache/inventory exports lazy behind PEP 562 `__getattr__` and removing retired v1
-     symbols.
+     `apply_metadata_mode`, `numeric_metadata`, `WelfordAccumulator`, `accumulate_batch_stats`, `source_cache_dir`,
+     `CacheError`, `CachePolicy`, `inspect_cache`, `AdmittedInventory`, `InventoryAsset`, `InventoryFilter`,
+     `InventoryLoadError`, `InventoryRecord`, `InventorySource`, `admit_inventory`, `open_inventory`, `ReplayError`,
+     `ReplayState`, `count_real_examples`, `filter_by_metadata`, `groupby_metadata`, `MetadataSidecar`,
+     `stable_int64_hash`, `ExecutedConfig`, `canonical_config_json`, `get_source_loader`, and `register_source_loader`,
+     keeping the 11 Arrow-backed cache/inventory exports lazy behind PEP 562 `__getattr__`.
 1. **[`src/justdata/jax/__init__.py`](../../src/justdata/jax/__init__.py) [Create],
    [`src/justdata/jax/stages.py`](../../src/justdata/jax/stages.py) [Create],
    [`src/justdata/jax/topology.py`](../../src/justdata/jax/topology.py) [Create],
@@ -2123,7 +2088,8 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `jax.vmap` (`mixing_scope="per_device"` default, `"global"` opt-in; using `jax.eval_shape` for rank-0 `out_axes`
        inference and `_invoke_local_with_mask_guard` for exact identity fallback when `valid_count <= 1` with
        `jnp.maximum(valid_count, 1)` guards in the inactive branch), and pure-JAX `smooth_labels` (passing sparse
-       integer indices through unchanged when `label_smoothing == 0.0`, `one_hot=False`, and `bce_target=False`).
+       integer indices through unchanged when `label_smoothing == 0.0`, `one_hot=False`, and `bce_target=False`), and
+       define the `MixingScope` and `LabelMixMode` aliases shared by the vision and acoustic batch mixers.
      - [`justdata.jax.etl`](../../src/justdata/jax/etl.py): Implement the main-process single-host local `jax.jit`
        driver (skipping `jax.jit` when `num_workers == 0`, falling back to `local_devices[0]` when
        `batch_size < len(local_devices)` or not divisible, and padding canonical tail rows via `_zero_template_like`)
@@ -2211,12 +2177,12 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        (`"incompatible"`, `"quota_exceeded"`, `"stochastic_upstream"`, `"concurrent_multihost_build"`,
        `"unsupported_v1_format"`), `inspect_cache` returning `{"state": "unsupported_v1_format", ...}`,
        `InventoryLoadError.issue["code"] == "unsupported_v1_format"`, and auto-gated 3-cutpoint selection.
-     - `tests/test_replay_v2.py`: `ReplayState` v2 (`justdata.replay.v2`) round-trips, `justdata.replay.v1`
-       `"unsupported_v1_format"` rejection prior to key-set validation, `load_replay_epoch` $O(1)$ cursor resume,
-       `remaining_examples` under `drop_remainder=True`/`False`, and stochastic-freeze / mutable-sidecar replay
-       rejection (folded into [`tests/test_replay.py`](../../tests/test_replay.py) and deleted in Slice 4).
-   - **`[Modify]` (strictly additive — all existing v1 fixtures and helpers retained until Slice 4):**
-     [`tests/conftest.py`](../../tests/conftest.py), [`tests/loader_harness.py`](../../tests/loader_harness.py).
+     - [`tests/test_replay.py`](../../tests/test_replay.py): `ReplayState` v2 (`justdata.replay.v2`) round-trips,
+       `justdata.replay.v1` `"unsupported_v1_format"` rejection prior to key-set validation, `load_replay_epoch` $O(1)$
+       cursor resume, `remaining_examples` under `drop_remainder=True`/`False`, and stochastic-freeze / mutable-sidecar
+       replay rejection.
+   - **`[Modify]`:** [`tests/conftest.py`](../../tests/conftest.py),
+     [`tests/loader_harness.py`](../../tests/loader_harness.py).
 1. **Slice 1 Exit Gate:**
    `uv run ruff check . && uv run ruff format --check . && uv run ty check src/ && uv run pytest tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage_v2.py tests/test_replay.py && XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_device_prefetch_sharding.py && uv run pytest`.
 
@@ -2275,7 +2241,11 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
      - Implement `compile(mode, *, start_cutpoint=None, mixing_scope="per_device", data_shards=1)` supporting
        `"host_preprocessed"` and `"host_ready"` (importing `justdata.vision.device` lazily inside `compile()`), and
        `backend_versions()` (reporting installed `"pillow"` and `"opencv"` versions via import-free
-       `importlib.metadata`). (`VisionSegmentationSpec` and `VisionPanopticSpec` are added in Slice 3.)
+       `importlib.metadata`). Export the public `Literal` aliases `CropType`, `PadMode`, `InterpolationMode`,
+       `AugmentType`, `LabelMode`, `NormalizationMode`, `EvalViewMode`, and `OverflowPolicy` (defined in
+       [`justdata.vision.host.panoptic_targets`](../../src/justdata/vision/host/panoptic_targets.py), which `specs.py`
+       already imports eagerly); host and device modules import these aliases instead of redefining them.
+       (`VisionSegmentationSpec` and `VisionPanopticSpec` are added in Slice 3.)
 1. **[`src/justdata/vision/__init__.py`](../../src/justdata/vision/__init__.py) [Modify],
    [`src/justdata/vision/datasets.py`](../../src/justdata/vision/datasets.py) [Modify], and
    [`src/justdata/vision/presets.py`](../../src/justdata/vision/presets.py) [Modify]**
@@ -2289,10 +2259,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
        `PanopticGeometryConfig`, `PhotometricDistortionConfig`, `RandAugmentConfig`, `TrivialAugmentConfig`,
        `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionPanopticSpec`, `VisionSegmentationSpec`), while keeping
        `"host"`, `"device"`, and JAX bundle orchestrators (`minic`, `eval_buckets`, `pipelines`, plus
-       `load_bucketed_eval`) lazy behind PEP 562 `__getattr__` (retaining legacy v1 re-exports in
-       [`vision/__init__.py`](../../src/justdata/vision/__init__.py),
-       [`vision/presets.py`](../../src/justdata/vision/presets.py), and
-       [`vision/datasets.py`](../../src/justdata/vision/datasets.py) until Slice 4 cutover removes them).
+       `load_bucketed_eval`) lazy behind PEP 562 `__getattr__`.
      - Register all 16 Slice 2 built-in classification and SSL presets in `PRESET_REGISTRY` without importing
        `justdata.vision.device`: `_default`, `cifar`, `cifar100`, `imagenet_resnet`, `imagenet_a1`, `imagenet_a2`,
        `imagenet_a3`, `dinov2`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`, `wilds:rxrx1`,
@@ -2319,8 +2286,7 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
      [`vision/host/__init__.py`](../../src/justdata/vision/host/__init__.py) exporting all 102 host helpers/transforms
      and [`vision/host/sources/__init__.py`](../../src/justdata/vision/host/sources/__init__.py) exporting
      `FilePairRecordSource`, `HFVisionRecordSource`, `TFDSRecordSource`, `WILDSVisionRecordSource`,
-     `ZenodoImageFolderRecordSource`, `load_{huggingface,tfds,wilds,zenodo}_*_splits`, and `source_cache_dir`; legacy
-     `src/justdata/vision/sources.py` stays intact until Slice 4 deletes all legacy TensorFlow modules together).
+     `ZenodoImageFolderRecordSource`, `load_{huggingface,tfds,wilds,zenodo}_*_splits`, and `source_cache_dir`).
    - **Proposed Changes:**
      - [`justdata.vision.host.decode`](../../src/justdata/vision/host/decode.py): Implement Pillow `uint8` decoding
        (`DecodeVisionImage`, `NormalizeVisionRecord`, `decode_rgb_{bytes,file,payload}`, `decode_mask_payload`,
@@ -2396,15 +2362,15 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
 1. **Slice 2 Tests**
    - **`[Create]`:** [`tests/test_vision_host_auto_augment.py`](../../tests/test_vision_host_auto_augment.py)
      (validating pure-Pillow multi-layer `[0, 255]` RA/TA semantics, nearest-neighbor mask sync for non-recorded
-     segmentation, and v1.7.0 tolerance and distributional parity; recorded-geometry/panoptic sample-level rejection is
-     tested in [`tests/test_dense_geometry.py`](../../tests/test_dense_geometry.py) and spec-level rejection in
+     segmentation, and seeded distributional bounds on RA/TA outputs (no v1.7.0 reference comparison);
+     recorded-geometry/panoptic sample-level rejection is tested in
+     [`tests/test_dense_geometry.py`](../../tests/test_dense_geometry.py) and spec-level rejection in
      [`tests/test_segmentation.py`](../../tests/test_segmentation.py)) and
      [`tests/test_vision_hf_sources.py`](../../tests/test_vision_hf_sources.py) (verifying `HFVisionRecordSource`
      `Image(decode=False)` casting and auto-detected mask columns; `[hf]`-only lazy import isolation is tested in
      [`tests/test_source_cache_paths.py`](../../tests/test_source_cache_paths.py) and
      [`tests/test_import_firewall.py`](../../tests/test_import_firewall.py)).
-   - **`[Modify]` ([`tests/augmentation_harness.py`](../../tests/augmentation_harness.py) strictly additive until Slice
-     4):** [`tests/augmentation_harness.py`](../../tests/augmentation_harness.py),
+   - **`[Modify]`:** [`tests/augmentation_harness.py`](../../tests/augmentation_harness.py),
      [`tests/test_augmentation_seed_harness.py`](../../tests/test_augmentation_seed_harness.py),
      [`tests/test_classification.py`](../../tests/test_classification.py),
      [`tests/test_gaussian_filter.py`](../../tests/test_gaussian_filter.py) (retargeted onto
@@ -2421,9 +2387,6 @@ and are replaced/deleted atomically in Slice 4 once all modalities migrate.
    `uv run ruff check . && uv run ruff format --check . && uv run ty check src/ && uv run pytest`.
 
 #### Slice 3 — Vision Dense Semantic/Panoptic Segmentation & Vision Corruptions
-
-All 45 legacy TensorFlow `vision/` modules remain on disk through Slice 3 (deleted atomically in Slice 4) so unmigrated
-Slice 4 cross-modal and root suites continue passing at the Slice 3 Exit Gate.
 
 1. **[`src/justdata/vision/specs.py`](../../src/justdata/vision/specs.py) [Modify],
    [`src/justdata/vision/presets.py`](../../src/justdata/vision/presets.py) [Modify],
@@ -2466,17 +2429,15 @@ Slice 4 cross-modal and root suites continue passing at the Slice 3 Exit Gate.
          `color_jitter is not None`, `emit_semantic_targets=True`, or `keep_original_mask=True`.
      - [`justdata.vision.presets`](../../src/justdata/vision/presets.py) &
        [`justdata.vision.__init__`](../../src/justdata/vision/__init__.py): Register the 4 built-in dense segmentation
-       presets (`kitti_road`, `segmentation_a1`, `segmentation_a2`, `segmentation_a3`) in `PRESET_REGISTRY` (retaining
-       legacy v1 preset helpers until Slice 4) and lazily re-export `load_bucketed_eval` in
-       [`justdata.vision.__init__`](../../src/justdata/vision/__init__.py).
+       presets (`kitti_road`, `segmentation_a1`, `segmentation_a2`, `segmentation_a3`) in `PRESET_REGISTRY` and lazily
+       re-export `load_bucketed_eval` in [`justdata.vision.__init__`](../../src/justdata/vision/__init__.py).
      - [`justdata.vision.pipelines`](../../src/justdata/vision/pipelines.py): Add fully typed **17-parameter**
        `load_dense_from_files(...) -> PipelineBundle` (using `TYPE_CHECKING` imports to preserve host firewall
        isolation, accepting either `DenseGeometryConfig` or `VisionSegmentationSpec` (a spec is used as-is apart from
        `eval_canvas`, so the `photometric`, `color_jitter`, `emit_semantic_targets`, `keep_original_mask`,
        `normalize_image`, `normalization_params`, and `permute_image` keywords apply only to `DenseGeometryConfig`
        inputs), defaulting `emit_semantic_targets=False`, with a `seeds`-bound direct-bundle path recording
-       `record_seeds_sha256` that rejects `cache`) wrapping `justdata.vision.host.geometry.dense_views_from_files`
-       alongside legacy v1 pipeline functions (removed at Slice 4 cutover).
+       `record_seeds_sha256` that rejects `cache`) wrapping `justdata.vision.host.geometry.dense_views_from_files`.
      - [`justdata.vision.minic`](../../src/justdata/vision/minic.py) &
        [`justdata.corruptions`](../../src/justdata/corruptions.py) (vision branch): Implement frozen
        `CorruptedVisionSpec(base_spec, corruption_name, corruption_version, corruption_identity, severity, corruption_domain="image")`
@@ -2486,8 +2447,7 @@ Slice 4 cross-modal and root suites continue passing at the Slice 3 Exit Gate.
        `_LEGACY_MINIC_VERSIONS` to `{"blur": "2.0.0", "digital": "2.0.0", "noise": "2.0.0", "weather": "2.0.0"}`) and
        the `modality="vision"` branch of
        `create_corruption_datasets(modality: Literal["vision", "acoustic"], source, split, spec: PipelineSpec, *, corruption_types: str | Sequence[str], severity: int = 3, loader_options: LoaderOptions, **kwargs) -> PipelineBundle | list[PipelineBundle]`
-       (implemented via `(*args, **kwargs)` runtime dispatch behind typed `@overload`s), retaining transitional v1
-       TensorFlow dispatch when `not isinstance(spec, PipelineSpec)` until Slice 4 cutover removes it.
+       (implemented via `(*args, **kwargs)` runtime dispatch behind typed `@overload`s).
 1. **[`src/justdata/vision/host/geometry.py`](../../src/justdata/vision/host/geometry.py) [Create],
    [`src/justdata/vision/host/panoptic_targets.py`](../../src/justdata/vision/host/panoptic_targets.py) [Create],
    [`src/justdata/vision/host/semantic_targets.py`](../../src/justdata/vision/host/semantic_targets.py) [Create],
@@ -2572,7 +2532,9 @@ Slice 4 cross-modal and root suites continue passing at the Slice 3 Exit Gate.
        `corruptions/__init__.py` does not re-export, and the operator-authoring helpers `draw_seed`, `rng_from_seed`,
        `unit_image`, `severity_row_parameters`, `select_mode`, and `render_unit_image`; `corruptions/__init__.py`
        additionally re-exports `stable_int64_hash` and `Horizon`) to NumPy, OpenCV, and Pillow. Each operator module
-       also exports its severity tables and `*_DESCRIPTOR` constants.
+       also exports its severity tables, frozen calibration constants (for example `GLITTER_*`, `DROPLET_*`, `RAIN_*`,
+       `BLACKBODY_*`, and `JPEG_QUALITY`), and `*_DESCRIPTOR` constants; these module constants are the source of truth
+       for version `2.0.0` outputs.
 1. **[`src/justdata/vision/device/targets.py`](../../src/justdata/vision/device/targets.py) [Create],
    [`src/justdata/vision/device/geometry.py`](../../src/justdata/vision/device/geometry.py) [Create],
    [`src/justdata/vision/eval_buckets.py`](../../src/justdata/vision/eval_buckets.py) [Create],
@@ -2627,18 +2589,14 @@ Slice 4 cross-modal and root suites continue passing at the Slice 3 Exit Gate.
 1. **Slice 3 Exit Gate:**
    `uv run ruff check . && uv run ruff format --check . && uv run ty check src/ && uv run pytest`.
 
-#### Slice 4 — Acoustic Host, Acoustic Device & Final TensorFlow Cutover
+#### Slice 4 — Acoustic Host, Acoustic Device & Zero-TensorFlow Packaging
 
-Before removing TensorFlow from [`pyproject.toml`](../../pyproject.toml), generate deterministic
-[`tests/fixtures/v1_7_reference.npz`](../../tests/fixtures/v1_7_reference.npz) (`< 2 MiB`) from the `v1.7.0` tag
-(capturing fixed seed-`0` synthetic inputs and v1.7.0 outputs over a `64` × `64` × `3` `uint8` RGB image, `64` × `64`
-`uint8` class mask, `32` × `32` × `4` `float32` dense score tensor, `4` × `16` × `8` `float64` Welford feature batch,
-and severity `1..5` reference corruptions) so
+The deterministic [`tests/fixtures/v1_7_reference.npz`](../../tests/fixtures/v1_7_reference.npz) (`< 2 MiB`, generated
+from the `v1.7.0` tag) captures fixed seed-`0` synthetic inputs and v1.7.0 outputs over a `64` × `64` × `3` `uint8` RGB
+image, `64` × `64` `uint8` class mask, `32` × `32` × `4` `float32` dense score tensor, `4` × `16` × `8` `float64`
+Welford feature batch, and severity `1..5` reference corruptions, so
 [`tests/test_v1_numerical_parity.py`](../../tests/test_v1_numerical_parity.py) verifies v1.7.0-vs-v2.0 deterministic
-parity without TensorFlow installed. Delete the legacy directory package `src/justdata/acoustic/corruptions/` **before**
-(or atomically with) creating the module file
-[`src/justdata/acoustic/corruptions.py`](../../src/justdata/acoustic/corruptions.py) to prevent Python package-vs-module
-shadowing.
+parity without TensorFlow installed.
 
 1. **[`src/justdata/acoustic/__init__.py`](../../src/justdata/acoustic/__init__.py) [Modify],
    [`src/justdata/acoustic/configs.py`](../../src/justdata/acoustic/configs.py) [Modify],
@@ -2693,9 +2651,15 @@ shadowing.
        `RIRConvolutionConfig(prob, rir_dataset, normalize_ir, compensate_delay)`, `SpeedPerturbConfig(prob, rates)`,
        `CodecSimulationConfig(prob, codec, bitrate)`, `AudioMixupConfig(alpha, prob, label_mode)`,
        `AudioWavMixConfig(alpha, prob)`, `AudioCutMixSpecConfig(alpha, prob, axes)`,
-       `AudioBatchMixStyleConfig(prob, mix)`) and `expected_audio_static_shape` here. Change
-       `AudioPreprocessConfig.resampler` to `Literal["soxr", "identity"] = "soxr"` across all 27 built-in acoustic
-       presets (including `dcase2025_task1_native_44k_1s`). Change `MelConfig.filterbank_impl` to
+       `AudioBatchMixStyleConfig(prob, mix)`) and `expected_audio_static_shape` here, alongside the shape and key
+       helpers `compute_num_frames` (the single definition, re-exported by
+       [`justdata.acoustic.device.frontends.stft`](../../src/justdata/acoustic/device/frontends/stft.py)),
+       `unbatched_shape_for_layout`, `frontend_output_kind`, and `default_output_key`, and the public `Literal` aliases
+       `AudioLayout`, `OutputKind`, `AudioDtype`, `SegmentPadMode`, `DurationPolicy`, `LabelTransformMode`,
+       `ResamplerMode`, and `FilterbankImpl`, which `justdata.acoustic.host.segment` and
+       `justdata.acoustic.device.layouts` import instead of redefining. Change `AudioPreprocessConfig.resampler` to
+       `Literal["soxr", "identity"] = "soxr"` across all 27 built-in acoustic presets (including
+       `dcase2025_task1_native_44k_1s`). Change `MelConfig.filterbank_impl` to
        `Literal["kaldi_compatible", "slaney", "htk", "torchaudio", "efficientat_kaldi"] = "kaldi_compatible"` (updating
        `panns_frontend()` from `"librosa"` to `"slaney"`).
      - [`justdata.acoustic.presets`](../../src/justdata/acoustic/presets.py) &
@@ -2744,9 +2708,8 @@ shadowing.
        `assert_stats_allowed(split, allow_override=allow_override)` on known DCASE splits or `DCASE2025RecordSource`
        instances before delegating to `justdata.jax.stats.compute_feature_stats`; wire
        `create_corruption_datasets(modality="acoustic", ...)` to
-       `justdata.acoustic.corruptions.create_audio_corruption_datasets` and remove the transitional v1 vision branch.
-1. **[`src/justdata/acoustic/corruptions.py`](../../src/justdata/acoustic/corruptions.py) [Create]** *(only after
-   deleting `src/justdata/acoustic/corruptions/`)*
+       `justdata.acoustic.corruptions.create_audio_corruption_datasets`.
+1. **[`src/justdata/acoustic/corruptions.py`](../../src/justdata/acoustic/corruptions.py) [Create]**
    - **Type / Scope:** Non-`host/` acoustic corruption bundle builder, frozen corruption specs, and public re-exports.
    - **Proposed Changes:**
      - Define `CorruptedAudioSpec` (`corruption_domain: Literal["waveform", "spectrogram"] = "waveform"`, rejecting
@@ -2839,7 +2802,9 @@ shadowing.
        presets, emitting `waveform_length: int32`, zero-padding short clips `<= n_fft // 2` up to `n_fft // 2 + 1`
        before reflect STFT framing, and sizing AST static waveform buffers to
        `T = max(int(round(input_duration * sr)), (target_length - 1) * hop_length + win_length)` with
-       `waveform_length = min(raw_len, T)`).
+       `waveform_length = min(raw_len, T)`; the reflect-length guard is exposed as `min_reflect_stft_length` /
+       `ensure_min_reflect_length` alongside `pad_waveform` and the `VALID_PAD_MODES`, `VALID_PAD_POSITIONS`,
+       `VALID_TRAIN_MODES`, `VALID_EVAL_MODES`, and `VALID_DURATION_POLICIES` constants).
      - [`justdata.acoustic.host.eval_views`](../../src/justdata/acoustic/host/eval_views.py) &
        [`justdata.acoustic.host.metadata`](../../src/justdata/acoustic/host/metadata.py): Emit rank-4 `[B, V, T, C]`
        (plus `"view_metadata"`) for `multi_crop` inside static batched `PipelineBundle`s while rejecting `sliding` in
@@ -2948,9 +2913,10 @@ shadowing.
        [`layouts.py`](../../src/justdata/acoustic/device/layouts.py) (`ConvertAudioLayoutOp`, `CastAudioDtypeOp`,
        `PadOrCropTimeOp`, `pad_or_crop_time`, `pad_time_to_multiple`, `pad_to_patch_multiple`, `cast_audio_dtype`),
        [`labels.py`](../../src/justdata/acoustic/device/labels.py) (`PrepareAudioLabelsOp` and all 11 label helpers
-       `AudioLabelMode`, `LabelMixMode`, `blend_prepared_labels`, `broadcast_mix_coefficient`, `is_sparse_int_labels`,
-       `label_mode_from_transform`, `mix_labels`, `num_classes_from_transform`, `prepare_labels_for_mixing`,
-       `smooth_labels` (re-exported from `justdata.jax.mixing`), `transform_audio_labels`), pre-STFT `WavMix`
+       `AudioLabelMode`, `LabelMixMode` (re-exported from `justdata.jax.mixing`), `blend_prepared_labels`,
+       `broadcast_mix_coefficient`, `is_sparse_int_labels`, `label_mode_from_transform`, `mix_labels`,
+       `num_classes_from_transform`, `prepare_labels_for_mixing`, `smooth_labels` (re-exported from
+       `justdata.jax.mixing`), `transform_audio_labels`), pre-STFT `WavMix`
        (`waveform_length = jnp.maximum(len_a, len_b)`), and `[D, B_local]` `padding_mask`-aware `AudioMixup`,
        `AudioCutMix`, and `BatchMixStyle` (promoting `"mixstyle"`/`"frequency_mixstyle"` and defaulting
        `keep_max_lambda=True` on `WavMix`/`AudioMixup`/`AudioCutMix`), all using fixed-step Marsaglia-Tsang
@@ -2962,141 +2928,34 @@ shadowing.
        `batch_mixstyle`, `audio_batch_mixstyle`), `apply_feature_normalization` with
        `normalize_{none,affine,per_clip_mean_std,per_frequency_mean_std,dataset_mean_std,checkpoint_mean_std,kaldi_cmvn}`,
        and `convert_audio_layout` / `unbatched_shape_for_layout`.
-1. **Atomic Legacy TensorFlow Deletion (115 legacy files) & Staging Promotion [Delete] / [Modify]**
-   - **Core staging promotion (`[Modify]` / `[Delete]`):** Replace
-     [`src/justdata/core/inventory.py`](../../src/justdata/core/inventory.py) [Modify],
-     [`src/justdata/core/cache.py`](../../src/justdata/core/cache.py) [Modify], and
-     [`src/justdata/core/replay.py`](../../src/justdata/core/replay.py) [Modify] with the Slice 1 implementations from
-     `src/justdata/core/_inventory_v2.py` [Delete], `src/justdata/core/_cache_v2.py` [Delete], and
-     `src/justdata/core/_replay_v2.py` [Delete], updating internal imports in
-     [`src/justdata/__init__.py`](../../src/justdata/__init__.py) [Modify],
-     [`src/justdata/core/__init__.py`](../../src/justdata/core/__init__.py) [Modify],
-     [`src/justdata/core/metadata.py`](../../src/justdata/core/metadata.py) [Modify], and
-     [`src/justdata/jax/loader.py`](../../src/justdata/jax/loader.py) [Modify].
-   - **Core & vision legacy cleanup (`[Modify]`):** Remove all transitional v1 TensorFlow imports, registries, and
-     branches from [`src/justdata/core/__init__.py`](../../src/justdata/core/__init__.py),
-     [`src/justdata/core/registry.py`](../../src/justdata/core/registry.py),
-     [`src/justdata/core/sources.py`](../../src/justdata/core/sources.py),
-     [`src/justdata/core/filters.py`](../../src/justdata/core/filters.py),
-     [`src/justdata/core/stats.py`](../../src/justdata/core/stats.py),
-     [`src/justdata/core/metadata.py`](../../src/justdata/core/metadata.py),
-     [`src/justdata/vision/__init__.py`](../../src/justdata/vision/__init__.py),
-     [`src/justdata/vision/datasets.py`](../../src/justdata/vision/datasets.py),
-     [`src/justdata/vision/presets.py`](../../src/justdata/vision/presets.py),
-     [`src/justdata/vision/pipelines.py`](../../src/justdata/vision/pipelines.py),
-     [`src/justdata/vision/minic.py`](../../src/justdata/vision/minic.py), and
-     [`src/justdata/corruptions.py`](../../src/justdata/corruptions.py) (promoting `register_record_source_loader` /
-     `get_record_source_loader` to `register_source_loader` / `get_source_loader` and removing `make_stats_iterator`,
-     `_apply_stats_metadata_mode`, `load_tfds_splits`, `_dataset_from_materialized_records`,
-     `register_default_source_loader`, `metadata_filter_predicate`, and TensorFlow `py_function` sidecar helpers).
-   - **Core legacy modules deleted (9 files):** `src/justdata/core/_records.py`, `src/justdata/core/execution.py`,
-     `src/justdata/core/config_resolution.py`, `src/justdata/core/finalization.py`, `src/justdata/core/label_mixing.py`,
-     `src/justdata/core/augmentations.py`, `src/justdata/core/adapters.py`, `src/justdata/core/presets.py`,
-     `src/justdata/core/loader.py`.
-   - **Vision legacy TensorFlow modules deleted (45 files):**
-     - `src/justdata/vision/augmentations/__init__.py`, `src/justdata/vision/augmentations/auto.py`,
-       `src/justdata/vision/augmentations/color.py`, `src/justdata/vision/augmentations/composed.py`,
-       `src/justdata/vision/augmentations/geometric.py`, `src/justdata/vision/augmentations/mixing.py`,
-       `src/justdata/vision/augmentations/registry.py`, `src/justdata/vision/augmentations/EGM.md`.
-     - `src/justdata/vision/corruptions/__init__.py`, `src/justdata/vision/corruptions/_conditions.py`,
-       `src/justdata/vision/corruptions/atmosphere.py`, `src/justdata/vision/corruptions/blur.py`,
-       `src/justdata/vision/corruptions/continuous.py`, `src/justdata/vision/corruptions/digital.py`,
-       `src/justdata/vision/corruptions/exposure.py`, `src/justdata/vision/corruptions/lens.py`,
-       `src/justdata/vision/corruptions/motion.py`, `src/justdata/vision/corruptions/noise.py`,
-       `src/justdata/vision/corruptions/precipitation.py`, `src/justdata/vision/corruptions/registry.py`,
-       `src/justdata/vision/corruptions/standard.py`, `src/justdata/vision/corruptions/water.py`,
-       `src/justdata/vision/corruptions/weather.py`, `src/justdata/vision/corruptions/EGM.md`.
-     - `src/justdata/vision/encodings/__init__.py`, `src/justdata/vision/encodings/heatmaps.py`,
-       `src/justdata/vision/encodings/panoptic_targets.py`, `src/justdata/vision/encodings/semantic_targets.py`,
-       `src/justdata/vision/encodings/EGM.md`.
-     - `src/justdata/vision/tasks/__init__.py`, `src/justdata/vision/tasks/classification.py`,
-       `src/justdata/vision/tasks/depth.py`, `src/justdata/vision/tasks/panoptic.py`,
-       `src/justdata/vision/tasks/segmentation.py`, `src/justdata/vision/tasks/EGM.md`.
-     - `src/justdata/vision/sources.py`, `src/justdata/vision/stages.py`, `src/justdata/vision/transforms.py`,
-       `src/justdata/vision/colorspace.py`, `src/justdata/vision/compositing.py`, `src/justdata/vision/filters.py`,
-       `src/justdata/vision/geometry.py`, `src/justdata/vision/horizon.py`, `src/justdata/vision/poisson.py`,
-       `src/justdata/vision/utils.py`.
-   - **Audio alias deleted (2 files):** `src/justdata/audio/__init__.py`, `src/justdata/audio/EGM.md`.
-   - **Acoustic flat modules deleted (24 files):** `src/justdata/acoustic/adapters.py`,
-     `src/justdata/acoustic/batching.py`, `src/justdata/acoustic/channel.py`, `src/justdata/acoustic/_dcase.py`,
-     `src/justdata/acoustic/decoding.py`, `src/justdata/acoustic/eval_views.py`, `src/justdata/acoustic/filters.py`,
-     `src/justdata/acoustic/jax.py`, `src/justdata/acoustic/labels.py`, `src/justdata/acoustic/layouts.py`,
-     `src/justdata/acoustic/_manifests.py`, `src/justdata/acoustic/metadata.py`,
-     `src/justdata/acoustic/normalization.py`, `src/justdata/acoustic/pipelines.py`,
-     `src/justdata/acoustic/postprocessing.py`, `src/justdata/acoustic/preprocessing.py`,
-     `src/justdata/acoustic/_random.py`, `src/justdata/acoustic/registry.py`, `src/justdata/acoustic/resampling.py`,
-     `src/justdata/acoustic/segment.py`, `src/justdata/acoustic/_signal.py`, `src/justdata/acoustic/sources.py`,
-     `src/justdata/acoustic/stages.py`, `src/justdata/acoustic/tasks.py`.
-   - **Acoustic legacy subdirectories deleted (35 files):**
-     - `src/justdata/acoustic/augment/__init__.py`, `src/justdata/acoustic/augment/_common.py`,
-       `src/justdata/acoustic/augment/batch.py`, `src/justdata/acoustic/augment/configs.py`,
-       `src/justdata/acoustic/augment/patchout.py`, `src/justdata/acoustic/augment/spectrogram.py`,
-       `src/justdata/acoustic/augment/waveform.py`, `src/justdata/acoustic/augment/EGM.md`.
-     - `src/justdata/acoustic/compat/__init__.py`, `src/justdata/acoustic/compat/ast.py`,
-       `src/justdata/acoustic/compat/ced.py`, `src/justdata/acoustic/compat/efficientat.py`,
-       `src/justdata/acoustic/compat/panns.py`, `src/justdata/acoustic/compat/passt.py`,
-       `src/justdata/acoustic/compat/EGM.md`.
-     - `src/justdata/acoustic/corruptions/__init__.py`, `src/justdata/acoustic/corruptions/codec.py`,
-       `src/justdata/acoustic/corruptions/datasets.py`, `src/justdata/acoustic/corruptions/device.py`,
-       `src/justdata/acoustic/corruptions/dynamics.py`, `src/justdata/acoustic/corruptions/filters.py`,
-       `src/justdata/acoustic/corruptions/noise.py`, `src/justdata/acoustic/corruptions/registry.py`,
-       `src/justdata/acoustic/corruptions/reverb.py`, `src/justdata/acoustic/corruptions/timefreq.py`,
-       `src/justdata/acoustic/corruptions/EGM.md` *(deleted before creating
-       [`src/justdata/acoustic/corruptions.py`](../../src/justdata/acoustic/corruptions.py))*.
-     - `src/justdata/acoustic/frontends/__init__.py`, `src/justdata/acoustic/frontends/ast.py`,
-       `src/justdata/acoustic/frontends/kaldi.py`, `src/justdata/acoustic/frontends/log.py`,
-       `src/justdata/acoustic/frontends/mel.py`, `src/justdata/acoustic/frontends/mfcc.py`,
-       `src/justdata/acoustic/frontends/pcen.py`, `src/justdata/acoustic/frontends/stft.py`,
-       `src/justdata/acoustic/frontends/EGM.md`.
-1. **Final TensorFlow Cutover & Preflight Update ([`pyproject.toml`](../../pyproject.toml) [Modify],
-   [`src/justdata/__init__.py`](../../src/justdata/__init__.py) [Modify], [`uv.lock`](../../uv.lock) [Modify],
-   [`tests/doctor/test_package_support.sh`](../../tests/doctor/test_package_support.sh) [Modify], and
+1. **Zero-TensorFlow Package Support & GPU Preflight
+   ([`tests/doctor/test_package_support.sh`](../../tests/doctor/test_package_support.sh) [Modify] and
    [`benchmarks/gpu_preflight.py`](../../benchmarks/gpu_preflight.py) [Modify])**
    - **Proposed Changes:**
-     - [`pyproject.toml`](../../pyproject.toml), [`src/justdata/__init__.py`](../../src/justdata/__init__.py) &
-       [`uv.lock`](../../uv.lock):
-       - Finalize `version` and `__version__ = "2.0.0"`, update `description` to remove TensorFlow framing, and remove
-         `tensorflow>=2.18.1` and `tensorflow-datasets>=4.9.9` from `[project].dependencies`.
-       - Set `[vision] = ["pillow>=12.2.0", "opencv-python-headless"]` and
-         `[acoustic] = ["soundfile>=0.12", "soxr>=0.5"]`; set both `[project.optional-dependencies].dev` and
-         `[dependency-groups].dev` (preserving `{ include-group = "lint" }` in `[dependency-groups].dev`) to
-         `["datasets>=4.5.0", "matplotlib>=3.10.8", "opencv-python-headless", "pillow>=12.2.0", "pytest>=9.0.2", "soundfile>=0.12", "soxr>=0.5"]`.
-       - Configure `[tool.uv] conflicts = [[{"extra": "golden"}, {"extra": "wilds"}]]` with `[tool.uv.sources]`
-         `torch = { index = "pytorch-cpu", extra = "golden" }` and
-         `torchaudio = { index = "pytorch-cpu", extra = "golden" }`.
-       - Delete `replace-imports-with-any = ["tensorflow.**"]` from `[tool.ty.analysis]` (keeping root Ruff `TID251`
-         dedicated to the host `jax`/`jaxlib`/`scipy` ban), and relock [`uv.lock`](../../uv.lock) via `uv@0.11.16 lock`.
-     - [`tests/doctor/test_package_support.sh`](../../tests/doctor/test_package_support.sh): Expand loop to
-       `for extra in base vision acoustic hf;`, remove `--torch-backend cpu` from `uv pip install`, assert
-       `importlib.util.find_spec(pkg) is None` for `("tensorflow", "torch", "torchcodec")` in every venv, and run
-       extra-scoped fresh-subprocess `sys.modules` assertions confirming `"jax"`, `"jaxlib"`, and `"scipy"` stay absent
-       (`import justdata; import justdata.core` in `base`; `import justdata.vision; import justdata.vision.host` in
-       `vision`; `import justdata.acoustic; import justdata.acoustic.host` in `acoustic`; and
-       `import datasets; import justdata.vision.host.sources.hf; import justdata.acoustic.host.sources.hf` in `hf`).
-       Existing CI `package-support` runs this script across Python 3.11–3.13 without
-       [`.gitlab-ci.yml`](../../.gitlab-ci.yml) edits.
-     - [`benchmarks/gpu_preflight.py`](../../benchmarks/gpu_preflight.py): Repurpose to initialize JAX in the main
-       process, iterate 2 batches through a `num_workers=2` `DevicePrefetcher` + `jax.jit(bundle.device_transform)`,
-       assert spawned worker PIDs report no non-CPU XLA backends and no `justdata.jax` imports, and verify finite output
-       parity against a `num_workers=0` CPU reference pass pinned via `make_single_device_sharding(cpu_device)`
-       (enforcing `expected_device=cpu_device` on the reference pass and `active_gpu` on `num_workers=2`, skipping GPU
-       placement assertions when no GPU is present). Verified on a real Colab NVIDIA Tesla T4 GPU (`cuda:0` main,
-       `cpu:0` reference, `0` worker non-CPU backends, `worker_justdata_jax_loaded=false`,
-       `max_abs_diff_vs_cpu=4.77e-7`).
+     - [`tests/doctor/test_package_support.sh`](../../tests/doctor/test_package_support.sh): Loop over
+       `for extra in base vision acoustic hf;`, assert `importlib.util.find_spec(pkg) is None` for
+       `("tensorflow", "torch", "torchcodec")` in every venv, and run extra-scoped fresh-subprocess `sys.modules`
+       assertions confirming `"jax"`, `"jaxlib"`, and `"scipy"` stay absent (`import justdata; import justdata.core` in
+       `base`; `import justdata.vision; import justdata.vision.host` in `vision`;
+       `import justdata.acoustic; import justdata.acoustic.host` in `acoustic`; and
+       `import datasets; import justdata.vision.host.sources.hf; import justdata.acoustic.host.sources.hf` in `hf`). CI
+       `package-support` runs this script across Python 3.11–3.13.
+     - [`benchmarks/gpu_preflight.py`](../../benchmarks/gpu_preflight.py): Initialize JAX in the main process, iterate 2
+       batches through a `num_workers=2` `DevicePrefetcher` + `jax.jit(bundle.device_transform)`, assert spawned worker
+       PIDs report no non-CPU XLA backends and no `justdata.jax` imports, and verify finite output parity against a
+       `num_workers=0` CPU reference pass pinned via `make_single_device_sharding(cpu_device)` (enforcing
+       `expected_device=cpu_device` on the reference pass and `active_gpu` on `num_workers=2`, skipping GPU placement
+       assertions when no GPU is present). Verified on a real Colab NVIDIA Tesla T4 GPU (`cuda:0` main, `cpu:0`
+       reference, `0` worker non-CPU backends, `worker_justdata_jax_loaded=false`, `max_abs_diff_vs_cpu=4.77e-7`).
 1. **Slice 4 Tests**
    - **`[Create]`:** [`tests/fixtures/v1_7_reference.npz`](../../tests/fixtures/v1_7_reference.npz) (generated from the
-     `v1.7.0` tag before TensorFlow removal) and
-     [`tests/test_v1_numerical_parity.py`](../../tests/test_v1_numerical_parity.py) (validating v2.0 deterministic
-     numerical tolerance contracts against
+     `v1.7.0` tag) and [`tests/test_v1_numerical_parity.py`](../../tests/test_v1_numerical_parity.py) (validating v2.0
+     deterministic numerical tolerance contracts against
      [`tests/fixtures/v1_7_reference.npz`](../../tests/fixtures/v1_7_reference.npz)).
-   - **`[Delete]`:** `tests/test_adapters.py`, `tests/acoustic/test_audio_alias.py`, `tests/test_replay_v2.py` (folded
-     into [`tests/test_replay.py`](../../tests/test_replay.py)).
    - **`[Modify]` (harnesses, cross-modal, and root suites):** [`tests/conftest.py`](../../tests/conftest.py),
      [`tests/loader_harness.py`](../../tests/loader_harness.py),
-     [`tests/augmentation_harness.py`](../../tests/augmentation_harness.py) (removing legacy TensorFlow helpers),
-     [`tests/test_arrow_storage_v2.py`](../../tests/test_arrow_storage_v2.py) (updating promoted
-     [`justdata.core.inventory`](../../src/justdata/core/inventory.py) /
-     [`justdata.core.cache`](../../src/justdata/core/cache.py) imports),
+     [`tests/augmentation_harness.py`](../../tests/augmentation_harness.py),
+     [`tests/test_arrow_storage_v2.py`](../../tests/test_arrow_storage_v2.py),
      [`tests/test_import_firewall.py`](../../tests/test_import_firewall.py) (adding the unconditional
      `src/justdata/**`-wide static AST ban on `tensorflow`, `torch`, and `torchcodec` with zero file exemptions inside
      `src/justdata/`), [`tests/test_cache_execution.py`](../../tests/test_cache_execution.py),
@@ -3113,10 +2972,9 @@ shadowing.
      [`tests/test_modalities.py`](../../tests/test_modalities.py),
      [`tests/test_release_version.py`](../../tests/test_release_version.py) (updating its `"1.7.0"` fixture literal to
      `"2.0.0"`), [`tests/test_replay.py`](../../tests/test_replay.py).
-   - **`[Modify]` (acoustic suites — 50 of 53 `tests/acoustic/test_*.py` files plus `conftest.py`;
+   - **`[Modify]` (acoustic suites — `conftest.py` and 50 of the 52 `tests/acoustic/test_*.py` files;
      [`tests/acoustic/test_golden_fixture_policy.py`](../../tests/acoustic/test_golden_fixture_policy.py) and
-     [`tests/acoustic/test_dcase_metrics.py`](../../tests/acoustic/test_dcase_metrics.py) remain unchanged, and
-     `tests/acoustic/test_audio_alias.py` is deleted, leaving 52 test files on disk):**
+     [`tests/acoustic/test_dcase_metrics.py`](../../tests/acoustic/test_dcase_metrics.py) remain unchanged):**
      [`tests/acoustic/conftest.py`](../../tests/acoustic/conftest.py),
      [`tests/acoustic/test_acoustic_presets.py`](../../tests/acoustic/test_acoustic_presets.py),
      [`tests/acoustic/test_acoustic_registry.py`](../../tests/acoustic/test_acoustic_registry.py),
@@ -3265,10 +3123,10 @@ shadowing.
 ### Verification Plan
 
 - **Build & Packaging Matrix:**
-  - `uv build --clear --no-sources` and `sh tests/doctor/test_package_support.sh` across Python 3.11, 3.12, and 3.13,
-    confirming no `tensorflow`, `torch`, or `torchcodec` packages are installed in base, `[vision]`, `[acoustic]`, or
-    `[hf]`, and confirming extra-scoped host/HF imports keep `"jax"`, `"jaxlib"`, and `"scipy"` absent from
-    `sys.modules`.
+  - `sh tests/doctor/test_package_support.sh` (which runs `uv build`) across Python 3.11, 3.12, and 3.13, plus one
+    `uv build --clear --no-sources` distribution build on Python 3.12, confirming no `tensorflow`, `torch`, or
+    `torchcodec` packages are installed in base, `[vision]`, `[acoustic]`, or `[hf]`, and confirming extra-scoped
+    host/HF imports keep `"jax"`, `"jaxlib"`, and `"scipy"` absent from `sys.modules`.
   - `devenv shell -- uv lock --check` (following the pinned `uv@0.11.16 lock` workflow in [AGENTS.md](../../AGENTS.md))
     and `devenv test` on NixOS.
 - **Static Analysis & Linting:**

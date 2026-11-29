@@ -23,7 +23,7 @@ entrypoints.
 - `[prng.py:fold_sample_keys]`, `[prng.py:fold_batch_key]`, `[prng.py:require_key]`, `[prng.py:IntLike]` —
   Coordinate-addressed deterministic JAX PRNG key folding with disjoint per-sample/per-batch domain tags and
   `jax_enable_x64`-invariant `(is_neg, hi, lo)` `uint32` word encoding.
-- `[mixing.py:MixingScope]`, `[mixing.py:sample_beta]`, `[mixing.py:smooth_labels]`,
+- `[mixing.py:MixingScope]`, `[mixing.py:LabelMixMode]`, `[mixing.py:sample_beta]`, `[mixing.py:smooth_labels]`,
   `[mixing.py:sample_valid_partner_indices]`, `[mixing.py:apply_scoped_batch_mix]` — Mesh-agnostic, padding-mask-aware
   `per_device` (`[D, B_local]` `vmap`) and `global` batch mixing helpers using a fixed 16-step Marsaglia-Tsang log-Gamma
   `Beta(a, b)` sampler with Ahrens-Dieter small-alpha boosting.

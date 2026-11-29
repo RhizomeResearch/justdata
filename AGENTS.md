@@ -104,8 +104,9 @@ Run commands from the repository root. If the shell is not already activated, us
   before `worker_init_fn` executes, so setting `os.environ.setdefault("JAX_PLATFORMS", "cpu")` alone is ignored.
   `assert_worker_isolation()` in `src/justdata/core/engine.py` must also call
   `jax_config.update("jax_platforms", "cpu")` through `sys.modules.get("jax")` (staying Ruff `TID251`-clean), verify
-  zero non-CPU XLA backends are initialized, and assert that `justdata.jax`, `justdata.vision.device`, and
-  `justdata.acoustic.device` remain absent from `sys.modules`.
+  zero non-CPU XLA backends are initialized by reading `jax._src.xla_bridge._backends` (never call
+  `jax.extend.backend.backends()`, which initializes XLA clients when none exist), and assert that `justdata.jax`,
+  `justdata.vision.device`, and `justdata.acoustic.device` remain absent from `sys.modules`.
 - Clamp BLAS/OpenMP (`threadpoolctl`), PyArrow (`pa.set_cpu_count`, `pa.set_io_thread_count(1)`), and optional OpenCV
   (`cv2.setNumThreads`) threadpools inside workers per OS thread so GNU OpenMP (`libgomp`) thread-local pools cannot
   oversubscribe CPUs. Keep Linux `/dev/shm` preflight checks and selective `SharedMemoryArray` wrapping (`>= 64 KiB`
@@ -154,7 +155,9 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   `justdata.replay.v1`) must fail fast with `"unsupported_v1_format"`.
 - Presets are modality-scoped frozen `PipelineSpec` subclasses registered in `PRESET_REGISTRY` (47 built-in presets plus
   5 explicit vision aliases). v2 preset hashes use `spec.preset_hash()` (`"justdata.preset.v2:"` SHA-256). Contract
-  changes require corresponding preset-hash and parity test updates.
+  changes require corresponding preset-hash and parity test updates; every built-in preset's `preset_hash()` is pinned
+  in `tests/test_vision_preset_contracts.py` or `tests/acoustic/test_model_presets.py`, and a new built-in preset fails
+  until its hash is pinned there.
 - Keep base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` completely free of `tensorflow`, `torch`, `torchcodec`, and
   `librosa`. Put vision backends in `[vision]`, audio decode/resample in `[acoustic]`, optional FFmpeg container
   demuxing in `[acoustic-ffmpeg]`, catalog adapters in `[hf]`/`[tfds]`/`[wilds]`, and external oracles in `[golden]`.

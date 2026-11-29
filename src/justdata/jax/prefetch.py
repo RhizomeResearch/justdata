@@ -227,6 +227,13 @@ def _enqueue(
     return False
 
 
+def _acquire_slot(stop_event: threading.Event, slots: threading.Semaphore) -> bool:
+    while not stop_event.is_set():
+        if slots.acquire(timeout=_QUEUE_POLL_TIMEOUT_S):
+            return True
+    return False
+
+
 def _prepare_if_alive(
     prefetcher_ref: weakref.ref[DevicePrefetcher], raw_item: Any
 ) -> tuple[dict[str, Any], Any] | None:
@@ -241,13 +248,16 @@ def _run_producer(
     host_iterator: Iterator[Any],
     stop_event: threading.Event,
     work_queue: queue.Queue[tuple[str, Any]],
+    slots: threading.Semaphore,
     close_host: _HostIteratorCloser,
 ) -> None:
     # The thread holds only a weak reference between batches so an abandoned,
     # unclosed prefetcher can be collected and its finalizer can stop this thread.
     try:
         for raw_item in host_iterator:
-            if stop_event.is_set():
+            # A slot is taken before H2D because the transfer allocates HBM; a
+            # bounded queue alone would leave one extra staged batch blocked on put.
+            if not _acquire_slot(stop_event, slots):
                 break
             prepared = _prepare_if_alive(prefetcher_ref, raw_item)
             if prepared is None or not _enqueue(
@@ -335,6 +345,7 @@ class DevicePrefetcher:
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue(
             maxsize=max(prefetch, 1)
         )
+        self._slots = threading.Semaphore(max(prefetch, 1))
         self._thread: threading.Thread | None = None
 
         if self._prefetch > 0:
@@ -345,6 +356,7 @@ class DevicePrefetcher:
                     host_iterator,
                     self._stop_event,
                     self._queue,
+                    self._slots,
                     self._close_host_iter,
                 ),
                 name="justdata-device-prefetch",
@@ -425,6 +437,7 @@ class DevicePrefetcher:
             self.close(suppress_clean_callbacks=True)
             raise payload
 
+        self._slots.release()
         device_batch, tracking = payload
         if self._on_consume_tracking is not None and tracking is not None:
             self._on_consume_tracking(tracking)

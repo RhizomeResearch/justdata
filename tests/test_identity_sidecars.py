@@ -182,8 +182,19 @@ def test_legacy_sidecar_lacking_identity_evidence_cannot_validate_immutable_rows
         resumed.record_metadata({"example_id": 7, "source": "old"})
 
 
+@pytest.mark.parametrize(
+    ("identity_metadata", "row_key"),
+    [
+        ({"camera": "front"}, "revision/a"),
+        (
+            {"dataset": "dcase2025", "split": "validation", "clip_id": "clip-a"},
+            "dcase2025::validation::clip-a",
+        ),
+    ],
+    ids=["example_id", "composite_identity"],
+)
 def test_inventory_mapping_carries_source_and_payload_provenance(
-    tmp_path: Path,
+    tmp_path: Path, identity_metadata: dict[str, str], row_key: str
 ) -> None:
     payload = tmp_path / "source.bin"
     payload.write_bytes(b"verified payload")
@@ -201,6 +212,7 @@ def test_inventory_mapping_carries_source_and_payload_provenance(
         reader=lambda _payloads, metadata: {
             "features": np.full((2, 2), float(metadata["quality"]), dtype=np.float32),
             "label": np.int32(0),
+            "metadata": dict(identity_metadata),
         },
     )
     admitted = admit_inventory(
@@ -211,10 +223,11 @@ def test_inventory_mapping_carries_source_and_payload_provenance(
         output_signature={
             "features": ArraySpec((2, 2), "float32"),
             "label": ArraySpec((), "int32"),
+            "metadata": {key: ArraySpec((), "string") for key in identity_metadata},
         },
     )
     sidecar = MetadataSidecar.from_inventory(admitted)
-    row_id = stable_int64_hash("revision/a")
+    row_id = stable_int64_hash(row_key)
     provenance = sidecar.records[row_id]["source_record"]
     assert provenance["record_id"] == "revision/a"
     assert provenance["source"] == "camera-a"

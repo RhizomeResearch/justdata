@@ -395,6 +395,8 @@ def assert_worker_isolation() -> None:
         jax_config = getattr(jax_mod, "config", None)
         if jax_config is not None and hasattr(jax_config, "update"):
             jax_config.update("jax_platforms", "cpu")
+        # Read the backend cache directly: the public `jax.extend.backend.backends()`
+        # initializes XLA clients when none exist, so it cannot serve as a check.
         xla_bridge = sys.modules.get("jax._src.xla_bridge")
         if xla_bridge is not None:
             initialized = getattr(xla_bridge, "_backends", None)
@@ -404,19 +406,6 @@ def assert_worker_isolation() -> None:
                     raise RuntimeError(
                         f"Non-CPU JAX XLA backends initialized in Grain worker: {non_cpu}."
                     )
-        jax_extend = getattr(jax_mod, "extend", None)
-        jax_backend = (
-            getattr(jax_extend, "backend", None) if jax_extend is not None else None
-        )
-        backends_fn = (
-            getattr(jax_backend, "backends", None) if jax_backend is not None else None
-        )
-        if callable(backends_fn):
-            non_cpu = [k for k in backends_fn() if k != "cpu"]
-            if non_cpu:
-                raise RuntimeError(
-                    f"Non-CPU JAX XLA backends initialized in Grain worker: {non_cpu}."
-                )
 
 
 def _apply_worker_thread_limits(intra: int) -> None:

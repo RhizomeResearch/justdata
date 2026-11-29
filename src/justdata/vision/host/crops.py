@@ -9,18 +9,7 @@ from typing import Any, Literal
 import numpy as np
 from PIL import Image
 
-CropType = Literal[
-    "none",
-    "random_resized",
-    "random_resized_hvflip",
-    "random_pad",
-    "random_hflip",
-    "resize_random_hflip",
-    "random_rot90_hflip",
-]
-PadMode = Literal["CONSTANT", "REFLECT", "SYMMETRIC"]
-InterpolationMode = Literal["bilinear", "bicubic"]
-EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
+from justdata.vision.specs import CropType, EvalViewMode, InterpolationMode, PadMode
 
 VALID_CROP_TYPES: frozenset[str] = frozenset(
     {

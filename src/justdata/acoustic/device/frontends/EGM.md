@@ -16,7 +16,8 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
   - Re-exports `[../compat/efficientat.py:efficientat_logmel]` alongside all frontend callables below.
 - **STFT & Raw Waveform (`stft.py`)**: `[stft.py:ensure_waveform_tc]`, `[stft.py:precomputed_window]`,
   `[stft.py:reflect_or_constant_pad]`, `[stft.py:frame_signal]`, `[stft.py:stft_power_spectrogram]`,
-  `[stft.py:raw_waveform]`, `[stft.py:stft_magnitude]`, `[stft.py:compute_num_frames]`.
+  `[stft.py:raw_waveform]`, `[stft.py:stft_magnitude]`; re-exports the canonical
+  `[../../configs.py:compute_num_frames]`.
 - **Mel Filterbanks (`mel.py`)**: `[mel.py:mel_weight_matrix]`, `[mel.py:apply_mel_filterbank]`,
   `[mel.py:mel_spectrogram]`, `[mel.py:mel_power]`.
 - **Log, dB & PCEN Compression (`log.py`, `pcen.py`)**: `[log.py:compress_log]`, `[log.py:pcen_compression]`,

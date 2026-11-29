@@ -9,9 +9,8 @@ from typing import Any, Literal
 import jax
 import jax.numpy as jnp
 
-AudioLayout = Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
-OutputKind = Literal["waveform", "features"]
-AudioDtype = Literal["float32", "float16", "bfloat16"]
+from justdata.acoustic.configs import AudioDtype, AudioLayout, OutputKind
+
 
 _WAVEFORM_LAYOUTS: frozenset[str] = frozenset({"bt", "btc"})
 _FEATURE_LAYOUTS: frozenset[str] = frozenset({"btf", "bft", "bcft", "btfc"})

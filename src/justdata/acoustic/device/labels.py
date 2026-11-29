@@ -10,9 +10,8 @@ from typing import Any, Literal
 import jax
 import jax.numpy as jnp
 
-from justdata.jax.mixing import smooth_labels
+from justdata.jax.mixing import LabelMixMode, smooth_labels
 
-LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 AudioLabelMode = Literal["index", "one_hot", "multi_hot", "event_frames", "text"]
 
 _VALID_LABEL_MIX_MODES: frozenset[str] = frozenset(

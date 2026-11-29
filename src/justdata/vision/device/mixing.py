@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 
 from justdata.jax.mixing import (
+    LabelMixMode,
     MixingScope,
     apply_scoped_batch_mix,
     sample_beta,
@@ -24,7 +25,6 @@ from justdata.vision.device.photometric import (
     _validate_probability,
 )
 
-LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 _VALID_LABEL_MODES: frozenset[str] = frozenset(
     {"single_label", "multi_label", "event_frames"}
 )

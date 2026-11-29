@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from justdata.acoustic.configs import compute_num_frames
 from justdata.acoustic.device.normalization import apply_feature_normalization
 
 
@@ -268,22 +269,6 @@ def stft_magnitude(
     if not apply_norm:
         return features
     return apply_feature_normalization(features, _get_field(config, "norm", None))
-
-
-def compute_num_frames(
-    num_samples: int,
-    *,
-    n_fft: int,
-    win_length: int,
-    hop_length: int,
-    center: bool,
-) -> int:
-    """Compute the number of STFT frames for ``pad_end=False`` framing."""
-    pad = n_fft // 2 if center else 0
-    numerator = num_samples + 2 * pad - win_length
-    if numerator < 0:
-        return 0
-    return 1 + numerator // hop_length
 
 
 __all__ = [

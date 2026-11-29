@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from justdata.acoustic.configs import DurationPolicy, SegmentPadMode
 from justdata.acoustic.host.adapters import (
     AUDIO,
     DURATION,
@@ -18,20 +19,11 @@ from justdata.acoustic.host.adapters import (
     infer_duration,
 )
 
-SegmentPadMode = Literal["zero", "repeat", "reflect"]
 PadPosition = Literal["right", "center", "random"]
 TrainSegmentMode = Literal[
     "random_crop", "center_crop", "full", "sliding", "pad_or_crop"
 ]
 EvalSegmentMode = Literal["center_crop", "full", "sliding", "multi_crop"]
-DurationPolicy = Literal[
-    "keep_1s",
-    "pad_to_model_duration",
-    "tile_to_model_duration",
-    "repeat_pad_to_model_duration",
-    "sliding_windows",
-    "none",
-]
 SeedLike = (
     int
     | np.integer[Any]

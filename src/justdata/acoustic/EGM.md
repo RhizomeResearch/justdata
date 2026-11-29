@@ -29,10 +29,10 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     `[configs.py:AudioCutMixSpecConfig]`, `[configs.py:AudioWavMixConfig]`, `[configs.py:AudioBatchMixStyleConfig]`.
   - Shape & key helpers `[configs.py:compute_num_frames]`, `[configs.py:unbatched_shape_for_layout]`,
     `[configs.py:frontend_output_kind]`, `[configs.py:default_output_key]`, `[configs.py:expected_audio_static_shape]`.
-- **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`SINGLE_LABEL_CLIP`, `MULTI_LABEL_CLIP`,
-  `EVENT_DETECTION`, `MULTI_TASK_METADATA`, `SPEECH_COMMANDS`, `AUDIO_TEXT_RETRIEVAL`), 4 `DatasetInfo` registrations
-  (`esc50`, `speech_commands`, `audioset`, `dcase2025_task1`), and 4 lazy URI source loaders (`hf_audio:`,
-  `local_audio:`, `dcase2025:`, `dcase2025_task1`).
+- **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`AUDIO_CLASSIFICATION_SINGLE_LABEL`,
+  `AUDIO_CLASSIFICATION_MULTI_LABEL`, `AUDIO_EVENT_DETECTION`, `AUDIO_RETRIEVAL`, `AUDIO_TEXT_PAIR`,
+  `AUDIO_SELF_SUPERVISED`), 4 `DatasetInfo` registrations (`esc50`, `speech_commands`, `audioset`, `dcase2025_task1`),
+  and 4 lazy URI source loaders (`hf_audio:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`).
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
     `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`) and metadata

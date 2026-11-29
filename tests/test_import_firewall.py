@@ -99,6 +99,31 @@ def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> No
     )
 
 
+def test_literal_type_aliases_have_a_single_definition() -> None:
+    """Shared ``Literal`` aliases are defined once and imported, so allowed values cannot diverge."""
+    definitions: dict[str, list[str]] = {}
+    for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if not (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                continue
+            value = node.value
+            if (
+                isinstance(value, ast.Subscript)
+                and isinstance(value.value, ast.Name)
+                and value.value.id == "Literal"
+            ):
+                location = f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
+                definitions.setdefault(node.targets[0].id, []).append(location)
+
+    repeated = {name: locs for name, locs in definitions.items() if len(locs) > 1}
+    assert not repeated, f"Literal aliases defined more than once: {repeated}"
+
+
 def test_core_acyclic_from_jax_and_modalities() -> None:
     """justdata.core must never import justdata.jax, justdata.vision, or justdata.acoustic."""
     forbidden_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
@@ -336,6 +361,18 @@ class _NoopDeviceTransform:
 
     def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
         return batch
+
+
+def test_worker_isolation_check_observes_without_initializing_jax_backends() -> None:
+    """The worker backend check inspects XLA backends and never creates a client itself."""
+    result = _run_python_subprocess(
+        "import jax.extend.backend\n"
+        "from jax._src import xla_bridge\n"
+        "from justdata.core.engine import assert_worker_isolation\n"
+        "assert_worker_isolation()\n"
+        "assert not xla_bridge.backends_are_initialized(), 'check initialized backends'\n"
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_spawned_grain_workers_isolate_device_packages_and_gpu_backends() -> None:

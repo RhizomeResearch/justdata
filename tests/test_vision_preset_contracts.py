@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -186,6 +190,43 @@ V2_EXPECTED_ALIASES = {
     "zenodo": "_default",
 }
 
+# Frozen `preset_hash()` values: any change here is a preset contract change.
+V2_PINNED_PRESET_HASHES = {
+    "_default": "ad7d3233f99bdf973aa224821ce19c9d993ba0170f3b08b033f79ca8f220dce9",
+    "cifar": "26269997b6c57a449d919f927603236e3963d950ba1fae470633da739028798a",
+    "cifar100": "0702e3520b8bc0c16577bc3040ba13388de1fb8f309f0324ae3ba0c0e35c6d12",
+    "dinov2": "e64beb3835e6db5072c455ece6e9e3c2f6f21958f26d45d7861d390119d95cb1",
+    "imagenet_a1": "4ce7f6a6e34dc922518cbb00d2e1ee28a434ba24cc7ac28757e60c0742d09fc2",
+    "imagenet_a2": "efb206e33b9b93d36c363e2ec4c7c6346c1680a52dbb70de68c2f353da2fe790",
+    "imagenet_a3": "c53742dbec1654b4828dca0c269307a62fcea32afbc2027bcfe258051a02d808",
+    "imagenet_resnet": "57891e032c6a42af5428daa8329f98ba7a642d8bcdc29cbee3d8a5952ebbef9e",
+    "kitti_road": "ea93900561bbbcf04c4e2a555fa8e2e4cf021751193d9ea45cd3536f97618477",
+    "segmentation_a1": "c173bed7f1c70929fedea0f28cac47823e54e7552cd9e81f2e2f71c8ef129056",
+    "segmentation_a2": "ee568f506c96ff2b7a3703a95123a5b6914cca4aee0784f939c8cf6cd2978011",
+    "segmentation_a3": "8deccd2ec21b19ef1790cc6e8b3f4e9777485fecd6851a375b74ad25e5c8c4eb",
+    "wilds:camelyon17": "21b02e5cebf1d8abd4572c212ef147572a6428c85f789c7b495ab6bd9d8918dd",
+    "wilds:camelyon17_strong": "7d642d147d4532820ebaa8ffb5d81dcffce3452a4291f21e2b8e2df5680a5a85",
+    "wilds:fmow": "20f5936fd9f2a890f748e5e3aa18921cd81f07c731039b80fad2636e8e8b1cf9",
+    "wilds:fmow_strong": "b6078c6cc2b32223f1d82ff2478752493a22334cdd11f2fba91c8d8f070c3192",
+    "wilds:iwildcam": "304184c4983a16c6d51de53bfcf3d68043cd848fa776354bb21b85b8237a4e13",
+    "wilds:iwildcam_strong": "bc90f73fdc6454cb45c0b650084e20957fe9cdaa65652576fdbb7ed232bc583b",
+    "wilds:rxrx1": "def7c88bcaecb51583abc9e5afdb2ec8321a9b28d254956988697abcb824ddbc",
+    "wilds:rxrx1_strong": "d7b3cc477221d874fe0826ed0d038a4d3704034923c46c0dd4cce10c2951fe87",
+}
+
+
+def _builtin_preset_names(modality_module: str) -> set[str]:
+    """List built-in presets from a fresh interpreter, free of test-registered presets."""
+    code = (
+        f"import json, {modality_module}\n"
+        "from justdata.core.registry import PRESET_REGISTRY\n"
+        "print(json.dumps(PRESET_REGISTRY.list()))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    return set(json.loads(result.stdout))
+
 
 def test_v2_preset_registry_contains_all_16_presets_and_5_aliases() -> None:
     registered = set(PRESET_REGISTRY.list())
@@ -209,6 +250,15 @@ def test_v2_preset_registry_contains_all_16_presets_and_5_aliases() -> None:
         VisionClassificationSpec.from_preset("dinov2")
     with pytest.raises(TypeError, match="VisionClassificationSpec"):
         VisionDINOv2Spec.from_preset("cifar")
+
+
+def test_every_builtin_vision_preset_hash_is_pinned() -> None:
+    assert _builtin_preset_names("justdata.vision") == set(V2_PINNED_PRESET_HASHES)
+
+
+@pytest.mark.parametrize("name", sorted(V2_PINNED_PRESET_HASHES))
+def test_vision_preset_hash_matches_pinned_value(name: str) -> None:
+    assert PRESET_REGISTRY.get(name).preset_hash() == V2_PINNED_PRESET_HASHES[name]
 
 
 @pytest.mark.parametrize("name", V2_EXPECTED_CANONICAL_PRESETS)

@@ -23,12 +23,12 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
     `[normalization.py:normalize_per_frequency_mean_std]`, `[normalization.py:normalize_kaldi_cmvn]`,
     `[normalization.py:normalize_affine]`), and `[normalization.py:FeatureNormalizationOp]`.
 - **Layouts, Padding & Casting (`layouts.py`)**:
-  - `[layouts.py:AudioLayout]`, `[layouts.py:OutputKind]`, `[layouts.py:AudioDtype]`,
+  - `[../configs.py:AudioLayout]`, `[../configs.py:OutputKind]`, `[../configs.py:AudioDtype]`,
     `[layouts.py:convert_audio_layout]`, `[layouts.py:unbatched_shape_for_layout]`, `[layouts.py:cast_audio_dtype]`,
     `[layouts.py:pad_or_crop_time]`, `[layouts.py:pad_time_to_multiple]`, `[layouts.py:pad_to_patch_multiple]`, and
     `DeviceOp`s `[layouts.py:ConvertAudioLayoutOp]`, `[layouts.py:CastAudioDtypeOp]`, `[layouts.py:PadOrCropTimeOp]`.
 - **Labels & Mixing Preparation (`labels.py`)**:
-  - `[labels.py:AudioLabelMode]`, `[labels.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
+  - `[labels.py:AudioLabelMode]`, `[../../jax/mixing.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
     `[labels.py:num_classes_from_transform]`, `[labels.py:is_sparse_int_labels]`,
     `[labels.py:prepare_labels_for_mixing]`, `[labels.py:broadcast_mix_coefficient]`,
     `[labels.py:blend_prepared_labels]`, `[labels.py:mix_labels]`, `[labels.py:smooth_labels]`,

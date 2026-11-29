@@ -11,6 +11,7 @@ import jax.numpy as jnp
 from justdata.jax.prng import fold_batch_key, require_key
 
 MixingScope = Literal["per_device", "global"]
+LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 _GAMMA_FIXED_STEPS: int = 16
 
 
@@ -386,6 +387,7 @@ def apply_scoped_batch_mix(
 
 
 __all__ = [
+    "LabelMixMode",
     "MixingScope",
     "apply_scoped_batch_mix",
     "sample_beta",

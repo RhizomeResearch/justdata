@@ -605,6 +605,52 @@ def test_device_prefetcher_exception_and_early_close_teardown() -> None:
             next(pref)
 
 
+@pytest.mark.parametrize("prefetch", [1, 2, 3])
+def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
+    prefetch: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``prefetch=N`` bounds H2D-staged batches awaiting the consumer to N."""
+    import justdata.jax.prefetch as prefetch_mod
+
+    transfers = 0
+    lock = threading.Lock()
+    real_put = prefetch_mod._put_batch_to_device
+
+    def _counting_put(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal transfers
+        with lock:
+            transfers += 1
+        return real_put(*args, **kwargs)
+
+    monkeypatch.setattr(prefetch_mod, "_put_batch_to_device", _counting_put)
+
+    class _InfiniteHostIter:
+        def __iter__(self) -> _InfiniteHostIter:
+            return self
+
+        def __next__(self) -> dict[str, Any]:
+            return {"features": np.ones((4, 2), dtype=np.float32)}
+
+        def close(self) -> None:
+            pass
+
+    def _settled_transfers() -> int:
+        # The producer blocks once it is at its bound; give it time to overshoot.
+        time.sleep(0.5)
+        with lock:
+            return transfers
+
+    with DevicePrefetcher(
+        _InfiniteHostIter(),
+        topology=TopologySpec(),
+        global_batch_size=4,
+        prefetch=prefetch,
+    ) as pref:
+        assert _settled_transfers() == prefetch
+        next(pref)
+        assert _settled_transfers() == prefetch + 1
+
+
 @pytest.mark.parametrize("prefetch", [0, 2])
 @pytest.mark.parametrize("wrap_device_iterator", [False, True])
 def test_abandoned_device_prefetcher_is_finalized(

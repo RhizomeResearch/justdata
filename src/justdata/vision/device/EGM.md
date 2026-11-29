@@ -15,7 +15,7 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
 - `[normalize.py:ScaleUint8ToFloat32]`, `[normalize.py:NormalizeImage]`, `[normalize.py:PermuteNHWCToNCHW]`,
   `[normalize.py:scale_uint8_to_float32]`, `[normalize.py:normalize_mean_std]`, `[normalize.py:normalize_per_image]`,
   `[normalize.py:permute_nhwc_to_nchw]`, `[normalize.py:IMAGENET_MEAN]`, `[normalize.py:IMAGENET_STD]`,
-  `[normalize.py:IMAGENET_NORM]`, `[normalize.py:NormalizationMode]`, `[normalize.py:PadMode]` — Deterministic
+  `[normalize.py:IMAGENET_NORM]`, `[../specs.py:NormalizationMode]`, `[../specs.py:PadMode]` — Deterministic
   `[0, 255] -> [0, 1]` float32 scaling (with optional unquantized `CONSTANT` border-value restoration via
   `source_valid_mask`), `mean_std` / `per_image` channel standardization, and trailing
   `[..., H, W, C] -> [..., C, H, W]` transposition.
@@ -28,9 +28,9 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   grayscale, unconditional dense 2-pass separable 9x9 Gaussian blur, valid-mask-aware dense photometric distortion, and
   DINOv2 asymmetric per-crop transforms.
 - `[mixing.py:RandomErasingOp]`, `[mixing.py:random_erasing_batch]`, `[mixing.py:PrepareLabelsOp]`,
-  `[mixing.py:MixupCutMixOp]`, `[mixing.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`, deterministic label
-  preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global` padding-mask-aware
-  Mixup/CutMix built on `justdata.jax.mixing`.
+  `[mixing.py:MixupCutMixOp]`, `[../../jax/mixing.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`, deterministic
+  label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
+  padding-mask-aware Mixup/CutMix built on `justdata.jax.mixing`.
 - `[targets.py:ExpandTargetIndexMapOp]`, `[targets.py:expand_target_index_map]` — Late expansion of compact
   `int16[B, H, W]` `target_index_map` (`-1` void) into `bool[B, T, H, W]` `targets["masks"]` with sentinel-row masking.
 - `[geometry.py:upsample_logits_to_canvas]` — Static-shape bilinear/configurable upsampling of 3D or 4D floating-point

@@ -10,15 +10,14 @@ from typing import Any, Literal
 import jax
 import jax.numpy as jnp
 
+from justdata.vision.specs import NormalizationMode, PadMode
+
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
 IMAGENET_NORM: tuple[tuple[float, float, float], tuple[float, float, float]] = (
     IMAGENET_MEAN,
     IMAGENET_STD,
 )
-
-NormalizationMode = Literal["mean_std", "per_image"]
-PadMode = Literal["CONSTANT", "REFLECT", "SYMMETRIC"]
 
 
 def _validate_keys(keys: Sequence[str], *, name: str = "keys") -> tuple[str, ...]:

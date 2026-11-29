@@ -419,7 +419,9 @@ class MetadataSidecar:
                 raise ValueError("source_record is reserved for inventory provenance.")
             record_id = metadata["example_id"]
             record = report[record_id]
-            key = _sidecar_example_id({("example_id",): record_id})
+            key = _sidecar_example_id(
+                {(name,): value for name, value in metadata.items()}
+            )
             sidecar.add(
                 key,
                 metadata
@@ -432,7 +434,7 @@ class MetadataSidecar:
                         "metadata": record["metadata"],
                     }
                 },
-                identity={"example_id": record_id},
+                identity=_identity(metadata),
             )
         if len(sidecar.records) != admitted.report["retained_count"]:
             raise ValueError(

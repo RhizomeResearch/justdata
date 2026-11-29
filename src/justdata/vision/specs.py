@@ -18,6 +18,7 @@ from justdata.core.specs import (
     _SerializableConfig,
 )
 from justdata.vision.host.geometry import DenseGeometryConfig, PanopticGeometryConfig
+from justdata.vision.host.panoptic_targets import OverflowPolicy
 
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
@@ -47,7 +48,6 @@ AugmentType = Literal[
 LabelMode = Literal["single_label", "multi_label", "event_frames"]
 NormalizationMode = Literal["mean_std", "per_image"]
 EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
-OverflowPolicy = Literal["error", "exclude_supervision", "merge_by_category"]
 
 _VALID_OVERFLOW_POLICIES: frozenset[str] = frozenset(
     {"error", "exclude_supervision", "merge_by_category"}

@@ -66,6 +66,9 @@ print(audio_spec.preset_hash())
 - Nested `_SerializableConfig` objects also expose `.hash()` (16-char SHA-256 prefix of `to_json()`).
 - Store `spec.preset_hash()` in experiment metadata; a changed hash means the preprocessing, frontend, or augmentation
   contract changed.
+- `tests/test_vision_preset_contracts.py` and `tests/acoustic/test_model_presets.py` pin the `preset_hash()` of every
+  built-in preset and fail when a built-in preset has no pinned value; an intentional contract change updates the pinned
+  value in the same change.
 
 ______________________________________________________________________
 

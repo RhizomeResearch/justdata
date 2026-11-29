@@ -8,8 +8,8 @@ from uuid import uuid4
 
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.registry import PRESET_REGISTRY, Registry
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import (
     IMAGENET_NORM,
     VisionClassificationSpec,

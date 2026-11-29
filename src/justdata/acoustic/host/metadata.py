@@ -4,58 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-import hashlib
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
 from justdata.acoustic.host.adapters import METADATA
-
-MetadataMode = Literal["full", "numeric_only", "none"]
-VALID_METADATA_MODES: frozenset[str] = frozenset({"full", "numeric_only", "none"})
-
-
-def python_value(value: Any) -> Any:
-    """Convert NumPy scalars/arrays and bytes into plain Python values."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    if isinstance(value, np.ndarray):
-        return python_value(value.tolist())
-    if isinstance(value, np.generic):
-        return python_value(value.item())
-    if isinstance(value, (list, tuple)):
-        return [python_value(child) for child in value]
-    return value
-
-
-def stable_int64_hash(value: Any) -> int:
-    """Return a process-stable non-negative 63-bit hash matching ``justdata.core.metadata``."""
-    resolved = python_value(value)
-    if resolved is None:
-        resolved = ""
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big", signed=False) & ((1 << 63) - 1)
-
-
-def _is_numeric_metadata_value(value: Any) -> bool:
-    if isinstance(value, np.ndarray):
-        return value.dtype.kind in {"b", "i", "u", "f", "c"}
-    if isinstance(value, np.generic):
-        return value.dtype.kind in {"b", "i", "u", "f", "c"}
-    return isinstance(value, (bool, int, float, complex))
-
-
-def numeric_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
-    """Recursively keep only numeric scalars/arrays suitable for JAX/device transfer."""
-    numeric: dict[str, Any] = {}
-    for key, value in metadata.items():
-        if isinstance(value, Mapping):
-            child = numeric_metadata(value)
-            if child:
-                numeric[key] = child
-        elif _is_numeric_metadata_value(value):
-            numeric[key] = value
-    return numeric
+from justdata.core.metadata import (
+    VALID_METADATA_MODES,
+    MetadataMode,
+    apply_metadata_mode as _apply_core_metadata_mode,
+    numeric_metadata,
+    python_value,
+    stable_int64_hash,
+)
 
 
 def apply_metadata_mode(
@@ -67,22 +28,7 @@ def apply_metadata_mode(
         raise ValueError(
             f"metadata_mode must be one of {sorted(VALID_METADATA_MODES)}; got {metadata_mode!r}."
         )
-    if metadata_mode == "full" or METADATA not in sample:
-        return dict(sample)
-
-    result = dict(sample)
-    if metadata_mode == "none":
-        result.pop(METADATA, None)
-        return result
-
-    metadata = result.get(METADATA)
-    if isinstance(metadata, Mapping):
-        projected = numeric_metadata(metadata)
-        if projected:
-            result[METADATA] = projected
-        else:
-            result.pop(METADATA, None)
-    return result
+    return _apply_core_metadata_mode(dict(sample), metadata_mode)
 
 
 class MetadataEncoder:

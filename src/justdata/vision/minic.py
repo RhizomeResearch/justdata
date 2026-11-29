@@ -8,6 +8,7 @@ import importlib
 import os
 from typing import TYPE_CHECKING, Any, Literal, Self, overload
 
+from justdata.core.protocols import MixingScope
 from justdata.core.specs import (
     HostStage,
     LoaderOptions,
@@ -16,6 +17,9 @@ from justdata.core.specs import (
     TopologySpec,
     _SerializableConfig,
 )
+from justdata.vision.host.corruptions.registry import (
+    _MINIC_VERSIONS as _LEGACY_MINIC_VERSIONS,
+)
 
 if TYPE_CHECKING:
     from justdata.core.cache import CachePolicy
@@ -23,13 +27,6 @@ if TYPE_CHECKING:
     from justdata.core.metadata import MetadataSidecar
     from justdata.core.protocols import RecordSource
     from justdata.jax.loader import PipelineBundle
-
-_LEGACY_MINIC_VERSIONS: dict[str, str] = {
-    "blur": "2.0.0",
-    "digital": "2.0.0",
-    "noise": "2.0.0",
-    "weather": "2.0.0",
-}
 
 
 def _resolve_pipeline_spec_class(qualified_type: str) -> type[PipelineSpec]:
@@ -152,7 +149,7 @@ class CorruptedVisionSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         import justdata.vision.host.corruptions as host_corruptions
@@ -284,8 +281,8 @@ def create_minic_datasets(
     ``list[PipelineBundle]`` for a sequence. Default Mini-C families resolve to
     version ``"2.0.0"``.
     """
-    import justdata.vision.host.corruptions as host_corruptions
     from justdata.jax.loader import load
+    import justdata.vision.host.corruptions as host_corruptions
 
     if not isinstance(spec, PipelineSpec):
         raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")

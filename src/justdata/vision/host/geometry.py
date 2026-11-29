@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 import math
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import numpy as np
 
@@ -34,7 +34,6 @@ from justdata.vision.host.semantic_targets import (
 )
 
 if TYPE_CHECKING:
-    from justdata.vision.host.crops import CropType, InterpolationMode, PadMode
     from justdata.vision.host.decode import decode_mask_png
     from justdata.vision.host.sources.files import FilePairRecordSource
 
@@ -51,20 +50,25 @@ _REPLAYED_FIELDS = frozenset(
         "pixel_valid_mask",
     }
 )
-_PAD_MODES = ("CONSTANT", "REFLECT", "SYMMETRIC")
-_VALID_CROP_TYPES: frozenset[str] = frozenset(
-    {
-        "none",
-        "random_resized",
-        "random_resized_hvflip",
-        "random_pad",
-        "random_hflip",
-        "resize_random_hflip",
-        "random_rot90_hflip",
-    }
-)
-_VALID_PAD_MODES: frozenset[str] = frozenset(_PAD_MODES)
-_VALID_INTERPOLATIONS: frozenset[str] = frozenset({"bilinear", "bicubic"})
+# Defined here rather than in ``vision.specs`` (which re-exports them) because
+# ``vision.specs`` imports this module eagerly.
+CropType = Literal[
+    "none",
+    "random_resized",
+    "random_resized_hvflip",
+    "random_pad",
+    "random_hflip",
+    "resize_random_hflip",
+    "random_rot90_hflip",
+]
+PadMode = Literal["CONSTANT", "REFLECT", "SYMMETRIC"]
+InterpolationMode = Literal["bilinear", "bicubic"]
+
+# Integer codes persisted in geometry records (``image_pad_mode``); never renumber.
+_PAD_MODE_CODES: dict[str, int] = {"CONSTANT": 0, "REFLECT": 1, "SYMMETRIC": 2}
+_VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
+_VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
+_VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
 _CV2_MAX_CHANNELS = 512
 
 
@@ -186,7 +190,7 @@ class DenseGeometryConfig(_SerializableConfig):
         ):
             raise ValueError("eval_upscale and image_antialias must be booleans")
         canvas = _validate_canvas(self.eval_canvas, self.patch_size)
-        if self.image_pad_mode not in _PAD_MODES:
+        if self.image_pad_mode not in _VALID_PAD_MODES:
             raise ValueError("image_pad_mode must be CONSTANT, REFLECT, or SYMMETRIC")
         raw_fill = tuple(self.image_pad_value)
         if len(raw_fill) != 3 or any(
@@ -419,7 +423,7 @@ def sample_dense_geometry(
         "alignment": np.asarray(1, dtype=np.int32),
         "image_antialias": np.asarray(config.image_antialias, dtype=np.bool_),
         "image_pad_mode": np.asarray(
-            _PAD_MODES.index(config.image_pad_mode), dtype=np.int32
+            _PAD_MODE_CODES[config.image_pad_mode], dtype=np.int32
         ),
         "image_pad_value": np.array(config.image_pad_value, dtype=np.float32),
         "mask_fill_value": np.asarray(config.ignore_value, dtype=np.int32),

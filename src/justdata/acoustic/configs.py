@@ -6,10 +6,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, get_args
 
 from justdata.acoustic.schema import FEATURES, WAVEFORM
-from justdata.core.protocols import ArraySpec, BatchSchema, HostTransform
+from justdata.core.protocols import (
+    ArraySpec,
+    BatchSchema,
+    HostTransform,
+    LabelMixMode,
+    MixingScope,
+    ResolvedCutpoint,
+)
 from justdata.core.specs import (
     HostStage,
     PipelinePlan,
@@ -38,12 +45,28 @@ FilterbankImpl = Literal[
     "torchaudio",
     "efficientat_kaldi",
 ]
+AudioDomain = Literal["waveform", "spectrogram"]
+ShiftMode = Literal["roll", "zero"]
+NoiseKind = Literal["white", "pink", "brown"]
+CodecKind = Literal["mulaw", "alaw", "mp3_proxy"]
+CutMixAxes = Literal["time", "frequency", "time_frequency"]
+MixStyleMode = Literal["global", "frequency", "channel"]
+TrainSegmentMode = Literal[
+    "random_crop", "center_crop", "full", "sliding", "pad_or_crop"
+]
+EvalSegmentMode = Literal["center_crop", "full", "sliding", "multi_crop"]
+PadPosition = Literal["right", "center", "random"]
+FeatureNormKind = Literal[
+    "none",
+    "dataset_mean_std",
+    "per_clip_mean_std",
+    "per_frequency_mean_std",
+    "kaldi_cmvn",
+    "checkpoint_mean_std",
+    "affine",
+]
 
-_SUPPORTED_CUTPOINTS: tuple[str, ...] = (
-    "host_preprocessed",
-    "host_ready",
-    "device_frontend",
-)
+_SUPPORTED_CUTPOINTS: tuple[str, ...] = get_args(ResolvedCutpoint)
 _VALID_START_CUTPOINTS: frozenset[str | None] = frozenset(
     {None, "host_preprocessed", "host_ready", "device_frontend"}
 )
@@ -207,13 +230,13 @@ class RandomGainConfig(_SerializableConfig):
 class RandomTimeShiftConfig(_SerializableConfig):
     prob: float = 0.5
     max_shift_seconds: float = 0.5
-    mode: Literal["roll", "zero"] = "roll"
+    mode: ShiftMode = "roll"
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
         if self.max_shift_seconds < 0:
             raise ValueError("max_shift_seconds must be non-negative")
-        if self.mode not in {"roll", "zero"}:
+        if self.mode not in get_args(ShiftMode):
             raise ValueError("mode must be one of 'roll' or 'zero'")
         return self
 
@@ -223,12 +246,12 @@ class AdditiveNoiseConfig(_SerializableConfig):
     prob: float = 0.5
     snr_db_min: float = 5.0
     snr_db_max: float = 30.0
-    noise_kind: Literal["white", "pink", "brown"] = "white"
+    noise_kind: NoiseKind = "white"
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
         _ensure_order("snr_db_min", self.snr_db_min, "snr_db_max", self.snr_db_max)
-        if self.noise_kind not in {"white", "pink", "brown"}:
+        if self.noise_kind not in get_args(NoiseKind):
             raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
         return self
 
@@ -307,12 +330,12 @@ class SpeedPerturbConfig(_SerializableConfig):
 @dataclass(frozen=True)
 class CodecSimulationConfig(_SerializableConfig):
     prob: float = 0.2
-    codec: Literal["mulaw", "alaw", "mp3_proxy"] = "mulaw"
+    codec: CodecKind = "mulaw"
     bitrate: int | None = None
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
-        if self.codec not in {"mulaw", "alaw", "mp3_proxy"}:
+        if self.codec not in get_args(CodecKind):
             raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
         if self.bitrate is not None and self.bitrate <= 0:
             raise ValueError("bitrate must be positive when set")
@@ -323,13 +346,13 @@ class CodecSimulationConfig(_SerializableConfig):
 class AudioMixupConfig(_SerializableConfig):
     alpha: float
     prob: float
-    label_mode: Literal["single_label", "multi_label", "event_frames"]
+    label_mode: LabelMixMode
 
     def validate(self) -> Self:
         if self.alpha <= 0:
             raise ValueError("alpha must be positive")
         _ensure_probability("prob", self.prob)
-        if self.label_mode not in {"single_label", "multi_label", "event_frames"}:
+        if self.label_mode not in get_args(LabelMixMode):
             raise ValueError(
                 "label_mode must be one of 'single_label', 'multi_label', or "
                 "'event_frames'"
@@ -341,13 +364,13 @@ class AudioMixupConfig(_SerializableConfig):
 class AudioCutMixSpecConfig(_SerializableConfig):
     alpha: float
     prob: float
-    axes: Literal["time", "frequency", "time_frequency"]
+    axes: CutMixAxes
 
     def validate(self) -> Self:
         if self.alpha <= 0:
             raise ValueError("alpha must be positive")
         _ensure_probability("prob", self.prob)
-        if self.axes not in {"time", "frequency", "time_frequency"}:
+        if self.axes not in get_args(CutMixAxes):
             raise ValueError(
                 "axes must be one of 'time', 'frequency', or 'time_frequency'"
             )
@@ -369,11 +392,11 @@ class AudioWavMixConfig(_SerializableConfig):
 @dataclass(frozen=True)
 class AudioBatchMixStyleConfig(_SerializableConfig):
     prob: float
-    mix: Literal["global", "frequency", "channel"]
+    mix: MixStyleMode
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
-        if self.mix not in {"global", "frequency", "channel"}:
+        if self.mix not in get_args(MixStyleMode):
             raise ValueError("mix must be one of 'global', 'frequency', or 'channel'")
         return self
 
@@ -401,7 +424,7 @@ class AudioPreprocessConfig(_SerializableConfig):
             self.channel_strategy,
             {"mono_mean", "mono_left", "mono_right", "keep"},
         )
-        _ensure_literal("resampler", self.resampler, {"soxr", "identity"})
+        _ensure_literal("resampler", self.resampler, set(get_args(ResamplerMode)))
         _ensure_literal(
             "normalize_waveform",
             self.normalize_waveform,
@@ -415,10 +438,10 @@ class AudioPreprocessConfig(_SerializableConfig):
 @dataclass(frozen=True)
 class SegmentStrategyConfig(_SerializableConfig):
     clip_duration: float
-    train_mode: Literal["random_crop", "center_crop", "full", "sliding", "pad_or_crop"]
-    eval_mode: Literal["center_crop", "full", "sliding", "multi_crop"]
+    train_mode: TrainSegmentMode
+    eval_mode: EvalSegmentMode
     pad_mode: SegmentPadMode
-    pad_position: Literal["right", "center", "random"]
+    pad_position: PadPosition
     num_views: int = 1
     sliding_hop_duration: float | None = None
     allow_train_sliding: bool = False
@@ -428,34 +451,17 @@ class SegmentStrategyConfig(_SerializableConfig):
 
     def validate(self) -> Self:
         _ensure_positive("clip_duration", self.clip_duration)
-        _ensure_literal(
-            "train_mode",
-            self.train_mode,
-            {"random_crop", "center_crop", "full", "sliding", "pad_or_crop"},
-        )
-        _ensure_literal(
-            "eval_mode",
-            self.eval_mode,
-            {"center_crop", "full", "sliding", "multi_crop"},
-        )
-        _ensure_literal("pad_mode", self.pad_mode, {"zero", "repeat", "reflect"})
-        _ensure_literal(
-            "pad_position", self.pad_position, {"right", "center", "random"}
-        )
+        _ensure_literal("train_mode", self.train_mode, set(get_args(TrainSegmentMode)))
+        _ensure_literal("eval_mode", self.eval_mode, set(get_args(EvalSegmentMode)))
+        _ensure_literal("pad_mode", self.pad_mode, set(get_args(SegmentPadMode)))
+        _ensure_literal("pad_position", self.pad_position, set(get_args(PadPosition)))
         _ensure_positive("num_views", self.num_views)
         if self.sliding_hop_duration is not None:
             _ensure_positive("sliding_hop_duration", self.sliding_hop_duration)
         _ensure_literal(
             "duration_policy",
             self.duration_policy,
-            {
-                "keep_1s",
-                "pad_to_model_duration",
-                "tile_to_model_duration",
-                "repeat_pad_to_model_duration",
-                "sliding_windows",
-                "none",
-            },
+            set(get_args(DurationPolicy)),
         )
         if self.drop_short:
             raise ValueError(
@@ -528,13 +534,7 @@ class MelConfig(_SerializableConfig):
         _ensure_literal(
             "filterbank_impl",
             self.filterbank_impl,
-            {
-                "kaldi_compatible",
-                "slaney",
-                "htk",
-                "torchaudio",
-                "efficientat_kaldi",
-            },
+            set(get_args(FilterbankImpl)),
         )
         return self
 
@@ -574,15 +574,7 @@ class LogCompressionConfig(_SerializableConfig):
 
 @dataclass(frozen=True)
 class FeatureNormConfig(_SerializableConfig):
-    kind: Literal[
-        "none",
-        "dataset_mean_std",
-        "per_clip_mean_std",
-        "per_frequency_mean_std",
-        "kaldi_cmvn",
-        "checkpoint_mean_std",
-        "affine",
-    ] = "none"
+    kind: FeatureNormKind = "none"
     mean: tuple[float, ...] | str | None = None
     std: tuple[float, ...] | str | None = None
     scale: tuple[float, ...] | float | None = None
@@ -599,19 +591,7 @@ class FeatureNormConfig(_SerializableConfig):
         self.validate()
 
     def validate(self) -> Self:
-        _ensure_literal(
-            "kind",
-            self.kind,
-            {
-                "none",
-                "dataset_mean_std",
-                "per_clip_mean_std",
-                "per_frequency_mean_std",
-                "kaldi_cmvn",
-                "checkpoint_mean_std",
-                "affine",
-            },
-        )
+        _ensure_literal("kind", self.kind, set(get_args(FeatureNormKind)))
         for field_name, value in (("mean", self.mean), ("std", self.std)):
             if value is not None and not isinstance(value, (tuple, str)):
                 raise ValueError(f"{field_name} must be a tuple, string, or None")
@@ -699,9 +679,7 @@ class LabelTransformConfig(_SerializableConfig):
         self.validate()
 
     def validate(self) -> Self:
-        _ensure_literal(
-            "mode", self.mode, {"index", "one_hot", "multi_hot", "text", "event_frames"}
-        )
+        _ensure_literal("mode", self.mode, set(get_args(LabelTransformMode)))
         if self.num_classes is not None:
             _ensure_positive("num_classes", self.num_classes)
         if self.class_names is not None and not isinstance(self.class_names, tuple):
@@ -952,14 +930,12 @@ class AudioPreset(PipelineSpec):
             raise ValueError(
                 "target_sample_rate must match preprocess.target_sample_rate"
             )
-        _ensure_literal(
-            "layout", self.layout, {"bt", "btc", "btf", "bft", "bcft", "btfc"}
-        )
+        _ensure_literal("layout", self.layout, set(get_args(AudioLayout)))
         if self.output_key is not None and not self.output_key:
             raise ValueError("output_key must be non-empty when set")
         if self.static_shape is not None and not isinstance(self.static_shape, tuple):
             raise ValueError("static_shape must be a tuple or None")
-        _ensure_literal("dtype", self.dtype, {"float32", "float16", "bfloat16"})
+        _ensure_literal("dtype", self.dtype, set(get_args(AudioDtype)))
         if not isinstance(self.augment_eval, bool):
             raise TypeError(
                 f"augment_eval must be a bool; got {type(self.augment_eval).__name__}."
@@ -1092,7 +1068,7 @@ class AudioPreset(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile this ``AudioPreset`` into a host/device ``PipelinePlan``."""
@@ -1103,7 +1079,7 @@ class AudioPreset(PipelineSpec):
                 f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
                 f"Expected one of {sorted(str(c) for c in _VALID_START_CUTPOINTS if c is not None)} or None."
             )
-        if mixing_scope not in ("per_device", "global"):
+        if mixing_scope not in get_args(MixingScope):
             raise ValueError(
                 f"Unsupported `mixing_scope`: {mixing_scope!r}; expected 'per_device' or 'global'."
             )
@@ -1270,23 +1246,31 @@ __all__ = [
     "AdditiveNoiseConfig",
     "AudioBatchMixStyleConfig",
     "AudioCutMixSpecConfig",
+    "AudioDomain",
     "AudioDtype",
     "AudioLayout",
     "AudioMixupConfig",
     "AudioPreprocessConfig",
     "AudioPreset",
     "AudioWavMixConfig",
+    "CodecKind",
     "CodecSimulationConfig",
+    "CutMixAxes",
     "DurationPolicy",
     "DynamicRangeCompressionConfig",
+    "EvalSegmentMode",
     "FeatureNormConfig",
+    "FeatureNormKind",
     "FilterbankImpl",
     "FrontendConfig",
     "LabelTransformConfig",
     "LabelTransformMode",
     "LogCompressionConfig",
     "MelConfig",
+    "MixStyleMode",
+    "NoiseKind",
     "OutputKind",
+    "PadPosition",
     "RIRConvolutionConfig",
     "RandomClippingConfig",
     "RandomGainConfig",
@@ -1295,7 +1279,9 @@ __all__ = [
     "STFTConfig",
     "SegmentPadMode",
     "SegmentStrategyConfig",
+    "ShiftMode",
     "SpeedPerturbConfig",
+    "TrainSegmentMode",
     "compute_num_frames",
     "default_output_key",
     "expected_audio_static_shape",

@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
 from justdata.acoustic.configs import AudioPreset
 from justdata.core.registry import (
     ACOUSTIC_CORRUPTION_REGISTRY,
@@ -18,6 +17,7 @@ from justdata.core.registry import (
     VISION_CORRUPTION_REGISTRY,
     get_corruption_registry,
 )
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 

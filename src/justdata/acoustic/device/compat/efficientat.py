@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 import dataclasses
+from dataclasses import dataclass
 import json
 from typing import Any, Literal
 

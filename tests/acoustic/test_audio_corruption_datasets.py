@@ -13,7 +13,6 @@ from justdata.acoustic.corruptions import (
     register_audio_corruption,
 )
 from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
-from justdata.corruptions import create_corruption_datasets
 from justdata.core.cache import CachePolicy
 from justdata.core.engine import HostWorkerError
 from justdata.core.metadata import MetadataSidecar
@@ -25,6 +24,7 @@ from justdata.core.specs import (
     PipelineSpec,
     TopologySpec,
 )
+from justdata.corruptions import create_corruption_datasets
 from justdata.jax.stages import DeviceStage
 
 _ECHO_SAMPLE_RATE = "test_echo_sample_rate"

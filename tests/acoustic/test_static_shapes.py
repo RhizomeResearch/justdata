@@ -8,8 +8,8 @@ from justdata.acoustic.configs import (
     FrontendConfig,
     LabelTransformConfig,
     MelConfig,
-    STFTConfig,
     SegmentStrategyConfig,
+    STFTConfig,
     expected_audio_static_shape,
 )
 

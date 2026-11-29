@@ -11,10 +11,12 @@ import numpy as np
 import pytest
 
 from justdata.core.registry import VISION_CORRUPTION_REGISTRY, get_corruption_registry
-from justdata.vision.host.corruptions import blur as v2_blur
-from justdata.vision.host.corruptions import digital as v2_digital
-from justdata.vision.host.corruptions import noise as v2_noise
-from justdata.vision.host.corruptions import weather as v2_weather
+from justdata.vision.host.corruptions import (
+    blur as v2_blur,
+    digital as v2_digital,
+    noise as v2_noise,
+    weather as v2_weather,
+)
 from justdata.vision.host.corruptions.continuous import (
     apply_corruption_at,
     apply_corruption_stack,
@@ -860,8 +862,7 @@ def test_vision_corruption_host_transform_pickling_rng_and_multiview() -> None:
 
 
 def test_vision_host_helpers_reuse_core_implementations() -> None:
-    from justdata.core import metadata as core_metadata
-    from justdata.core import sources as core_sources
+    from justdata.core import metadata as core_metadata, sources as core_sources
     from justdata.vision.host import sources as vision_sources
 
     assert stable_int64_hash is core_metadata.stable_int64_hash

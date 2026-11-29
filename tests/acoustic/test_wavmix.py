@@ -1,6 +1,6 @@
 import jax
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
@@ -10,12 +10,11 @@ from justdata.acoustic.configs import (
     FrontendConfig,
     LabelTransformConfig,
     MelConfig,
-    STFTConfig,
     SegmentStrategyConfig,
+    STFTConfig,
 )
 from justdata.acoustic.device.augment.batch import WavMix, audio_wavmix
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-
 
 _FORBIDDEN_COLLECTIVES = (
     "all-gather",

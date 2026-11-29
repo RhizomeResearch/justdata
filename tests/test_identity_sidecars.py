@@ -10,7 +10,6 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.cache import CachePolicy
 from justdata.core.inventory import (
     InventoryAsset,
@@ -22,6 +21,7 @@ from justdata.core.metadata import MetadataSidecar, stable_int64_hash
 from justdata.core.protocols import ArraySpec
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import load, load_inventory
+import justdata.vision  # noqa: F401
 from justdata.vision.host.corruptions import (
     corruption_view_descriptor,
     get_corruption_descriptor,

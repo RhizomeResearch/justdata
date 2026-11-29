@@ -132,6 +132,7 @@ class SyntheticV2Spec(PipelineSpec):
     num_repeats: int = 1
     host_scale: float = 1.0
     stochastic_host: bool = False
+    stochastic_preprocess: bool = False
     stochastic_device_sample: bool = False
     enable_mix: bool = False
     include_frontend_cutpoint: bool = False
@@ -239,7 +240,9 @@ class SyntheticV2Spec(PipelineSpec):
                     mix_local_fn=_local_mix,
                 )
 
-        preprocess = (ScaleHostTransform(scale=self.host_scale),)
+        preprocess: tuple[Any, ...] = (ScaleHostTransform(scale=self.host_scale),)
+        if self.stochastic_preprocess:
+            preprocess = (*preprocess, JitterHostTransform())
         augment = (
             (JitterHostTransform(),)
             if (mode == "train" and self.stochastic_host)

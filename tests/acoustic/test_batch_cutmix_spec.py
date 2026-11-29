@@ -1,10 +1,9 @@
 import jax
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 
 from justdata.acoustic.device.augment.batch import AudioCutMix, audio_cutmix_spec
-
 
 _FORBIDDEN_COLLECTIVES = (
     "all-gather",

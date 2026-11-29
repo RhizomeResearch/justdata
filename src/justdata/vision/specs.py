@@ -6,19 +6,32 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
-from typing import Any, Literal, Self, TypeVar
+from typing import Any, Literal, Self, TypeVar, get_args
 
 import numpy as np
 
-from justdata.core.protocols import ArraySpec, BatchSchema, HostTransform
+from justdata.core.protocols import (
+    ArraySpec,
+    BatchSchema,
+    HostTransform,
+    LabelMixMode as LabelMode,
+    MixingScope,
+)
 from justdata.core.specs import (
     HostStage,
     PipelinePlan,
     PipelineSpec,
     _SerializableConfig,
 )
-from justdata.vision.host.geometry import DenseGeometryConfig, PanopticGeometryConfig
+from justdata.vision.host.geometry import (
+    CropType,
+    DenseGeometryConfig,
+    InterpolationMode,
+    PadMode,
+    PanopticGeometryConfig,
+)
 from justdata.vision.host.panoptic_targets import OverflowPolicy
+from justdata.vision.host.semantic_targets import _MAX_INT16_TARGETS
 
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
@@ -27,17 +40,6 @@ IMAGENET_NORM: tuple[tuple[float, float, float], tuple[float, float, float]] = (
     IMAGENET_STD,
 )
 
-CropType = Literal[
-    "none",
-    "random_resized",
-    "random_resized_hvflip",
-    "random_pad",
-    "random_hflip",
-    "resize_random_hflip",
-    "random_rot90_hflip",
-]
-PadMode = Literal["CONSTANT", "REFLECT", "SYMMETRIC"]
-InterpolationMode = Literal["bilinear", "bicubic"]
 AugmentType = Literal[
     "none",
     "rand_augment",
@@ -45,44 +47,18 @@ AugmentType = Literal[
     "trivial_augment_wide",
     "color_jitter",
 ]
-LabelMode = Literal["single_label", "multi_label", "event_frames"]
 NormalizationMode = Literal["mean_std", "per_image"]
 EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
 
-_VALID_OVERFLOW_POLICIES: frozenset[str] = frozenset(
-    {"error", "exclude_supervision", "merge_by_category"}
-)
-_MAX_INT16_TARGETS: int = 32767
+_VALID_OVERFLOW_POLICIES: frozenset[str] = frozenset(get_args(OverflowPolicy))
 
-_VALID_CROP_TYPES: frozenset[str] = frozenset(
-    {
-        "none",
-        "random_resized",
-        "random_resized_hvflip",
-        "random_pad",
-        "random_hflip",
-        "resize_random_hflip",
-        "random_rot90_hflip",
-    }
-)
-_VALID_PAD_MODES: frozenset[str] = frozenset({"CONSTANT", "REFLECT", "SYMMETRIC"})
-_VALID_INTERPOLATIONS: frozenset[str] = frozenset({"bilinear", "bicubic"})
-_VALID_AUGMENT_TYPES: frozenset[str] = frozenset(
-    {
-        "none",
-        "rand_augment",
-        "trivial_augment",
-        "trivial_augment_wide",
-        "color_jitter",
-    }
-)
-_VALID_LABEL_MODES: frozenset[str] = frozenset(
-    {"single_label", "multi_label", "event_frames"}
-)
-_VALID_NORMALIZATION_MODES: frozenset[str] = frozenset({"mean_std", "per_image"})
-_VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(
-    {"center_crop", "resize_crop", "multi_crop"}
-)
+_VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
+_VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
+_VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
+_VALID_AUGMENT_TYPES: frozenset[str] = frozenset(get_args(AugmentType))
+_VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMode))
+_VALID_NORMALIZATION_MODES: frozenset[str] = frozenset(get_args(NormalizationMode))
+_VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(get_args(EvalViewMode))
 _SUPPORTED_CUTPOINTS: tuple[str, ...] = ("host_preprocessed", "host_ready")
 
 
@@ -538,7 +514,7 @@ def _validate_trivial_augment_consistency(
 def _validate_compile_args(
     mode: Literal["train", "eval"],
     start_cutpoint: str | None,
-    mixing_scope: Literal["per_device", "global"],
+    mixing_scope: MixingScope,
     data_shards: int,
 ) -> None:
     if mode not in ("train", "eval"):
@@ -548,7 +524,7 @@ def _validate_compile_args(
             f"Unsupported start_cutpoint {start_cutpoint!r}; "
             f"expected one of {_SUPPORTED_CUTPOINTS}."
         )
-    if mixing_scope not in ("per_device", "global"):
+    if mixing_scope not in get_args(MixingScope):
         raise ValueError(
             f"mixing_scope must be 'per_device' or 'global'; got {mixing_scope!r}."
         )
@@ -838,39 +814,16 @@ class VisionClassificationSpec(PipelineSpec):
         eval_cfg: EvalViewConfig,
         resize_size: int | None,
     ) -> tuple[dict[str, Any], ...]:
-        effective_crops = eval_cfg.effective_num_crops
-        if eval_cfg.mode != "multi_crop" or effective_crops == 1:
-            crop_names: tuple[str, ...] = ("center",)
-        elif effective_crops == 5:
-            crop_names = (
-                "top_left",
-                "top_right",
-                "bottom_left",
-                "bottom_right",
-                "center",
-            )
-        else:
-            crop_names = tuple(f"grid_{idx}" for idx in range(effective_crops))
+        from justdata.vision.host.crops import eval_view_descriptors
 
-        flips = (False, True) if eval_cfg.include_flip else (False,)
-        descriptors: list[dict[str, Any]] = []
-        view_idx = 0
-        for flipped in flips:
-            for crop_idx, crop_name in enumerate(crop_names):
-                descriptors.append(
-                    {
-                        "view_index": view_idx,
-                        "crop_index": crop_idx,
-                        "crop_name": crop_name,
-                        "flip": flipped,
-                        "mode": eval_cfg.mode,
-                        "image_size": self.image_size,
-                        "resize_size": resize_size,
-                        "interpolation": eval_cfg.interpolation,
-                    }
-                )
-                view_idx += 1
-        return tuple(descriptors)
+        return eval_view_descriptors(
+            self.image_size,
+            mode=eval_cfg.mode,
+            resize_size=resize_size,
+            num_crops=eval_cfg.num_crops,
+            include_flip=eval_cfg.include_flip,
+            interpolation=eval_cfg.interpolation,
+        )
 
     def _build_schemas(
         self,
@@ -960,7 +913,7 @@ class VisionClassificationSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile classification spec into a host/device ``PipelinePlan``."""
@@ -1335,7 +1288,7 @@ class VisionDINOv2Spec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile DINOv2 SSL spec into a host/device ``PipelinePlan``."""
@@ -1867,7 +1820,7 @@ class VisionSegmentationSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile semantic segmentation spec into a host/device ``PipelinePlan``."""
@@ -2182,7 +2135,7 @@ class VisionPanopticSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile panoptic segmentation spec into a host/device ``PipelinePlan``."""

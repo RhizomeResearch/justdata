@@ -25,8 +25,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import gc
-import importlib.util
 from importlib.metadata import PackageNotFoundError, version as package_version
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -421,13 +421,13 @@ def build_workload_spec(
     audio_duration_s: float = 10.0,
 ) -> PipelineSpec:
     """Build the canonical v2.0 ``PipelineSpec`` for ``workload``."""
-    import justdata.acoustic.presets  # noqa: F401
-    import justdata.vision.presets  # noqa: F401
     from justdata.acoustic.configs import (
         AudioPreset,
         LabelTransformConfig,
         SegmentStrategyConfig,
     )
+    import justdata.acoustic.presets  # noqa: F401
+    import justdata.vision.presets  # noqa: F401
     from justdata.vision.specs import (
         IMAGENET_NORM,
         VisionClassificationSpec,

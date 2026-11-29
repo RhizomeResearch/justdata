@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.host.geometry import (
     DenseGeometryConfig,
     PanopticGeometryConfig,
@@ -22,7 +22,6 @@ from justdata.vision.specs import (
     VisionSegmentationSpec,
 )
 from loader_harness import InMemoryRecordSource
-
 
 PRESETS = {
     "segmentation_a3": ((0.8, 1.25), False),

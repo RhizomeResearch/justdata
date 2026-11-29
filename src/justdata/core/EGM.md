@@ -17,8 +17,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `open_inventory`).
 - `[protocols.py:RecordSource]`, `[protocols.py:HostTransform]`, `[protocols.py:DeviceOp]`,
   `[protocols.py:DeviceTransform]`, `[protocols.py:ArraySpec]`, `[protocols.py:BatchSchema]`,
-  `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]` — Runtime-checkable host/device
-  protocols and immutable, picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`,
+  `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]`, and the shared runtime aliases
+  `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]` — Runtime-checkable
+  host/device protocols and immutable, picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`,
   `from_dict`).
 - `[specs.py:_SerializableConfig]`, `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`,
   `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]` — Frozen validated config mixin (`to_dict`, `to_json`,

@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-
 pytestmark = pytest.mark.golden
 
 GOLDEN_ROOT = Path(__file__).parent / "golden"

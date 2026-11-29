@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import os
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -208,13 +208,13 @@ class PreprocessWaveformTransform:
                 "normalize_waveform='lufs' requires an explicit loudness target; "
                 "use 'peak' or 'rms' for built-in deterministic normalization."
             )
-        if self.normalize_waveform not in {"none", "peak", "rms"}:
+        if self.normalize_waveform not in get_args(WaveformNormMode):
             raise ValueError(
                 f"Unknown waveform normalization mode: {self.normalize_waveform!r}"
             )
         if self.clip_value is not None and self.clip_value <= 0:
             raise ValueError("clip_value must be positive when set.")
-        if self.layout_hint not in {"tc", "ct", "t", "auto"}:
+        if self.layout_hint not in get_args(LayoutHint):
             raise ValueError(f"Unknown audio layout_hint: {self.layout_hint!r}")
         if self.max_samples <= 0:
             raise ValueError("max_samples must be positive.")

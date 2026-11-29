@@ -7,9 +7,10 @@ from dataclasses import dataclass
 import importlib
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args, overload
 
 from justdata.acoustic.configs import (
+    AudioDomain,
     AudioPreset,
     default_output_key,
     frontend_output_kind,
@@ -26,7 +27,7 @@ from justdata.acoustic.host.corruptions import (
     resolve_audio_corruption_version,
 )
 from justdata.acoustic.host.corruptions.registry import _validate_severity
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
+from justdata.core.protocols import ArraySpec, BatchSchema, MixingScope, RecordSource
 from justdata.core.specs import (
     HostStage,
     LoaderOptions,
@@ -116,7 +117,7 @@ class CorruptedAudioSpec(PipelineSpec):
     base_spec: PipelineSpec
     corruption_name: str
     severity: int
-    corruption_domain: Literal["waveform", "spectrogram"] = "waveform"
+    corruption_domain: AudioDomain = "waveform"
     corruption_config: tuple[tuple[str, Any], ...] | None = None
     corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
 
@@ -147,7 +148,7 @@ class CorruptedAudioSpec(PipelineSpec):
         get_audio_corruption(self.corruption_name, version=self.corruption_version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
-        if self.corruption_domain not in ("waveform", "spectrogram"):
+        if self.corruption_domain not in get_args(AudioDomain):
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
         if self.corruption_domain == "spectrogram":
             # This wrapper corrupts in HostStage.augment, before any frontend has produced features.
@@ -204,7 +205,7 @@ class CorruptedAudioSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         transform = AudioCorruptionTransform(
@@ -335,7 +336,7 @@ class CorruptedSpectrogramSpec(PipelineSpec):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         from justdata.jax.stages import DeviceStage
@@ -403,12 +404,16 @@ def _materialize_spectrogram_base(
     data_dir: str | os.PathLike[str] | None,
     pre_filter: MetadataFilter | None,
 ) -> Any:
-    from justdata.core.cache import compute_cache_fingerprint, open_cached_store
+    from justdata.core.cache import (
+        _describe_transform,
+        compute_cache_fingerprint,
+        open_cached_store,
+    )
     from justdata.core.engine import IndexedRecordSource
     from justdata.core.filters import validate_metadata_filter
     from justdata.core.replay import collect_backend_versions
     from justdata.jax.etl import materialize_device_cache
-    from justdata.jax.loader import _describe_stage_op, _resolve_sources
+    from justdata.jax.loader import _resolve_sources
 
     validated_filter = validate_metadata_filter(pre_filter)
     raw_source, has_admitted, _source_desc, source_name, split_name = _resolve_sources(
@@ -448,10 +453,10 @@ def _materialize_spectrogram_base(
     plan_desc = {
         "cutpoint": "spectrogram_eval_full",
         "host_ops": [
-            _describe_stage_op(op)
+            _describe_transform(op)
             for op in (*base_plan.host.preprocess, *base_plan.host.augment)
         ],
-        "device_ops": [_describe_stage_op(op) for op in device_ops],
+        "device_ops": [_describe_transform(op) for op in device_ops],
     }
     backend_versions = collect_backend_versions(spec.backend_versions())
     fingerprint = compute_cache_fingerprint(
@@ -492,7 +497,7 @@ def create_audio_corruption_datasets(
     corruption_types: str,
     severity: int = 3,
     loader_options: LoaderOptions,
-    corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
+    corruption_domain: AudioDomain = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
     corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
@@ -513,7 +518,7 @@ def create_audio_corruption_datasets(
     corruption_types: Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
-    corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
+    corruption_domain: AudioDomain = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
     corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
@@ -533,7 +538,7 @@ def create_audio_corruption_datasets(
     corruption_types: str | Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
-    corruption_domain: Literal["waveform", "spectrogram"] = "waveform",
+    corruption_domain: AudioDomain = "waveform",
     corruption_configs: Mapping[str, Mapping[str, Any]] | None = None,
     corruption_versions: Mapping[str, str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
@@ -564,7 +569,7 @@ def create_audio_corruption_datasets(
             f"`loader_options` must be a LoaderOptions, got {type(loader_options).__name__}."
         )
     validated_severity = _validate_severity(severity)
-    if corruption_domain not in ("waveform", "spectrogram"):
+    if corruption_domain not in get_args(AudioDomain):
         raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
 
     if isinstance(corruption_types, str):

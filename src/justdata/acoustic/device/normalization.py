@@ -5,32 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
 
-FeatureNormKind = Literal[
-    "none",
-    "dataset_mean_std",
-    "per_clip_mean_std",
-    "per_frequency_mean_std",
-    "kaldi_cmvn",
-    "checkpoint_mean_std",
-    "affine",
-]
+from justdata.acoustic.configs import FeatureNormKind, OutputKind
 
-_VALID_NORM_KINDS: frozenset[str] = frozenset(
-    {
-        "none",
-        "dataset_mean_std",
-        "per_clip_mean_std",
-        "per_frequency_mean_std",
-        "kaldi_cmvn",
-        "checkpoint_mean_std",
-        "affine",
-    }
-)
+_VALID_NORM_KINDS: frozenset[str] = frozenset(get_args(FeatureNormKind))
 
 _AXES_BY_RANK: dict[int, dict[str, int]] = {
     2: {"time": 0, "channel": 1},
@@ -285,7 +267,7 @@ class FeatureNormalizationOp:
     axes: tuple[str, ...] = ()
     eps: float = 1e-6
     feature_key: str = "features"
-    output_kind: Literal["waveform", "features"] = "features"
+    output_kind: OutputKind = "features"
     cutpoint: str | None = None
 
     scope: Literal["per_sample", "per_batch"] = "per_sample"
@@ -307,7 +289,7 @@ class FeatureNormalizationOp:
             raise ValueError(
                 "mean/std path references are not loaded by FeatureNormalizationOp"
             )
-        if self.output_kind not in ("waveform", "features"):
+        if self.output_kind not in get_args(OutputKind):
             raise ValueError(
                 f"output_kind must be 'waveform' or 'features', got {self.output_kind!r}."
             )
@@ -325,7 +307,7 @@ class FeatureNormalizationOp:
         config: Any,
         *,
         feature_key: str = "features",
-        output_kind: Literal["waveform", "features"] = "features",
+        output_kind: OutputKind = "features",
         cutpoint: str | None = None,
     ) -> FeatureNormalizationOp:
         """Build a ``FeatureNormalizationOp`` from a ``FeatureNormConfig`` or mapping."""

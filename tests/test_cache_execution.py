@@ -18,6 +18,7 @@ from justdata.core.cache import (
     open_cached_store,
     resolve_cache_cutpoint,
 )
+from justdata.core.replay import collect_backend_versions
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import load
 from loader_harness import (
@@ -246,6 +247,100 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     assert b_fe.config.to_dict()["cache"]["cutpoint"] == "device_frontend"
     with b_fe.iter_ready(prefetch=0) as it_fe:
         assert len(list(it_fe)) == 3
+
+
+def test_public_plan_description_reproduces_device_frontend_fingerprint(
+    tmp_path: Path,
+) -> None:
+    # A caller fingerprinting a cache by hand must get the value load() writes,
+    # which covers the device ops through the frontend cutpoint.
+    source = _source([1, 2, 3, 4])
+    spec = SyntheticV2Spec(
+        feature_shape=(2, 2), host_scale=1.5, include_frontend_cutpoint=True
+    )
+    policy = CachePolicy(
+        tmp_path / "fe_cache",
+        cutpoint="device_frontend",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+    )
+    bundle = load(
+        source,
+        None,
+        spec,
+        loader_options=_eval_opts(),
+        topology=TopologySpec(),
+        cache=policy,
+    )
+    with bundle.iter_ready(prefetch=0) as it:
+        assert len(list(it)) == 2
+
+    plan = spec.compile("eval")
+    expected = compute_cache_fingerprint(
+        source_digest=source.source_digest(),
+        pre_filter_digest=None,
+        upstream_stage_plan_json=describe_upstream_host_plan(
+            plan,
+            "device_frontend",
+            device_ops=plan.device.prefix_through("device_frontend").ops,
+        ),
+        upstream_backend_versions=collect_backend_versions(spec.backend_versions()),
+        cutpoint="device_frontend",
+    )
+    assert inspect_cache(policy.path)["fingerprint"] == expected
+
+    with pytest.raises(ValueError, match="device_ops"):
+        describe_upstream_host_plan(plan, "device_frontend")
+    with pytest.raises(ValueError, match="device_ops"):
+        describe_upstream_host_plan(
+            plan,
+            "host_ready",
+            device_ops=plan.device.prefix_through("device_frontend").ops,
+        )
+
+
+def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
+    # A stochastic host_preprocess frozen at "host_preprocessed" must leave the
+    # host_augment ops on their full-pipeline op_index, so epoch 0 of the cached
+    # bundle reproduces the uncached run bit-for-bit.
+    source = _source([1, 2, 3, 4, 5, 6])
+    spec = SyntheticV2Spec(
+        feature_shape=(2, 2),
+        host_scale=2.0,
+        stochastic_preprocess=True,
+        stochastic_host=True,
+    )
+    train_opts = LoaderOptions(global_batch_size=2, mode="train", seed=5, num_workers=0)
+    policy = CachePolicy(
+        tmp_path / "frozen_pre",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+        allow_stochastic_freeze=True,
+    )
+
+    cached = load(
+        source,
+        None,
+        spec,
+        loader_options=train_opts,
+        topology=TopologySpec(),
+        cache=policy,
+    )
+    cache_info = cached.config.to_dict()["cache"]
+    assert cache_info["cutpoint"] == "host_preprocessed"
+    assert cache_info["froze_stochastic"] is True
+
+    uncached = load(
+        source, None, spec, loader_options=train_opts, topology=TopologySpec()
+    )
+    with cached.iter_ready(epoch=0, prefetch=0) as it:
+        cached_features = [np.asarray(b["features"]) for b in it]
+    with uncached.iter_ready(epoch=0, prefetch=0) as it:
+        uncached_features = [np.asarray(b["features"]) for b in it]
+
+    assert len(cached_features) == len(uncached_features) == 3
+    for got, want in zip(cached_features, uncached_features, strict=True):
+        np.testing.assert_array_equal(got, want)
 
 
 def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> None:

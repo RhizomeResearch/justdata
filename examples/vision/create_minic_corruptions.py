@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions
+import justdata.vision  # noqa: F401
 from justdata.vision.minic import create_minic_datasets
 from justdata.vision.specs import VisionClassificationSpec
 

@@ -8,11 +8,11 @@ import numpy as np
 import pytest
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.cache import CachePolicy
 from justdata.core.filters import filter_by_metadata
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import PipelineBundle
+import justdata.vision  # noqa: F401
 from justdata.vision.minic import _LEGACY_MINIC_VERSIONS, create_minic_datasets
 from justdata.vision.specs import EvalViewConfig, VisionClassificationSpec
 from loader_harness import InMemoryRecordSource

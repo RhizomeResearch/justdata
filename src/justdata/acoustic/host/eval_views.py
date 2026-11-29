@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -107,14 +107,14 @@ class AudioEvalViewsTransform:
                 f"clip_duration must be positive; got {self.clip_duration!r}."
             )
         validate_static_eval_views(self)
-        if self.eval_mode not in {"center_crop", "full", "multi_crop"}:
+        if self.eval_mode not in get_args(StaticEvalMode):
             raise ValueError(
                 f"Unsupported static eval_mode: {self.eval_mode!r}; "
                 "expected 'center_crop', 'full', or 'multi_crop'."
             )
-        if self.pad_mode not in {"zero", "repeat", "reflect"}:
+        if self.pad_mode not in get_args(SegmentPadMode):
             raise ValueError(f"Unknown audio pad_mode: {self.pad_mode!r}")
-        if self.pad_position not in {"right", "center"}:
+        if self.pad_position not in get_args(StaticPadPosition):
             raise ValueError(
                 f"Evaluation views require deterministic pad_position ('right' or 'center'); "
                 f"got {self.pad_position!r}."

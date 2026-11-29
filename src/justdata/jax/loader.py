@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 import os
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
@@ -14,7 +14,11 @@ import numpy as np
 
 from justdata.core.executed_config import ExecutedConfig
 from justdata.core.filters import MetadataFilter, validate_metadata_filter
-from justdata.core.metadata import MetadataSidecar, validate_sidecar_usage
+from justdata.core.metadata import (
+    MetadataMode,
+    MetadataSidecar,
+    validate_sidecar_usage,
+)
 from justdata.core.protocols import (
     ArraySpec,
     BatchSchema,
@@ -172,48 +176,6 @@ def _has_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
     return device.prefix_through("device_frontend").is_stochastic
 
 
-def _describe_stage_op(op: Any) -> dict[str, Any]:
-    descriptor: dict[str, Any] = {
-        "type": f"{type(op).__module__}.{type(op).__qualname__}",
-        "is_stochastic": bool(getattr(op, "is_stochastic", False)),
-    }
-    scope = getattr(op, "scope", None)
-    if scope is not None:
-        descriptor["scope"] = scope
-    cutpoint = getattr(op, "cutpoint", None)
-    if cutpoint is not None:
-        descriptor["cutpoint"] = cutpoint
-    if hasattr(op, "to_dict") and callable(op.to_dict):
-        descriptor["config"] = op.to_dict()
-    elif is_dataclass(op) and not isinstance(op, type):
-        descriptor["config"] = {f.name: getattr(op, f.name) for f in fields(op)}
-    return descriptor
-
-
-def _upstream_plan_descriptor(
-    plan: PipelinePlan,
-    resolved_cutpoint: str,
-) -> dict[str, Any]:
-    """Build a narrow JSON-serializable descriptor for ONLY stages up to ``resolved_cutpoint``.
-
-    Excludes downstream stages (e.g. Mixup/SpecAugment) so changing downstream ops
-    never invalidates an upstream deterministic cache.
-    """
-    if resolved_cutpoint == "host_preprocessed":
-        host_ops = plan.host.preprocess
-    else:
-        host_ops = (*plan.host.preprocess, *plan.host.augment)
-
-    descriptor: dict[str, Any] = {
-        "cutpoint": resolved_cutpoint,
-        "host_ops": [_describe_stage_op(op) for op in host_ops],
-    }
-    if resolved_cutpoint == "device_frontend" and isinstance(plan.device, DeviceStage):
-        prefix = plan.device.prefix_through("device_frontend")
-        descriptor["device_ops"] = [_describe_stage_op(op) for op in prefix.ops]
-    return descriptor
-
-
 def _combined_view_metadata(
     view_descriptors: tuple[Mapping[str, Any], ...],
 ) -> dict[str, Any] | None:
@@ -303,7 +265,7 @@ class PipelineBundle:
         self,
         *,
         epoch: int | None = None,
-        metadata_mode: Literal["none", "numeric_only", "full"] | None = None,
+        metadata_mode: MetadataMode | None = None,
     ) -> HostBatchIterator:
         """Return a context-managed ``HostBatchIterator`` yielding host NumPy batches."""
         from justdata.core.engine import build_host_iterator
@@ -314,7 +276,7 @@ class PipelineBundle:
             if metadata_mode is None
             else metadata_mode
         )
-        if effective_mode not in ("none", "numeric_only", "full"):
+        if effective_mode not in get_args(MetadataMode):
             raise ValueError(
                 f"metadata_mode must be 'none', 'numeric_only', or 'full'; got {effective_mode!r}."
             )
@@ -551,6 +513,7 @@ def _build_bundle(
         from justdata.core.cache import (
             CachePolicy,
             compute_cache_fingerprint,
+            describe_upstream_host_plan,
             materialize_host_cache,
             open_cached_store,
             resolve_cache_cutpoint,
@@ -567,7 +530,15 @@ def _build_bundle(
                 full_plan
             ),
         )
-        upstream_desc = _upstream_plan_descriptor(full_plan, resolved_cutpoint)
+        device_ops = (
+            full_plan.device.prefix_through("device_frontend").ops
+            if resolved_cutpoint == "device_frontend"
+            and isinstance(full_plan.device, DeviceStage)
+            else ()
+        )
+        upstream_desc = describe_upstream_host_plan(
+            full_plan, resolved_cutpoint, device_ops=device_ops
+        )
         upstream_backend_versions = (
             {k: v for k, v in backend_versions.items() if k != "jax"}
             if resolved_cutpoint in ("host_preprocessed", "host_ready")
@@ -620,6 +591,14 @@ def _build_bundle(
             mixing_scope=loader_options.mixing_scope,
             data_shards=resolved_topology.effective_data_shards,
         )
+        if resolved_cutpoint == "host_preprocessed":
+            frozen_stochastic_ops = sum(
+                op.is_stochastic for op in full_plan.host.preprocess
+            )
+            active_plan = replace(
+                active_plan,
+                host=replace(active_plan.host, op_index_offset=frozen_stochastic_ops),
+            )
         if froze_stochastic:
             bound_epoch = 0
         cache_descriptor = {

@@ -18,12 +18,18 @@ import operator
 import os
 import sys
 import threading
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, get_args
 import weakref
 
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_json
+from justdata.core.metadata import (
+    MetadataMode,
+    json_value,
+    numeric_metadata,
+    stable_int64_hash,
+)
 from justdata.core.protocols import (
     ArraySpec,
     BatchSchema,
@@ -523,65 +529,15 @@ def check_dev_shm_preflight(
         )
 
 
-def _is_pure_numeric_leaf(value: Any) -> bool:
-    if isinstance(value, (bool, int, float, complex, np.bool_, np.number)):
-        return True
-    if isinstance(value, np.ndarray):
-        return value.dtype.kind in {"b", "i", "u", "f", "c"}
-    return False
-
-
-def _filter_numeric_metadata_pure(metadata: Mapping[str, Any]) -> dict[str, Any]:
-    numeric: dict[str, Any] = {}
-    for key, value in metadata.items():
-        if isinstance(value, Mapping):
-            child = _filter_numeric_metadata_pure(value)
-            if child:
-                numeric[key] = child
-        elif _is_pure_numeric_leaf(value):
-            numeric[key] = value
-    return numeric
-
-
-def _python_value(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    if hasattr(value, "tolist"):
-        return _python_value(value.tolist())
-    if isinstance(value, (list, tuple)):
-        return [_python_value(child) for child in value]
-    if hasattr(value, "item"):
-        return value.item()
-    return value
-
-
-def _json_value(value: Any) -> Any:
-    value = _python_value(value)
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(child) for key, child in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(child) for child in value]
-    return value
-
-
-def _stable_int64_hash(value: Any) -> int:
-    """Process-stable non-negative 63-bit hash matching ``justdata.core.metadata``."""
-    value = _python_value(value)
-    if value is None:
-        value = ""
-    digest = hashlib.sha256(str(value).encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big", signed=False) & ((1 << 63) - 1)
-
-
 def _view_key(metadata: Mapping[str, Any]) -> int:
     encoded = json.dumps(
-        _json_value(metadata),
+        json_value(metadata),
         ensure_ascii=False,
         sort_keys=True,
         allow_nan=False,
         separators=(",", ":"),
     )
-    return _stable_int64_hash(encoded) or 1
+    return stable_int64_hash(encoded) or 1
 
 
 def _derive_row_id(
@@ -600,7 +556,7 @@ def _derive_row_id(
                 f"{raw_metadata['dataset']}::{raw_metadata['split']}::"
                 f"{raw_metadata['clip_id']}"
             )
-            return np.int64(_stable_int64_hash(composite))
+            return np.int64(stable_int64_hash(composite))
         example_id = raw_metadata.get("example_id")
         if example_id is not None:
             if isinstance(example_id, (int, np.integer)) and not isinstance(
@@ -609,7 +565,7 @@ def _derive_row_id(
                 iv = int(example_id)
                 if 0 <= iv < (1 << 63):
                     return np.int64(iv)
-            return np.int64(_stable_int64_hash(example_id))
+            return np.int64(stable_int64_hash(example_id))
     return np.int64(global_record_index)
 
 
@@ -692,7 +648,7 @@ def _build_sentinel_metadata_template(
     source: RecordSource,
     host_schema_leaves: tuple[tuple[tuple[str, ...], ArraySpec], ...],
     *,
-    metadata_mode: Literal["none", "numeric_only", "full"],
+    metadata_mode: MetadataMode,
     force_sidecar_metadata: bool,
 ) -> tuple[tuple[tuple[str, ...], tuple[int, ...], str], ...]:
     """Capture the exact numeric metadata leaf template so sentinel -1 rows match real rows."""
@@ -717,7 +673,7 @@ def _build_sentinel_metadata_template(
             peek_meta = None
         if isinstance(peek_meta, Mapping) and peek_meta:
             has_any_metadata = True
-            numeric = _filter_numeric_metadata_pure(peek_meta)
+            numeric = numeric_metadata(peek_meta)
             flat_numeric: dict[tuple[str, ...], Any] = {}
             _flatten_metadata_paths(numeric, (), flat_numeric)
             for meta_path, val in flat_numeric.items():
@@ -741,7 +697,7 @@ def _build_sentinel_metadata_template(
 def _build_sentinel_sample(
     host_schema_leaves: tuple[tuple[tuple[str, ...], ArraySpec], ...],
     *,
-    metadata_mode: Literal["none", "numeric_only", "full"],
+    metadata_mode: MetadataMode,
     include_repetition_index: bool,
     sentinel_metadata_template: tuple[
         tuple[tuple[str, ...], tuple[int, ...], str], ...
@@ -846,7 +802,7 @@ def _normalize_worker_sample(
     global_record_index: int,
     repetition_index: int,
     include_repetition_index: bool,
-    metadata_mode: Literal["none", "numeric_only", "full"],
+    metadata_mode: MetadataMode,
     sentinel_metadata_template: tuple[
         tuple[tuple[str, ...], tuple[int, ...], str], ...
     ],
@@ -865,9 +821,7 @@ def _normalize_worker_sample(
             meta_mapping is not None and bool(meta_mapping)
         ) or sentinel_metadata_template:
             numeric_meta = (
-                _filter_numeric_metadata_pure(meta_mapping)
-                if meta_mapping is not None
-                else {}
+                numeric_metadata(meta_mapping) if meta_mapping is not None else {}
             )
             numeric_meta["row_id"] = _derive_row_id(meta_mapping, global_record_index)
             if "view_id" in numeric_meta:
@@ -895,6 +849,7 @@ class _SlotExecuteTransform:
         source: RecordSource,
         preprocess: tuple[HostTransform, ...],
         augment: tuple[HostTransform, ...],
+        op_index_offset: int,
         host_schema_leaves: tuple[tuple[tuple[str, ...], ArraySpec], ...],
         sentinel_metadata_template: tuple[
             tuple[tuple[str, ...], tuple[int, ...], str], ...
@@ -913,7 +868,7 @@ class _SlotExecuteTransform:
         run_seed: int,
         epoch: int,
         view: int,
-        metadata_mode: Literal["none", "numeric_only", "full"],
+        metadata_mode: MetadataMode,
         static_view_id: np.int64,
         source_name: str,
         split_name: str,
@@ -921,6 +876,7 @@ class _SlotExecuteTransform:
         self._source = source
         self._preprocess = preprocess
         self._augment = augment
+        self._op_index_offset = op_index_offset
         self._host_schema_leaves = host_schema_leaves
         self._sentinel_metadata_template = sentinel_metadata_template
         self._num_examples = num_examples
@@ -937,7 +893,7 @@ class _SlotExecuteTransform:
         self._run_seed = run_seed
         self._epoch = epoch
         self._view = view
-        self._metadata_mode: Literal["none", "numeric_only", "full"] = metadata_mode
+        self._metadata_mode: MetadataMode = metadata_mode
         self._static_view_id = static_view_id
         self._source_name = source_name
         self._split_name = split_name
@@ -1027,7 +983,7 @@ class _SlotExecuteTransform:
             view=self._view,
             global_record_index=global_record_index,
             repetition_index=repetition_index,
-            op_index_offset=0,
+            op_index_offset=self._op_index_offset,
             source_name=self._source_name,
             split_name=self._split_name,
         )
@@ -1462,7 +1418,7 @@ class HostBatchIterator:
         raw_iterator: Iterator[dict[str, Any]] | None,
         *,
         source: RecordSource,
-        metadata_mode: Literal["none", "numeric_only", "full"],
+        metadata_mode: MetadataMode,
         sidecar: MetadataSidecar | None = None,
         view_metadata: dict[str, Any] | None = None,
         trace_span: Callable[[str], AbstractContextManager[Any]] | None = None,
@@ -1471,7 +1427,7 @@ class HostBatchIterator:
     ) -> None:
         self._raw_holder: list[Any] = [raw_iterator]
         self._source = source
-        self._metadata_mode: Literal["none", "numeric_only", "full"] = metadata_mode
+        self._metadata_mode: MetadataMode = metadata_mode
         self._sidecar = sidecar
         self._view_metadata = view_metadata
         self._trace_span = trace_span
@@ -1578,7 +1534,7 @@ def build_host_iterator(
     topology: TopologySpec,
     epoch: int = 0,
     start_batch: int = 0,
-    metadata_mode: Literal["none", "numeric_only", "full"] | None = None,
+    metadata_mode: MetadataMode | None = None,
     sidecar: MetadataSidecar | None = None,
     trace_span: Callable[[str], AbstractContextManager[Any]] | None = None,
     return_host_tracking: bool = False,
@@ -1605,10 +1561,10 @@ def build_host_iterator(
     if not _is_strict_int(start_batch) or start_batch < 0:
         raise ValueError(f"start_batch must be >= 0; got {start_batch!r}.")
 
-    resolved_mode: Literal["none", "numeric_only", "full"] = (
+    resolved_mode: MetadataMode = (
         loader_options.metadata_mode if metadata_mode is None else metadata_mode
     )
-    if resolved_mode not in ("none", "numeric_only", "full"):
+    if resolved_mode not in get_args(MetadataMode):
         raise ValueError(
             "metadata_mode must be 'none', 'numeric_only', or 'full'; "
             f"got {resolved_mode!r}."
@@ -1700,6 +1656,7 @@ def build_host_iterator(
         source=source,
         preprocess=plan.host.preprocess,
         augment=plan.host.augment,
+        op_index_offset=plan.host.op_index_offset,
         host_schema_leaves=host_schema_leaves,
         sentinel_metadata_template=sentinel_metadata_template,
         num_examples=num_examples,

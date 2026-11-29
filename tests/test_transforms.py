@@ -9,10 +9,10 @@ import pytest
 
 from justdata.jax.prng import fold_sample_keys
 from justdata.vision.device import (
+    IMAGENET_NORM,
     ColorJitterOp,
     DINOv2PhotometricOp,
     GaussianBlur9x9Op,
-    IMAGENET_NORM,
     NormalizeImage,
     PermuteNHWCToNCHW,
     PhotometricDistortionOp,

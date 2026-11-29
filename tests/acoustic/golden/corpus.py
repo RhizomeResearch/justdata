@@ -4,7 +4,6 @@ import hashlib
 
 import numpy as np
 
-
 RECIPE = {
     "dtype": "float32",
     "duration_seconds": 1,

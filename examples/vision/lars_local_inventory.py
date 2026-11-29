@@ -10,18 +10,17 @@ import argparse
 import hashlib
 import io
 import json
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import random
 import re
 import shutil
 import stat
-from pathlib import Path, PurePosixPath, PureWindowsPath
 from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 from PIL import Image
 
 from justdata import admit_inventory, load_inventory
-import justdata.vision  # noqa: F401
 from justdata.core.inventory import (
     InventoryAsset,
     InventoryRecord,
@@ -30,6 +29,7 @@ from justdata.core.inventory import (
 from justdata.core.metadata import MetadataSidecar, stable_int64_hash
 from justdata.core.protocols import ArraySpec
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.host.decode import decode_mask_png, decode_rgb_bytes
 from justdata.vision.host.geometry import PanopticGeometryConfig
 from justdata.vision.host.panoptic_targets import (

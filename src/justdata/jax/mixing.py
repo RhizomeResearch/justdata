@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any, Literal
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.core.protocols import LabelMixMode, MixingScope
 from justdata.jax.prng import fold_batch_key, require_key
 
-MixingScope = Literal["per_device", "global"]
-LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 _GAMMA_FIXED_STEPS: int = 16
 
 
@@ -292,7 +291,7 @@ def apply_scoped_batch_mix(
       preserve their original values exactly for shape/dtype-preserving leaves.
     """
     key = require_key(key, "apply_scoped_batch_mix")
-    if mixing_scope not in ("per_device", "global"):
+    if mixing_scope not in get_args(MixingScope):
         raise ValueError(
             f"Unsupported `mixing_scope`: {mixing_scope!r}. "
             "Expected 'per_device' or 'global'."

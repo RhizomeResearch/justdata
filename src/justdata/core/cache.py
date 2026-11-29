@@ -8,7 +8,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -22,17 +22,24 @@ from justdata.core._storage import (
     verify_store,
 )
 from justdata.core.executed_config import canonical_config_json
-from justdata.core.protocols import BatchSchema, HostTransform, RecordSource
-from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
+from justdata.core.protocols import (
+    BatchSchema,
+    DeviceOp,
+    HostTransform,
+    RecordSource,
+    ResolvedCutpoint,
+)
+from justdata.core.specs import (
+    LoaderOptions,
+    PipelinePlan,
+    TopologySpec,
+)
 
 _SHM_MIN_NBYTES = 65_536
 
 CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
-ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
 
-_VALID_CUTPOINTS: frozenset[str] = frozenset(
-    {"auto", "host_preprocessed", "host_ready", "device_frontend"}
-)
+_VALID_CUTPOINTS: frozenset[str] = frozenset(get_args(CacheCutpoint))
 _HOST_CUTPOINTS: frozenset[str] = frozenset({"host_preprocessed", "host_ready"})
 
 
@@ -206,6 +213,12 @@ def _describe_transform(op: Any) -> dict[str, Any]:
         "type": f"{type(op).__module__}.{type(op).__qualname__}",
         "is_stochastic": bool(getattr(op, "is_stochastic", False)),
     }
+    scope = getattr(op, "scope", None)
+    if scope is not None:
+        descriptor["scope"] = scope
+    cutpoint = getattr(op, "cutpoint", None)
+    if cutpoint is not None:
+        descriptor["cutpoint"] = cutpoint
     if hasattr(op, "to_dict") and callable(op.to_dict):
         descriptor["config"] = op.to_dict()
     elif is_dataclass(op) and not isinstance(op, type):
@@ -213,20 +226,41 @@ def _describe_transform(op: Any) -> dict[str, Any]:
     return descriptor
 
 
-def describe_upstream_host_plan(plan: PipelinePlan, resolved_cutpoint: str) -> str:
-    """Return canonical JSON describing host transforms up to ``resolved_cutpoint``."""
+def describe_upstream_host_plan(
+    plan: PipelinePlan,
+    resolved_cutpoint: str,
+    *,
+    device_ops: Sequence[DeviceOp] = (),
+) -> str:
+    """Return canonical JSON describing the stages up to ``resolved_cutpoint``.
+
+    This is the ``upstream_stage_plan_json`` that ``justdata.load`` fingerprints.
+    ``"device_frontend"`` also requires ``device_ops``, the device ops through the
+    frontend cutpoint (``DeviceStage.prefix_through("device_frontend").ops``),
+    because JAX-free core cannot slice the device stage itself.
+    """
     if resolved_cutpoint == "host_preprocessed":
-        ops: tuple[HostTransform, ...] = plan.host.preprocess
+        host_ops: tuple[HostTransform, ...] = plan.host.preprocess
     elif resolved_cutpoint in {"host_ready", "device_frontend"}:
-        ops = (*plan.host.preprocess, *plan.host.augment)
+        host_ops = (*plan.host.preprocess, *plan.host.augment)
     else:
         raise ValueError(f"Unknown cutpoint: {resolved_cutpoint!r}.")
-    return canonical_config_json(
-        {
-            "cutpoint": resolved_cutpoint,
-            "host_ops": [_describe_transform(op) for op in ops],
-        }
-    )
+    descriptor: dict[str, Any] = {
+        "cutpoint": resolved_cutpoint,
+        "host_ops": [_describe_transform(op) for op in host_ops],
+    }
+    if resolved_cutpoint == "device_frontend":
+        if not device_ops:
+            raise ValueError(
+                "A 'device_frontend' plan description requires the device ops "
+                "through the frontend cutpoint (`device_ops`)."
+            )
+        descriptor["device_ops"] = [_describe_transform(op) for op in device_ops]
+    elif device_ops:
+        raise ValueError(
+            f"`device_ops` only applies to 'device_frontend', not {resolved_cutpoint!r}."
+        )
+    return canonical_config_json(descriptor)
 
 
 def compute_cache_fingerprint(

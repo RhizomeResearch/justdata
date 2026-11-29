@@ -9,6 +9,11 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
+# Runtime value sets shared by core, justdata.jax, and both modalities.
+MixingScope = Literal["per_device", "global"]
+LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
+ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
+
 CANONICAL_ARRAY_DTYPES: frozenset[str] = frozenset(
     {
         "bool",
@@ -303,6 +308,9 @@ class BatchSchema:
 
 __all__ = [
     "ALLOWED_ARRAY_DTYPES",
+    "LabelMixMode",
+    "MixingScope",
+    "ResolvedCutpoint",
     "ArraySpec",
     "BatchSchema",
     "CANONICAL_ARRAY_DTYPES",

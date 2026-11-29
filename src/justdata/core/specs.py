@@ -8,10 +8,16 @@ from dataclasses import Field, dataclass, fields, is_dataclass, replace
 import hashlib
 import json
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal, Self
+from typing import Any, ClassVar, Literal, Self, get_args
 
 from justdata.core.executed_config import canonical_config_json
-from justdata.core.protocols import BatchSchema, DeviceTransform, HostTransform
+from justdata.core.metadata import MetadataMode
+from justdata.core.protocols import (
+    BatchSchema,
+    DeviceTransform,
+    HostTransform,
+    MixingScope,
+)
 from justdata.core.registry import PRESET_REGISTRY
 
 _PRESET_HASH_PREFIX = "justdata.preset.v2:"
@@ -94,8 +100,19 @@ class HostStage:
 
     preprocess: tuple[HostTransform, ...] = ()
     augment: tuple[HostTransform, ...] = ()
+    # Number of stochastic upstream ops already applied (e.g. a frozen
+    # host_preprocessed cache), so tail ops keep their full-pipeline op_index.
+    op_index_offset: int = 0
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.op_index_offset, bool)
+            or not isinstance(self.op_index_offset, int)
+            or self.op_index_offset < 0
+        ):
+            raise ValueError(
+                f"HostStage.op_index_offset must be a non-negative int, got {self.op_index_offset!r}."
+            )
         for attr in ("preprocess", "augment"):
             raw = getattr(self, attr)
             if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
@@ -246,7 +263,7 @@ class PipelineSpec(_SerializableConfig, ABC):
         mode: Literal["train", "eval"],
         *,
         start_cutpoint: str | None = None,
-        mixing_scope: Literal["per_device", "global"] = "per_device",
+        mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile this declarative spec into a host/device ``PipelinePlan``."""
@@ -358,8 +375,8 @@ class LoaderOptions(_SerializableConfig):
     per_worker_buffer_size: int = 2
     intra_op_threads: int | None = None
     drop_remainder: bool | None = None
-    mixing_scope: Literal["per_device", "global"] = "per_device"
-    metadata_mode: Literal["none", "numeric_only", "full"] = "numeric_only"
+    mixing_scope: MixingScope = "per_device"
+    metadata_mode: MetadataMode = "numeric_only"
 
     def validate(self) -> Self:
         _require_int("global_batch_size", self.global_batch_size, minimum=1)
@@ -377,11 +394,11 @@ class LoaderOptions(_SerializableConfig):
             raise TypeError(
                 f"drop_remainder must be bool or None; got {type(self.drop_remainder).__name__}."
             )
-        if self.mixing_scope not in ("per_device", "global"):
+        if self.mixing_scope not in get_args(MixingScope):
             raise ValueError(
                 f"mixing_scope must be 'per_device' or 'global'; got {self.mixing_scope!r}."
             )
-        if self.metadata_mode not in ("none", "numeric_only", "full"):
+        if self.metadata_mode not in get_args(MetadataMode):
             raise ValueError(
                 "metadata_mode must be 'none', 'numeric_only', or 'full'; "
                 f"got {self.metadata_mode!r}."

@@ -6,9 +6,9 @@ import argparse
 from pathlib import Path
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.cache import CachePolicy
 from justdata.core.specs import LoaderOptions
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 

@@ -3,21 +3,19 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+from pathlib import Path
 import subprocess
 import sys
 import types
-from pathlib import Path
 
 import numpy as np
 import torch
 import torchaudio
 
-
 ROOT = Path(__file__).resolve().parent
 GOLDEN_ROOT = ROOT.parent
 sys.path.insert(0, str(GOLDEN_ROOT))
 from corpus import array_sha256  # noqa: E402
-
 
 REFERENCE_REVISION = "2a5c818afcc2a215b2a1aaf1ed8be71f89d43201"
 

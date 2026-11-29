@@ -103,6 +103,7 @@ def corruption_stack_identity(steps: Sequence[tuple[str, float]]) -> str:
             {"identity": identity, "strength": float(strength)}
             for identity, strength in steps
         ],
+        sort_keys=True,
         separators=(",", ":"),
     )
     return f"stack:sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"

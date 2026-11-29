@@ -18,11 +18,11 @@ import numpy as np
 from PIL import Image
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.engine import build_host_iterator
 from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
 from justdata.core.registry import DATASET_REGISTRY
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.host import decode as _host_decode
 from justdata.vision.host.sources import zenodo as host_zenodo
 from justdata.vision.specs import VisionClassificationSpec

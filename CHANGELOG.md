@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Frozen `"host_preprocessed"` caches keep host augment RNG streams:** With
+  `CachePolicy(allow_stochastic_freeze=True)` and a stochastic `host_preprocess` op, the cached tail plan restarted
+  `host_augment` at host `op_index` 0, reusing the frozen preprocess op's `PCG64` stream at epoch 0. `HostStage` now
+  carries `op_index_offset`, which `load()` sets to the number of frozen stochastic preprocess ops, so cached epoch 0
+  matches the uncached run.
+- **`describe_upstream_host_plan` reproduces `load()` cache fingerprints:** The public helper omitted the device ops
+  through the frontend cutpoint, so a `"device_frontend"` fingerprint built with it never matched the cache `load()`
+  wrote. It now takes `device_ops=` (required for `"device_frontend"`, rejected otherwise) and is the descriptor
+  `load()` itself uses; fingerprints of existing caches are unchanged.
+
+### Changed
+
+- `justdata.acoustic.configs.__all__` now lists all 18 acoustic `Literal` aliases.
+
 ## 2.0.0 — 2026-11-28
 
 This breaking major release replaces the TensorFlow, `tf.data`, `torch`, and `torchcodec` runtime stack with a **Google

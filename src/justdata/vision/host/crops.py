@@ -4,29 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 from PIL import Image
 
 from justdata.vision.specs import CropType, EvalViewMode, InterpolationMode, PadMode
 
-VALID_CROP_TYPES: frozenset[str] = frozenset(
-    {
-        "none",
-        "random_resized",
-        "random_resized_hvflip",
-        "random_pad",
-        "random_hflip",
-        "resize_random_hflip",
-        "random_rot90_hflip",
-    }
-)
-VALID_PAD_MODES: frozenset[str] = frozenset({"CONSTANT", "REFLECT", "SYMMETRIC"})
-VALID_INTERPOLATIONS: frozenset[str] = frozenset({"bilinear", "bicubic"})
-VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(
-    {"center_crop", "resize_crop", "multi_crop"}
-)
+VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
+VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
+VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
+VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(get_args(EvalViewMode))
 
 
 def _resample_filter(interpolation: str) -> Image.Resampling:

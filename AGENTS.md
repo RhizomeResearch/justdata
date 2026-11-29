@@ -65,7 +65,7 @@ uv run pytest                                                                   
 uv run pytest tests/path.py::test                                               # focused test
 XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest \
     tests/test_device_prefetch_sharding.py                                      # 4-device sharding + 2-process test
-uv run ruff check .                                                             # lint (includes host TID251 firewall)
+uv run ruff check .                                                             # lint (host TID251 firewall, isort)
 uv run ruff format --check .                                                    # formatting check
 uv run ty check src/                                                            # strict type check (zero Any shims)
 sh tests/doctor/test_lint.sh                                                    # CI lint, including Markdown formatting
@@ -126,6 +126,11 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   `view`, `num_workers`, `per_worker_buffer_size`, `intra_op_threads`, `drop_remainder`, `mixing_scope`,
   `metadata_mode`). Keep `PipelineSpec` presets seed- and mode-agnostic.
 - Keep `justdata.core` schema-neutral: never assume modality keys (`image`, `mask`, `label`, `waveform`, `features`).
+- Declare each `Literal` value set once and use the alias or `typing.get_args(alias)` elsewhere; never repeat its values
+  inline or as a string set/tuple (enforced by `tests/test_import_firewall.py`). Runtime aliases shared across layers
+  (`MixingScope`, `LabelMixMode`, `ResolvedCutpoint`) live in `justdata.core.protocols`, `MetadataMode` in
+  `justdata.core.metadata`, acoustic aliases in `acoustic/configs.py`, and vision geometry aliases in
+  `vision/host/geometry.py` (re-exported by `vision/specs.py`, which imports it eagerly).
 - Preserve the canonical acoustic schema: `waveform`, `sample_rate`, and optional `waveform_length`, `label`,
   `features`, `duration`, and `metadata`.
 - **Locked v2.0 Vision RA/TA Backend:** `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` run permanently on
@@ -143,6 +148,8 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   (`(run_seed, epoch, view, global_record_index, repetition_index, op_index)`) and device RNG coordinate-folded via JAX
   Threefry (`fold_sample_keys` / `fold_batch_key`) so `num_workers=0` matches multiprocess execution and mid-epoch
   `ReplayState` v2 resume is exact without checkpointing running JAX keys.
+- A `"host_preprocessed"` tail plan keeps full-pipeline host `op_index` values through `HostStage.op_index_offset` (set
+  in `justdata.jax.loader.load`), mirroring `DeviceStage.op_index_offset`; any new start-cutpoint path must set it.
 - Acoustic STFT/mel/DCT matmuls must retain `precision=jax.lax.Precision.HIGHEST` to avoid Ampere/TPU TF32 drift.
 
 ### Storage, Presets, Dependencies, And Compatibility
@@ -150,9 +157,11 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
 - **Arrow IPC v2 Storage (`src/justdata/core/_storage.py`):** Inventories (`justdata.inventory.v2`) and stage-typed
   caches (`justdata.cache.v2`) use uncompressed `metadata.arrow` + `records.arrow` (`record_batch_size=256`) +
   `manifest.json` (plus `report.json` for inventories), written to a sibling staging directory under non-blocking
-  `filelock` and published via atomic `os.replace`. Integrity checks run once in the main process before spawning
-  workers. Opening legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`,
-  `justdata.replay.v1`) must fail fast with `"unsupported_v1_format"`.
+  `filelock` and published via atomic `os.replace`. `justdata.core.cache.describe_upstream_host_plan` (and its
+  `_describe_transform`) is the only cache plan descriptor; `load()` and the acoustic spectrogram corruption cache
+  fingerprint through it, so any change to its output invalidates every existing cache. Integrity checks run once in the
+  main process before spawning workers. Opening legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`,
+  `justdata.cache.v1`, `justdata.replay.v1`) must fail fast with `"unsupported_v1_format"`.
 - Presets are modality-scoped frozen `PipelineSpec` subclasses registered in `PRESET_REGISTRY` (47 built-in presets plus
   5 explicit vision aliases). v2 preset hashes use `spec.preset_hash()` (`"justdata.preset.v2:"` SHA-256). Contract
   changes require corresponding preset-hash and parity test updates; every built-in preset's `preset_hash()` is pinned
@@ -201,6 +210,8 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   `sh tests/doctor/test_package_support.sh`, `sh tests/doctor/test_lint.sh`, and the full default suite.
 - Golden tests are opt-in. Run the 26-test workflow in `docs/golden_tests.md` only when changing certified golden
   behavior, fixtures, or golden dependencies, then run `uv sync` to restore the zero-`torch` development environment.
+- `sh tests/doctor/test_lint.sh` runs `mdformat --check` over every Markdown file in the tree, including gitignored ones
+  such as `*_DRIFT_REPORT.md`; format or remove them before running it.
 - Documentation-only changes do not require the Python suite unless they alter documented commands or executable
   contracts; format Markdown with `uv run --locked --only-group lint mdformat --wrap 120` and verify links, paths, and
   symbols against the repository.

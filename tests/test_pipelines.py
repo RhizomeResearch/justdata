@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.cache import CacheError, CachePolicy
 from justdata.core.registry import DATASET_REGISTRY
 from justdata.core.sources import list_source_prefixes
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.device.mixing import MixupCutMixOp, RandomErasingOp
 from justdata.vision.device.normalize import (
     NormalizeImage,

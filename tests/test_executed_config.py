@@ -8,13 +8,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.executed_config import ExecutedConfig, build_executed_config_v2
 from justdata.core.filters import filter_by_metadata
 from justdata.core.metadata import MetadataSidecar
 from justdata.core.registry import PRESET_REGISTRY
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import load
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
 

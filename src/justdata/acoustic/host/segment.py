@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, get_args
 
 import numpy as np
 
-from justdata.acoustic.configs import DurationPolicy, SegmentPadMode
+from justdata.acoustic.configs import (
+    DurationPolicy,
+    EvalSegmentMode,
+    PadPosition,
+    SegmentPadMode,
+    TrainSegmentMode,
+)
 from justdata.acoustic.host.adapters import (
     AUDIO,
     DURATION,
@@ -19,11 +25,6 @@ from justdata.acoustic.host.adapters import (
     infer_duration,
 )
 
-PadPosition = Literal["right", "center", "random"]
-TrainSegmentMode = Literal[
-    "random_crop", "center_crop", "full", "sliding", "pad_or_crop"
-]
-EvalSegmentMode = Literal["center_crop", "full", "sliding", "multi_crop"]
 SeedLike = (
     int
     | np.integer[Any]
@@ -33,24 +34,11 @@ SeedLike = (
     | np.random.Generator
 )
 
-VALID_PAD_MODES: frozenset[str] = frozenset({"zero", "repeat", "reflect"})
-VALID_PAD_POSITIONS: frozenset[str] = frozenset({"right", "center", "random"})
-VALID_TRAIN_MODES: frozenset[str] = frozenset(
-    {"random_crop", "center_crop", "full", "sliding", "pad_or_crop"}
-)
-VALID_EVAL_MODES: frozenset[str] = frozenset(
-    {"center_crop", "full", "sliding", "multi_crop"}
-)
-VALID_DURATION_POLICIES: frozenset[str] = frozenset(
-    {
-        "keep_1s",
-        "pad_to_model_duration",
-        "tile_to_model_duration",
-        "repeat_pad_to_model_duration",
-        "sliding_windows",
-        "none",
-    }
-)
+VALID_PAD_MODES: frozenset[str] = frozenset(get_args(SegmentPadMode))
+VALID_PAD_POSITIONS: frozenset[str] = frozenset(get_args(PadPosition))
+VALID_TRAIN_MODES: frozenset[str] = frozenset(get_args(TrainSegmentMode))
+VALID_EVAL_MODES: frozenset[str] = frozenset(get_args(EvalSegmentMode))
+VALID_DURATION_POLICIES: frozenset[str] = frozenset(get_args(DurationPolicy))
 
 
 def _resolve_rng(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 import jax
 import jax.numpy as jnp
@@ -15,11 +15,9 @@ SpectrogramLayout = Literal["tf", "ft", "tfc", "cft"]
 BatchSpectrogramLayout = Literal["tf", "ft", "tfc", "cft", "btf", "bft", "btfc", "bcft"]
 FillValue = Literal["zero", "mean", "min"]
 
-_VALID_SAMPLE_LAYOUTS: frozenset[str] = frozenset({"tf", "ft", "tfc", "cft"})
-_VALID_BATCH_LAYOUTS: frozenset[str] = frozenset(
-    {"tf", "ft", "tfc", "cft", "btf", "bft", "btfc", "bcft"}
-)
-_VALID_FILL_VALUES: frozenset[str] = frozenset({"zero", "mean", "min"})
+_VALID_SAMPLE_LAYOUTS: frozenset[str] = frozenset(get_args(SpectrogramLayout))
+_VALID_BATCH_LAYOUTS: frozenset[str] = frozenset(get_args(BatchSpectrogramLayout))
+_VALID_FILL_VALUES: frozenset[str] = frozenset(get_args(FillValue))
 
 
 def _validate_probability(value: float, *, name: str = "prob") -> float:
@@ -170,8 +168,8 @@ def _as_btfc(
 ) -> tuple[jax.Array, BatchSpectrogramLayout]:
     x = jnp.asarray(spectrogram)
     resolved = _resolve_batch_layout(x, layout)
-    if resolved in ("tf", "ft", "tfc", "cft"):
-        sample, _ = _as_tfc(x, resolved)  # type: ignore[arg-type]
+    if resolved in get_args(SpectrogramLayout):
+        sample, _ = _as_tfc(x, cast(SpectrogramLayout, resolved))
         return sample[None, ...], resolved
     if resolved == "btf":
         if x.ndim != 3:
@@ -197,8 +195,8 @@ def _as_btfc(
 
 
 def _restore_from_btfc(x: jax.Array, layout: BatchSpectrogramLayout) -> jax.Array:
-    if layout in ("tf", "ft", "tfc", "cft"):
-        return _restore_from_tfc(x[0], layout)  # type: ignore[arg-type]
+    if layout in get_args(SpectrogramLayout):
+        return _restore_from_tfc(x[0], cast(SpectrogramLayout, layout))
     if layout == "btf":
         return jnp.squeeze(x, axis=-1)
     if layout == "bft":

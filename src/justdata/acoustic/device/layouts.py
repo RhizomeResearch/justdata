@@ -9,8 +9,12 @@ from typing import Any, Literal
 import jax
 import jax.numpy as jnp
 
-from justdata.acoustic.configs import AudioDtype, AudioLayout, OutputKind
-
+from justdata.acoustic.configs import (
+    AudioDtype,
+    AudioLayout,
+    OutputKind,
+    unbatched_shape_for_layout,
+)
 
 _WAVEFORM_LAYOUTS: frozenset[str] = frozenset({"bt", "btc"})
 _FEATURE_LAYOUTS: frozenset[str] = frozenset({"btf", "bft", "bcft", "btfc"})
@@ -59,36 +63,6 @@ def convert_audio_layout(
         return jnp.transpose(arr, (2, 1, 0))
     if layout == "btfc":
         return arr
-    raise ValueError(f"Layout {layout!r} is not valid for feature output")
-
-
-def unbatched_shape_for_layout(
-    layout: AudioLayout,
-    *,
-    output_kind: OutputKind,
-    time: int | None,
-    frequency: int | None = None,
-    channels: int | None = None,
-) -> tuple[int | None, ...]:
-    """Return unbatched model input shape for ``layout`` and ``output_kind``."""
-    if output_kind == "waveform":
-        if layout == "bt":
-            return (time,)
-        if layout == "btc":
-            return (time, channels)
-        raise ValueError(f"Layout {layout!r} is not valid for waveform output")
-
-    if output_kind != "features":
-        raise ValueError(f"Unknown acoustic output kind: {output_kind!r}")
-
-    if layout == "btf":
-        return (time, frequency)
-    if layout == "bft":
-        return (frequency, time)
-    if layout == "bcft":
-        return (channels, frequency, time)
-    if layout == "btfc":
-        return (time, frequency, channels)
     raise ValueError(f"Layout {layout!r} is not valid for feature output")
 
 

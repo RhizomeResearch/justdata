@@ -28,7 +28,7 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
     `[layouts.py:pad_or_crop_time]`, `[layouts.py:pad_time_to_multiple]`, `[layouts.py:pad_to_patch_multiple]`, and
     `DeviceOp`s `[layouts.py:ConvertAudioLayoutOp]`, `[layouts.py:CastAudioDtypeOp]`, `[layouts.py:PadOrCropTimeOp]`.
 - **Labels & Mixing Preparation (`labels.py`)**:
-  - `[labels.py:AudioLabelMode]`, `[../../jax/mixing.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
+  - `[labels.py:AudioLabelMode]`, `[../../core/protocols.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
     `[labels.py:num_classes_from_transform]`, `[labels.py:is_sparse_int_labels]`,
     `[labels.py:prepare_labels_for_mixing]`, `[labels.py:broadcast_mix_coefficient]`,
     `[labels.py:blend_prepared_labels]`, `[labels.py:mix_labels]`, `[labels.py:smooth_labels]`,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import dataclasses
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 from justdata.acoustic.device.augment.batch import (
     AudioCutMix,
@@ -404,8 +404,8 @@ def _build_ast_stage(
         and resolved_label_mode != "text"
     ):
         ast_label_mode: LabelMixMode = (
-            resolved_label_mode
-            if resolved_label_mode in ("single_label", "multi_label", "event_frames")
+            cast(LabelMixMode, resolved_label_mode)
+            if resolved_label_mode in get_args(LabelMixMode)
             else "multi_label"
         )
         ops.append(
@@ -487,7 +487,7 @@ def build_acoustic_device_stage(
             f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
             f"Expected one of {sorted(str(c) for c in _VALID_CUTPOINTS if c is not None)} or None."
         )
-    if mixing_scope not in ("per_device", "global"):
+    if mixing_scope not in get_args(MixingScope):
         raise ValueError(
             f"Unsupported `mixing_scope`: {mixing_scope!r}. Expected 'per_device' or 'global'."
         )
@@ -557,8 +557,7 @@ def build_acoustic_device_stage(
             spec_label_mode: LabelMixMode = kwargs.get(
                 "label_mode",
                 resolved_label_mode
-                if resolved_label_mode
-                in ("single_label", "multi_label", "event_frames")
+                if resolved_label_mode in get_args(LabelMixMode)
                 else "single_label",
             )
             ops.append(
@@ -653,8 +652,7 @@ def build_acoustic_device_stage(
                 spec_label_mode = kwargs.get(
                     "label_mode",
                     resolved_label_mode
-                    if resolved_label_mode
-                    in ("single_label", "multi_label", "event_frames")
+                    if resolved_label_mode in get_args(LabelMixMode)
                     else "single_label",
                 )
                 spec_num_classes = kwargs.get("num_classes", num_classes)

@@ -247,7 +247,9 @@ Key caching contracts:
 - **Stochastic freeze guard:** Requesting a cutpoint downstream of any `is_stochastic=True` op raises
   `CacheError(code="stochastic_upstream")` unless `allow_stochastic_freeze=True`. When frozen, eager materialization
   binds `"stochastic_freeze": {"run_seed": run_seed, "epoch": 0, "view": view}` into the cache fingerprint and
-  `iter_*(epoch != 0)` raises `ValueError`.
+  `iter_*(epoch != 0)` raises `ValueError`. A frozen stochastic `host_preprocess` at `"host_preprocessed"` leaves
+  `host_augment` on its full-pipeline host `op_index` (`HostStage.op_index_offset`), so epoch 0 of the cached bundle
+  reproduces the uncached run exactly.
 - **Multi-host behavior:** Host cutpoints (`"host_preprocessed"`, `"host_ready"`) can build independently on node-local
   SSD or reuse pre-materialized shared caches; simultaneous misses from multiple hosts on the same shared host-cache
   path fail fast with `CacheError(code="concurrent_multihost_build")`. `"device_frontend"` materialization in

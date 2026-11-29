@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.registry import PRESET_REGISTRY
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 from loader_harness import InMemoryRecordSource
 

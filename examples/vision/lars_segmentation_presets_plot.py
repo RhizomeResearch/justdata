@@ -16,8 +16,8 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
+import matplotlib.pyplot as plt
 import numpy as np
 
 from justdata import open_inventory

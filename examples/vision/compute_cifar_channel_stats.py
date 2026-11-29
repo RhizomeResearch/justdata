@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 

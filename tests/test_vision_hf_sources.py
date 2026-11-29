@@ -9,8 +9,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.sources import get_source_loader
+import justdata.vision  # noqa: F401
 from justdata.vision.host.sources.hf import (
     HFVisionRecordSource,
     load_huggingface_vision_splits,

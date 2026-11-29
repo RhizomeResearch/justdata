@@ -37,7 +37,9 @@ and dataset record sources.
   `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]`, `[geometry.py:dense_views_from_files]`,
   and `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,
   `[geometry.py:ValidatePanopticSample]`, `[geometry.py:PanopticGeometryTransform]`,
-  `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`.
+  `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`, plus the
+  `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and `[geometry.py:InterpolationMode]` aliases re-exported by
+  `[../specs.py]` and the persisted `[geometry.py:_PAD_MODE_CODES]` table.
 - **Semantic & Panoptic Target Packing (`semantic_targets.py`, `panoptic_targets.py`)**:
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
     `[semantic_targets.py:with_semantic_targets]`, `[semantic_targets.py:SemanticTargetsTransform]`.

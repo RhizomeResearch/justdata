@@ -5,21 +5,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.acoustic.configs import LabelTransformMode as AudioLabelMode
 from justdata.jax.mixing import LabelMixMode, smooth_labels
 
-AudioLabelMode = Literal["index", "one_hot", "multi_hot", "event_frames", "text"]
-
-_VALID_LABEL_MIX_MODES: frozenset[str] = frozenset(
-    {"single_label", "multi_label", "event_frames"}
-)
-_VALID_AUDIO_LABEL_MODES: frozenset[str] = frozenset(
-    {"index", "one_hot", "multi_hot", "event_frames", "text"}
-)
+_VALID_LABEL_MIX_MODES: frozenset[str] = frozenset(get_args(LabelMixMode))
+_VALID_AUDIO_LABEL_MODES: frozenset[str] = frozenset(get_args(AudioLabelMode))
 
 
 def _get_field(obj: Any, key: str, default: Any = None) -> Any:

@@ -60,10 +60,10 @@ if TYPE_CHECKING:
         sample_random_resized_crop_box,
     )
     from justdata.vision.host.decode import (
-        DecodeVisionImage,
         MAX_IMAGE_BYTES,
         MAX_IMAGE_DIM,
         MAX_IMAGE_PIXELS,
+        DecodeVisionImage,
         NormalizeVisionRecord,
         decode_mask_payload,
         decode_mask_png,

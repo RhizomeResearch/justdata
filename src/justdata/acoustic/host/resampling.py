@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, get_args
 
 import numpy as np
 
+from justdata.acoustic.configs import ResamplerMode as ResampleMethod
 from justdata.acoustic.host.adapters import SAMPLE_RATE, WAVEFORM
 
-ResampleMethod = Literal["soxr", "identity"]
-VALID_RESAMPLE_METHODS: frozenset[str] = frozenset({"soxr", "identity"})
+VALID_RESAMPLE_METHODS: frozenset[str] = frozenset(get_args(ResampleMethod))
 
 
 def _import_soxr() -> Any:

@@ -5,7 +5,6 @@ import sys
 
 import pytest
 
-
 CHECKER = Path(__file__).parent / "doctor" / "check_release_version.py"
 
 

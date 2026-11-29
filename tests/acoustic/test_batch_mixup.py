@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import jax
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
@@ -19,7 +19,6 @@ from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, Pipeline
 from justdata.jax.loader import load
 from justdata.jax.stages import DeviceStage
 from loader_harness import InMemoryRecordSource
-
 
 _FORBIDDEN_COLLECTIVES = (
     "all-gather",

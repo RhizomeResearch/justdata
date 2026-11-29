@@ -15,6 +15,14 @@ from filelock import FileLock
 import numpy as np
 import pytest
 
+from justdata.core._storage import (
+    CACHE_SCHEMA_V2,
+    INVENTORY_SCHEMA_V2,
+    ArrowRecordStore,
+    ArrowRecordWriter,
+    StorageError,
+    write_arrow_store,
+)
 from justdata.core.cache import (
     CacheError,
     CachePolicy,
@@ -25,6 +33,7 @@ from justdata.core.cache import (
     open_cached_store,
     resolve_cache_cutpoint,
 )
+from justdata.core.filters import MetadataFilter, filter_by_metadata, groupby_metadata
 from justdata.core.inventory import (
     AdmittedInventory,
     InventoryAsset,
@@ -35,15 +44,6 @@ from justdata.core.inventory import (
     admit_inventory,
     open_inventory,
 )
-from justdata.core._storage import (
-    CACHE_SCHEMA_V2,
-    INVENTORY_SCHEMA_V2,
-    ArrowRecordStore,
-    ArrowRecordWriter,
-    StorageError,
-    write_arrow_store,
-)
-from justdata.core.filters import MetadataFilter, filter_by_metadata, groupby_metadata
 from justdata.core.metadata import MetadataSidecar, stable_int64_hash
 from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec

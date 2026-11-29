@@ -21,15 +21,15 @@ import numpy as np
 import pytest
 
 from justdata.core.cache import CacheError, CachePolicy
+from justdata.core.filters import filter_by_metadata
 from justdata.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,
 )
-from justdata.core.replay import ReplayError, count_real_examples
-from justdata.core.filters import filter_by_metadata
 from justdata.core.metadata import MetadataSidecar
 from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.replay import ReplayError, count_real_examples
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax import (
     DeviceBatchIterator,

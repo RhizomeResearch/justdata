@@ -124,6 +124,256 @@ def test_literal_type_aliases_have_a_single_definition() -> None:
     assert not repeated, f"Literal aliases defined more than once: {repeated}"
 
 
+def _literal_alias_values(node: ast.stmt) -> tuple[str, frozenset[object]] | None:
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Subscript)
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id == "Literal"
+    ):
+        return None
+    values = _literal_members(node.value)
+    if values is None or len(values) < 2:
+        return None
+    return node.targets[0].id, values
+
+
+def _literal_members(node: ast.Subscript) -> frozenset[object] | None:
+    members = node.slice
+    elts = members.elts if isinstance(members, ast.Tuple) else [members]
+    if not all(isinstance(elt, ast.Constant) for elt in elts):
+        return None
+    return frozenset(elt.value for elt in elts if isinstance(elt, ast.Constant))
+
+
+def test_literal_alias_value_sets_are_declared_once() -> None:
+    """An alias's values are never redeclared: not as a second alias, an inline
+    ``Literal[...]``, or a string set/tuple; code uses the alias or ``get_args``."""
+    trees = {
+        path: ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py"))
+    }
+    aliases: dict[frozenset[object], list[str]] = {}
+    for path, tree in trees.items():
+        for node in tree.body:
+            found = _literal_alias_values(node)
+            if found is not None:
+                aliases.setdefault(found[1], []).append(
+                    f"{found[0]} ({path.relative_to(REPO_ROOT)}:{node.lineno})"
+                )
+    redeclared = [names for names in aliases.values() if len(names) > 1]
+    assert not redeclared, (
+        f"Literal value sets declared by several aliases: {redeclared}"
+    )
+
+    repeats: list[str] = []
+    for path, tree in trees.items():
+        alias_nodes = {
+            id(child)
+            for node in tree.body
+            if _literal_alias_values(node) is not None
+            for child in ast.walk(node)
+        }
+        for node in ast.walk(tree):
+            if id(node) in alias_nodes:
+                continue
+            values: frozenset[object] | None = None
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "Literal"
+            ):
+                alias_nodes.update(id(child) for child in ast.walk(node.slice))
+                values = _literal_members(node)
+            elif (
+                isinstance(node, (ast.Set, ast.Tuple, ast.List))
+                and node.elts
+                and all(
+                    isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                    for elt in node.elts
+                )
+            ):
+                values = frozenset(
+                    elt.value for elt in node.elts if isinstance(elt, ast.Constant)
+                )
+            if values in aliases:
+                repeats.append(
+                    f"{path.relative_to(REPO_ROOT)}:{node.lineno} repeats {aliases[values][0]}"
+                )
+    assert not repeats, "Inline repeats of Literal alias values:\n" + "\n".join(repeats)
+
+
+@pytest.mark.parametrize(
+    ("module_name", "attr", "source_module", "source_attr"),
+    [
+        (
+            "justdata.acoustic.device.layouts",
+            "unbatched_shape_for_layout",
+            "justdata.acoustic.configs",
+            "unbatched_shape_for_layout",
+        ),
+        (
+            "justdata.acoustic.host.adapters",
+            "WAVEFORM",
+            "justdata.acoustic.schema",
+            "WAVEFORM",
+        ),
+        (
+            "justdata.acoustic.host.adapters",
+            "END_TIME",
+            "justdata.acoustic.schema",
+            "END_TIME",
+        ),
+        (
+            "justdata.acoustic.host.metadata",
+            "python_value",
+            "justdata.core.metadata",
+            "python_value",
+        ),
+        (
+            "justdata.acoustic.host.metadata",
+            "stable_int64_hash",
+            "justdata.core.metadata",
+            "stable_int64_hash",
+        ),
+        (
+            "justdata.acoustic.host.metadata",
+            "numeric_metadata",
+            "justdata.core.metadata",
+            "numeric_metadata",
+        ),
+        (
+            "justdata.acoustic.host.metadata",
+            "VALID_METADATA_MODES",
+            "justdata.core.metadata",
+            "VALID_METADATA_MODES",
+        ),
+        (
+            "justdata.acoustic.host.resampling",
+            "ResampleMethod",
+            "justdata.acoustic.configs",
+            "ResamplerMode",
+        ),
+        (
+            "justdata.acoustic.device.labels",
+            "AudioLabelMode",
+            "justdata.acoustic.configs",
+            "LabelTransformMode",
+        ),
+        (
+            "justdata.acoustic.host.segment",
+            "PadPosition",
+            "justdata.acoustic.configs",
+            "PadPosition",
+        ),
+        (
+            "justdata.acoustic.host.waveform_augment",
+            "NoiseKind",
+            "justdata.acoustic.configs",
+            "NoiseKind",
+        ),
+        (
+            "justdata.acoustic.device.normalization",
+            "FeatureNormKind",
+            "justdata.acoustic.configs",
+            "FeatureNormKind",
+        ),
+        (
+            "justdata.acoustic.device.augment.batch",
+            "CutMixAxes",
+            "justdata.acoustic.configs",
+            "CutMixAxes",
+        ),
+        (
+            "justdata.vision.device.normalize",
+            "IMAGENET_NORM",
+            "justdata.vision.specs",
+            "IMAGENET_NORM",
+        ),
+        (
+            "justdata.vision.specs",
+            "_MAX_INT16_TARGETS",
+            "justdata.vision.host.semantic_targets",
+            "_MAX_INT16_TARGETS",
+        ),
+        (
+            "justdata.jax.mixing",
+            "MixingScope",
+            "justdata.core.protocols",
+            "MixingScope",
+        ),
+        (
+            "justdata.jax.mixing",
+            "LabelMixMode",
+            "justdata.core.protocols",
+            "LabelMixMode",
+        ),
+        (
+            "justdata.vision.specs",
+            "LabelMode",
+            "justdata.core.protocols",
+            "LabelMixMode",
+        ),
+        (
+            "justdata.core.cache",
+            "ResolvedCutpoint",
+            "justdata.core.protocols",
+            "ResolvedCutpoint",
+        ),
+        (
+            "justdata.core.specs",
+            "MixingScope",
+            "justdata.core.protocols",
+            "MixingScope",
+        ),
+        (
+            "justdata.vision.specs",
+            "PadMode",
+            "justdata.vision.host.geometry",
+            "PadMode",
+        ),
+        (
+            "justdata.vision.specs",
+            "CropType",
+            "justdata.vision.host.geometry",
+            "CropType",
+        ),
+        (
+            "justdata.acoustic.host.corruptions.registry",
+            "CorruptionDomain",
+            "justdata.acoustic.configs",
+            "AudioDomain",
+        ),
+        (
+            "justdata.vision.minic",
+            "_LEGACY_MINIC_VERSIONS",
+            "justdata.vision.host.corruptions.registry",
+            "_MINIC_VERSIONS",
+        ),
+    ],
+)
+def test_shared_definitions_are_imported_not_redefined(
+    module_name: str, attr: str, source_module: str, source_attr: str
+) -> None:
+    import importlib
+
+    module = importlib.import_module(module_name)
+    source = importlib.import_module(source_module)
+    assert getattr(module, attr) is getattr(source, source_attr)
+
+
+def test_geometry_pad_mode_codes_cover_pad_mode() -> None:
+    """Persisted ``image_pad_mode`` integer codes must cover exactly the ``PadMode`` values."""
+    from typing import get_args
+
+    from justdata.vision.host import geometry
+
+    assert set(geometry._PAD_MODE_CODES) == set(get_args(geometry.PadMode))
+    assert geometry._PAD_MODE_CODES == {"CONSTANT": 0, "REFLECT": 1, "SYMMETRIC": 2}
+
+
 def test_core_acyclic_from_jax_and_modalities() -> None:
     """justdata.core must never import justdata.jax, justdata.vision, or justdata.acoustic."""
     forbidden_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")

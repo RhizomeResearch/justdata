@@ -16,8 +16,9 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     `[registry.py:list_audio_corruption_versions]`, `[registry.py:resolve_audio_corruption_version]`,
     `[registry.py:corruption_uses_randomness]`.
   - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`, types
-    `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]`, `[registry.py:SeverityTable]`,
-    `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, and baseline `[registry.py:identity_corruption]` (`"identity"`).
+    `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]` (re-exported `[../../configs.py:AudioDomain]`),
+    `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, and baseline
+    `[registry.py:identity_corruption]` (`"identity"`).
 - **Registered Corruptions (18 entries in `ACOUSTIC_CORRUPTION_REGISTRY`)**:
   - **Baseline (`registry.py`)**: `"identity"` (deterministic).
   - **Noise (`noise.py`)**: `[noise.py:additive_white_noise]`, `[noise.py:additive_pink_noise]`,

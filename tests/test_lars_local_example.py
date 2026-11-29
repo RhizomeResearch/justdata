@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 import runpy
 import stat
 import subprocess
 import sys
-from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 import numpy as np
@@ -402,8 +402,8 @@ def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
 
 
 def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
-    import justdata.vision as jv
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision as jv
     from justdata.vision.specs import VisionSegmentationSpec
 
     images, annotations = _archives(tmp_path / "bucket-archives")

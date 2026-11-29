@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -18,17 +18,7 @@ ChannelStrategy = Literal[
     "index",
     "keep",
 ]
-VALID_CHANNEL_STRATEGIES: frozenset[str] = frozenset(
-    {
-        "mono_mix",
-        "mono_mean",
-        "first",
-        "mono_left",
-        "mono_right",
-        "index",
-        "keep",
-    }
-)
+VALID_CHANNEL_STRATEGIES: frozenset[str] = frozenset(get_args(ChannelStrategy))
 
 
 def _as_tc(audio: Any) -> np.ndarray:

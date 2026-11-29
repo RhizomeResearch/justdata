@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
@@ -25,9 +25,7 @@ from justdata.vision.device.photometric import (
     _validate_probability,
 )
 
-_VALID_LABEL_MODES: frozenset[str] = frozenset(
-    {"single_label", "multi_label", "event_frames"}
-)
+_VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMixMode))
 
 
 def _validate_positive_range(
@@ -413,7 +411,7 @@ class MixupCutMixOp:
             raise ValueError(
                 "`num_classes` must be provided for MixupCutMixOp when `label_mode='single_label'`."
             )
-        if self.mixing_scope not in ("per_device", "global"):
+        if self.mixing_scope not in get_args(MixingScope):
             raise ValueError(
                 f"Unsupported `mixing_scope`: {self.mixing_scope!r}. "
                 "Expected 'per_device' or 'global'."

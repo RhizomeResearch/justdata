@@ -6,10 +6,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 import threading
-from typing import Any, Literal, TypeVar
+from typing import Any, TypeVar, get_args
 
 import numpy as np
 
+from justdata.acoustic.configs import AudioDomain as CorruptionDomain
 from justdata.acoustic.host._signal import (
     _EPS,
     _convolve_channels,
@@ -19,7 +20,6 @@ from justdata.acoustic.host._signal import (
 from justdata.acoustic.host.adapters import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
 from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY, qualified_name
 
-CorruptionDomain = Literal["waveform", "spectrogram"]
 SeverityTable = Mapping[int, float | int | tuple[float, ...]]
 SeedKey = tuple[int, ...]
 SeedLike = (
@@ -409,7 +409,7 @@ class AudioCorruptionTransform:
     version: str | None = None
 
     def __post_init__(self) -> None:
-        if self.domain not in {"waveform", "spectrogram"}:
+        if self.domain not in get_args(CorruptionDomain):
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
         entry = _get_registered_audio_corruption(self.name, version=self.version)
         object.__setattr__(self, "version", entry.version)

@@ -10,7 +10,10 @@ import os
 from pathlib import Path
 import tempfile
 import threading
-from typing import Any, Literal
+from typing import Any, Literal, get_args
+
+MetadataMode = Literal["full", "numeric_only", "none"]
+VALID_METADATA_MODES: frozenset[str] = frozenset(get_args(MetadataMode))
 
 
 def python_value(value: Any) -> Any:
@@ -41,10 +44,10 @@ def _is_numeric_metadata_value(value: Any) -> bool:
     return isinstance(value, (bool, int, float, complex))
 
 
-def numeric_metadata(metadata: dict) -> dict:
+def numeric_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     numeric = {}
     for key, value in metadata.items():
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             child = numeric_metadata(value)
             if child:
                 numeric[key] = child
@@ -55,7 +58,7 @@ def numeric_metadata(metadata: dict) -> dict:
 
 def apply_metadata_mode(
     sample: dict,
-    metadata_mode: Literal["full", "numeric_only", "none"],
+    metadata_mode: MetadataMode,
 ) -> dict:
     if metadata_mode == "full" or "metadata" not in sample:
         return sample
@@ -66,7 +69,7 @@ def apply_metadata_mode(
         return result
 
     metadata = result.get("metadata")
-    if isinstance(metadata, dict):
+    if isinstance(metadata, Mapping):
         metadata = numeric_metadata(metadata)
         if metadata:
             result["metadata"] = metadata

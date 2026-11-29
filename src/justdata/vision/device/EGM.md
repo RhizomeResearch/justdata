@@ -28,8 +28,8 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   grayscale, unconditional dense 2-pass separable 9x9 Gaussian blur, valid-mask-aware dense photometric distortion, and
   DINOv2 asymmetric per-crop transforms.
 - `[mixing.py:RandomErasingOp]`, `[mixing.py:random_erasing_batch]`, `[mixing.py:PrepareLabelsOp]`,
-  `[mixing.py:MixupCutMixOp]`, `[../../jax/mixing.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`, deterministic
-  label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
+  `[mixing.py:MixupCutMixOp]`, `[../../core/protocols.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`,
+  deterministic label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
   padding-mask-aware Mixup/CutMix built on `justdata.jax.mixing`.
 - `[targets.py:ExpandTargetIndexMapOp]`, `[targets.py:expand_target_index_map]` — Late expansion of compact
   `int16[B, H, W]` `target_index_map` (`-1` void) into `bool[B, T, H, W]` `targets["masks"]` with sentinel-row masking.

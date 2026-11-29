@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 import dataclasses
+from dataclasses import dataclass
 import json
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
@@ -328,7 +328,7 @@ class ASTMixWaveformsOp:
             or float(self.alpha) <= 0.0
         ):
             raise ValueError(f"alpha must be > 0, got {self.alpha!r}.")
-        if self.mixing_scope not in ("per_device", "global"):
+        if self.mixing_scope not in get_args(MixingScope):
             raise ValueError(
                 f"Unsupported mixing_scope: {self.mixing_scope!r}; expected 'per_device' or 'global'."
             )

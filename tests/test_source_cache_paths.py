@@ -14,9 +14,9 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from justdata.core.protocols import RecordSource
 import justdata.core.sources as core_sources
 import justdata.vision  # noqa: F401
-from justdata.core.protocols import RecordSource
 from justdata.vision.host import decode as _host_decode
 from justdata.vision.host.sources import source_cache_dir as v2_source_cache_dir
 from justdata.vision.host.sources.files import FilePairRecordSource

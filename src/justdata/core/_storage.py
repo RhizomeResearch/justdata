@@ -24,24 +24,24 @@ On-disk layout inside a published store directory:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 import hashlib
 import json
 import math
 import operator
 import os
+from pathlib import Path
 import re
 import shutil
 import threading
-import uuid
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
+import uuid
 
+from filelock import BaseFileLock, FileLock, Timeout
 import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
-from filelock import BaseFileLock, FileLock, Timeout
 
 MANIFEST_FILE = "manifest.json"
 METADATA_FILE = "metadata.arrow"

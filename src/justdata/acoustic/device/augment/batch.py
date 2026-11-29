@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.acoustic.configs import AudioDomain, CutMixAxes, MixStyleMode
 from justdata.acoustic.device.augment.spectrogram import (
     BatchSpectrogramLayout,
     _as_btfc,
@@ -29,11 +30,8 @@ from justdata.jax.mixing import (
 )
 from justdata.jax.prng import require_key
 
-CutMixAxes = Literal["time", "frequency", "time_frequency"]
-MixStyleMode = Literal["global", "frequency", "channel"]
-
-_VALID_CUTMIX_AXES: frozenset[str] = frozenset({"time", "frequency", "time_frequency"})
-_VALID_MIXSTYLE_MODES: frozenset[str] = frozenset({"global", "frequency", "channel"})
+_VALID_CUTMIX_AXES: frozenset[str] = frozenset(get_args(CutMixAxes))
+_VALID_MIXSTYLE_MODES: frozenset[str] = frozenset(get_args(MixStyleMode))
 _MIXSTYLE_STAT_AXES: dict[str, tuple[int, ...]] = {
     "global": (1, 2, 3),
     "frequency": (1, 3),
@@ -56,7 +54,7 @@ def _validate_scope_and_shards(
     mixing_scope: MixingScope,
     data_shards: int,
 ) -> None:
-    if mixing_scope not in ("per_device", "global"):
+    if mixing_scope not in get_args(MixingScope):
         raise ValueError(
             f"Unsupported `mixing_scope`: {mixing_scope!r}. Expected 'per_device' or 'global'."
         )
@@ -681,7 +679,7 @@ def audio_wavmix(
     num_classes: int | None = None,
     label_smoothing: float = 0.0,
     bce_target: bool = False,
-    input_kind: Literal["waveform", "spectrogram"] = "waveform",
+    input_kind: AudioDomain = "waveform",
     keep_max_lambda: bool = True,
     padding_mask: jax.Array | None = None,
     waveform_length: jax.Array | None = None,
@@ -767,7 +765,7 @@ def audio_cutmix_spec(
     label_smoothing: float = 0.0,
     bce_target: bool = False,
     layout: BatchSpectrogramLayout | None = None,
-    input_kind: Literal["waveform", "spectrogram"] = "spectrogram",
+    input_kind: AudioDomain = "spectrogram",
     keep_max_lambda: bool = True,
     padding_mask: jax.Array | None = None,
     mixing_scope: MixingScope = "global",
@@ -806,7 +804,7 @@ def audio_batch_mixstyle(
     prob: float = 1.0,
     mix: MixStyleMode = "global",
     layout: BatchSpectrogramLayout | None = None,
-    input_kind: Literal["waveform", "spectrogram"] = "spectrogram",
+    input_kind: AudioDomain = "spectrogram",
     padding_mask: jax.Array | None = None,
     mixing_scope: MixingScope = "global",
     data_shards: int = 1,

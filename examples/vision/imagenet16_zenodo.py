@@ -10,8 +10,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 if TYPE_CHECKING:

@@ -14,7 +14,6 @@ from justdata.core.specs import LoaderOptions
 from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource
 
-
 pytestmark = pytest.mark.golden
 
 GOLDEN_ROOT = Path(__file__).parent / "golden"

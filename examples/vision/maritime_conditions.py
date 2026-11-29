@@ -11,8 +11,8 @@ new ones fade in. Each frame is written as a PNG next to a JSON record.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
+import sys
 
 from PIL import Image
 

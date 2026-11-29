@@ -5,18 +5,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
 
-from justdata.vision.specs import NormalizationMode, PadMode
-
-IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
-IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
-IMAGENET_NORM: tuple[tuple[float, float, float], tuple[float, float, float]] = (
+from justdata.vision.specs import (
     IMAGENET_MEAN,
+    IMAGENET_NORM,
     IMAGENET_STD,
+    NormalizationMode,
+    PadMode,
 )
 
 
@@ -99,7 +98,7 @@ def scale_uint8_to_float32(
     RGB units), and ``source_valid_mask`` is provided, restores the exact unquantized
     ``image_pad_value / 255.0`` on invalid border pixels (``~source_valid_mask``).
     """
-    if image_pad_mode not in ("CONSTANT", "REFLECT", "SYMMETRIC"):
+    if image_pad_mode not in get_args(PadMode):
         raise ValueError(
             f"Unsupported `image_pad_mode`: {image_pad_mode!r}. "
             "Expected 'CONSTANT', 'REFLECT', or 'SYMMETRIC'."
@@ -229,7 +228,7 @@ class ScaleUint8ToFloat32:
         object.__setattr__(
             self, "image_pad_value", _validate_pad_value(self.image_pad_value)
         )
-        if self.image_pad_mode not in ("CONSTANT", "REFLECT", "SYMMETRIC"):
+        if self.image_pad_mode not in get_args(PadMode):
             raise ValueError(
                 f"Unsupported `image_pad_mode`: {self.image_pad_mode!r}. "
                 "Expected 'CONSTANT', 'REFLECT', or 'SYMMETRIC'."
@@ -274,7 +273,7 @@ class NormalizeImage:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "keys", _validate_keys(self.keys))
-        if self.normalization_mode not in ("mean_std", "per_image"):
+        if self.normalization_mode not in get_args(NormalizationMode):
             raise ValueError(
                 f"Unsupported `normalization_mode`: {self.normalization_mode!r}. "
                 "Expected 'mean_std' or 'per_image'."

@@ -15,7 +15,6 @@ import pytest
 
 import justdata
 import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
 from justdata.acoustic.configs import AudioPreset
 from justdata.acoustic.corruptions import (
     create_audio_corruption_datasets,
@@ -33,6 +32,7 @@ from justdata.core.registry import (
 from justdata.core.replay import REPLAY_SCHEMA_V2, ReplayError, ReplayState
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import PipelineBundle
+import justdata.vision  # noqa: F401
 from justdata.vision.device.mixing import MixupCutMixOp
 from justdata.vision.host.corruptions import list_corruptions
 from justdata.vision.minic import create_minic_datasets

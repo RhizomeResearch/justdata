@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.host.geometry import DenseGeometryConfig
 from justdata.vision.specs import VisionSegmentationSpec
 

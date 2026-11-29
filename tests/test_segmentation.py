@@ -403,6 +403,7 @@ def test_v2_device_pad_restoration_masked_contrast_and_upsample_logits():
     import cv2
     import jax
     import jax.numpy as jnp
+
     from justdata.vision.device import (
         ColorJitterOp,
         PhotometricDistortionOp,
@@ -493,8 +494,8 @@ def test_v2_device_pad_restoration_masked_contrast_and_upsample_logits():
 
 
 def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
-    import justdata.vision as jv
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision as jv
     from justdata.vision.host.geometry import DenseGeometryConfig
     from justdata.vision.specs import VisionSegmentationSpec
     from loader_harness import InMemoryRecordSource
@@ -570,6 +571,7 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
 
 def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     from PIL import Image
+
     import justdata
     from justdata.core.cache import CachePolicy
     from justdata.core.specs import LoaderOptions, TopologySpec
@@ -698,6 +700,7 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
 
 def test_v2_expand_target_index_map_host_device_signature_and_parity():
     import jax.numpy as jnp
+
     from justdata.vision.device.targets import (
         expand_target_index_map as device_expand_target_index_map,
     )

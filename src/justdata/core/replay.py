@@ -9,11 +9,12 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import platform
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, get_args
 
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_json
+from justdata.core.protocols import MixingScope
 
 REPLAY_SCHEMA_V2 = "justdata.replay.v2"
 _LEGACY_REPLAY_SCHEMA_V1 = "justdata.replay.v1"
@@ -125,7 +126,7 @@ class ReplayState:
     drop_remainder: bool
     total_batches: int
     next_batch: int
-    mixing_scope: Literal["per_device", "global"]
+    mixing_scope: MixingScope
     data_shards: int
     backend_versions: Mapping[str, str]
 
@@ -156,7 +157,7 @@ class ReplayState:
             raise ReplayError(
                 "invalid_replay_cursor", "state_format", "Invalid batch position."
             )
-        if self.mixing_scope not in ("per_device", "global"):
+        if self.mixing_scope not in get_args(MixingScope):
             raise ReplayError(
                 "incompatible_replay", "state_format", "Invalid mixing_scope."
             )

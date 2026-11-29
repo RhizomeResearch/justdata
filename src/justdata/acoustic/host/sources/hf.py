@@ -13,10 +13,11 @@ import hashlib
 import operator
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
+from justdata.acoustic.host.adapters import LayoutHint
 from justdata.acoustic.host.sources import source_cache_dir
 from justdata.core.executed_config import canonical_config_json
 
@@ -164,7 +165,7 @@ def _decode_hf_audio_value(
     contents: bytes | bytearray | memoryview | None = None
     sample_rate = fallback_sample_rate
     array: Any = None
-    layout_hint: Literal["tc", "ct", "t", "auto"] = "auto"
+    layout_hint: LayoutHint = "auto"
 
     if isinstance(audio_value, Mapping):
         raw_path = audio_value.get("path")

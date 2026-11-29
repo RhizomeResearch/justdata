@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, cast, get_args
 
 import numpy as np
 
+from justdata.acoustic.configs import CodecKind, NoiseKind, ShiftMode
 from justdata.acoustic.host._signal import (
     _EPS,
     _add_at_snr,
@@ -35,9 +36,6 @@ SeedLike = (
     | np.random.SeedSequence
     | np.random.Generator
 )
-NoiseKind = Literal["white", "pink", "brown"]
-ShiftMode = Literal["roll", "zero"]
-CodecKind = Literal["mulaw", "alaw", "mp3_proxy"]
 
 
 def _ensure_probability(name: str, value: float) -> float:
@@ -258,7 +256,7 @@ def time_shift(
     if max_sec < 0.0:
         raise ValueError("max_shift_seconds must be non-negative")
     shift_mode = str(params["mode"])
-    if shift_mode not in {"roll", "zero"}:
+    if shift_mode not in get_args(ShiftMode):
         raise ValueError(f"Unknown time shift mode: {shift_mode!r}")
 
     audio, rank = _as_waveform_tc(arr)
@@ -358,7 +356,7 @@ def additive_noise(
     snr_lo, snr_hi = float(params["snr_db_min"]), float(params["snr_db_max"])
     _ensure_order("snr_db_min", snr_lo, "snr_db_max", snr_hi)
     kind = str(params["noise_kind"])
-    if kind not in {"white", "pink", "brown"}:
+    if kind not in get_args(NoiseKind):
         raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
 
     gen = _resolve_rng(rng, seed)
@@ -366,7 +364,7 @@ def additive_noise(
         return np.ascontiguousarray(arr)
 
     audio = arr.astype(np.float32, copy=False)
-    noise = make_colored_noise(audio.shape, rng=gen, kind=kind)  # type: ignore[arg-type]
+    noise = make_colored_noise(audio.shape, rng=gen, kind=cast(NoiseKind, kind))
     snr_db = _uniform_float(gen, snr_lo, snr_hi)
     mixed = _add_at_snr(audio, noise, snr_db)
     return np.ascontiguousarray(mixed.astype(arr.dtype, copy=False))
@@ -730,7 +728,7 @@ def codec_simulation(
     )
     p = _ensure_probability("prob", params["prob"])
     codec_name = str(params["codec"])
-    if codec_name not in {"mulaw", "alaw", "mp3_proxy"}:
+    if codec_name not in get_args(CodecKind):
         raise ValueError(f"Unknown codec simulation: {codec_name!r}")
     br = params["bitrate"]
     if br is not None and int(br) <= 0:
@@ -834,7 +832,7 @@ class RandomTimeShift:
         _ensure_probability("prob", self.prob)
         if self.max_shift_seconds < 0:
             raise ValueError("max_shift_seconds must be non-negative")
-        if self.mode not in {"roll", "zero"}:
+        if self.mode not in get_args(ShiftMode):
             raise ValueError("mode must be one of 'roll' or 'zero'")
         if not isinstance(self.waveform_key, str) or not self.waveform_key:
             raise ValueError("waveform_key must be a non-empty string.")
@@ -955,7 +953,7 @@ class AdditiveNoise:
     def __post_init__(self) -> None:
         _ensure_probability("prob", self.prob)
         _ensure_order("snr_db_min", self.snr_db_min, "snr_db_max", self.snr_db_max)
-        if self.noise_kind not in {"white", "pink", "brown"}:
+        if self.noise_kind not in get_args(NoiseKind):
             raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
         if not isinstance(self.waveform_key, str) or not self.waveform_key:
             raise ValueError("waveform_key must be a non-empty string.")
@@ -1322,7 +1320,7 @@ class CodecSimulation:
 
     def __post_init__(self) -> None:
         _ensure_probability("prob", self.prob)
-        if self.codec not in {"mulaw", "alaw", "mp3_proxy"}:
+        if self.codec not in get_args(CodecKind):
             raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
         if self.bitrate is not None and self.bitrate <= 0:
             raise ValueError("bitrate must be positive when set")

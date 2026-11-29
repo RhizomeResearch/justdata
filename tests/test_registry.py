@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import pytest
 
-import justdata.vision  # noqa: F401
 from justdata.core.registry import (
     DATASET_REGISTRY,
     PRESET_REGISTRY,
@@ -21,6 +20,7 @@ from justdata.core.registry import (
     get_corruption_registry,
     qualified_name,
 )
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import (
     VisionClassificationSpec,
     VisionSegmentationSpec,

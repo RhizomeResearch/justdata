@@ -8,13 +8,13 @@ from augmentation_harness import (
     assert_device_stage_same_key_same_output,
 )
 from justdata.acoustic.configs import (
-    AudioPreset,
     AudioPreprocessConfig,
+    AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     MelConfig,
-    STFTConfig,
     SegmentStrategyConfig,
+    STFTConfig,
 )
 from justdata.acoustic.device.augment.batch import (
     AudioMixup,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import jax
 import jax.numpy as jnp
@@ -379,7 +379,7 @@ def gaussian_blur_9x9(
     Supports 2D ``[H, W]``, 3D ``[H, W, C]``, and 4D ``[B, H, W, C]`` float32 inputs.
     ``sigma == 0.0`` reduces cleanly to the exact identity Dirac kernel.
     """
-    if padding not in ("REFLECT", "SYMMETRIC", "CONSTANT"):
+    if padding not in get_args(PadMode):
         raise ValueError(
             f"Unsupported `padding`: {padding!r}. "
             "Expected 'REFLECT', 'SYMMETRIC', or 'CONSTANT'."
@@ -680,7 +680,7 @@ class GaussianBlur9x9Op:
     def __post_init__(self) -> None:
         object.__setattr__(self, "sigma_range", _validate_sigma_range(self.sigma_range))
         object.__setattr__(self, "probability", _validate_probability(self.probability))
-        if self.padding not in ("REFLECT", "SYMMETRIC", "CONSTANT"):
+        if self.padding not in get_args(PadMode):
             raise ValueError(
                 f"Unsupported `padding`: {self.padding!r}. "
                 "Expected 'REFLECT', 'SYMMETRIC', or 'CONSTANT'."
@@ -961,7 +961,7 @@ class PhotometricDistortionOp:
         object.__setattr__(self, "saturation", s)
         object.__setattr__(self, "hue", h)
         object.__setattr__(self, "probability", p)
-        if self.image_pad_mode not in ("CONSTANT", "REFLECT", "SYMMETRIC"):
+        if self.image_pad_mode not in get_args(PadMode):
             raise ValueError(
                 f"Unsupported `image_pad_mode`: {self.image_pad_mode!r}. "
                 "Expected 'CONSTANT', 'REFLECT', or 'SYMMETRIC'."

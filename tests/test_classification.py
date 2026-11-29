@@ -16,6 +16,7 @@ def _make_v2_vision_source(
     label_mode: str = "single_label",
 ):
     import numpy as np
+
     from loader_harness import InMemoryRecordSource
 
     records = []
@@ -48,9 +49,10 @@ def _make_v2_vision_source(
 
 def test_v2_classification_spec_train_and_eval_end_to_end():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=6, num_classes=5)
@@ -108,9 +110,10 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
 def test_v2_classification_eval_view_configs_and_metadata():
     import numpy as np
     import pytest
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import EvalViewConfig, VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=5, height=48, width=56, num_classes=4)
@@ -257,9 +260,10 @@ def test_v2_classification_eval_view_configs_and_metadata():
 
 def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=12, num_classes=4)
@@ -311,9 +315,10 @@ def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
 
 def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=4, height=32, width=32, num_classes=4)
@@ -343,9 +348,10 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
 
 def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionDINOv2Spec
 
     labeled_source = _make_v2_vision_source(num_examples=5, height=48, width=48)
@@ -407,9 +413,10 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
 
 def test_v2_classification_augment_eval_multi_label_and_backend_versions():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 
     cls_versions = VisionClassificationSpec().backend_versions()
@@ -455,9 +462,10 @@ def test_v2_classification_augment_eval_multi_label_and_backend_versions():
 
 def test_v2_event_frames_train_and_partial_eval_end_to_end():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(
@@ -525,10 +533,11 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
 
 def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.engine import _batch_samples_with_sentinel_reconciliation
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(
@@ -593,6 +602,7 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
 
 def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():
     import pytest
+
     from justdata.vision.host.auto_augment import TrivialAugment
     from justdata.vision.specs import TrivialAugmentConfig, VisionClassificationSpec
 
@@ -618,9 +628,10 @@ def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():
 
 def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smoothing():
     import numpy as np
+
     import justdata
-    import justdata.vision  # noqa: F401
     from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision  # noqa: F401
     from justdata.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=4, num_classes=5)

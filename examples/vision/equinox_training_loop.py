@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.replay import ReplayState
 from justdata.core.specs import LoaderOptions
+import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 if TYPE_CHECKING:

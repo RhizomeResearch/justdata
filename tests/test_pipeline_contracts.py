@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 import justdata
-import justdata.vision  # noqa: F401
 from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
 from justdata.vision.host.geometry import PanopticGeometryConfig
 from justdata.vision.specs import (
     PhotometricDistortionConfig,

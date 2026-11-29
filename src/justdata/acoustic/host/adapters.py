@@ -6,28 +6,30 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 import numpy as np
 
-AUDIO = "audio"
-WAVEFORM = "waveform"
-WAVEFORM_LENGTH = "waveform_length"
-SAMPLE_RATE = "sample_rate"
-ORIGINAL_SAMPLE_RATE = "original_sample_rate"
-LABEL = "label"
-FEATURES = "features"
-DURATION = "duration"
-METADATA = "metadata"
-PATH = "path"
-FILENAME = "filename"
-DATASET = "dataset"
-SPLIT = "split"
-EXAMPLE_ID = "example_id"
-CLIP_ID = "clip_id"
-SOURCE_ID = "source_id"
-START_TIME = "start_time"
-END_TIME = "end_time"
+from justdata.acoustic.schema import (
+    AUDIO,
+    CLIP_ID,
+    DATASET,
+    DURATION,
+    END_TIME,
+    EXAMPLE_ID,
+    FEATURES,
+    FILENAME,
+    LABEL,
+    METADATA,
+    ORIGINAL_SAMPLE_RATE,
+    PATH,
+    SAMPLE_RATE,
+    SOURCE_ID,
+    SPLIT,
+    START_TIME,
+    WAVEFORM,
+    WAVEFORM_LENGTH,
+)
 
 LayoutHint = Literal["tc", "ct", "t", "auto"]
 
@@ -410,7 +412,7 @@ class AdaptAcousticRecordTransform:
     allow_ffmpeg: bool = True
 
     def __post_init__(self) -> None:
-        if self.layout_hint not in {"tc", "ct", "t", "auto"}:
+        if self.layout_hint not in get_args(LayoutHint):
             raise ValueError(f"Unknown audio layout_hint: {self.layout_hint!r}")
         if self.clip_value is not None and self.clip_value <= 0:
             raise ValueError("clip_value must be positive when set.")

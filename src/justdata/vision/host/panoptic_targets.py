@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -14,8 +14,8 @@ from justdata.vision.host.semantic_targets import (
     _validate_bool_scalar,
 )
 
-_OVERFLOW_POLICIES = ("error", "exclude_supervision", "merge_by_category")
 OverflowPolicy = Literal["error", "exclude_supervision", "merge_by_category"]
+_OVERFLOW_POLICIES: tuple[str, ...] = get_args(OverflowPolicy)
 
 
 def decode_panoptic_rgb(rgb: Any) -> np.ndarray:

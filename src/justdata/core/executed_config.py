@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import copy
 import dataclasses
+from dataclasses import dataclass
 import hashlib
 import json
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
+
+from justdata.core.protocols import MixingScope
 
 
 def _json_value(value: Any, *, path: str = "config") -> Any:
@@ -138,7 +140,7 @@ def build_executed_config_v2(
     resolved_mixing_scope = (
         mixing_scope if mixing_scope is not None else loader_dict.get("mixing_scope")
     )
-    if resolved_mixing_scope not in ("per_device", "global"):
+    if resolved_mixing_scope not in get_args(MixingScope):
         raise ValueError(
             "mixing_scope must be 'per_device' or 'global'; "
             f"got {resolved_mixing_scope!r}."

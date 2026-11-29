@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import math
-from typing import Any, Literal
+from typing import Any, get_args
 
 import cv2
 import numpy as np
+
+from justdata.vision.specs import PadMode
 
 
 def reflect_indices(length: int, radius: int) -> np.ndarray:
@@ -214,7 +216,7 @@ def _pad_4d(
     constant_values: int | float,
 ) -> np.ndarray:
     mode_upper = pad_mode.upper()
-    if mode_upper not in {"REFLECT", "CONSTANT", "SYMMETRIC"}:
+    if mode_upper not in get_args(PadMode):
         raise ValueError(
             'padding should be one of "REFLECT", "CONSTANT", or "SYMMETRIC".'
         )
@@ -235,7 +237,7 @@ def gaussian_filter2d(
     image: np.ndarray,
     filter_shape: int | tuple[int, int] = 3,
     sigma: float | tuple[float, float] = 1.0,
-    padding: Literal["REFLECT", "SYMMETRIC", "CONSTANT"] = "REFLECT",
+    padding: PadMode = "REFLECT",
     constant_values: int | float = 0,
 ) -> np.ndarray:
     """Apply 2D Gaussian filtering to 2D ``[H, W]``, 3D ``[H, W, C]``, or 4D ``[N, H, W, C]`` arrays.

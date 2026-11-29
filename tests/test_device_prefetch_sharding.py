@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -30,6 +32,7 @@ from justdata.core.metadata import MetadataSidecar
 from justdata.core.protocols import ArraySpec, BatchSchema
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax import (
+    DeviceBatchIterator,
     DevicePrefetcher,
     DeviceStage,
     apply_scoped_batch_mix,
@@ -600,6 +603,44 @@ def test_device_prefetcher_exception_and_early_close_teardown() -> None:
     ) as pref:
         with pytest.raises(ValueError, match="Non-numeric leaf"):
             next(pref)
+
+
+@pytest.mark.parametrize("prefetch", [0, 2])
+@pytest.mark.parametrize("wrap_device_iterator", [False, True])
+def test_abandoned_device_prefetcher_is_finalized(
+    prefetch: int, wrap_device_iterator: bool
+) -> None:
+    """Dropping an unclosed prefetcher stops its producer thread and closes the host iterator."""
+    closed = threading.Event()
+
+    class _InfiniteHostIter:
+        def __iter__(self) -> _InfiniteHostIter:
+            return self
+
+        def __next__(self) -> dict[str, Any]:
+            return {"features": np.ones((4, 2), dtype=np.float32)}
+
+        def close(self) -> None:
+            closed.set()
+
+    pref = DevicePrefetcher(
+        _InfiniteHostIter(),
+        topology=TopologySpec(),
+        global_batch_size=4,
+        prefetch=prefetch,
+    )
+    thread = pref._thread
+    it: Any = DeviceBatchIterator(pref) if wrap_device_iterator else pref
+    next(it)
+    del it, pref
+    gc.collect()
+
+    assert closed.wait(timeout=5.0), (
+        "abandoned prefetcher never closed its host iterator"
+    )
+    if thread is not None:
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
 
 
 def test_device_stage_prng_keys_and_compute_feature_stats() -> None:

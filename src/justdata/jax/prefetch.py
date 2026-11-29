@@ -196,11 +196,77 @@ def _close_quietly(resource: Any) -> None:
         close_fn()
 
 
+class _HostIteratorCloser:
+    """Idempotent, thread-safe closer that does not reference its ``DevicePrefetcher``."""
+
+    def __init__(self, host_iterator: Iterator[Any]) -> None:
+        self._host_iterator = host_iterator
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def __call__(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        _close_quietly(self._host_iterator)
+
+
+def _enqueue(
+    stop_event: threading.Event,
+    work_queue: queue.Queue[tuple[str, Any]],
+    tag: str,
+    payload: Any,
+) -> bool:
+    while not stop_event.is_set():
+        try:
+            work_queue.put((tag, payload), timeout=_QUEUE_POLL_TIMEOUT_S)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _prepare_if_alive(
+    prefetcher_ref: weakref.ref[DevicePrefetcher], raw_item: Any
+) -> tuple[dict[str, Any], Any] | None:
+    prefetcher = prefetcher_ref()
+    if prefetcher is None:
+        return None
+    return prefetcher._prepare_item(raw_item)
+
+
+def _run_producer(
+    prefetcher_ref: weakref.ref[DevicePrefetcher],
+    host_iterator: Iterator[Any],
+    stop_event: threading.Event,
+    work_queue: queue.Queue[tuple[str, Any]],
+    close_host: _HostIteratorCloser,
+) -> None:
+    # The thread holds only a weak reference between batches so an abandoned,
+    # unclosed prefetcher can be collected and its finalizer can stop this thread.
+    try:
+        for raw_item in host_iterator:
+            if stop_event.is_set():
+                break
+            prepared = _prepare_if_alive(prefetcher_ref, raw_item)
+            if prepared is None or not _enqueue(
+                stop_event, work_queue, "batch", prepared
+            ):
+                break
+        else:
+            _enqueue(stop_event, work_queue, "done", None)
+    except BaseException as exc:
+        _enqueue(stop_event, work_queue, "error", exc)
+    finally:
+        close_host()
+
+
 def _finalize_prefetcher(
     stop_event: threading.Event,
     work_queue: queue.Queue[tuple[str, Any]],
     thread: threading.Thread | None,
-    close_host: Callable[[], None],
+    close_host: _HostIteratorCloser,
 ) -> None:
     stop_event.set()
     while True:
@@ -264,8 +330,7 @@ class DevicePrefetcher:
         self._validated_first = False
         self._closed = False
         self._failed = False
-        self._host_closed = False
-        self._host_close_lock = threading.Lock()
+        self._close_host_iter = _HostIteratorCloser(host_iterator)
         self._stop_event = threading.Event()
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue(
             maxsize=max(prefetch, 1)
@@ -274,7 +339,14 @@ class DevicePrefetcher:
 
         if self._prefetch > 0:
             self._thread = threading.Thread(
-                target=self._producer_loop,
+                target=_run_producer,
+                args=(
+                    weakref.ref(self),
+                    host_iterator,
+                    self._stop_event,
+                    self._queue,
+                    self._close_host_iter,
+                ),
                 name="justdata-device-prefetch",
                 daemon=True,
             )
@@ -292,13 +364,6 @@ class DevicePrefetcher:
     @property
     def sharding(self) -> Sharding:
         return self._sharding
-
-    def _close_host_iter(self) -> None:
-        with self._host_close_lock:
-            if self._host_closed:
-                return
-            self._host_closed = True
-        _close_quietly(self._host_iter)
 
     def _prepare_item(self, raw_item: Any) -> tuple[dict[str, Any], Any]:
         if self._expect_tracking:
@@ -321,30 +386,6 @@ class DevicePrefetcher:
             global_batch_size=self._global_batch_size,
         )
         return device_batch, tracking
-
-    def _enqueue(self, tag: str, payload: Any) -> bool:
-        while not self._stop_event.is_set():
-            try:
-                self._queue.put((tag, payload), timeout=_QUEUE_POLL_TIMEOUT_S)
-                return True
-            except queue.Full:
-                continue
-        return False
-
-    def _producer_loop(self) -> None:
-        try:
-            for raw_item in self._host_iter:
-                if self._stop_event.is_set():
-                    break
-                prepared = self._prepare_item(raw_item)
-                if not self._enqueue("batch", prepared):
-                    break
-            else:
-                self._enqueue("done", None)
-        except BaseException as exc:
-            self._enqueue("error", exc)
-        finally:
-            self._close_host_iter()
 
     def __iter__(self) -> DevicePrefetcher:
         return self

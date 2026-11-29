@@ -8,6 +8,7 @@ import pytest
 
 from justdata.acoustic.configs import AudioPreset
 from justdata.acoustic.corruptions import (
+    CorruptedAudioSpec,
     create_audio_corruption_datasets,
     register_audio_corruption,
 )
@@ -393,6 +394,15 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
             loader_options=_eval_opts(batch_size=2),
             corruption_domain="spectrogram",
             cache_dir=tmp_path,
+        )
+
+    # Spectrogram corruptions run after the frontend, which a host-side wrapper cannot do.
+    with pytest.raises(ValueError, match="create_audio_corruption_datasets"):
+        CorruptedAudioSpec(
+            base_spec=spec,
+            corruption_name="clipping",
+            severity=3,
+            corruption_domain="spectrogram",
         )
 
 

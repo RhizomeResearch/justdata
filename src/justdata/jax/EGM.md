@@ -50,7 +50,8 @@ entrypoints.
   threads, or device queues; `[loader.py:PipelineBundle.iter_host]`, `[loader.py:PipelineBundle.iter_device]`, and
   `[loader.py:PipelineBundle.iter_ready]` own iterator lifetimes via context managers (`__enter__`/`__exit__`, `close`,
   and `weakref.finalize`), flushing mutable `MetadataSidecar` updates only on clean close/exhaustion and suppressing
-  flushes on unhandled exceptions (`[prefetch.py:DevicePrefetcher.close]`).
+  flushes on unhandled exceptions (`[prefetch.py:DevicePrefetcher.close]`). The prefetch producer thread holds only a
+  weak reference to its `DevicePrefetcher`, so an abandoned, unclosed iterator is still finalized.
 - **Multi-Host Sharding, Scalar Replication & Cardinality Lockstep**: `[topology.py:topology_from_jax]` rejects meshes
   where hosts hold non-contiguous, uneven, or partially overlapping coordinates along `data_axis`;
   `[prefetch.py:resolve_device_sharding]` requires an explicit `NamedSharding` matching `topology.effective_data_shards`

@@ -11,7 +11,8 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 
 - **Package Re-Exports (`__init__.py`)**: Re-exports all symbols from `ast.py` and `efficientat.py`.
 - **AST Recipe Ops (`ast.py`)**:
-  - Explicit partner batch keys `[ast.py:AST_MIX_WAVEFORM]`, `[ast.py:AST_MIX_LABEL]`, `[ast.py:AST_MIX_LAMBDA]`.
+  - Explicit partner batch keys `[ast.py:AST_MIX_WAVEFORM]`, `[ast.py:AST_MIX_LABEL]`, `[ast.py:AST_MIX_LAMBDA]`
+    (imported from the JAX-free `justdata.acoustic.presets`, their single definition).
   - Functional primitives `[ast.py:ast_waveform_buffer_length]`, `[ast.py:ast_kaldi_fbank]` (re-exported from
     `../frontends/ast.py`), `[ast.py:ast_pad_or_crop_fbank]`, `[ast.py:ast_normalize_fbank]`,
     `[ast.py:ast_frequency_mask]`, `[ast.py:ast_time_mask]`, `[ast.py:ast_specaugment]`,

@@ -20,6 +20,7 @@ from justdata.acoustic.device.labels import (
     prepare_labels_for_mixing,
 )
 from justdata.acoustic.host.segment import ast_waveform_buffer_length
+from justdata.acoustic.presets import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
 from justdata.jax.mixing import (
     MixingScope,
     apply_scoped_batch_mix,
@@ -27,10 +28,6 @@ from justdata.jax.mixing import (
     sample_valid_partner_indices,
 )
 from justdata.jax.prng import require_key
-
-AST_MIX_WAVEFORM: str = "ast_mix_waveform"
-AST_MIX_LABEL: str = "ast_mix_label"
-AST_MIX_LAMBDA: str = "ast_mix_lambda"
 
 
 def _to_plain_dict(obj: Any) -> dict[str, Any]:

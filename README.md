@@ -367,9 +367,10 @@ ______________________________________________________________________
   numeric metadata plus `row_id` and `view_id`). Pass `sidecar=MetadataSidecar.from_inventory(admitted)` or
   `MetadataSidecar(path="metadata.jsonl")` for main-process JSONL joins; use `bundle.iter_host(metadata_mode="full")` to
   inspect original strings on host.
-- **Synchronous eager debugging:** Set `LoaderOptions(global_batch_size=..., num_workers=0)` to run host transforms
-  synchronously in the main process and run `iter_ready()` without JIT compilation so standard Python tracebacks and
-  `breakpoint()` work directly while preserving identical RNG outputs.
+- **Synchronous eager debugging:** Set `LoaderOptions(global_batch_size=..., num_workers=0)` and pass `prefetch=0` to
+  `iter_device()` / `iter_ready()` to run host transforms synchronously on the calling thread and run `iter_ready()`
+  without JIT compilation (with the default `prefetch=2`, host code runs on the background prefetch thread) so standard
+  Python tracebacks and `breakpoint()` work directly while preserving identical RNG outputs.
 
 ______________________________________________________________________
 

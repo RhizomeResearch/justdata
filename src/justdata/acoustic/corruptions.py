@@ -149,6 +149,13 @@ class CorruptedAudioSpec(PipelineSpec):
         object.__setattr__(self, "severity", validated)
         if self.corruption_domain not in ("waveform", "spectrogram"):
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
+        if self.corruption_domain == "spectrogram":
+            # This wrapper corrupts in HostStage.augment, before any frontend has produced features.
+            raise ValueError(
+                "CorruptedAudioSpec only applies waveform corruptions; use "
+                "create_audio_corruption_datasets(..., corruption_domain='spectrogram'), "
+                "which corrupts the materialized frontend output via CorruptedSpectrogramSpec."
+            )
         return self
 
     def to_dict(self) -> dict[str, Any]:

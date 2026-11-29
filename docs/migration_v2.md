@@ -88,7 +88,8 @@ Key changes to update in caller code:
 
 - **Single runtime options object (`LoaderOptions`):** `global_batch_size` is **required** (no default). `dataset_type`
   becomes `mode: Literal["train", "eval"] = "train"` (`drop_remainder` defaults to `True` in `"train"` and `False` in
-  `"eval"`). `num_workers=0` runs synchronously and eagerly for debugging.
+  `"eval"`). `num_workers=0` with `prefetch=0` on `iter_device()` / `iter_ready()` runs synchronously and eagerly for
+  debugging.
 - **Explicit URI prefixes:** Unprefixed dataset names (e.g. `"cifar10"`) are no longer routed to TFDS; pass an explicit
   URI prefix (`"hf:"`, `"hf_audio:"`, `"zenodo:"`, `"local_audio:"`, `"dcase2025:"`, `"dcase2025_task1"`, `"wilds:"`,
   `"tfds:"`) or a `RecordSource` instance.

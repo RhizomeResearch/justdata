@@ -6,8 +6,12 @@ Repository-specific guidance for agents working on `justdata`. This file applies
 ## Start Here
 
 - Read the relevant implementation and tests before changing behavior.
-- Use `README.md` for the public API and the files under `docs/` for modality contracts. Treat code and tests as the
-  source of truth when documentation has drifted.
+- Use `README.md` for the public API and the files under `docs/` for modality contracts. When these descriptive
+  documents disagree with the code, treat code and tests as the source of truth and fix the documentation.
+- Design documents under `docs/designs/` are written before the implementation and state intended behavior. A
+  discrepancy may mean the design is not fully implemented yet or that the design is stale. Decide case by case: fix the
+  code when the design states the intended or stronger behavior, fix the design when it is merely imprecise or the code
+  made a deliberate better choice, and ask when the choice changes public behavior.
 - Keep changes within the requested scope. Preserve current behavior unless the task explicitly changes a contract.
 
 ## Repository Map

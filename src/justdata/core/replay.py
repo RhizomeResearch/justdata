@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import hashlib
-from importlib.metadata import PackageNotFoundError, version as package_version
+from importlib.metadata import version as package_version
 import json
 import platform
 from types import MappingProxyType
@@ -89,12 +89,10 @@ def collect_backend_versions(
         "python": platform.python_version(),
         "numpy": np.__version__,
         "justdata": package_version("justdata"),
+        "grain": package_version("grain"),
+        "jax": package_version("jax"),
+        "pyarrow": package_version("pyarrow"),
     }
-    for pkg in ("grain", "jax", "pyarrow"):
-        try:
-            versions[pkg] = package_version(pkg)
-        except PackageNotFoundError:
-            pass
     if extra is not None:
         if not isinstance(extra, Mapping):
             raise TypeError("extra backend_versions must be a mapping or None.")
@@ -107,6 +105,10 @@ def collect_backend_versions(
             ):
                 raise ValueError(
                     "backend_versions entries must map non-empty strings to non-empty strings."
+                )
+            if key in versions:
+                raise ValueError(
+                    f"extra backend_versions key {key!r} would shadow a core backend version."
                 )
             versions[key] = val
     return dict(sorted(versions.items()))

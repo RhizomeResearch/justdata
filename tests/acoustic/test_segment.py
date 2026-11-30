@@ -151,6 +151,25 @@ def test_random_pad_position_is_stateless_and_seeded():
     assert not np.array_equal(first, different)
 
 
+def test_random_draws_require_rng_or_seed():
+    with pytest.raises(ValueError, match="pad_waveform is stochastic"):
+        pad_waveform(np.ones((2, 1)), 8, "zero", pad_position="random")
+    with pytest.raises(ValueError, match="segment_waveform is stochastic"):
+        segment_waveform(
+            np.ones((100, 1)), 10, {"clip_duration": 1.0}, is_training=True
+        )
+
+    padded = pad_waveform(np.ones((2, 1)), 4, "zero", pad_position="right")
+    np.testing.assert_array_equal(padded[:, 0], [1.0, 1.0, 0.0, 0.0])
+    cropped = segment_waveform(
+        np.arange(100, dtype=np.float32).reshape(100, 1),
+        10,
+        {"clip_duration": 1.0},
+        is_training=False,
+    )
+    np.testing.assert_array_equal(cropped["audio"][:, 0], np.arange(45, 55))
+
+
 @pytest.mark.parametrize(
     "overrides,field",
     [({"drop_short": True}, "drop_short"), ({"min_duration": 0.5}, "min_duration")],
@@ -255,3 +274,22 @@ def test_short_clip_padded_for_center_reflect_stft_and_ast_buffer_sizing():
         SegmentWaveformTransform.from_config(
             _config(eval_mode="sliding"), is_training=False
         )
+
+
+@pytest.mark.parametrize("train_mode", ["full", "pad_or_crop"])
+@pytest.mark.parametrize(
+    ("pad_mode", "expected_length"),
+    [("zero", 100), ("repeat", 160), ("reflect", 160)],
+)
+def test_static_length_waveform_length_follows_pad_mode(
+    train_mode, pad_mode, expected_length
+):
+    audio = np.ones((100, 1), dtype=np.float32)
+    config = _config(clip_duration=0.16, train_mode=train_mode, pad_mode=pad_mode)
+
+    result = segment_waveform(
+        audio, 1000, config, is_training=True, seed=[0, 0], static_length=160
+    )
+
+    assert result["audio"].shape == (160, 1)
+    assert int(result["waveform_length"]) == expected_length

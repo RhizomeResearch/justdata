@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import jax
 import jax.numpy as jnp
@@ -76,7 +76,7 @@ def _normalize_axes(axes: Any) -> tuple[str, ...]:
 def _parse_norm_config(
     config: Any,
 ) -> tuple[
-    str,
+    FeatureNormKind,
     tuple[float, ...] | float | str | None,
     tuple[float, ...] | float | str | None,
     tuple[float, ...] | float | None,
@@ -105,7 +105,7 @@ def _parse_norm_config(
     eps = float(_get_field(config, "eps", 1e-6))
     if not math.isfinite(eps) or eps <= 0.0:
         raise ValueError(f"eps must be positive and finite, got {eps!r}.")
-    return kind, mean, std, raw_scale, raw_bias, axes, eps
+    return cast(FeatureNormKind, kind), mean, std, raw_scale, raw_bias, axes, eps
 
 
 def _rank(x: jax.Array) -> int:
@@ -260,7 +260,7 @@ def apply_feature_normalization(x: jax.Array, config: Any) -> jax.Array:
 class FeatureNormalizationOp:
     """Deterministic per-sample acoustic feature normalization ``DeviceOp``."""
 
-    kind: str = "none"
+    kind: FeatureNormKind = "none"
     mean: tuple[float, ...] | float | None = None
     std: tuple[float, ...] | float | None = None
     scale: tuple[float, ...] | float | None = None

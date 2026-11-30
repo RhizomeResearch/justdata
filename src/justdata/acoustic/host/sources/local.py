@@ -30,7 +30,11 @@ from justdata.acoustic.host.adapters import (
     infer_duration,
     slice_waveform_window,
 )
-from justdata.acoustic.host.sources._manifests import _read_manifest
+from justdata.acoustic.host.sources._manifests import (
+    _SPLIT_COLUMNS,
+    _read_manifest,
+    _require_uniform_split_values,
+)
 from justdata.core.executed_config import canonical_config_json
 
 _LOCAL_PREFIX = "local_audio:"
@@ -154,7 +158,7 @@ def _manifest_records(
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for row in rows:
-        split = _coalesce(row, SPLIT, "subset", "partition", default=requested_split)
+        split = _coalesce(row, *_SPLIT_COLUMNS, default=requested_split)
         if split != requested_split:
             continue
 
@@ -215,14 +219,9 @@ class LocalAudioRecordSource:
         max_samples: int | None = None,
         allow_ffmpeg: bool = True,
     ) -> None:
-        if max_samples is not None and (
-            isinstance(max_samples, bool)
-            or not isinstance(max_samples, int)
-            or max_samples <= 0
-        ):
-            raise ValueError(
-                f"max_samples must be a positive integer or None; got {max_samples!r}."
-            )
+        from justdata.acoustic.host.decoding import _resolve_max_samples
+
+        _resolve_max_samples(max_samples)
         normalized = [dict(rec) for rec in records]
         labels = [rec[LABEL] for rec in normalized if LABEL in rec]
         all_int_labels = bool(labels) and all(
@@ -282,12 +281,15 @@ class LocalAudioRecordSource:
                 )
             return out
 
-        from justdata.acoustic.host.decoding import AudioDecoder
+        from justdata.acoustic.host.decoding import (
+            MAX_DECODED_AUDIO_SAMPLES,
+            AudioDecoder,
+        )
 
         decoder = AudioDecoder(
             max_samples=self._max_samples
             if self._max_samples is not None
-            else 67_108_864,
+            else MAX_DECODED_AUDIO_SAMPLES,
             allow_ffmpeg=self._allow_ffmpeg,
         )
         waveform, sample_rate = decoder.decode_file(rec[PATH])
@@ -358,6 +360,9 @@ def load_local_audio_manifest_splits(
         raise ValueError(
             f"Local acoustic manifest is missing required columns: {missing_cols}."
         )
+    _require_uniform_split_values(
+        [_coalesce(row, *_SPLIT_COLUMNS) for row in rows], manifest_path
+    )
 
     dataset = manifest_path.stem
     return [

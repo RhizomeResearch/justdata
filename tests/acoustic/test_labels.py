@@ -76,6 +76,29 @@ def test_label_multi_hot_from_dense():
     np.testing.assert_array_equal(np.asarray(out), [[0.0, 1.0, 0.0, 1.0]])
 
 
+def test_label_multi_hot_decides_dense_or_indices_per_row():
+    # A dense row must not be reinterpreted as indices because of its batch mates.
+    out = transform_audio_labels(
+        jnp.asarray([[0, 1, 1, 0], [2, 3, -1, -1]], dtype=jnp.int32),
+        mode="multi_hot",
+        num_classes=4,
+    )
+    alone = transform_audio_labels(
+        jnp.asarray([[0, 1, 1, 0]], dtype=jnp.int32),
+        mode="multi_hot",
+        num_classes=4,
+    )
+
+    np.testing.assert_array_equal(
+        np.asarray(out),
+        [
+            [0.0, 1.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ],
+    )
+    np.testing.assert_array_equal(np.asarray(out)[0], np.asarray(alone)[0])
+
+
 def test_label_text_passthrough():
     op = PrepareAudioLabelsOp.from_config(LabelTransformConfig(mode="text"))
     batch = {"label": ["engine idling"]}

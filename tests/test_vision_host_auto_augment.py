@@ -36,6 +36,7 @@ from justdata.vision.host.crops import (
 from justdata.vision.host.decode import (
     DecodeVisionImage,
     NormalizeVisionRecord,
+    decode_mask_payload,
     decode_mask_png,
     decode_rgb_bytes,
     decode_rgb_payload,
@@ -424,6 +425,30 @@ class TestHostDecodeAndGuards:
 
         with pytest.raises(ValueError, match="uint8 or uint16"):
             decode_mask_png(gray8_png, dtype=np.int32)  # type: ignore[arg-type]
+
+    def test_decode_mask_payload_rejects_float_and_out_of_range_arrays(self) -> None:
+        with pytest.raises(ValueError, match=r"\[300, 300\].*uint8"):
+            decode_mask_payload(np.array([[300]], dtype=np.int32), dtype=np.uint8)
+        with pytest.raises(ValueError, match=r"\[-1, -1\].*uint8"):
+            decode_mask_payload(np.array([[-1]], dtype=np.int64), dtype=np.uint8)
+        with pytest.raises(ValueError, match="bool or integer"):
+            decode_mask_payload(np.array([[2.0, 1.0]]), dtype=np.uint8)
+
+        in_range = decode_mask_payload(
+            np.array([[0, 7], [255, 3]], dtype=np.int32), dtype=np.uint8
+        )
+        assert in_range.shape == (2, 2, 1)
+        assert in_range.dtype == np.uint8
+        np.testing.assert_array_equal(
+            in_range[:, :, 0], np.array([[0, 7], [255, 3]], dtype=np.uint8)
+        )
+
+        from_bool = decode_mask_payload(np.array([[True, False]]), dtype=np.uint8)
+        assert from_bool.shape == (1, 2, 1)
+        assert from_bool.dtype == np.uint8
+        np.testing.assert_array_equal(
+            from_bool[:, :, 0], np.array([[1, 0]], dtype=np.uint8)
+        )
 
     def test_decode_rgb_and_mask_enforce_byte_dim_and_pixel_header_guards(self) -> None:
         png = _encode_png(np.zeros((8, 10, 3), dtype=np.uint8), mode="RGB")

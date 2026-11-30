@@ -170,6 +170,7 @@ class HFVisionRecordSource:
             else ("mask" if "mask" in col_names else None)
         )
         self._mask_targets: tuple[tuple[str, str], ...] = tuple(mask_targets)
+        self._column_names = col_names
         self._mask_dtype: MaskDtype = mask_dtype
         self._max_bytes = max_bytes
         self._max_dim = max_dim
@@ -182,6 +183,22 @@ class HFVisionRecordSource:
 
     def __len__(self) -> int:
         return self._length
+
+    def missing_record_keys(self) -> dict[str, str]:
+        """Map each record key this split cannot emit to the reason, for ``load()``.
+
+        ``load()`` checks these against the compiled ``host_schema`` so a spec that
+        needs ``label`` fails before iteration instead of at the first batch.
+        """
+        if self._label_column in self._column_names:
+            return {}
+        return {
+            "label": (
+                f"Hugging Face vision dataset {self._dataset_name!r} split "
+                f"{self._split!r} has no label column {self._label_column!r} "
+                f"(columns: {list(self._column_names)})"
+            )
+        }
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         idx = _normalize_index(index, self._length)
@@ -308,9 +325,13 @@ def load_huggingface_vision_splits(
         if image_column not in col_names or (
             require_label and label_column not in col_names
         ):
+            required = (
+                f"'{image_column}' and '{label_column}' columns"
+                if require_label
+                else f"an '{image_column}' column"
+            )
             raise ValueError(
-                f"Hugging Face vision dataset '{hf_name}' must contain "
-                f"'{image_column}' and '{label_column}' columns. "
+                f"Hugging Face vision dataset '{hf_name}' must contain {required}. "
                 f"Found columns: {list(col_names)}."
             )
         loaded.append(

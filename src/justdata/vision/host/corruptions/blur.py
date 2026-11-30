@@ -20,6 +20,7 @@ from justdata.vision.host.filters import (
 
 DEFOCUS_RADIUS = (3.0, 4.0, 6.0, 8.0, 10.0)
 DEFOCUS_ALIAS = (0.1, 0.5, 0.5, 0.5, 0.5)
+DEFOCUS_ALIAS_KERNEL_SIZE = 5
 
 BLUR_DESCRIPTOR = CorruptionDescriptor(
     name="blur",
@@ -51,7 +52,7 @@ BLUR_DESCRIPTOR = CorruptionDescriptor(
     implementation_parameters=(
         ("disk_kernel_size", "next_odd_integer_at_least_2_radius_plus_1"),
         ("disk_border_mode", "reflect"),
-        ("alias_kernel_size", 5),
+        ("alias_kernel_size", DEFOCUS_ALIAS_KERNEL_SIZE),
         ("alias_border_mode", "reflect"),
         ("compute_dtype", "float32"),
     ),
@@ -80,8 +81,17 @@ def defocus_blur(image: np.ndarray, severity: int, seed: SeedKey) -> np.ndarray:
     padded = reflect_pad_hwc(image_f, pad, pad)
     blurred = depthwise_hwc(padded, kernel)
     return gaussian_filter2d(
-        blurred, filter_shape=5, sigma=alias_blur, padding="REFLECT"
+        blurred,
+        filter_shape=DEFOCUS_ALIAS_KERNEL_SIZE,
+        sigma=alias_blur,
+        padding="REFLECT",
     )
 
 
-__all__ = ["BLUR_DESCRIPTOR", "DEFOCUS_ALIAS", "DEFOCUS_RADIUS", "defocus_blur"]
+__all__ = [
+    "BLUR_DESCRIPTOR",
+    "DEFOCUS_ALIAS",
+    "DEFOCUS_ALIAS_KERNEL_SIZE",
+    "DEFOCUS_RADIUS",
+    "defocus_blur",
+]

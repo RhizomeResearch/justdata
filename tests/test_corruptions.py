@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import json
+import math
 import pickle
 
 import numpy as np
 import pytest
 
+from justdata.core.cache import _describe_transform
 from justdata.core.registry import VISION_CORRUPTION_REGISTRY, get_corruption_registry
 from justdata.vision.host.corruptions import (
+    atmosphere as v2_atmosphere,
     blur as v2_blur,
     digital as v2_digital,
+    exposure as v2_exposure,
     noise as v2_noise,
+    standard as v2_standard,
     weather as v2_weather,
 )
 from justdata.vision.host.corruptions.continuous import (
+    VisionCorruptionStackTransform,
     apply_corruption_at,
     apply_corruption_stack,
     corruption_stack_identity,
@@ -34,6 +40,7 @@ from justdata.vision.host.corruptions.registry import (
     list_corruption_versions,
     list_corruptions,
     register_corruption,
+    rng_from_seed,
     severity_table,
     stable_int64_hash,
 )
@@ -60,6 +67,10 @@ CONDITION_CORRUPTIONS = (
     "white_balance_warm",
 )
 SEED = np.array([17, 29], dtype=np.int32)
+GAUSSIAN_NOISE_IDENTITY = (
+    "gaussian_noise@2.0.0:sha256:"
+    "7134d8e59d2e77cb731eb65963ae33f659ecc7e4da132465779b8825ed775bc3"
+)
 
 
 def _image(height: int = 17, width: int = 19) -> np.ndarray:
@@ -544,6 +555,99 @@ def test_severity_only_descriptor_identities_are_pinned_at_2_0_0(
     assert "identity_parameters" not in descriptor.to_dict()
 
 
+@pytest.mark.parametrize(
+    ("name", "digest"),
+    [
+        ("haze", "8279586032df2eab65c8a0d295c35f0e3d769b003443ed3301a1ff181d03c3b7"),
+        (
+            "lens_droplets",
+            "d64e921dd9ba6f754bd911a43b2907d713beff1a7dfee2b02a39c1e1a380b6b3",
+        ),
+        (
+            "low_light",
+            "6bfb13594eb6ce1a7cd21d2b288d3704db5a096c67888e02e6db0ac1e41f7991",
+        ),
+        (
+            "motion_blur",
+            "c3de11746a36550602bc52203fdce87f329c482499ce09bb8176ee0a7883e94a",
+        ),
+        (
+            "overexposure",
+            "6e6dce20de24b6e7a8c842a050f5ad7d38a8506df77a2dd8854cbe5efe184686",
+        ),
+        ("rain", "aebe0af4f1e06713edc622067dff8e7131548021d51c9677b8d242567542c0f3"),
+        (
+            "shot_noise",
+            "1c462af6f3de5c3fb2c6e9d1adae983810ae684ec9deeefd70fb3b920d34d8c6",
+        ),
+        (
+            "sun_glitter",
+            "4ccb6d734804e3b34771ed84ceeff3c9a59704ffc1876b9eea0f034b8b8085be",
+        ),
+        (
+            "white_balance_cool",
+            "3a975f5e570b306dc1c7e62437dfe670df81c0e4b4408c5178770b81f8ff2e87",
+        ),
+        (
+            "white_balance_warm",
+            "6d8f38f25273c2897f3016710d42b8096b2448fb894eca8fe2bcc4702acbeed0",
+        ),
+    ],
+)
+def test_strength_descriptor_identities_are_pinned_at_2_0_0(
+    name: str, digest: str
+) -> None:
+    descriptor = get_corruption_descriptor(name, "2.0.0")
+    assert descriptor.identity == f"{name}@2.0.0:sha256:{digest}"
+    assert descriptor.supports_strength
+
+
+def test_descriptor_identity_rejects_non_finite_parameters() -> None:
+    descriptor = replace(
+        _test_descriptor("_non_finite"),
+        implementation_parameters=(("gain", math.nan),),
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        descriptor.identity
+
+
+def test_descriptor_parameters_share_operator_constants() -> None:
+    weather = dict(v2_weather.WEATHER_DESCRIPTOR.implementation_parameters)
+    assert weather["snow_layer_scale"] == v2_weather.SNOW_LAYER_SCALE == 0.25
+    assert (v2_weather.SNOW_THRESHOLD_BASE, v2_weather.SNOW_THRESHOLD_SLOPE) == (
+        2.5,
+        0.5,
+    )
+    assert weather["snow_threshold_formula"] == "2.5_minus_0.5_times_snow_intensity"
+    assert weather["motion_kernel_vertical"] == v2_weather.SNOW_MOTION_KERNEL_VERTICAL
+    assert (
+        weather["motion_kernel_horizontal"] == v2_weather.SNOW_MOTION_KERNEL_HORIZONTAL
+    )
+    assert weather["motion_sigma_vertical"] == v2_weather.SNOW_MOTION_SIGMA_VERTICAL
+    assert weather["motion_sigma_horizontal"] == v2_weather.SNOW_MOTION_SIGMA_HORIZONTAL
+    assert weather["rotation_degrees"] == v2_weather.SNOW_ROTATION_DEGREES
+
+    blur = dict(v2_blur.BLUR_DESCRIPTOR.implementation_parameters)
+    assert blur["alias_kernel_size"] == v2_blur.DEFOCUS_ALIAS_KERNEL_SIZE == 5
+
+    for _, parameters in v2_standard.CONTRAST_REDUCTION_DESCRIPTOR.severity_parameters:
+        assert dict(parameters)["center_0_255"] == v2_standard.CONTRAST_CENTER == 127.5
+
+    haze = dict(v2_atmosphere.HAZE_DESCRIPTOR.implementation_parameters)
+    assert v2_atmosphere.PLASMA_INITIAL_WIBBLE == 100.0
+    assert haze["plasma"] == "imagenet_c_diamond_square_wibble_100"
+
+    low_light = dict(v2_exposure.LOW_LIGHT_DESCRIPTOR.implementation_parameters)
+    slope = v2_exposure.LOW_LIGHT_READ_NOISE_SLOPE
+    intercept = v2_exposure.LOW_LIGHT_READ_NOISE_INTERCEPT
+    assert (slope, intercept) == (2.18, 1.20)
+    assert low_light["read_noise_line"] == "ln_read_equals_2.18_ln_shot_plus_1.20"
+    assert v2_exposure.LOW_LIGHT_READ_NOISE_VARIANCE == tuple(
+        math.exp(slope * math.log(shot) + intercept)
+        for shot in v2_exposure.LOW_LIGHT_SHOT_NOISE
+    )
+
+
 def _strength_descriptor(**overrides) -> CorruptionDescriptor:
     fields = dict(
         name="_test_strength",
@@ -793,6 +897,9 @@ def test_stack_identity_depends_on_order_and_strength() -> None:
         image, steps=[steps[0], ("low_light", "2.0.0", 2.5)], seed=SEED
     ).record
     assert len({forward.identity, reverse.identity, stronger.identity}) == 3
+    assert stronger.identity == (
+        "stack:sha256:ca278e972cdb7f233fbc89ca267e06bdfc7780ff1b55c0b11c5f80819fec03e9"
+    )
     assert forward.identity == corruption_stack_identity(
         [
             (get_corruption_descriptor(name, version).identity, strength)
@@ -859,6 +966,72 @@ def test_vision_corruption_host_transform_pickling_rng_and_multiview() -> None:
     assert out_multi.shape == (2, 24, 24, 3)
     assert out_multi.dtype == np.uint8
     assert not np.array_equal(out_multi[0], out_multi[1])
+
+
+def _seeded_gain(
+    image01: np.ndarray,
+    parameters: dict[str, float],
+    *,
+    frame_seed: tuple[int, ...],
+    episode_seed: tuple[int, ...],
+    mode: str | None,
+) -> np.ndarray:
+    del episode_seed, mode
+    noise = rng_from_seed(frame_seed).uniform(0.0, 0.1, size=image01.shape)
+    return image01 * np.float32(parameters["gain"] / 8.0) + noise.astype(np.float32)
+
+
+def _pcg64() -> np.random.Generator:
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence([5, 0, 0, 3])))
+
+
+@pytest.mark.parametrize(
+    "make_op",
+    [
+        lambda name: VisionCorruptionTransform(name=name, version="2.0.0", severity=2),
+        lambda name: VisionCorruptionStackTransform(steps=((name, "2.0.0", 1.5),)),
+    ],
+    ids=["single", "stack"],
+)
+def test_vision_corruption_transforms_run_where_the_registry_lacks_the_entry(
+    make_op,
+) -> None:
+    # A spawned worker only sees registrations made by modules it imports.
+    descriptor = _strength_descriptor(name="_test_seeded_gain", uses_randomness=True)
+    register_corruption(descriptor.name, descriptor=descriptor)(_seeded_gain)
+    image = _image(24, 24)
+    try:
+        op = make_op(descriptor.name)
+        payload = pickle.dumps(op)
+        expected_config = op.to_dict()
+        expected = op({"image": image}, _pcg64())["image"]
+    finally:
+        _unregister_corruption(descriptor.name, "2.0.0")
+
+    worker_op = pickle.loads(payload)
+    assert worker_op.is_stochastic is True
+    assert worker_op.to_dict() == expected_config
+    corrupted = worker_op({"image": image}, _pcg64())["image"]
+    np.testing.assert_array_equal(corrupted, expected)
+    assert not np.array_equal(corrupted, image)
+
+
+def test_vision_corruption_transform_cache_description_is_pinned() -> None:
+    op = VisionCorruptionTransform(name="gaussian_noise", version="2.0.0", severity=3)
+    config = {
+        "name": "gaussian_noise",
+        "version": "2.0.0",
+        "identity": GAUSSIAN_NOISE_IDENTITY,
+        "severity": 3,
+        "image_key": "image",
+        "domain": "image",
+    }
+    assert op.to_dict() == config
+    assert _describe_transform(op) == {
+        "type": "justdata.vision.host.corruptions.registry.VisionCorruptionTransform",
+        "is_stochastic": True,
+        "config": config,
+    }
 
 
 def test_vision_host_helpers_reuse_core_implementations() -> None:

@@ -52,6 +52,15 @@ Use `allow_override=True` only when an experimental protocol explicitly permits 
 `parse_device_from_row`, `parse_city_from_row`, `parse_source_recording_id`) are exported from
 `justdata.acoustic.dcase2025`.
 
+Load DCASE data as `dcase2025_task1` with `data_dir`, or as `dcase2025:<path>` for an explicit manifest path (relative
+paths are looked up under `data_dir` first when one is given). `dcase2025_task1:<path>` names and a bare `dcase2025:`
+without `data_dir` raise `ValueError`.
+
+A manifest (`dcase2025:`, `dcase2025_task1`, or `local_audio:`) in which some rows carry a `split` / `subset` /
+`partition` value and others do not raises `ValueError` naming the first split-less row, because that row would be
+served to every requested split, including both a stats split and a test split. A manifest in which no row has a split
+value serves every row to each requested split.
+
 ## Source stats for DCASE device A
 
 `justdata.acoustic.stats.compute_feature_stats` requires a single-host (`topology.process_count == 1`) evaluation-mode

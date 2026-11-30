@@ -179,7 +179,9 @@ Both `justdata.inventory.v2` snapshots and `justdata.cache.v2` caches share the 
 - **`records.arrow`:** Uncompressed Arrow IPC file (`record_batch_size=256`) storing non-`metadata` ndarray leaves under
   positional columns (`col_0`, `col_1`, ...) of type `struct<data: large_binary, shape: list<item: int64>>` holding
   C-contiguous little-endian raw bytes.
-- **`report.json`:** Written and SHA-256-bound into `manifest.json` for `justdata.inventory.v2` snapshots.
+- **`report.json`:** Written and SHA-256-bound into `manifest.json` for `justdata.inventory.v2` snapshots;
+  `open_inventory` requires that binding and raises `InventoryLoadError` (`"invalid_snapshot"`) when the manifest
+  `fingerprint` is empty, independent of `verify_sha256`.
 
 Storage safety rules:
 
@@ -188,11 +190,13 @@ Storage safety rules:
   `SIGBUS`). `admit_inventory` fails with `snapshot_exists` if `snapshot_dir` already exists.
 - **Main-process verification & lazy worker `mmap`:** `open_inventory` (default `verify_sha256=True`) and
   `inspect_cache` perform full byte-size and SHA-256 verification once in the main process before spawning workers.
-  `CachePolicy` opens run fast $O(1)$ manifest, byte-size, and Arrow magic/footer checks. `ArrowRecordStore` pickles
-  only `(path, manifest, mmap)` and `AdmittedInventory` pickles `(path, report, manifest, schema.to_dict(), mmap)`,
-  opening memory-mapped readers lazily inside each worker. Pass `mmap=False` on network filesystems where memory mapping
-  is unsafe.
-- **Fail-fast v1 rejection:** Opening a v1 `records.tfrecord`, `justdata.inventory.v1`, or `justdata.cache.v1` directory
+  `CachePolicy` opens run fast manifest, byte-size, Arrow magic/footer, and Arrow schema checks plus first/last
+  `records.arrow` `RecordBatch` row-count checks, without re-hashing payloads. `ArrowRecordStore` pickles only
+  `(path, manifest, mmap)` and `AdmittedInventory` pickles `(path, report, manifest, schema.to_dict(), mmap)`, opening
+  memory-mapped readers lazily inside each worker. Pass `mmap=False` on network filesystems where memory mapping is
+  unsafe.
+- **Fail-fast v1 rejection:** Opening a `records.tfrecord` file, or a directory holding `records.tfrecord` or a
+  `manifest.json` whose `schema` is `justdata.inventory.v1`, `justdata.cache.v1`, or any other `justdata.*.v1` name
   raises `InventoryLoadError` (`issue["code"] == "unsupported_v1_format"`) or `CacheError`
   (`code == "unsupported_v1_format"`), and `inspect_cache(path)` returns `{"state": "unsupported_v1_format", ...}`.
 
@@ -250,12 +254,10 @@ Key caching contracts:
   `iter_*(epoch != 0)` raises `ValueError`. A frozen stochastic `host_preprocess` at `"host_preprocessed"` leaves
   `host_augment` on its full-pipeline host `op_index` (`HostStage.op_index_offset`), so epoch 0 of the cached bundle
   reproduces the uncached run exactly.
-- **Multi-host behavior:** Host cutpoints (`"host_preprocessed"`, `"host_ready"`) can build independently on node-local
-  SSD or reuse pre-materialized shared caches; simultaneous misses from multiple hosts on the same shared host-cache
-  path fail fast with `CacheError(code="concurrent_multihost_build")`. `"device_frontend"` materialization in
-  `justdata.jax.etl` requires single-host execution (`topology.process_count == 1`), so multi-host jobs must
-  pre-materialize `"device_frontend"` caches once on a single host before reuse (a multi-host cache miss raises
-  `ValueError`).
+- **Multi-host behavior:** Every cutpoint, `"device_frontend"` included, can build independently on node-local SSD (each
+  host materializes the full cache) or reuse pre-materialized shared caches; simultaneous misses from multiple hosts on
+  the same shared cache path fail fast with `CacheError(code="concurrent_multihost_build")`. Build caches on node-local
+  SSD or pre-materialize once before launching multi-host jobs.
 - **Structured error codes (`CacheError.code`):** `"unsupported_v1_format"`, `"stochastic_upstream"`, `"incompatible"`,
   `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`, and `"corrupt"`.
 

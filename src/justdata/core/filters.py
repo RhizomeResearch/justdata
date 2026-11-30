@@ -235,31 +235,31 @@ def _groupby_metadata_arrow(
     if n_rows == 0:
         return {}
 
-    col_specs: list[Any | None] = []
+    col_specs: list[Any] = []
     for key in normalized_keys:
         resolved = _resolve_arrow_metadata_column(store, key)
         if resolved is _UNSUPPORTED_COLUMN:
             return None
+        if resolved is None:
+            # An absent column matches no criterion, so no group could select a record.
+            return {}
         col_specs.append(resolved)
 
+    # One Arrow column holds one type, so a boolean never shares a column with a number.
     if len(normalized_keys) == 1:
         key_name = normalized_keys[0]
-        spec = col_specs[0]
-        unique_vals: list[Any] = (
-            [None] if spec is None else table.column(spec.id).unique().to_pylist()
-        )
+        unique_vals: list[Any] = table.column(col_specs[0].id).unique().to_pylist()
         filter_groups: dict[Any, MetadataFilter] = {}
         for val in unique_vals:
-            if val not in filter_groups:
+            if not _is_nan(val) and val not in filter_groups:
                 filter_groups[val] = filter_by_metadata(**{key_name: val})
         return filter_groups
 
-    col_lists = [
-        [None] * n_rows if spec is None else table.column(spec.id).to_pylist()
-        for spec in col_specs
-    ]
+    col_lists = [table.column(spec.id).to_pylist() for spec in col_specs]
     filter_groups = {}
     for row_tuple in dict.fromkeys(zip(*col_lists, strict=True)):
+        if any(_is_nan(val) for val in row_tuple):
+            continue
         criteria = dict(zip(normalized_keys, row_tuple, strict=True))
         filter_groups[row_tuple] = filter_by_metadata(**criteria)
     return filter_groups
@@ -332,6 +332,13 @@ class MetadataFilter:
                         f"got {type(child).__name__}."
                     )
             object.__setattr__(self, "children", normalized_children)
+            # Composite evaluation and serialization consult only children, so a
+            # predicate or criteria here would be silently ignored.
+            if self.predicate is not None or self.criteria is not None:
+                raise ValueError(
+                    "MetadataFilter.children cannot be combined with predicate or "
+                    "criteria; compose filters with `&`."
+                )
 
         if self.predicate is not None and not callable(self.predicate):
             raise TypeError("MetadataFilter.predicate must be callable or None.")
@@ -534,6 +541,10 @@ def _hashable_value(value: Any) -> Any:
     return value
 
 
+def _is_nan(value: Any) -> bool:
+    return isinstance(value, float) and math.isnan(value)
+
+
 def groupby_metadata(
     source: RecordSource,
     keys: str | Sequence[str],
@@ -551,27 +562,41 @@ def groupby_metadata(
         if vectorized is not None:
             return vectorized
 
-    group_tuples: list[tuple[Any, ...]] = []
-    seen_tuples: set[tuple[Any, ...]] = set()
+    # Deduplicate with the boolean strictness of ``_scalar_equal`` so ``True`` and ``1``
+    # stay separate groups instead of merging under Python equality.
+    group_tuples: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     for index in range(len(source)):
         metadata = source.get_record_metadata(index)
         raw_values: list[Any] = []
         for key in normalized_keys:
             found, raw_val = _lookup_metadata_key(metadata, key)
-            raw_values.append(_hashable_value(python_value(raw_val)) if found else None)
-        row_tuple = tuple(raw_values)
-        if row_tuple not in seen_tuples:
-            seen_tuples.add(row_tuple)
-            group_tuples.append(row_tuple)
+            if not found:
+                # A missing key never matches, so the record belongs to no group.
+                break
+            value = _hashable_value(python_value(raw_val))
+            if _is_nan(value):
+                # NaN equals nothing, so no filter could select the record.
+                break
+            raw_values.append(value)
+        else:
+            row_tuple = tuple(raw_values)
+            strict_key = tuple((isinstance(v, bool), v) for v in row_tuple)
+            group_tuples.setdefault(strict_key, row_tuple)
 
     filter_groups: dict[Any, MetadataFilter] = {}
-    for row_tuple in group_tuples:
+    for row_tuple in group_tuples.values():
         if len(normalized_keys) == 1:
             group_key = row_tuple[0]
             criteria = {normalized_keys[0]: row_tuple[0]}
         else:
             group_key = row_tuple
             criteria = dict(zip(normalized_keys, row_tuple, strict=True))
+        if group_key in filter_groups:
+            raise ValueError(
+                f"groupby_metadata keys {list(normalized_keys)!r} hold both a boolean and "
+                f"an equal number ({group_key!r}); these are separate groups that one "
+                "result key cannot represent."
+            )
         filter_groups[group_key] = filter_by_metadata(**criteria)
     return filter_groups
 

@@ -1263,6 +1263,26 @@ def _parse_int_list(raw: list[str]) -> list[int]:
     return out
 
 
+def _merge_resources_report(report: dict[str, Any], res_data: dict[str, Any]) -> None:
+    if res_data.get("multihost_scaling") is not None:
+        report["multihost_scaling"] = res_data["multihost_scaling"]
+    if res_data.get("dense_profiles"):
+        report["dense_profiles"] = res_data["dense_profiles"]
+    if res_data.get("cache_check") is not None:
+        report["cache_check"] = res_data["cache_check"]
+    res_shm = res_data.get("shm_audit", {})
+    report["shm_audit"]["total_leaked_segments"] = int(
+        report["shm_audit"]["total_leaked_segments"]
+    ) + int(res_shm.get("total_leaked_segments", 0))
+    report["shm_audit"]["peak_dev_shm_mib"] = round(
+        max(
+            float(report["shm_audit"]["peak_dev_shm_mib"]),
+            float(res_shm.get("peak_dev_shm_mib", 0.0)),
+        ),
+        2,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1396,21 +1416,9 @@ def main() -> None:
         }
 
         if args.merge_resources_json is not None:
-            res_data = json.loads(args.merge_resources_json.read_text(encoding="utf-8"))
-            if res_data.get("multihost_scaling") is not None:
-                report["multihost_scaling"] = res_data["multihost_scaling"]
-            if res_data.get("dense_profiles"):
-                report["dense_profiles"] = res_data["dense_profiles"]
-            res_shm = res_data.get("shm_audit", {})
-            report["shm_audit"]["total_leaked_segments"] = int(
-                report["shm_audit"]["total_leaked_segments"]
-            ) + int(res_shm.get("total_leaked_segments", 0))
-            report["shm_audit"]["peak_dev_shm_mib"] = round(
-                max(
-                    float(report["shm_audit"]["peak_dev_shm_mib"]),
-                    float(res_shm.get("peak_dev_shm_mib", 0.0)),
-                ),
-                2,
+            _merge_resources_report(
+                report,
+                json.loads(args.merge_resources_json.read_text(encoding="utf-8")),
             )
 
         if args.json_out is not None:

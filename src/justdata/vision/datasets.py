@@ -36,7 +36,13 @@ def _load_hf_vision_record_sources(
 ) -> list[RecordSource]:
     from justdata.vision.host.sources.hf import load_huggingface_vision_splits
 
-    return list(load_huggingface_vision_splits(dataset_name, splits, data_dir=data_dir))
+    # Label-free splits serve self-supervised specs; load() rejects a spec whose
+    # host_schema needs ``label`` over them.
+    return list(
+        load_huggingface_vision_splits(
+            dataset_name, splits, data_dir=data_dir, require_label=False
+        )
+    )
 
 
 @register_source_loader("zenodo:")

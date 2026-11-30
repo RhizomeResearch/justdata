@@ -9,6 +9,7 @@ from filelock import FileLock
 import numpy as np
 import pytest
 
+from justdata.core._storage import ArrowRecordStore
 from justdata.core.cache import (
     CacheError,
     CachePolicy,
@@ -343,6 +344,62 @@ def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
         np.testing.assert_array_equal(got, want)
 
 
+def test_canonical_etl_over_frozen_preprocess_cache_keeps_augment_op_index(
+    tmp_path: Path,
+) -> None:
+    # The canonical-order ETL stream over a "host_preprocessed" tail plan must
+    # draw host_augment noise at the same full-pipeline op_index as the uncached
+    # plan, so both yield identical features per global_record_index.
+    from justdata.jax.etl import iter_valid_device_batches
+
+    source = _source([1, 2, 3, 4, 5, 6])
+    spec = SyntheticV2Spec(
+        feature_shape=(2, 2),
+        host_scale=2.0,
+        stochastic_preprocess=True,
+        stochastic_host=True,
+    )
+    train_opts = LoaderOptions(global_batch_size=2, mode="train", seed=5, num_workers=0)
+    policy = CachePolicy(
+        tmp_path / "frozen_pre_etl",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+        allow_stochastic_freeze=True,
+    )
+    cached = load(
+        source,
+        None,
+        spec,
+        loader_options=train_opts,
+        topology=TopologySpec(),
+        cache=policy,
+    )
+    assert cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
+    uncached = load(
+        source, None, spec, loader_options=train_opts, topology=TopologySpec()
+    )
+
+    def _features_by_index(bundle: Any) -> dict[int, np.ndarray]:
+        out: dict[int, np.ndarray] = {}
+        for batch, indices in iter_valid_device_batches(
+            bundle._source,
+            bundle._plan,
+            loader_options=train_opts,
+            topology=TopologySpec(),
+            canonical_order=True,
+            epoch=0,
+        ):
+            for row, idx in enumerate(indices.tolist()):
+                out[idx] = np.asarray(batch["features"][row])
+        return out
+
+    cached_features = _features_by_index(cached)
+    uncached_features = _features_by_index(uncached)
+    assert sorted(cached_features) == sorted(uncached_features) == list(range(6))
+    for idx, want in uncached_features.items():
+        np.testing.assert_array_equal(cached_features[idx], want)
+
+
 def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> None:
     source = _source([1, 2, 3, 4])
     spec = SyntheticV2Spec(feature_shape=(2, 2), host_scale=2.0)
@@ -410,3 +467,61 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
             expected_fingerprint=fp,
         )
     assert v1_err.value.code == "unsupported_v1_format"
+
+
+def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_contention(
+    tmp_path: Path,
+) -> None:
+    # Every host of a multi-host job builds the whole device_frontend cache on its
+    # own node-local path; only simultaneous misses on one shared path fail fast.
+    values = [1, 2, 3, 4, 5]
+    source = _source(values)
+    spec = SyntheticV2Spec(
+        feature_shape=(2, 2), host_scale=1.5, include_frontend_cutpoint=True
+    )
+    for process_index in (0, 1):
+        node_local = tmp_path / f"node{process_index}"
+        node_local.mkdir()
+        policy = CachePolicy(
+            node_local / "fe_cache",
+            cutpoint="device_frontend",
+            max_bytes=16 * 1024 * 1024,
+            max_examples=100,
+        )
+        bundle = load(
+            source,
+            None,
+            spec,
+            loader_options=_eval_opts(),
+            topology=TopologySpec(process_index=process_index, process_count=2),
+            cache=policy,
+        )
+        assert bundle.config.to_dict()["cache"]["cutpoint"] == "device_frontend"
+        with ArrowRecordStore.open(policy.path) as store:
+            assert len(store) == len(values)
+            for idx, val in enumerate(values):
+                # host_scale=1.5 then the frontend op's scale=2.0
+                np.testing.assert_allclose(
+                    store[idx]["features"], np.full((2, 2), 3.0 * val), atol=1e-5
+                )
+
+    shared = tmp_path / "shared_fe_cache"
+    with FileLock(f"{shared.absolute()}.lock", timeout=0):
+        with pytest.raises(
+            CacheError,
+            match="Multiple hosts missed simultaneously on shared cache path",
+        ) as cont_err:
+            load(
+                source,
+                None,
+                spec,
+                loader_options=_eval_opts(),
+                topology=TopologySpec(process_index=0, process_count=2),
+                cache=CachePolicy(
+                    shared,
+                    cutpoint="device_frontend",
+                    max_bytes=16 * 1024 * 1024,
+                    max_examples=100,
+                ),
+            )
+    assert cont_err.value.code == "concurrent_multihost_build"

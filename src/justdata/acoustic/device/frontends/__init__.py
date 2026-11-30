@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import dataclasses
 from dataclasses import dataclass
-import json
 from typing import Any
 
 import jax
@@ -36,6 +35,7 @@ from justdata.acoustic.device.frontends.stft import (
     stft_magnitude,
     stft_power_spectrogram,
 )
+from justdata.core.executed_config import canonical_config_json
 from justdata.core.protocols import OpScope
 
 DEVICE_FRONTENDS: dict[str, Callable[..., jax.Array]] = {
@@ -115,7 +115,7 @@ class AcousticFrontendOp:
     def __hash__(self) -> int:
         return hash(
             (
-                json.dumps(self.frontend, sort_keys=True, separators=(",", ":")),
+                canonical_config_json(self.frontend),
                 self.apply_norm,
                 self.waveform_key,
                 self.waveform_length_key,
@@ -134,7 +134,10 @@ class AcousticFrontendOp:
     ) -> dict[str, Any]:
         del key
         if self.waveform_key not in batch:
-            return dict(batch)
+            raise KeyError(
+                f"AcousticFrontendOp waveform key {self.waveform_key!r} not "
+                f"found in device batch; available keys: {sorted(batch)}."
+            )
 
         wf = jnp.asarray(batch[self.waveform_key], dtype=jnp.float32)
         cfg = self.frontend

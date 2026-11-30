@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
 from typing import Any, Literal, Self, get_args
@@ -39,6 +39,7 @@ DurationPolicy = Literal[
 ]
 LabelTransformMode = Literal["index", "one_hot", "multi_hot", "text", "event_frames"]
 ResamplerMode = Literal["soxr", "identity"]
+ResampleQuality = Literal["QQ", "LQ", "MQ", "HQ", "VHQ"]
 FilterbankImpl = Literal[
     "kaldi_compatible",
     "slaney",
@@ -50,6 +51,20 @@ AudioDomain = Literal["waveform", "spectrogram"]
 ShiftMode = Literal["roll", "zero"]
 NoiseKind = Literal["white", "pink", "brown"]
 CodecKind = Literal["mulaw", "alaw", "mp3_proxy"]
+WaveformAugmentName = Literal[
+    "random_gain",
+    "time_shift",
+    "random_time_shift",
+    "random_crop",
+    "additive_noise",
+    "colored_noise",
+    "polarity_inversion",
+    "random_clipping",
+    "dynamic_range_compression",
+    "rir_convolution",
+    "speed_perturb",
+    "codec_simulation",
+]
 CutMixAxes = Literal["time", "frequency", "time_frequency"]
 MixStyleMode = Literal["global", "frequency", "channel"]
 TrainSegmentMode = Literal[
@@ -88,22 +103,18 @@ FeatureNormKind = Literal[
 _SUPPORTED_CUTPOINTS: tuple[str, ...] = get_args(ResolvedCutpoint)
 _VALID_START_CUTPOINTS: frozenset[str | None] = frozenset({None, *_SUPPORTED_CUTPOINTS})
 _AST_TIME_AXIS: dict[str, int] = {"btf": 0, "bft": 1, "bcft": 2, "btfc": 0}
-_WAVEFORM_AUG_NAMES: frozenset[str] = frozenset(
-    {
-        "random_gain",
-        "time_shift",
-        "random_time_shift",
-        "random_crop",
-        "additive_noise",
-        "colored_noise",
-        "polarity_inversion",
-        "random_clipping",
-        "dynamic_range_compression",
-        "rir_convolution",
-        "speed_perturb",
-        "codec_simulation",
-    }
-)
+_WAVEFORM_AUG_NAMES: frozenset[str] = frozenset(get_args(WaveformAugmentName))
+# Each filterbank hard-codes its mel scale and normalization; only `htk` reads
+# `mel_norm`, so any other combination would be hashed but silently ignored.
+_FILTERBANK_SCALE_AND_NORMS: dict[
+    FilterbankImpl, tuple[MelScale, tuple[MelNorm, ...]]
+] = {
+    "slaney": ("slaney", ("slaney",)),
+    "htk": ("htk", get_args(MelNorm)),
+    "kaldi_compatible": ("htk", ("none",)),
+    "torchaudio": ("htk", ("none",)),
+    "efficientat_kaldi": ("htk", ("none",)),
+}
 
 
 def _ensure_literal(field_name: str, value: Any, allowed: set[Any]) -> None:
@@ -156,6 +167,152 @@ def _get_field(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+_SPECTROGRAM_AUG_NAMES: frozenset[str] = frozenset(
+    {
+        "spec_augment",
+        "specaugment",
+        "frequency_mask",
+        "time_mask",
+        "spectrogram_time_roll",
+        "mel_bin_shift",
+        "time_frequency_erasing",
+        "random_eq",
+        "patchout",
+        "passt_patchout",
+    }
+)
+_BATCH_AUG_NAMES: frozenset[str] = frozenset(
+    {
+        "wavmix",
+        "mixup",
+        "cutmix",
+        "cutmix_spec",
+        "batch_mixstyle",
+        "mixstyle",
+        "frequency_mixstyle",
+    }
+)
+_BATCH_ALIASES: dict[str, str] = {
+    "cutmix": "cutmix_spec",
+    "mixstyle": "batch_mixstyle",
+}
+
+
+def _as_dict_if_structured(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise TypeError(f"Expected a dataclass or mapping, got {type(value).__name__}.")
+
+
+def _normalize_aug_specs(
+    raw: Any,
+    *,
+    canonical: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    if raw is None or raw is False:
+        return []
+    alias = canonical or {}
+    if isinstance(raw, str):
+        return [{"name": alias.get(raw, raw)}]
+    if isinstance(raw, Mapping):
+        if "name" in raw:
+            spec = dict(raw)
+            name = str(spec["name"])
+            spec["name"] = alias.get(name, name)
+            return [spec]
+        specs: list[dict[str, Any]] = []
+        for raw_name, val in raw.items():
+            if val is None or val is False:
+                continue
+            name = alias.get(str(raw_name), str(raw_name))
+            if val is True:
+                specs.append({"name": name})
+            elif isinstance(val, Mapping):
+                specs.append({"name": name, **dict(val)})
+            elif is_dataclass(val) and not isinstance(val, type):
+                specs.append({"name": name, **asdict(val)})
+            else:
+                specs.append({"name": name, "config": val})
+        return specs
+    if isinstance(raw, Sequence):
+        specs = []
+        for item in raw:
+            specs.extend(_normalize_aug_specs(item, canonical=alias))
+        return specs
+    raise TypeError(
+        f"Unsupported augmentation specification type: {type(raw).__name__}"
+    )
+
+
+def _unwrap_spec_kwargs(spec: Mapping[str, Any]) -> dict[str, Any]:
+    kwargs = dict(spec)
+    kwargs.pop("name", None)
+    nested = kwargs.pop("config", None)
+    if nested is not None:
+        merged = _as_dict_if_structured(nested)
+        merged.update({k: v for k, v in kwargs.items() if v is not None})
+        return merged
+    return kwargs
+
+
+def _extract_device_aug_specs(
+    preset: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return ``(spectrogram_specs, batch_specs)`` extracted from ``preset``."""
+    train_augment = _get_field(preset, "train_augment", None) or {}
+    if not isinstance(train_augment, Mapping):
+        train_augment = {}
+
+    raw_spec = _get_field(preset, "spectrogram_augmentations", None)
+    if raw_spec is None:
+        if "spectrogram" in train_augment:
+            raw_spec = train_augment["spectrogram"]
+        else:
+            raw_spec = {
+                k: v for k, v in train_augment.items() if k in _SPECTROGRAM_AUG_NAMES
+            }
+
+    raw_batch = _get_field(preset, "batch_augmentations", None)
+    if raw_batch is None:
+        if "batch" in train_augment:
+            raw_batch = train_augment["batch"]
+        else:
+            raw_batch = {
+                k: v for k, v in train_augment.items() if k in _BATCH_AUG_NAMES
+            }
+
+    spec_specs = _normalize_aug_specs(
+        raw_spec, canonical={"patchout": "passt_patchout"}
+    )
+    batch_specs = _normalize_aug_specs(raw_batch, canonical=_BATCH_ALIASES)
+
+    # Promote batch-level mixstyle specs declared under spectrogram augmentations.
+    kept_spec_specs: list[dict[str, Any]] = []
+    for spec in spec_specs:
+        name = spec["name"]
+        if name == "none":
+            continue
+        if name == "mixstyle":
+            promoted = dict(spec)
+            promoted["name"] = "batch_mixstyle"
+            promoted.setdefault("mix", "global")
+            batch_specs.append(promoted)
+        elif name == "frequency_mixstyle":
+            promoted = dict(spec)
+            promoted["name"] = "batch_mixstyle"
+            promoted.setdefault("mix", "frequency")
+            batch_specs.append(promoted)
+        else:
+            kept_spec_specs.append(spec)
+
+    filtered_batch = [s for s in batch_specs if s["name"] != "none"]
+    return kept_spec_specs, filtered_batch
 
 
 def _collect_acoustic_backend_versions() -> dict[str, str]:
@@ -323,6 +480,11 @@ class RIRConvolutionConfig(_SerializableConfig):
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
+        if self.rir_dataset is not None:
+            raise ValueError(
+                "rir_dataset loading is not implemented; pass an explicit rir array "
+                "to RIRConvolution"
+            )
         return self
 
 
@@ -348,14 +510,11 @@ class SpeedPerturbConfig(_SerializableConfig):
 class CodecSimulationConfig(_SerializableConfig):
     prob: float = 0.2
     codec: CodecKind = "mulaw"
-    bitrate: int | None = None
 
     def validate(self) -> Self:
         _ensure_probability("prob", self.prob)
         if self.codec not in get_args(CodecKind):
             raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
-        if self.bitrate is not None and self.bitrate <= 0:
-            raise ValueError("bitrate must be positive when set")
         return self
 
 
@@ -549,6 +708,14 @@ class MelConfig(_SerializableConfig):
             self.filterbank_impl,
             set(get_args(FilterbankImpl)),
         )
+        scale, norms = _FILTERBANK_SCALE_AND_NORMS[self.filterbank_impl]
+        if self.mel_scale != scale or self.mel_norm not in norms:
+            allowed_norms = " or ".join(repr(norm) for norm in norms)
+            raise ValueError(
+                f"filterbank_impl={self.filterbank_impl!r} requires "
+                f"mel_scale={scale!r} and mel_norm={allowed_norms}; got "
+                f"mel_scale={self.mel_scale!r}, mel_norm={self.mel_norm!r}"
+            )
         return self
 
 
@@ -588,8 +755,8 @@ class LogCompressionConfig(_SerializableConfig):
 @dataclass(frozen=True)
 class FeatureNormConfig(_SerializableConfig):
     kind: FeatureNormKind = "none"
-    mean: tuple[float, ...] | str | None = None
-    std: tuple[float, ...] | str | None = None
+    mean: tuple[float, ...] | None = None
+    std: tuple[float, ...] | None = None
     scale: tuple[float, ...] | float | None = None
     bias: tuple[float, ...] | float | None = None
     axes: tuple[str, ...] = ()
@@ -606,8 +773,11 @@ class FeatureNormConfig(_SerializableConfig):
     def validate(self) -> Self:
         _ensure_literal("kind", self.kind, set(get_args(FeatureNormKind)))
         for field_name, value in (("mean", self.mean), ("std", self.std)):
-            if value is not None and not isinstance(value, (tuple, str)):
-                raise ValueError(f"{field_name} must be a tuple, string, or None")
+            if value is not None and not isinstance(value, tuple):
+                raise ValueError(
+                    f"{field_name} must be a tuple of floats or None; "
+                    "path references are not supported"
+                )
         for field_name, value in (("scale", self.scale), ("bias", self.bias)):
             if value is not None and not isinstance(value, (tuple, int, float)):
                 raise ValueError(f"{field_name} must be a tuple, number, or None")
@@ -651,6 +821,17 @@ class FrontendConfig(_SerializableConfig):
             raise ValueError("log must be a LogCompressionConfig or None")
         if not isinstance(self.norm, FeatureNormConfig):
             raise ValueError("norm must be a FeatureNormConfig")
+        if (
+            self.stft is not None
+            and self.mel is not None
+            and self.mel.f_max is not None
+        ):
+            nyquist = self.stft.sample_rate / 2
+            if self.mel.f_max > nyquist:
+                raise ValueError(
+                    f"f_max must not exceed Nyquist frequency: mel.f_max="
+                    f"{self.mel.f_max} > stft.sample_rate / 2 = {nyquist}"
+                )
         _ensure_positive("n_mfcc", self.n_mfcc)
         return self
 
@@ -679,14 +860,15 @@ class LabelTransformConfig(_SerializableConfig):
             raise ValueError("class_names must be a tuple or None")
         if not 0.0 <= self.smoothing < 1.0:
             raise ValueError("smoothing must be in [0, 1)")
-        if self.num_frames is not None:
-            _ensure_positive("num_frames", self.num_frames)
-        if self.frame_hop_seconds is not None:
-            _ensure_positive("frame_hop_seconds", self.frame_hop_seconds)
-        if self.hop_length is not None:
-            _ensure_positive("hop_length", self.hop_length)
-        if self.sample_rate is not None:
-            _ensure_positive("sample_rate", self.sample_rate)
+        # These fields stay declared only so serialized configs and preset hashes
+        # keep their shape; no transform rasterizes event lists from them.
+        for name in ("num_frames", "frame_hop_seconds", "hop_length", "sample_rate"):
+            if getattr(self, name) is not None:
+                raise ValueError(
+                    f"LabelTransformConfig.{name} must be None: event lists are not "
+                    "rasterized; supply event_frames labels as dense [T_frames, C] "
+                    "arrays"
+                )
         return self
 
 
@@ -717,6 +899,41 @@ def _frequency_bins(frontend: FrontendConfig) -> int | None:
     if frontend.mel is not None:
         return frontend.mel.n_mels
     return None
+
+
+def _frontend_time_frequency(
+    frontend: FrontendConfig,
+    *,
+    num_samples: int | None,
+    ast_target_length: int | None,
+) -> tuple[int | None, int | None]:
+    """Return the ``(time, frequency)`` extent ``frontend`` emits for ``num_samples`` samples."""
+    if frontend_output_kind(frontend) == "waveform":
+        return num_samples, None
+    frequency = _frequency_bins(frontend)
+    if frontend.name == "ast_kaldi_fbank":
+        return ast_target_length, frequency
+    stft = frontend.stft
+    if num_samples is None or stft is None:
+        return None, frequency
+    if frontend.name == "efficientat_logmel":
+        # Pre-emphasis consumes one sample and EfficientAT frames with an n_fft-long window.
+        time = compute_num_frames(
+            max(num_samples - 1, 0),
+            n_fft=stft.n_fft,
+            win_length=stft.n_fft,
+            hop_length=stft.hop_length,
+            center=stft.center,
+        )
+    else:
+        time = compute_num_frames(
+            num_samples,
+            n_fft=stft.n_fft,
+            win_length=stft.win_length,
+            hop_length=stft.hop_length,
+            center=stft.center,
+        )
+    return time, frequency
 
 
 def _fixed_eval_view_count(preset: AudioPreset | Mapping[str, Any]) -> int | None:
@@ -791,22 +1008,19 @@ def expected_audio_static_shape(
     if duration is None or sample_rate is None:
         return None
 
-    num_samples = round(duration * sample_rate)
-    if output_kind == "waveform":
-        time: int | None = num_samples
-        frequency: int | None = None
-    else:
-        if frontend.stft is None:
-            return None
-        time = compute_num_frames(
-            num_samples,
-            n_fft=frontend.stft.n_fft,
-            win_length=frontend.stft.win_length,
-            hop_length=frontend.stft.hop_length,
-            center=frontend.stft.center,
+    ast_target_length: int | None = None
+    if frontend.name == "ast_kaldi_fbank":
+        ast_target_length = _resolve_ast_target_length(
+            layout, None, _ast_config_dict(preset)
         )
-        frequency = _frequency_bins(frontend)
+    elif output_kind == "features" and frontend.stft is None:
+        return None
 
+    time, frequency = _frontend_time_frequency(
+        frontend,
+        num_samples=round(duration * sample_rate),
+        ast_target_length=ast_target_length,
+    )
     shape = unbatched_shape_for_layout(
         layout,
         output_kind=output_kind,
@@ -817,12 +1031,12 @@ def expected_audio_static_shape(
     return (view_count,) + shape if view_count is not None else shape
 
 
-def _ast_config_dict(preset: AudioPreset) -> dict[str, Any]:
+def _ast_config_dict(preset: AudioPreset | Mapping[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    if isinstance(preset.metadata.get("ast"), Mapping):
-        merged.update(preset.metadata["ast"])
-    if isinstance(preset.train_augment.get("ast"), Mapping):
-        merged.update(preset.train_augment["ast"])
+    for section in ("metadata", "train_augment"):
+        ast_cfg = (_get_field(preset, section) or {}).get("ast")
+        if isinstance(ast_cfg, Mapping):
+            merged.update(ast_cfg)
     return merged
 
 
@@ -929,6 +1143,13 @@ class AudioPreset(PipelineSpec):
         if self.static_shape is not None and not isinstance(self.static_shape, tuple):
             raise ValueError("static_shape must be a tuple or None")
         _ensure_literal("dtype", self.dtype, set(get_args(AudioDtype)))
+        # The field stays only so serialized presets and their hashes are unchanged;
+        # compile derives evaluation views from ``segment`` and never reads it.
+        if self.eval_views:
+            raise ValueError(
+                "eval_views must be empty; configure evaluation views with "
+                "segment.eval_mode='multi_crop' and segment.num_views."
+            )
         if not isinstance(self.augment_eval, bool):
             raise TypeError(
                 f"augment_eval must be a bool; got {type(self.augment_eval).__name__}."
@@ -954,36 +1175,16 @@ class AudioPreset(PipelineSpec):
         resolved_output_key = self.output_key or default_output_key(self.frontend)
 
         # Canonical device_frontend shape: [T, C] for raw_waveform or [T_frames, F, C] for spectrograms.
-        if output_kind == "waveform":
-            frontend_sample_shape: tuple[int | None, ...] = (
-                host_time_samples,
-                channels,
-            )
-        elif self.frontend.name == "ast_kaldi_fbank":
-            freq_bins = _frequency_bins(self.frontend)
-            frontend_sample_shape = (ast_target_length, freq_bins, channels)
-        else:
-            freq_bins = _frequency_bins(self.frontend)
-            if host_time_samples is None or self.frontend.stft is None:
-                time_frames: int | None = None
-            elif self.frontend.name == "efficientat_logmel":
-                eff_samples = max(host_time_samples - 1, 0)
-                time_frames = compute_num_frames(
-                    eff_samples,
-                    n_fft=self.frontend.stft.n_fft,
-                    win_length=self.frontend.stft.n_fft,
-                    hop_length=self.frontend.stft.hop_length,
-                    center=self.frontend.stft.center,
-                )
-            else:
-                time_frames = compute_num_frames(
-                    host_time_samples,
-                    n_fft=self.frontend.stft.n_fft,
-                    win_length=self.frontend.stft.win_length,
-                    hop_length=self.frontend.stft.hop_length,
-                    center=self.frontend.stft.center,
-                )
-            frontend_sample_shape = (time_frames, freq_bins, channels)
+        time, frequency = _frontend_time_frequency(
+            self.frontend,
+            num_samples=host_time_samples,
+            ast_target_length=ast_target_length,
+        )
+        frontend_sample_shape: tuple[int | None, ...] = (
+            (time, channels)
+            if output_kind == "waveform"
+            else (time, frequency, channels)
+        )
 
         if start_cutpoint == "device_frontend":
             feat_shape = (
@@ -1028,22 +1229,37 @@ class AudioPreset(PipelineSpec):
                 channels=channels,
             )
 
-        # When PaSST structured patchout is active in training/augment_eval, time/freq shrink.
+        # Mirror the device builder's Patchout gate so the schema matches what it emits:
+        # structured Patchout drops time/frequency patches, and unstructured Patchout
+        # flattens the time-frequency grid into a token axis.
         apply_aug = (mode == "train") or self.augment_eval
-        if (
-            apply_aug
+        patchout_specs = (
+            [
+                spec
+                for spec in _extract_device_aug_specs(self)[0]
+                if spec["name"] == "passt_patchout"
+            ]
+            if apply_aug
             and not has_view_axis
             and output_kind == "features"
-            and isinstance(self.train_augment, Mapping)
-            and (
-                "patchout" in self.train_augment
-                or "passt_patchout" in self.train_augment
+            and self.frontend.name != "ast_kaldi_fbank"
+            else []
+        )
+        if patchout_specs:
+            channel_axis = {"bcft": 0, "btfc": 2}.get(self.layout)
+            unstructured = any(
+                int(kwargs.get("n_patches", kwargs.get("unstructured", 0))) > 0
+                for kwargs in map(_unwrap_spec_kwargs, patchout_specs)
             )
-        ):
-            unbatched_out = tuple(
-                dim if (self.layout == "bcft" and idx == 0) else None
-                for idx, dim in enumerate(unbatched_out)
-            )
+            if channel_axis is None:
+                unbatched_out = (None,) if unstructured else (None, None)
+            elif unstructured:
+                unbatched_out = (None, unbatched_out[channel_axis])
+            else:
+                unbatched_out = tuple(
+                    dim if idx == channel_axis else None
+                    for idx, dim in enumerate(unbatched_out)
+                )
 
         device_out_shape = (
             (None, num_views, *unbatched_out)
@@ -1256,25 +1472,35 @@ __all__ = [
     "FeatureNormKind",
     "FilterbankImpl",
     "FrontendConfig",
+    "FrontendName",
     "LabelTransformConfig",
     "LabelTransformMode",
     "LogCompressionConfig",
+    "LogKind",
     "MelConfig",
+    "MelNorm",
+    "MelScale",
     "MixStyleMode",
     "NoiseKind",
     "OutputKind",
     "PadPosition",
+    "PresetChannelStrategy",
     "RIRConvolutionConfig",
     "RandomClippingConfig",
     "RandomGainConfig",
     "RandomTimeShiftConfig",
+    "ResampleQuality",
     "ResamplerMode",
     "STFTConfig",
+    "STFTPadMode",
     "SegmentPadMode",
     "SegmentStrategyConfig",
     "ShiftMode",
     "SpeedPerturbConfig",
     "TrainSegmentMode",
+    "WaveformAugmentName",
+    "WaveformNormalization",
+    "WindowKind",
     "compute_num_frames",
     "default_output_key",
     "expected_audio_static_shape",

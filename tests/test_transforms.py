@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from justdata.core.protocols import PipelineMode
 from justdata.jax.prng import fold_sample_keys
 from justdata.vision.device import (
     IMAGENET_NORM,
@@ -514,6 +515,74 @@ class TestDevicePhotometricsAndPipelines:
         assert float(cj_batch["image"].min()) >= 0.0
         assert float(cj_batch["image"].max()) <= 1.0
         assert isinstance(GaussianBlur9x9Op(), GaussianBlur9x9Op)
+
+    @pytest.mark.parametrize("mode", ["train", "eval"])
+    def test_dinov2_device_stage_rejects_global_probs_not_matching_n_global_crops(
+        self, mode: PipelineMode
+    ) -> None:
+        with pytest.raises(
+            ValueError,
+            match=r"global_blur_probs length \(2\) must match n_global_crops \(3\)",
+        ):
+            build_dinov2_device_stage(mode=mode, n_global_crops=3)
+        with pytest.raises(
+            ValueError,
+            match=r"global_solarize_probs length \(2\) must match n_global_crops \(3\)",
+        ):
+            build_dinov2_device_stage(
+                mode=mode, n_global_crops=3, global_blur_probs=(1.0, 0.1, 0.5)
+            )
+        with pytest.raises(
+            ValueError,
+            match=r"global_blur_probs length \(1\) must match n_global_crops \(2\)",
+        ):
+            build_dinov2_device_stage(mode=mode, global_blur_probs=(1.0,))
+
+        stage = build_dinov2_device_stage(
+            mode=mode,
+            n_global_crops=3,
+            global_blur_probs=(1.0, 0.1, 0.5),
+            global_solarize_probs=(0.0, 0.2, 0.1),
+        )
+        if mode == "train":
+            assert stage.is_stochastic
+            (photometric,) = [
+                op for op in stage.ops if isinstance(op, DINOv2PhotometricOp)
+            ]
+            assert photometric.global_blur_probs == (1.0, 0.1, 0.5)
+            assert photometric.global_solarize_probs == (0.0, 0.2, 0.1)
+        else:
+            assert not stage.is_stochastic
+
+    def test_dinov2_train_stage_scales_carried_local_crops_without_n_local_crops(
+        self,
+    ) -> None:
+        stage = build_dinov2_device_stage(
+            mode="train",
+            n_local_crops=0,
+            normalize_image=False,
+            permute_image=False,
+            grayscale_prob=0.0,
+            global_blur_probs=(0.0,),
+            local_blur_prob=0.0,
+            global_solarize_probs=(0.0,),
+            local_solarize_prob=0.0,
+            color_jitter={"probability": 0.0},
+            n_global_crops=1,
+        )
+        batch = {
+            "global_crops": jnp.full((2, 1, 8, 8, 3), 128, dtype=jnp.uint8),
+            "local_crops": jnp.full((2, 2, 4, 4, 3), 128, dtype=jnp.uint8),
+            "global_record_index": jnp.array([0, 1], dtype=jnp.int32),
+            "epoch": jnp.int32(0),
+            "view": jnp.int32(0),
+        }
+        out = jax.jit(stage)(batch, jax.random.key(3))
+        for key in ("global_crops", "local_crops"):
+            assert out[key].dtype == jnp.float32
+            np.testing.assert_allclose(
+                np.asarray(out[key]), 128.0 / 255.0, rtol=0, atol=1e-6
+            )
 
 
 class TestHostCropsAndResize:

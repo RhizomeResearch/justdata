@@ -1,6 +1,7 @@
 import csv
 
 import numpy as np
+import pytest
 
 from justdata.acoustic.host.sources.local import load_local_audio_manifest_splits
 
@@ -88,3 +89,36 @@ def test_local_manifest_preserves_filename_and_clip_id(tmp_path, write_wav_file)
     assert sample["metadata"]["clip_id"] == "clip-train"
     assert sample["waveform"].shape == (8, 1)
     assert int(sample["label"]) == 1
+
+
+def _local_row(name, split):
+    return {
+        "path": f"audio/{name}.wav",
+        "label": "1",
+        "split": split,
+        "clip_id": f"clip-{name}",
+        "source_id": "source-a",
+        "start_time": "0.0",
+        "end_time": "0.0",
+    }
+
+
+def test_local_manifest_mixing_labelled_and_unlabelled_splits_is_rejected(tmp_path):
+    manifest = tmp_path / "manifest.csv"
+    _write_manifest(manifest, [_local_row("train", "train"), _local_row("other", "")])
+
+    with pytest.raises(ValueError, match=r"split value.*data row 2 "):
+        load_local_audio_manifest_splits(
+            f"local_audio:{manifest}", ["train"], decode_audio=False
+        )
+
+
+def test_local_manifest_without_split_values_serves_every_requested_split(tmp_path):
+    manifest = tmp_path / "manifest.csv"
+    _write_manifest(manifest, [_local_row("first", ""), _local_row("second", "")])
+
+    sources = load_local_audio_manifest_splits(
+        f"local_audio:{manifest}", ["train", "eval"], decode_audio=False
+    )
+
+    assert [len(src) for src in sources] == [2, 2]

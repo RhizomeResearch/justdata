@@ -24,13 +24,13 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import hashlib
-import json
 import math
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
+from justdata.core.executed_config import canonical_config_json
 from justdata.vision.host.colorspace import (
     estimate_illuminant,
     linear_to_srgb,
@@ -219,7 +219,7 @@ class CompositeDescriptor:
 
     @property
     def identity(self) -> str:
-        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        payload = canonical_config_json(self.to_dict())
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         return f"composite@{self.version}:sha256:{digest}"
 

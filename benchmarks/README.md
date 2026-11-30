@@ -16,9 +16,10 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
   CPU reference outputs.
 - `benchmarks/benchmark_input_resources.py`: Audits bounded dense-input streaming profiles (`512 × 512`,
   `1,024 × 1,024`, `576 × 1,024`, `1,024 × 576` across 32 and 256 records and prefetch depths 1 and 2, enforcing a 1 GiB
-  additional peak RSS ceiling and zero leaked `/dev/shm` segments), Arrow IPC v2 (`justdata.cache.v2`) cache
-  materialization and 1-byte `quota_exceeded` abort safety, and simulated `jax.distributed` multi-host per-host input
-  scaling (`P = 1, 2, 4` processes at constant `host_batch_size`, verifying `>= 90%` per-host scaling efficiency).
+  additional peak RSS ceiling, peak `/dev/shm` within each cell's recorded `dev_shm_budget_mib`, and zero leaked
+  `/dev/shm` segments), Arrow IPC v2 (`justdata.cache.v2`) cache materialization and 1-byte `quota_exceeded` abort
+  safety, and simulated `jax.distributed` multi-host per-host input scaling (`P = 1, 2, 4` processes at constant
+  `host_batch_size`, verifying `>= 90%` per-host scaling efficiency).
 - `benchmarks/benchmark_performance.py`: Benchmarks standalone v2.0.0 input pipelines (Grain host workers + async
   `DevicePrefetcher` H2D + JIT-compiled `device_transform`) across both `cold_disk` (`posix_fadvise` page-cache
   eviction) and `warm_cache` (mmap-backed `justdata.cache.v2` at `cutpoint="host_preprocessed"`):
@@ -45,12 +46,14 @@ uv run python benchmarks/gpu_preflight.py
 # 2. Bounded dense-input RSS, /dev/shm leak, Arrow IPC cache, and multi-host P=1/2/4 scaling audit
 uv run python benchmarks/benchmark_input_resources.py \
     --multihost-counts 1 2 4 \
+    --multihost-steps 30 \
     --json-out /tmp/resources_report.json
 
 # 3. Standalone input pipeline throughput across cold_disk and warm_cache
 uv run python benchmarks/benchmark_performance.py \
     --read-modes cold_disk warm_cache \
     --batch-sizes 64 \
+    --warmup 10 --steps 40 --num-wavs 256 \
     --json-out /tmp/v2_perf_report.json
 
 # 4. End-to-end Equinox/JAX training step benchmark
@@ -58,38 +61,65 @@ uv run python benchmarks/benchmark_training.py \
     --workloads imagenet_rsb_a2_resnet50 imagenet_classification_vit_b16 dinov2_10crop_vits16 dcase_32k_efficientat \
     --read-modes cold_disk warm_cache \
     --batch-sizes 64 \
+    --warmup 10 --steps 40 --num-wavs 256 \
     --merge-resources-json /tmp/resources_report.json \
     --json-out /tmp/v2_report.json
 ```
 
+These commands use the run lengths and fixture counts of the recorded results below; the script defaults are
+`--warmup 5`, `--steps 20`, `--num-wavs 128`, and `--multihost-steps 20`.
+
 ### Two-environment v1.7.0 vs v2.0.0 non-regression gate
 
 Because `justdata 2.0.0` is strictly TensorFlow-free while `justdata 1.7.0` requires TensorFlow, generate the baseline
-and candidate JSON reports in two separate virtual environments on identical synthetic fixtures, then run the gate:
+and candidate JSON reports in two separate virtual environments on identical synthetic fixtures. No script in this
+repository emits the v1.7.0 report; produce it with your own harness over the v1.7.0 pipelines as a JSON object whose
+`workloads` list holds one entry per `(workload, read_mode, batch_size)` cell (`read_mode` defaults to `cold_disk`),
+each carrying either nested `v1_det_false` and optional `v1_det_true` metric objects or one flat entry per
+`deterministic` value, with the v2 metric keys (`input_samples_per_sec`, `input_host_wait`, `input_h2d_wait` or
+`input_h2d_put`, and, for training cells, `step_time`, `e2e_host_wait`, and `e2e_h2d_wait`; latencies as milliseconds or
+as an object with `mean_ms`). Then run the gate:
 
 ```bash
 uv run python benchmarks/compare_v1_vs_v2.py \
     --v1-json /path/to/v1_report.json \
-    --v2-json /path/to/v2_report.json
+    --v2-json /path/to/v2_report.json \
+    --resources-json /path/to/resources_report.json
 ```
 
-Pass `--resources-json /path/to/resources_report.json` if `multihost_scaling` was not merged into `v2_report.json`, and
-pass `--require-multihost` to fail if `multihost_scaling` (with at least one `P > 1` run) is absent. Pass
-`--markdown-out /path/to/report.md` to also write the report to a file. `--min-scaling-efficiency` (default `0.90`) sets
-the multi-host threshold, and `--tolerance` (default `0.0`) is a fractional allowance that relaxes every throughput and
-latency comparison; keep it at `0.0` for the release gate. The gate enforces:
+`--resources-json` may be omitted when `benchmark_training.py --merge-resources-json` merged `multihost_scaling`,
+`dense_profiles`, and `cache_check` into `v2_report.json`. When `--resources-json` is passed, its `dense_profiles` and
+`cache_check` replace the merged copies in `--v2-json`, and its `multihost_scaling` takes precedence. For local
+diagnostic runs without multi-host data, pass `--allow-missing-multihost` to report the scaling check as `SKIPPED`
+instead of failing; such a run does not pass the release gate. Pass `--markdown-out /path/to/report.md` to also write
+the report to a file. `--min-scaling-efficiency` (default `0.90`, kept for the release gate) sets the multi-host
+threshold, and `--tolerance` (default `0.0`) is a fractional allowance that relaxes every throughput and latency
+comparison; keep it at `0.0` for the release gate. The gate enforces:
 
 - Zero TensorFlow installation in the v2.0.0 report (`tensorflow_installed == false`).
 - Input throughput (samples/sec) `>= v1.7.0 (deterministic=False)` for every matched `(workload, read_mode, batch_size)`
   cell.
-- Host-wait latency, H2D-wait latency, and end-to-end training step latency `<= v1.7.0 (deterministic=False)`.
-- `>= 90%` per-host multi-host input scaling efficiency for every `P > 1` run when multi-host data is present (reported
-  explicitly as `SKIPPED` when absent unless `--require-multihost` is set).
+- Host-wait latency, H2D-wait latency, and end-to-end training step latency `<= v1.7.0 (deterministic=False)`. Every
+  matched `(workload, read_mode, batch_size)` cell must report host-wait and H2D-wait latency (and step time when the
+  v1.7.0 cell has one) under the same metric key on both sides; a missing metric fails the gate, and cells present only
+  in the v2.0.0 report are not compared.
+- `>= 90%` per-host multi-host input scaling efficiency for every `P > 1` run, failing when no `P > 1` run is present
+  unless `--allow-missing-multihost` is set.
 - Zero leaked `/dev/shm` segments across every benchmark cell and resource audit.
+- Peak `/dev/shm` within the `dev_shm_budget_mib` that `benchmark_input_resources.py` records for every dense-input
+  cell, cache check, and multi-host run: the `psm_` `/dev/shm` segment bytes present at the run's start plus, per host,
+  twice `(num_workers * (per_worker_buffer_size + 1) + prefetch + 1)` times the engine's `estimate_shm_batch_bytes`.
+  Peak usage is measured over `psm_` segments only.
 
 It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0` on full PASS or `1` on any regression.
 
 ## Verified v1.7.0 vs v2.0.0 GPU benchmark results (2026-11-28)
+
+These results cover a single GPU at batch size 64 only. The release benchmark matrix also covers multi-GPU setups and
+per-device batch sizes 128 and 256; those cells have not been run yet. These runs also predate the per-cell
+`dev_shm_budget_mib` that `benchmark_input_resources.py` now records and the mandatory multi-host check, so the current
+`compare_v1_vs_v2.py` would fail their reports. The peak-`/dev/shm`-within-budget gate awaits a rerun of
+`benchmark_input_resources.py`, and the release gate stays open until it passes.
 
 ### Hardware and software
 
@@ -102,16 +132,16 @@ It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0
 - **v2.0.0 environment**: `justdata 2.0.0` (`grain 0.2.19`, `pyarrow 26.0.1`, `opencv-python-headless 5.1.0.95`,
   `soundfile 0.14.0`, `soxr 1.1.0`, `workers=2`, **TensorFlow not installed**).
 - **GPU preflight (`benchmarks/gpu_preflight.py`)**: PASS on `cuda:0` (`cpu:0` reference, `batches_checked=2`,
-  `max_abs_diff_vs_cpu=4.77e-7`, `worker_non_cpu_backends=0`, `worker_justdata_jax_loaded=false` across 2 spawned Grain
-  workers).
+  `max_abs_diff_vs_cpu=4.77e-7`, `worker_justdata_jax_loaded=false` across 2 spawned Grain workers; the worker non-CPU
+  backend count awaits a GPU rerun).
 - **Equinox models**: ResNet-50 (`25,557,032` params), ViT-B/16 (`86,567,656` params), DINOv2 ViT-S/16 (`22,059,904`
   student params + teacher), and EfficientAT-MobileNet (`1,447,042` params) on identical 512 synthetic 256×256 RGB JPEGs
   and 256 synthetic 32 kHz 10 s mono PCM-16 WAV clips.
 
 ### End-to-end training and input comparison (`B = 64`, `fp16`)
 
-`compare_v1_vs_v2.py` exited `0` (`VERDICT: PASS`) across all 8 workload cells with zero regressions against unthrottled
-`v1.7.0 (deterministic=False)` and zero leaked `/dev/shm` segments:
+At recording time, `compare_v1_vs_v2.py` exited `0` (`VERDICT: PASS`) across all 8 workload cells with zero regressions
+against unthrottled `v1.7.0 (deterministic=False)` and zero leaked `/dev/shm` segments:
 
 | Workload                          | Mode         |   B | v1 det=F in/step   | v1 det=T in/step   | v2.0 in/step       | vs det=F (in/step) | vs det=T (in/step) | Host wait (v1F→v2)   | H2D wait (v1F→v2)  | SHM (MiB/leak) | Gate |
 | --------------------------------- | ------------ | --: | ------------------ | ------------------ | ------------------ | ------------------ | ------------------ | -------------------- | ------------------ | -------------- | ---- |

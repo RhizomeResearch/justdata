@@ -1,11 +1,56 @@
+import ast
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+import justdata
+from justdata.acoustic.host import decoding
+from justdata.acoustic.host.adapters import AdaptAcousticRecordTransform
 from justdata.acoustic.host.decoding import (
+    MAX_DECODED_AUDIO_BYTES,
+    MAX_DECODED_AUDIO_SAMPLES,
     AudioDecoder,
     DecodeAudioTransform,
+    decode_audio_bytes,
     decode_wav_file,
 )
+from justdata.acoustic.host.preprocessing import PreprocessWaveformTransform
+from justdata.acoustic.host.sources.dcase2025 import DCASE2025RecordSource
+from justdata.acoustic.host.sources.hf import HFAudioRecordSource
+from justdata.acoustic.host.sources.local import LocalAudioRecordSource
+
+_BUDGETED_CONSTRUCTORS = [
+    pytest.param(lambda n: AudioDecoder(max_samples=n), id="AudioDecoder"),
+    pytest.param(
+        lambda n: DecodeAudioTransform(max_samples=n), id="DecodeAudioTransform"
+    ),
+    pytest.param(
+        lambda n: PreprocessWaveformTransform(target_sample_rate=16000, max_samples=n),
+        id="PreprocessWaveformTransform",
+    ),
+    pytest.param(
+        lambda n: AdaptAcousticRecordTransform(max_samples=n),
+        id="AdaptAcousticRecordTransform",
+    ),
+    pytest.param(
+        lambda n: decode_audio_bytes(b"x", max_samples=n), id="decode_audio_bytes"
+    ),
+    pytest.param(
+        lambda n: LocalAudioRecordSource([], max_samples=n),
+        id="LocalAudioRecordSource",
+    ),
+    pytest.param(
+        lambda n: DCASE2025RecordSource([], split="train", max_samples=n),
+        id="DCASE2025RecordSource",
+    ),
+    pytest.param(
+        lambda n: HFAudioRecordSource(
+            [], dataset_name="hf", split="train", max_samples=n
+        ),
+        id="HFAudioRecordSource",
+    ),
+]
 
 
 def test_decode_wav_float32_range(tmp_path, write_wav_file):
@@ -52,6 +97,41 @@ def test_audio_decoder_enforces_max_samples_budget(tmp_path, write_wav_file):
 
     with pytest.raises(ValueError, match="exceed"):
         decoder.decode_file(path)
+
+
+def test_decoded_audio_budget_is_256_mib_of_float32_samples():
+    assert MAX_DECODED_AUDIO_SAMPLES * 4 == MAX_DECODED_AUDIO_BYTES == 256 * 1024**2
+
+
+def test_decoded_audio_budget_is_not_repeated_as_a_literal():
+    budget = 256 * 1024**2 // 4
+    package_root = Path(justdata.__file__).parent
+    owner = Path(decoding.__file__)
+    literals = [
+        f"{path.relative_to(package_root)}:{node.lineno}"
+        for path in sorted(package_root.rglob("*.py"))
+        if path != owner
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant)
+        and type(node.value) is int
+        and node.value == budget
+    ]
+    assert literals == []
+
+
+@pytest.mark.parametrize("construct", _BUDGETED_CONSTRUCTORS)
+@pytest.mark.parametrize("max_samples", [MAX_DECODED_AUDIO_SAMPLES + 1, 0, True, 1.5])
+def test_max_samples_rejects_values_outside_the_default_budget(construct, max_samples):
+    with pytest.raises(ValueError, match="max_samples"):
+        construct(max_samples)
+
+
+@pytest.mark.parametrize(
+    "construct",
+    [p for p in _BUDGETED_CONSTRUCTORS if p.id != "decode_audio_bytes"],
+)
+def test_max_samples_accepts_the_default_budget(construct):
+    construct(MAX_DECODED_AUDIO_SAMPLES)
 
 
 def test_decode_audio_transform_decodes_path_sample(tmp_path, write_wav_file):

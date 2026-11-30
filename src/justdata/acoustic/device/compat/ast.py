@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 import dataclasses
 from dataclasses import dataclass
-import json
 import math
 from typing import Any, get_args
 
@@ -20,7 +19,13 @@ from justdata.acoustic.device.labels import (
     prepare_labels_for_mixing,
 )
 from justdata.acoustic.host.segment import ast_waveform_buffer_length
-from justdata.acoustic.presets import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
+from justdata.acoustic.presets import (
+    AST_MIX_LABEL,
+    AST_MIX_LAMBDA,
+    AST_MIX_WAVEFORM,
+    AST_RECIPE_CONFIGS,
+)
+from justdata.core.executed_config import canonical_config_json
 from justdata.core.protocols import OpScope
 from justdata.jax.mixing import (
     MixingScope,
@@ -550,7 +555,7 @@ class ASTKaldiFbankOp:
     def __hash__(self) -> int:
         return hash(
             (
-                json.dumps(self.frontend, sort_keys=True, separators=(",", ":")),
+                canonical_config_json(self.frontend),
                 self.waveform_key,
                 self.waveform_length_key,
                 self.output_key,
@@ -568,7 +573,10 @@ class ASTKaldiFbankOp:
     ) -> dict[str, Any]:
         del key
         if self.waveform_key not in batch:
-            return dict(batch)
+            raise KeyError(
+                f"ASTKaldiFbankOp waveform key {self.waveform_key!r} not "
+                f"found in device batch; available keys: {sorted(batch)}."
+            )
 
         wf = jnp.asarray(batch[self.waveform_key], dtype=jnp.float32)
         wf_len = batch.get(self.waveform_length_key)
@@ -712,8 +720,8 @@ class ASTSpecAugmentOp:
 class ASTNormalizeFbankOp:
     """Deterministic AST normalization ``DeviceOp``: ``(x - mean) / (std * 2.0)``."""
 
-    mean: float = -4.2677393
-    std: float = 4.5689974
+    mean: float = AST_RECIPE_CONFIGS["audioset"]["mean"]
+    std: float = AST_RECIPE_CONFIGS["audioset"]["std"]
     feature_key: str = "features"
     cutpoint: str | None = None
 

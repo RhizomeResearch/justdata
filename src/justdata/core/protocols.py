@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 import numpy as np
 
@@ -15,6 +15,11 @@ LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
 PipelineMode = Literal["train", "eval"]
 OpScope = Literal["per_sample", "per_batch"]
+
+# Kept in alias order: cutpoint="auto" falls back to the first supported cutpoint.
+HOST_CUTPOINTS: tuple[ResolvedCutpoint, ...] = tuple(
+    c for c in get_args(ResolvedCutpoint) if c != "device_frontend"
+)
 
 CANONICAL_ARRAY_DTYPES: frozenset[str] = frozenset(
     {
@@ -29,6 +34,8 @@ CANONICAL_ARRAY_DTYPES: frozenset[str] = frozenset(
         "float64",
         "complex64",
         "complex128",
+        # Device-only: host NumPy paths need ml_dtypes for it and Arrow storage rejects it.
+        "bfloat16",
     }
 )
 ALLOWED_ARRAY_DTYPES: frozenset[str] = CANONICAL_ARRAY_DTYPES | {"string"}
@@ -310,6 +317,7 @@ class BatchSchema:
 
 __all__ = [
     "ALLOWED_ARRAY_DTYPES",
+    "HOST_CUTPOINTS",
     "LabelMixMode",
     "MixingScope",
     "OpScope",

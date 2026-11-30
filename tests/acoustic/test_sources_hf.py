@@ -55,7 +55,6 @@ def test_waveform_numpy_conversion_keeps_values_and_ownership(dtype):
     value = FakeAudioDecoder(original, 16000)
     result, sample_rate, path = _decode_hf_audio_value(
         value,
-        fallback_sample_rate=None,
         max_samples=None,
         allow_ffmpeg=False,
         source="unit",
@@ -165,12 +164,18 @@ def test_hf_audio_loader_forces_decode_false_without_torchcodec(
     assert int(sample["sample_rate"]) == 8000
 
 
-def test_hf_audio_loader_missing_sampling_rate_raises(monkeypatch):
+@pytest.mark.parametrize(
+    "rate_kwargs",
+    [{}, {"target_sample_rate": 8000}, {"hf_audio_sampling_rate": 8000}],
+)
+def test_hf_audio_loader_missing_sampling_rate_raises(monkeypatch, rate_kwargs):
     datasets = pytest.importorskip("datasets")
     fake = FakeHFDataset([{"audio": np.zeros(4, dtype=np.float32), "label": 0}])
     monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: fake)
 
-    src = load_huggingface_audio_splits("hf_audio:unit/audio", ["train"])[0]
+    src = load_huggingface_audio_splits(
+        "hf_audio:unit/audio", ["train"], **rate_kwargs
+    )[0]
 
     with pytest.raises(ValueError, match="must provide a sampling_rate"):
         _ = src[0]
@@ -227,6 +232,36 @@ def test_hf_audio_loader_resamples_on_read_with_decode_false(monkeypatch):
     sample = src[0]
     assert int(sample["sample_rate"]) == 8000
     assert sample["waveform"].shape == (80, 1)
+
+
+@pytest.mark.parametrize("arrow_table", [False, True])
+def test_hf_audio_null_ids_fall_back_to_row_index(monkeypatch, arrow_table):
+    datasets = pytest.importorskip("datasets")
+    pa = pytest.importorskip("pyarrow")
+    ids = ["a", None, None]
+    fake = FakeHFDataset(
+        [
+            {
+                "id": example_id,
+                "audio": {
+                    "array": np.zeros(4, dtype=np.float32),
+                    "sampling_rate": 8000,
+                },
+                "label": 0,
+            }
+            for example_id in ids
+        ]
+    )
+    if arrow_table:
+        fake.data = pa.table({"id": ids})
+    monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: fake)
+
+    src = load_huggingface_audio_splits("hf_audio:unit/audio", ["train"])[0]
+
+    sample_ids = [src[i]["metadata"]["example_id"] for i in range(len(ids))]
+    metadata_ids = [src.get_record_metadata(i)["example_id"] for i in range(len(ids))]
+    assert sample_ids == ["a", "1", "2"]
+    assert metadata_ids == sample_ids
 
 
 def test_hf_audio_module_import_firewall():

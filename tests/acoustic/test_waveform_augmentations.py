@@ -1,24 +1,42 @@
+from typing import get_args
+
 import numpy as np
+import pytest
 
 from augmentation_harness import (
     assert_host_transform_different_rng_changes_output,
     assert_host_transform_same_rng_same_output,
 )
 from justdata.acoustic.configs import (
+    AdditiveNoiseConfig,
     AudioPreprocessConfig,
     AudioPreset,
+    CodecKind,
+    CodecSimulationConfig,
+    DynamicRangeCompressionConfig,
     FrontendConfig,
     LabelTransformConfig,
+    RandomClippingConfig,
+    RandomGainConfig,
+    RandomTimeShiftConfig,
+    RIRConvolutionConfig,
     SegmentStrategyConfig,
+    SpeedPerturbConfig,
 )
 from justdata.acoustic.host.waveform_augment import (
     AdditiveNoise,
+    CodecSimulation,
+    DynamicRangeCompression,
+    RandomClipping,
     RandomGain,
     RandomTimeShift,
+    RIRConvolution,
+    SpeedPerturb,
     additive_noise,
     apply_waveform_augmentations,
     build_waveform_augment_transforms,
     codec_simulation,
+    colored_noise,
     dynamic_range_compression,
     make_colored_noise,
     polarity_inversion,
@@ -201,6 +219,113 @@ def test_codec_simulation_no_nan():
         assert np.isfinite(result).all()
 
 
+def _quantize_levels(x: np.ndarray, levels: int) -> np.ndarray:
+    step = np.float32(levels - 1)
+    unit = np.clip(x, np.float32(-1.0), np.float32(1.0))
+    index = np.rint((unit + np.float32(1.0)) * np.float32(0.5) * step)
+    return (index / step * np.float32(2.0) - np.float32(1.0)).astype(np.float32)
+
+
+def _reference_codec(audio: np.ndarray, codec: str) -> np.ndarray:
+    if codec == "mulaw":
+        mu = np.float32(255.0)
+        encoded = np.sign(audio) * np.log1p(mu * np.abs(audio)) / np.log1p(mu)
+        encoded = _quantize_levels(encoded, 256)
+        return np.sign(encoded) * np.expm1(np.abs(encoded) * np.log1p(mu)) / mu
+    if codec == "alaw":
+        a = np.float32(87.6)
+        denom = np.float32(1.0) + np.log(a)
+        mag = np.abs(audio)
+        encoded_mag = np.where(
+            mag < np.float32(1.0) / a,
+            a * mag / denom,
+            (np.float32(1.0) + np.log(a * np.maximum(mag, np.float32(1e-8)))) / denom,
+        )
+        encoded = _quantize_levels(np.sign(audio) * encoded_mag, 256)
+        enc_mag = np.abs(encoded)
+        decoded = np.where(
+            enc_mag < np.float32(1.0) / denom,
+            enc_mag * denom / a,
+            np.exp(enc_mag * denom - np.float32(1.0)) / a,
+        )
+        return np.sign(encoded) * decoded
+    padded = np.pad(audio, ((1, 1), (0, 0)))
+    smoothed = (
+        np.float32(0.2) * padded[:-2]
+        + np.float32(0.6) * padded[1:-1]
+        + np.float32(0.2) * padded[2:]
+    )
+    return _quantize_levels(smoothed, 128)
+
+
+@pytest.mark.parametrize("codec", get_args(CodecKind))
+def test_codec_simulation_matches_codec_roundtrip(codec):
+    audio = _waveform(256)
+
+    result = codec_simulation(audio, 16000, seed=[12, 0], prob=1.0, codec=codec)
+
+    np.testing.assert_allclose(
+        result, _reference_codec(audio, codec), rtol=0.0, atol=1e-6
+    )
+
+
+def test_codec_simulation_rejects_bitrate():
+    audio = _waveform(256)
+
+    with pytest.raises(TypeError, match="bitrate"):
+        CodecSimulation(codec="mp3_proxy", bitrate=64)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="bitrate"):
+        codec_simulation(  # type: ignore[call-arg]
+            audio, 16000, seed=[1, 0], prob=1.0, codec="mp3_proxy", bitrate=64
+        )
+
+
+@pytest.mark.parametrize(
+    ("fn", "kwargs", "name"),
+    [
+        (random_gain, {}, "random_gain"),
+        (time_shift, {}, "time_shift"),
+        (random_crop, {"target_length": 4}, "random_crop"),
+        (additive_noise, {}, "additive_noise"),
+        (colored_noise, {}, "additive_noise"),
+        (polarity_inversion, {}, "polarity_inversion"),
+        (random_clipping, {}, "random_clipping"),
+        (dynamic_range_compression, {}, "dynamic_range_compression"),
+        (rir_convolution, {}, "rir_convolution"),
+        (speed_perturb, {}, "speed_perturb"),
+        (codec_simulation, {}, "codec_simulation"),
+    ],
+)
+def test_functional_waveform_augment_requires_rng_or_seed_only_when_enabled(
+    fn, kwargs, name
+):
+    audio = np.ones((8, 1), dtype=np.float32)
+
+    with pytest.raises(ValueError, match=f"{name} is stochastic"):
+        fn(audio, 16000, prob=1.0, **kwargs)
+
+    np.testing.assert_array_equal(fn(audio, 16000, prob=0.0, **kwargs), audio)
+
+
+def test_make_colored_noise_requires_rng_or_seed():
+    with pytest.raises(ValueError, match="make_colored_noise is stochastic"):
+        make_colored_noise((8, 1))
+
+
+def test_apply_waveform_augmentations_requires_rng_or_seed_when_enabled():
+    sample = {WAVEFORM: np.ones((8, 1), dtype=np.float32), SAMPLE_RATE: 16000}
+    augmentations = {"random_gain": {"prob": 1.0}}
+
+    with pytest.raises(ValueError, match="apply_waveform_augmentations is stochastic"):
+        apply_waveform_augmentations(sample, augmentations)
+
+    for unchanged in (
+        apply_waveform_augmentations(sample, None),
+        apply_waveform_augmentations(sample, augmentations, is_training=False),
+    ):
+        np.testing.assert_array_equal(unchanged[WAVEFORM], sample[WAVEFORM])
+
+
 def test_waveform_augment_transforms_preserve_metadata():
     sample = {
         WAVEFORM: _waveform(128),
@@ -224,6 +349,46 @@ def test_waveform_augment_transforms_preserve_metadata():
     assert result[METADATA]["clip_id"] == sample[METADATA]["clip_id"]
     assert int(result[METADATA]["fold"]) == int(sample[METADATA]["fold"])
     assert not np.array_equal(result[WAVEFORM], sample[WAVEFORM])
+
+
+@pytest.mark.parametrize(
+    "augmentations",
+    [
+        {"random_gain": {"prob": 0.5, "min_DB": 3.0}},
+        {"random_gain": {"config": {"prob": 0.5, "min_DB": 3.0}}},
+        [{"name": "random_gain", "prob": 0.5, "min_DB": 3.0}],
+    ],
+)
+def test_build_waveform_augment_transforms_rejects_unknown_parameter_keys(
+    augmentations,
+):
+    with pytest.raises(ValueError, match=r"RandomGain.*min_DB"):
+        build_waveform_augment_transforms(augmentations)
+
+
+@pytest.mark.parametrize(
+    ("name", "config", "expected_cls"),
+    [
+        ("random_gain", RandomGainConfig(), RandomGain),
+        ("time_shift", RandomTimeShiftConfig(), RandomTimeShift),
+        ("additive_noise", AdditiveNoiseConfig(), AdditiveNoise),
+        ("colored_noise", AdditiveNoiseConfig(noise_kind="pink"), AdditiveNoise),
+        ("random_clipping", RandomClippingConfig(), RandomClipping),
+        (
+            "dynamic_range_compression",
+            DynamicRangeCompressionConfig(),
+            DynamicRangeCompression,
+        ),
+        ("rir_convolution", RIRConvolutionConfig(), RIRConvolution),
+        ("speed_perturb", SpeedPerturbConfig(), SpeedPerturb),
+        ("codec_simulation", CodecSimulationConfig(), CodecSimulation),
+    ],
+)
+def test_build_waveform_augment_transforms_accepts_config_dataclasses(
+    name, config, expected_cls
+):
+    (transform,) = build_waveform_augment_transforms({name: config})
+    assert isinstance(transform, expected_cls)
 
 
 def test_time_shift_random_time_shift_and_colored_noise_compile_and_run():

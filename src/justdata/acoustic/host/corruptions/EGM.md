@@ -14,7 +14,7 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     `[registry.py:RegisteredAudioCorruption]`, `[registry.py:register_audio_corruption]`,
     `[registry.py:get_audio_corruption]`, `[registry.py:has_audio_corruption]`, `[registry.py:list_audio_corruptions]`,
     `[registry.py:list_audio_corruption_versions]`, `[registry.py:resolve_audio_corruption_version]`,
-    `[registry.py:corruption_uses_randomness]`.
+    `[registry.py:corruption_uses_randomness]`, `[registry.py:corruption_max_input_rank]`.
   - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`, types
     `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]` (re-exported `[../../configs.py:AudioDomain]`),
     `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, and baseline
@@ -31,9 +31,9 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     `BANDPASS_HZ_32K`, `EQUALIZATION_TILT_DB_PER_OCTAVE`).
   - **Dynamics (`dynamics.py`)**: `[dynamics.py:clipping]`, `[dynamics.py:dynamic_range_compression]` (deterministic;
     tables `CLIPPING_THRESHOLD`, `DRC_THRESHOLD_DB`, `DRC_RATIO`).
-  - **Codec & Resampling (`codec.py`)**: `[codec.py:codec_compression]` (mu-law quantization, `CODEC_MULAW_LEVELS`,
-    `CODEC_BITRATE_KBPS`), `[codec.py:resampling_degradation]` (antialiased downsample/upsample roundtrip,
-    `RESAMPLING_INTERMEDIATE_HZ_32K`).
+  - **Codec & Resampling (`codec.py`)**: `[codec.py:codec_compression]` (mu-law quantization, `CODEC_MULAW_LEVELS`; the
+    module also exports the unused v1.7.0 `CODEC_BITRATE_KBPS` table), `[codec.py:resampling_degradation]` (antialiased
+    downsample/upsample roundtrip, `RESAMPLING_INTERMEDIATE_HZ_32K`).
   - **Device IR (`device.py`)**: `[device.py:device_ir]` (deterministic 5-tap or custom IR convolution,
     `DEVICE_IR_SET`).
   - **Time-Frequency (`timefreq.py`)**: `[timefreq.py:time_stretch]` (deterministic, `TIME_STRETCH_FACTOR`),

@@ -12,10 +12,21 @@ Enforces the v2.0.0 performance non-regression gate against unthrottled
 - Host-wait latency (ms) ``<= v1.7.0 (deterministic=False)``
 - H2D-wait latency (ms) ``<= v1.7.0 (deterministic=False)``
 - End-to-end training step latency (ms) ``<= v1.7.0 (deterministic=False)``
+  whenever the v1.7.0 cell reports one
+- Latencies are compared under the metric key the v1.7.0 cell reports
+  (``e2e_*`` waits when it ran a training step, else ``input_host_wait`` and
+  ``input_h2d_wait`` / ``input_h2d_put``); a cell fails when the v1.7.0 side has
+  no host-wait or H2D-wait metric or the v2.0.0 side lacks the same key. The
+  v1.7.0 report defines the matrix: cells present only in the v2.0.0 report are
+  not compared
 - Zero leaked ``/dev/shm`` segments across all v2.0.0 cells and resource audits
-- ``>= 90%`` per-host input scaling efficiency across simulated/real multi-host runs
-  when multi-host scaling data is present (reported explicitly as ``SKIPPED`` when
-  absent unless ``--require-multihost`` is passed)
+- Peak ``/dev/shm`` usage within the ``dev_shm_budget_mib`` recorded by
+  ``benchmark_input_resources.py`` for every dense-input cell, cache check, and
+  multi-host run
+- ``>= 90%`` per-host input scaling efficiency across simulated/real multi-host runs,
+  failing when ``multihost_scaling`` has no ``P > 1`` run; ``--allow-missing-multihost``
+  reports that check as ``SKIPPED`` for local diagnostic runs, which do not pass the
+  release gate
 
 Additionally prints the speedup comparison against ``v1.7.0 (deterministic=True)``.
 Exits ``0`` on full PASS and ``1`` on any regression or validation error.
@@ -40,24 +51,77 @@ def _metric_ms(entry: dict[str, Any], key: str, stat: str = "mean_ms") -> float 
     return None
 
 
-def _resolve_host_wait_ms(entry: dict[str, Any]) -> float | None:
-    # Prefer end-to-end host wait when a training step ran; fall back to input host wait.
-    if "step_time" in entry:
-        val = _metric_ms(entry, "e2e_host_wait")
-        if val is not None:
-            return val
-    return _metric_ms(entry, "input_host_wait")
+_HOST_WAIT_KEYS = ("e2e_host_wait", "input_host_wait")
+_H2D_WAIT_KEYS = ("e2e_h2d_wait", "input_h2d_wait", "input_h2d_put")
 
 
-def _resolve_h2d_wait_ms(entry: dict[str, Any]) -> float | None:
-    if "step_time" in entry:
-        val = _metric_ms(entry, "e2e_h2d_wait")
+def _resolve_latency(
+    entry: dict[str, Any], keys: tuple[str, ...]
+) -> tuple[str, float] | None:
+    for key in keys:
+        # End-to-end waits only describe a cell whose training step ran.
+        if key.startswith("e2e_") and "step_time" not in entry:
+            continue
+        val = _metric_ms(entry, key)
         if val is not None:
-            return val
-    val = _metric_ms(entry, "input_h2d_wait")
-    if val is not None:
-        return val
-    return _metric_ms(entry, "input_h2d_put")
+            return key, val
+    return None
+
+
+def _latency_gate(
+    cell: tuple[str, str, int],
+    metric: str,
+    keys: tuple[str, ...],
+    v1_entry: dict[str, Any],
+    v2_entry: dict[str, Any],
+    tolerance: float,
+    failures: list[str],
+) -> tuple[str | None, float | None, float | None]:
+    """Compare one latency under the key the v1.7.0 baseline reports.
+
+    Resolving the key on the baseline side alone keeps both sides measuring the
+    same quantity; a missing metric on either side fails the cell.
+    """
+    resolved = _resolve_latency(v1_entry, keys)
+    if resolved is None:
+        failures.append(
+            f"{cell}: v1(det=F) has no {metric} metric (one of "
+            + ", ".join(f"`{key}`" for key in keys)
+            + ")."
+        )
+        return None, None, None
+    key, v1_val = resolved
+    v2_val = _metric_ms(v2_entry, key)
+    if v2_val is None:
+        failures.append(
+            f"{cell}: v2 has no {metric} metric `{key}` reported by v1(det=F)."
+        )
+    elif v2_val > v1_val * (1.0 + tolerance):
+        failures.append(
+            f"{cell}: {metric} regression on `{key}`: "
+            f"v2={v2_val:.2f}ms > v1(det=F)={v1_val:.2f}ms"
+        )
+    return key, v1_val, v2_val
+
+
+def _shm_budget_failure(label: str, entry: dict[str, Any]) -> str | None:
+    budget = entry.get("dev_shm_budget_mib")
+    if budget is None:
+        return f"{label}: no recorded /dev/shm budget (`dev_shm_budget_mib`)."
+    peak = float(entry["peak_dev_shm_mib"])
+    if peak > float(budget):
+        return (
+            f"{label}: peak /dev/shm {peak:.2f} MiB exceeds budget "
+            f"{float(budget):.2f} MiB."
+        )
+    return None
+
+
+def _resource_cell_label(kind: str, entry: dict[str, Any]) -> str:
+    return (
+        f"resources {kind} {entry.get('profile')} records={entry.get('records')} "
+        f"prefetch={entry.get('prefetch')}"
+    )
 
 
 def _index_v1_entries(
@@ -129,7 +193,7 @@ def compare_reports(
     resources_data: dict[str, Any] | None = None,
     min_scaling_efficiency: float = 0.90,
     tolerance: float = 0.0,
-    require_multihost: bool = False,
+    allow_missing_multihost: bool = False,
 ) -> tuple[bool, str, list[str]]:
     """Compare v1.7.0 and v2.0.0 benchmark reports and return ``(passed, table, failures)``."""
     v1_map = _index_v1_entries(v1_data)
@@ -206,29 +270,22 @@ def compare_reports(
             )
 
         # 2. Host-wait latency <= v1.7.0 (deterministic=False)
-        v1_f_host = _resolve_host_wait_ms(v1_f)
-        v2_host = _resolve_host_wait_ms(v2)
-        if v1_f_host is not None and v2_host is not None:
-            if v2_host > v1_f_host * (1.0 + tolerance):
-                cell_failures.append(
-                    f"{key}: host-wait regression: v2={v2_host:.2f}ms > v1(det=F)={v1_f_host:.2f}ms"
-                )
-        v1_f_in_host = _metric_ms(v1_f, "input_host_wait")
-        v2_in_host = _metric_ms(v2, "input_host_wait")
-        if v1_f_in_host is not None and v2_in_host is not None:
-            if v2_in_host > v1_f_in_host * (1.0 + tolerance):
-                cell_failures.append(
-                    f"{key}: input host-wait regression: v2={v2_in_host:.2f}ms > v1(det=F)={v1_f_in_host:.2f}ms"
-                )
+        host_key, v1_f_host, v2_host = _latency_gate(
+            key, "host-wait", _HOST_WAIT_KEYS, v1_f, v2, tolerance, cell_failures
+        )
+        if host_key == "e2e_host_wait":
+            v1_f_in_host = _metric_ms(v1_f, "input_host_wait")
+            v2_in_host = _metric_ms(v2, "input_host_wait")
+            if v1_f_in_host is not None and v2_in_host is not None:
+                if v2_in_host > v1_f_in_host * (1.0 + tolerance):
+                    cell_failures.append(
+                        f"{key}: input host-wait regression: v2={v2_in_host:.2f}ms > v1(det=F)={v1_f_in_host:.2f}ms"
+                    )
 
         # 3. H2D-wait latency <= v1.7.0 (deterministic=False)
-        v1_f_h2d = _resolve_h2d_wait_ms(v1_f)
-        v2_h2d = _resolve_h2d_wait_ms(v2)
-        if v1_f_h2d is not None and v2_h2d is not None:
-            if v2_h2d > v1_f_h2d * (1.0 + tolerance):
-                cell_failures.append(
-                    f"{key}: H2D-wait regression: v2={v2_h2d:.2f}ms > v1(det=F)={v1_f_h2d:.2f}ms"
-                )
+        _h2d_key, v1_f_h2d, v2_h2d = _latency_gate(
+            key, "H2D-wait", _H2D_WAIT_KEYS, v1_f, v2, tolerance, cell_failures
+        )
 
         # 4. End-to-end training step time <= v1.7.0 (deterministic=False)
         v1_f_step = _metric_ms(v1_f, "step_time")
@@ -302,7 +359,9 @@ def compare_reports(
         else v2_data.get("multihost_scaling")
     )
     mh_runs = mh_data.get("runs", []) if isinstance(mh_data, dict) else []
-    if mh_data is not None and mh_runs:
+    has_multi_process = any(int(run["num_processes"]) > 1 for run in mh_runs)
+    sections.extend(["", "### Multi-Host Per-Host Input Scaling Efficiency", ""])
+    if mh_runs:
         mh_headers = [
             "Hosts (P)",
             "B_host",
@@ -310,28 +369,28 @@ def compare_reports(
             "Per-host samp/s",
             "Aggregate samp/s",
             "Scaling eff.",
-            "Peak SHM (MiB)",
+            "Peak/budget SHM (MiB)",
             "Leaked SHM",
             "Gate",
         ]
         mh_rows: list[list[str]] = []
-        has_multi_process = False
         for run in mh_runs:
             p_count = int(run["num_processes"])
             eff = float(run["per_host_scaling_efficiency"])
             leaked = int(run.get("leaked_shm_segments", 0))
             run_fail: list[str] = []
-            if p_count > 1:
-                has_multi_process = True
-                if eff < min_scaling_efficiency:
-                    run_fail.append(
-                        f"multihost P={p_count}: scaling efficiency {eff * 100:.2f}% "
-                        f"< {min_scaling_efficiency * 100:.1f}%"
-                    )
+            if p_count > 1 and eff < min_scaling_efficiency:
+                run_fail.append(
+                    f"multihost P={p_count}: scaling efficiency {eff * 100:.2f}% "
+                    f"< {min_scaling_efficiency * 100:.1f}%"
+                )
             if leaked != 0:
                 run_fail.append(
                     f"multihost P={p_count}: leaked {leaked} /dev/shm segments"
                 )
+            budget_failure = _shm_budget_failure(f"multihost P={p_count}", run)
+            if budget_failure is not None:
+                run_fail.append(budget_failure)
             failures.extend(run_fail)
             mh_rows.append(
                 [
@@ -341,56 +400,49 @@ def compare_reports(
                     f"{float(run['per_host_samples_per_sec']):.1f}",
                     f"{float(run['aggregate_samples_per_sec']):.1f}",
                     f"{eff * 100:.1f}%",
-                    f"{float(run.get('peak_dev_shm_mib', 0.0)):.1f}",
+                    f"{float(run.get('peak_dev_shm_mib', 0.0)):.1f} / "
+                    f"{_fmt_float(run.get('dev_shm_budget_mib'))}",
                     str(leaked),
                     "FAIL" if run_fail else "PASS",
                 ]
             )
-        if require_multihost and not has_multi_process:
-            failures.append(
-                "Required multi-host scaling gate needs at least one P > 1 run."
-            )
-        sections.extend(
-            [
-                "",
-                "### Multi-Host Per-Host Input Scaling Efficiency",
-                "",
-                _format_markdown_table(mh_headers, mh_rows),
-            ]
-        )
+        sections.append(_format_markdown_table(mh_headers, mh_rows))
+    if has_multi_process:
         mh_status = "verified"
-    elif require_multihost:
-        reason = (
-            "`multihost_scaling` present but contains no runs"
-            if mh_data is not None
-            else "missing `multihost_scaling` data (pass --resources-json or merge resources report into --v2-json)"
-        )
-        failures.append(f"Required multi-host scaling gate failed: {reason}.")
-        sections.extend(
-            [
-                "",
-                "### Multi-Host Per-Host Input Scaling Efficiency",
-                "",
-                f"FAIL: {reason} (`--require-multihost` is set).",
-            ]
-        )
-        mh_status = "FAIL"
     else:
         reason = (
-            "`multihost_scaling` present but contains no runs"
+            "`multihost_scaling` has no P > 1 run"
             if mh_data is not None
-            else "`multihost_scaling` data not present in `--v2-json` or `--resources-json`"
+            else "missing `multihost_scaling` data (pass --resources-json or merge "
+            "the resources report into --v2-json)"
         )
-        sections.extend(
-            [
-                "",
-                "### Multi-Host Per-Host Input Scaling Efficiency",
-                "",
-                f"SKIPPED: {reason} (pass `--require-multihost` to enforce the "
-                f"`>= {min_scaling_efficiency * 100:.0f}%` multi-host scaling gate).",
-            ]
-        )
-        mh_status = "SKIPPED"
+        if mh_runs:
+            sections.append("")
+        if allow_missing_multihost:
+            sections.append(
+                f"SKIPPED: {reason} (`--allow-missing-multihost` is set; this run "
+                f"does not pass the `>= {min_scaling_efficiency * 100:.0f}%` "
+                "multi-host scaling release gate)."
+            )
+            mh_status = "SKIPPED"
+        else:
+            failures.append(f"Multi-host scaling gate failed: {reason}.")
+            sections.append(f"FAIL: {reason}.")
+            mh_status = "FAIL"
+
+    # Peak /dev/shm budget of the dense-input resource cells
+    resource_source = resources_data if resources_data is not None else v2_data
+    resource_cells = [
+        (_resource_cell_label("dense", cell), cell)
+        for cell in resource_source.get("dense_profiles") or []
+    ]
+    cache_check = resource_source.get("cache_check")
+    if cache_check is not None:
+        resource_cells.append((_resource_cell_label("cache", cache_check), cache_check))
+    for label, cell in resource_cells:
+        budget_failure = _shm_budget_failure(label, cell)
+        if budget_failure is not None:
+            failures.append(budget_failure)
 
     if resources_data is not None:
         res_leaked = int(
@@ -407,11 +459,12 @@ def compare_reports(
         mh_note = (
             "multi-host scaling verified"
             if mh_status == "verified"
-            else "multi-host scaling SKIPPED"
+            else "multi-host scaling SKIPPED, not a release gate pass"
         )
         sections.append(
             f"VERDICT: PASS ({len(matched_keys)} workload cells verified; "
-            f"0 regressions vs v1.7.0 deterministic=False; 0 leaked /dev/shm segments; {mh_note})."
+            f"0 regressions vs v1.7.0 deterministic=False; 0 leaked /dev/shm segments; "
+            f"{len(resource_cells)} resource cells within /dev/shm budget; {mh_note})."
         )
     else:
         sections.append(f"VERDICT: FAIL ({len(failures)} check(s) failed):")
@@ -426,12 +479,23 @@ def main() -> None:
     parser.add_argument("--v1-json", type=Path, required=True)
     parser.add_argument("--v2-json", type=Path, required=True)
     parser.add_argument("--resources-json", type=Path, default=None)
-    parser.add_argument("--min-scaling-efficiency", type=float, default=0.90)
-    parser.add_argument("--tolerance", type=float, default=0.0)
     parser.add_argument(
-        "--require-multihost",
+        "--min-scaling-efficiency",
+        type=float,
+        default=0.90,
+        help="Multi-host threshold; the release gate uses the 0.90 default.",
+    )
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.0,
+        help="Fractional throughput/latency allowance; the release gate uses 0.0.",
+    )
+    parser.add_argument(
+        "--allow-missing-multihost",
         action="store_true",
-        help="Fail if multi-host scaling data (including at least one P > 1 run) is absent.",
+        help="Report the multi-host scaling check as SKIPPED instead of failing when "
+        "no P > 1 run is present (local diagnostics only).",
     )
     parser.add_argument("--markdown-out", type=Path, default=None)
     args = parser.parse_args()
@@ -450,7 +514,7 @@ def main() -> None:
         resources_data=resources_data,
         min_scaling_efficiency=args.min_scaling_efficiency,
         tolerance=args.tolerance,
-        require_multihost=args.require_multihost,
+        allow_missing_multihost=args.allow_missing_multihost,
     )
     print(output)
     if args.markdown_out is not None:

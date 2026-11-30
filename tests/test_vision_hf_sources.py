@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image
 import pytest
 
+import justdata
 from justdata.core.sources import get_source_loader
+from justdata.core.specs import LoaderOptions, TopologySpec
 import justdata.vision  # noqa: F401
 from justdata.vision.host.sources.hf import (
     HFVisionRecordSource,
     load_huggingface_vision_splits,
 )
+from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 
 
 def _make_png(arr: np.ndarray, *, mode: str | None = None) -> bytes:
@@ -112,3 +116,61 @@ def test_hf_vision_auto_detects_and_decodes_mask_and_panoptic_mask_columns(
     assert "mask" not in cls_rec
     assert "panoptic_mask" not in cls_rec
     assert cls_rec["label"] == np.int64(4)
+
+
+def _image_only_hf_dataset(datasets: Any, num_examples: int) -> Any:
+    png_rgb = _make_png(np.full((40, 40, 3), 90, dtype=np.uint8), mode="RGB")
+    return datasets.Dataset.from_dict(
+        {
+            "image": [
+                {"bytes": png_rgb, "path": f"u{i}.png"} for i in range(num_examples)
+            ]
+        }
+    ).cast_column("image", datasets.Image(decode=True))
+
+
+def test_hf_uri_loads_label_free_split_for_dinov2_and_rejects_classification_spec(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    datasets = pytest.importorskip("datasets")
+    ssl_ds = _image_only_hf_dataset(datasets, num_examples=4)
+    monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: ssl_ds)
+    options = LoaderOptions(global_batch_size=2, mode="train", seed=3, num_workers=0)
+
+    dino_spec = VisionDINOv2Spec.from_preset("dinov2").replace(
+        global_crop_size=32, local_crop_size=16, n_global_crops=2, n_local_crops=2
+    )
+    bundle = justdata.load(
+        "hf:unit/ssl",
+        "train",
+        dino_spec,
+        loader_options=options,
+        topology=TopologySpec(),
+        data_dir=tmp_path,
+    )
+    with bundle.iter_host() as it:
+        batch = next(iter(it))
+    assert batch["global_crops"].shape == (2, 2, 32, 32, 3)
+    assert "label" not in batch
+
+    cls_spec = VisionClassificationSpec(
+        image_size=24, val_resize_size=None, augment_type="none", num_classes=3
+    )
+    with pytest.raises(ValueError, match=r"'label'.*no label column 'label'"):
+        justdata.load(
+            "hf:unit/ssl",
+            "train",
+            cls_spec,
+            loader_options=options,
+            topology=TopologySpec(),
+            data_dir=tmp_path,
+        )
+
+    with pytest.raises(ValueError, match="'image' and 'label' columns"):
+        load_huggingface_vision_splits("hf:unit/ssl", ["train"], data_dir=tmp_path)
+
+    label_only_ds = datasets.Dataset.from_dict({"label": [0]})
+    monkeypatch.setattr(datasets, "load_dataset", lambda *args, **kwargs: label_only_ds)
+    loader = get_source_loader("hf:unit/no_image")
+    with pytest.raises(ValueError, match=r"must contain an 'image' column\."):
+        loader("hf:unit/no_image", ["train"], data_dir=tmp_path)

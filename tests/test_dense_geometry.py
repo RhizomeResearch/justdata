@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import pickle
-from typing import Any
+from typing import Any, get_type_hints
 
 import numpy as np
 from PIL import Image
@@ -17,6 +17,7 @@ from justdata.vision.host.auto_augment import (
 from justdata.vision.host.geometry import (
     DenseGeometryConfig,
     DenseGeometryTransform,
+    PadMode,
     PairedSegmentationCropTransform,
     PairedSegmentationEvalTransform,
     PanopticGeometryConfig,
@@ -145,6 +146,11 @@ def test_fixed_eval_canvas_supports_square_default_and_explicit_rectangles():
     logits = np.random.default_rng(7).normal(size=(36, 64, 3)).astype(np.float32)
     restored = restore_dense_scores(logits, rec_4_3)
     assert restored.shape == (1200, 1600, 3)
+
+
+@pytest.mark.parametrize("config_type", [DenseGeometryConfig, PanopticGeometryConfig])
+def test_geometry_config_image_pad_mode_is_typed_as_pad_mode(config_type):
+    assert get_type_hints(config_type)["image_pad_mode"] == PadMode
 
 
 def test_serializable_geometry_configs_and_dataset_agnostic_template():
@@ -746,9 +752,14 @@ def test_host_transforms_picklable_and_non_recorded_mask_synced_ra_ta():
     cropped = crop_tx(raw, np.random.default_rng(1))
     assert cropped["image"].shape == (16, 16, 3)
     assert cropped["mask"].shape == (16, 16)
+    # Without eval_canvas, patch_align fits each image into the 16x16 patch-aligned
+    # square: 20x24 resizes to 16x19 on the short side, then shrinks to 13x16.
+    assert eval_tx.eval_canvas == (16, 16)
     eval_out = eval_tx(raw, None)
-    assert eval_out["image"].shape[0] % 8 == 0 and eval_out["image"].shape[1] % 8 == 0
-    assert eval_out["mask"].shape == eval_out["image"].shape[:2]
+    assert eval_out["image"].shape == (16, 16, 3)
+    assert eval_out["mask"].shape == (16, 16)
+    assert np.all(eval_out["mask"][13:] == 255)
+    assert np.all(eval_out["image"][13:] == 0)
 
     ra = RandAugment(
         num_layers=2, magnitude=12, apply_to_mask=True, mask_fill_value=255

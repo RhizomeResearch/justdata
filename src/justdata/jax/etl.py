@@ -1,4 +1,4 @@
-"""Main-process single-host local JAX ETL driver for caches, stats, and offline views."""
+"""Main-process host-local JAX ETL driver for caches, stats, and offline views."""
 
 from __future__ import annotations
 
@@ -186,6 +186,7 @@ def _iter_canonical_device_batches(
         run_seed=loader_options.seed,
         epoch=epoch,
         view=loader_options.view,
+        op_index_offset=plan.host.op_index_offset,
         source_name=source_name,
         split_name=split_name,
     )
@@ -340,10 +341,18 @@ def _translate_storage_error(
     exc: StorageError,
     *,
     path: str,
+    topology: TopologySpec,
 ) -> CacheError:
     if exc.code == "quota_exceeded":
         return CacheError("quota_exceeded", path, str(exc))
     if exc.code == "concurrent_build":
+        if topology.process_count > 1:
+            return CacheError(
+                "concurrent_multihost_build",
+                path,
+                f"Multiple hosts missed simultaneously on shared cache path {path}; "
+                "pre-materialize once or use node-local SSD.",
+            )
         return CacheError(
             "concurrent_multihost_build",
             path,
@@ -372,8 +381,9 @@ def materialize_device_cache(
 ) -> ArrowRecordStore:
     """Materialize a device-stage Arrow IPC v2 cache in canonical ``0..N-1`` order.
 
-    Requires single-host execution (``topology.process_count == 1``). Executes
-    ``HostStage`` followed by local
+    Each host builds the full cache on its own ``policy.path`` (node-local SSD on
+    multi-host clusters) under a non-blocking build lock. Executes ``HostStage``
+    followed by local
     ``jax.jit(DeviceStage.prefix_through(resolved_cutpoint))`` (or the full
     ``DeviceStage`` when ``resolved_cutpoint is None``), unbatches valid rows
     (stripping ``padding_mask == False`` tail rows), preserves original string/scalar
@@ -385,11 +395,6 @@ def materialize_device_cache(
     if not isinstance(topology, TopologySpec):
         raise TypeError(
             f"`topology` must be a TopologySpec, got {type(topology).__name__}."
-        )
-    if topology.process_count != 1:
-        raise ValueError(
-            "justdata.jax.etl requires single-host execution (topology.process_count == 1); "
-            f"got process_count={topology.process_count}."
         )
 
     existing = open_cached_store(policy, expected_fingerprint=fingerprint)
@@ -461,7 +466,7 @@ def materialize_device_cache(
     except CacheError:
         raise
     except StorageError as exc:
-        raise _translate_storage_error(exc, path=cache_path) from exc
+        raise _translate_storage_error(exc, path=cache_path, topology=topology) from exc
 
     return ArrowRecordStore.open(
         root,

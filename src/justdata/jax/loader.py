@@ -20,6 +20,7 @@ from justdata.core.metadata import (
     validate_sidecar_usage,
 )
 from justdata.core.protocols import (
+    HOST_CUTPOINTS,
     ArraySpec,
     BatchSchema,
     DeviceTransform,
@@ -168,6 +169,28 @@ def _resolve_sources(
     return final_source, has_admitted, descriptor, source_name, split_name
 
 
+def _check_sources_emit_host_keys(
+    source: RecordSource, host_schema: BatchSchema
+) -> None:
+    """Reject a source that declares it cannot emit a top-level ``host_schema`` field.
+
+    Sources opt in through ``missing_record_keys()`` (key to reason); without this
+    check the gap surfaces only as a missing leaf when the first batch is validated.
+    """
+    from justdata.core.engine import ConcatRecordSource
+
+    children = source.sources if isinstance(source, ConcatRecordSource) else (source,)
+    for child in children:
+        missing_record_keys = getattr(child, "missing_record_keys", None)
+        if missing_record_keys is None:
+            continue
+        for key, reason in missing_record_keys().items():
+            if key in host_schema:
+                raise ValueError(
+                    f"The compiled host_schema requires leaf {key!r}, but {reason}."
+                )
+
+
 def _has_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
     device = plan.device
     if not isinstance(device, DeviceStage):
@@ -297,11 +320,16 @@ class PipelineBundle:
         self,
         *,
         sharding: Sharding | None = None,
-        prefetch: int = 2,
+        prefetch: int | None = None,
         epoch: int | None = None,
         validate_every_batch: bool = False,
     ) -> DeviceBatchIterator:
-        """Return a context-managed async H2D ``DeviceBatchIterator``."""
+        """Return a context-managed H2D ``DeviceBatchIterator``.
+
+        ``prefetch=None`` resolves to ``0`` when ``num_workers == 0`` (host iteration and
+        H2D run synchronously on the consumer thread) and to ``2`` otherwise (a background
+        ``justdata-device-prefetch`` thread). An explicit integer always overrides.
+        """
         from justdata.core.engine import build_host_iterator
 
         resolved_epoch = self._resolve_epoch(epoch)
@@ -312,6 +340,10 @@ class PipelineBundle:
             )
 
         resolved_sharding = resolve_device_sharding(sharding, self.topology)
+        if prefetch is None:
+            resolved_prefetch = 0 if self._loader_options.num_workers == 0 else 2
+        else:
+            resolved_prefetch = prefetch
         track_sidecar = self._sidecar is not None
         on_consume = (
             _make_sidecar_tracking_handler(
@@ -348,7 +380,7 @@ class PipelineBundle:
             topology=self.topology,
             global_batch_size=self._loader_options.global_batch_size,
             sharding=resolved_sharding,
-            prefetch=prefetch,
+            prefetch=resolved_prefetch,
             expected_schema=self.host_schema,
             metadata_mode=self._loader_options.metadata_mode,
             validate_every_batch=validate_every_batch,
@@ -364,14 +396,16 @@ class PipelineBundle:
         *,
         key: jax.Array | None = None,
         sharding: Sharding | None = None,
-        prefetch: int = 2,
+        prefetch: int | None = None,
         epoch: int | None = None,
         validate_every_batch: bool = False,
     ) -> ReadyBatchIterator:
         """Return a context-managed ``ReadyBatchIterator`` running ``device_transform``.
 
         JIT-compiles ``device_transform`` when ``num_workers > 0`` and executes eagerly
-        when ``num_workers == 0``. Defaults ``key=None`` to ``self.run_key`` when
+        when ``num_workers == 0``. ``prefetch`` resolves as in ``iter_device``, so
+        ``num_workers == 0`` alone runs host and device synchronously on the consumer
+        thread. Defaults ``key=None`` to ``self.run_key`` when
         ``device_transform.is_stochastic`` is True.
         """
         device_iter = self.iter_device(
@@ -464,9 +498,16 @@ def _build_bundle(
         process_count=resolved_topology.process_count,
     )
 
+    full_plan = spec.compile(
+        loader_options.mode,
+        start_cutpoint=None,
+        mixing_scope=loader_options.mixing_scope,
+        data_shards=resolved_topology.effective_data_shards,
+    )
     raw_source, has_admitted, source_descriptor, source_name, split_name = (
         _resolve_sources(source, split, data_dir=data_dir)
     )
+    _check_sources_emit_host_keys(raw_source, full_plan.host_schema)
     if has_admitted and validated_filter is not None:
         raise ValueError(
             "`pre_filter` is not allowed when loading an AdmittedInventory; "
@@ -486,12 +527,6 @@ def _build_bundle(
             pre_filter_digest=pre_filter_digest,
         )
 
-    full_plan = spec.compile(
-        loader_options.mode,
-        start_cutpoint=None,
-        mixing_scope=loader_options.mixing_scope,
-        data_shards=resolved_topology.effective_data_shards,
-    )
     backend_versions = collect_backend_versions(spec.backend_versions())
     run_key = jax.random.fold_in(
         jax.random.key(loader_options.seed),
@@ -534,7 +569,7 @@ def _build_bundle(
         )
         upstream_backend_versions = (
             {k: v for k, v in backend_versions.items() if k != "jax"}
-            if resolved_cutpoint in ("host_preprocessed", "host_ready")
+            if resolved_cutpoint in HOST_CUTPOINTS
             else backend_versions
         )
         fingerprint = compute_cache_fingerprint(
@@ -549,7 +584,7 @@ def _build_bundle(
         )
         cached_store = open_cached_store(cache, expected_fingerprint=fingerprint)
         if cached_store is None:
-            if resolved_cutpoint in ("host_preprocessed", "host_ready"):
+            if resolved_cutpoint in HOST_CUTPOINTS:
                 cached_store = materialize_host_cache(
                     active_source,
                     full_plan,
@@ -606,7 +641,6 @@ def _build_bundle(
         num_examples,
         global_batch_size=loader_options.global_batch_size,
         drop_remainder=loader_options.effective_drop_remainder,
-        num_repeats=active_plan.num_repeats,
     )
     host_batch_size = resolved_topology.host_batch_size(
         loader_options.global_batch_size

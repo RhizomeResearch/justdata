@@ -527,6 +527,161 @@ def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
     assert any(pid != main_pid for pid in worker_pids)
 
 
+def test_wilds_path_backed_split_rejects_missing_image_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
+    (tmp_path / "camelyon" / "patches" / "img_3.png").unlink()
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    with pytest.raises(FileNotFoundError, match="WILDS index 3") as excinfo:
+        load_wilds_vision_splits(
+            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
+        )
+    message = str(excinfo.value)
+    assert "camelyon17" in message and "'train'" in message
+    assert os.fspath(tmp_path / "camelyon" / "patches" / "img_3.png") in message
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "pattern"),
+    [
+        ("metadata_array", None, "metadata_array"),
+        ("metadata_array", np.arange(6, dtype=np.int64), "2-D"),
+        ("y_array", None, "y_array"),
+    ],
+)
+def test_wilds_path_backed_split_rejects_missing_label_or_metadata_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    attribute: str,
+    value: np.ndarray | None,
+    pattern: str,
+) -> None:
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
+    setattr(disk_ds, attribute, value)
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    with pytest.raises(ValueError, match=pattern):
+        load_wilds_vision_splits(
+            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
+        )
+
+
+def _write_solid_png(path: Path, value: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arr = np.full((8, 8, 3), value, dtype=np.uint8)
+    Image.fromarray(arr, mode="RGB").save(path)
+
+
+def _fmow_disk_dataset(root: Path) -> _FakeDiskWILDSDataset:
+    # Upstream FMoW: root == _data_dir, images/rgb_img_<raw row>.png, and
+    # full_idxs maps public indices to raw rows (raw 1, 4, 6 sequestered).
+    dataset = _FakeDiskWILDSDataset(root)
+    dataset._input_array = None
+    dataset.root = root
+    dataset.full_idxs = np.array([0, 2, 3, 5, 7, 8], dtype=np.int64)
+    for raw in range(9):
+        _write_solid_png(root / "images" / f"rgb_img_{raw}.png", 10 * raw)
+    return dataset
+
+
+def _iwildcam_unlabeled_disk_dataset(root: Path) -> _FakeDiskWILDSDataset:
+    # Upstream unlabeled iWildCam reads <_data_dir>/images/<filename>.
+    dataset = _FakeDiskWILDSDataset(root)
+    dataset.y_array = None
+    dataset._input_array = np.array([f"cam_{i}.png" for i in range(6)], dtype=object)
+    for i in range(6):
+        _write_solid_png(root / "images" / f"cam_{i}.png", 100 + i)
+    return dataset
+
+
+@pytest.mark.parametrize(
+    ("dataset_name", "split", "build", "expected_files", "expected_values"),
+    [
+        (
+            "wilds:fmow",
+            "train",
+            _fmow_disk_dataset,
+            ["rgb_img_2.png", "rgb_img_5.png", "rgb_img_7.png"],
+            [20, 50, 70],
+        ),
+        (
+            "wilds:iwildcam",
+            "extra_unlabeled",
+            _iwildcam_unlabeled_disk_dataset,
+            ["cam_1.png", "cam_3.png", "cam_4.png"],
+            [101, 103, 104],
+        ),
+    ],
+)
+def test_wilds_path_backed_split_resolves_upstream_image_layout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dataset_name: str,
+    split: str,
+    build,
+    expected_files: list[str],
+    expected_values: list[int],
+) -> None:
+    disk_ds = build(tmp_path / "data")
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    (src,) = load_wilds_vision_splits(
+        dataset_name, [split], data_dir=tmp_path / "cache"
+    )
+
+    assert src.is_path_backed is True
+    assert [
+        src.get_record_metadata(i)["filename"] for i in range(len(src))
+    ] == expected_files
+    assert [int(src[i]["image"][0, 0, 0]) for i in range(len(src))] == expected_values
+
+
+@pytest.mark.parametrize(
+    ("limits", "pattern"),
+    [
+        ({"max_dim": 4}, r"wilds:camelyon17:train\[7\] dimensions 6x5 exceed"),
+        ({"max_pixels": 29}, r"wilds:camelyon17:train\[7\] has 30 decoded pixels"),
+    ],
+)
+def test_wilds_in_memory_source_enforces_configured_dimension_caps(
+    limits: dict[str, int], pattern: str
+) -> None:
+    def build(**caps: int) -> WILDSVisionRecordSource:
+        return WILDSVisionRecordSource(
+            dataset_name="camelyon17",
+            split="train",
+            split_scheme="official",
+            version="1.0",
+            wilds_indices=np.asarray([3, 7], dtype=np.int64),
+            metadata_rows=[{"wilds_index": 3}, {"wilds_index": 7}],
+            images=[
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                np.zeros((5, 6, 3), dtype=np.uint8),
+            ],
+            **caps,
+        )
+
+    with pytest.raises(ValueError, match=pattern):
+        build(**limits)
+
+    src = build(max_dim=6, max_pixels=30)
+    assert src[1]["image"].shape == (5, 6, 3)
+
+
 def test_v2_wilds_in_memory_fmow_source_metadata_numeric_only_vs_full_in_workers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

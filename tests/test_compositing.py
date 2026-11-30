@@ -559,7 +559,10 @@ def test_composite_identity_follows_the_rules():
     any_depth = CompositeDescriptor(
         PlacementRule(null_source_max_shift=None), BlendingRule()
     )
-    assert first.identity.startswith("composite@2.1.0:sha256:")
+    assert first.identity == (
+        "composite@2.1.0:sha256:"
+        "fc0eea83e6440ff2f67acb27960826e811fdc617ca1527bc1cb2864f730e05ef"
+    )
     assert first.identity != second.identity
     assert first.identity != any_depth.identity
     assert (

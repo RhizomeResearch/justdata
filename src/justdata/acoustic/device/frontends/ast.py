@@ -96,6 +96,13 @@ def ast_kaldi_fbank(
     n_mels = int(_get_field(mel, "n_mels"))
     f_min = float(_get_field(mel, "f_min", 20.0))
     f_max_raw = _get_field(mel, "f_max", None)
+    # Kaldi reads f_max <= 0 as an offset below Nyquist; only a positive value
+    # can place filters past the last FFT bin.
+    if f_max_raw is not None and float(f_max_raw) > sample_rate / 2:
+        raise ValueError(
+            f"f_max must not exceed Nyquist frequency: f_max={float(f_max_raw)} > "
+            f"sample_rate / 2 = {sample_rate / 2}"
+        )
 
     waveform = ensure_waveform_tc(audio)[:, 0]
     buffer_length = waveform.shape[0]

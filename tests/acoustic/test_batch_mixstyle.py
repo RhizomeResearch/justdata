@@ -1,6 +1,5 @@
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 
 from justdata.acoustic.configs import (
@@ -19,12 +18,10 @@ from justdata.acoustic.device.augment.batch import (
 )
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
 from justdata.acoustic.schema import FEATURES, LABEL
-
-_FORBIDDEN_COLLECTIVES = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
 )
 
 
@@ -94,41 +91,36 @@ def test_audio_text_mixup_disabled_by_default():
 
 
 def test_batch_mixstyle_respects_padding_mask_and_has_zero_collectives():
-    devices = jax.devices()
-    data_shards = 4 if len(devices) >= 4 else 2
-    op = BatchMixStyle(
-        alpha=0.4,
-        prob=1.0,
-        mix="frequency",
-        layout="btf",
-        mixing_scope="per_device",
-        data_shards=data_shards,
-    )
+    if not require_4_devices(
+        __file__,
+        "test_batch_mixstyle_respects_padding_mask_and_has_zero_collectives",
+    ):
+        return
     batch = {
         FEATURES: jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
         "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
     }
     key = jax.random.key(32)
 
-    if len(devices) >= 4:
-        mesh = Mesh(np.asarray(devices[:4]), ("data",))
-        sharding = NamedSharding(mesh, P("data"))
+    for mesh_label, sharding, data_shards in data_parallel_shardings():
+        op = BatchMixStyle(
+            alpha=0.4,
+            prob=1.0,
+            mix="frequency",
+            layout="btf",
+            mixing_scope="per_device",
+            data_shards=data_shards,
+        )
         batch_sharded = jax.device_put(batch, sharding)
         compiled = (
             jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
             .lower(batch_sharded, key)
             .compile()
         )
+        assert_zero_collectives(compiled.as_text(), f"BatchMixStyle on {mesh_label}")
         out = compiled(batch_sharded, key)
-    else:
-        compiled = jax.jit(op).lower(batch, key).compile()
-        out = compiled(batch, key)
-
-    hlo = compiled.as_text()
-    for collective in _FORBIDDEN_COLLECTIVES:
-        assert collective not in hlo
-    assert np.all(np.isfinite(np.asarray(out[FEATURES])))
-    # Padded row (index 7) self-pairs so its values stay unchanged.
-    np.testing.assert_allclose(
-        np.asarray(out[FEATURES][7]), np.asarray(batch[FEATURES][7]), atol=1e-5
-    )
+        assert np.all(np.isfinite(np.asarray(out[FEATURES])))
+        # Padded row (index 7) self-pairs so its values stay unchanged.
+        np.testing.assert_allclose(
+            np.asarray(out[FEATURES][7]), np.asarray(batch[FEATURES][7]), atol=1e-5
+        )

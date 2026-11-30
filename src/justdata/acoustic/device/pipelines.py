@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-import dataclasses
+from collections.abc import Mapping
 from typing import Any, cast, get_args
 
+from justdata.acoustic.configs import (
+    _ast_config_dict,
+    _extract_device_aug_specs,
+    _resolve_ast_target_length,
+    _unwrap_spec_kwargs,
+)
 from justdata.acoustic.device.augment.batch import (
     AudioCutMix,
     AudioMixup,
@@ -47,48 +52,17 @@ from justdata.acoustic.device.layouts import (
     OutputKind,
 )
 from justdata.acoustic.device.normalization import FeatureNormalizationOp
-from justdata.core.protocols import DeviceOp, PipelineMode
+from justdata.acoustic.presets import AST_RECIPE_CONFIGS
+from justdata.core.protocols import DeviceOp, PipelineMode, ResolvedCutpoint
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 
-_VALID_CUTPOINTS: frozenset[str | None] = frozenset(
-    {None, "host_preprocessed", "host_ready", "device_frontend"}
-)
-_AST_TIME_AXIS: dict[str, int] = {"btf": 0, "bft": 1, "bcft": 2, "btfc": 0}
+_VALID_CUTPOINTS: frozenset[str | None] = frozenset((*get_args(ResolvedCutpoint), None))
 _BATCH_TO_SAMPLE_LAYOUT: dict[str, SpectrogramLayout] = {
     "btf": "tf",
     "bft": "ft",
     "btfc": "tfc",
     "bcft": "cft",
-}
-_SPECTROGRAM_AUG_NAMES: frozenset[str] = frozenset(
-    {
-        "spec_augment",
-        "specaugment",
-        "frequency_mask",
-        "time_mask",
-        "spectrogram_time_roll",
-        "mel_bin_shift",
-        "time_frequency_erasing",
-        "random_eq",
-        "patchout",
-        "passt_patchout",
-    }
-)
-_BATCH_AUG_NAMES: frozenset[str] = frozenset(
-    {
-        "wavmix",
-        "mixup",
-        "cutmix",
-        "cutmix_spec",
-        "batch_mixstyle",
-        "mixstyle",
-        "frequency_mixstyle",
-    }
-)
-_BATCH_ALIASES: dict[str, str] = {
-    "cutmix": "cutmix_spec",
-    "mixstyle": "batch_mixstyle",
 }
 
 
@@ -98,67 +72,6 @@ def _get_field(obj: Any, name: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(name, default)
     return getattr(obj, name, default)
-
-
-def _as_dict_if_structured(value: Any) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return dataclasses.asdict(value)
-    if isinstance(value, Mapping):
-        return dict(value)
-    raise TypeError(f"Expected a dataclass or mapping, got {type(value).__name__}.")
-
-
-def _normalize_aug_specs(
-    raw: Any,
-    *,
-    canonical: Mapping[str, str] | None = None,
-) -> list[dict[str, Any]]:
-    if raw is None or raw is False:
-        return []
-    alias = canonical or {}
-    if isinstance(raw, str):
-        return [{"name": alias.get(raw, raw)}]
-    if isinstance(raw, Mapping):
-        if "name" in raw:
-            spec = dict(raw)
-            name = str(spec["name"])
-            spec["name"] = alias.get(name, name)
-            return [spec]
-        specs: list[dict[str, Any]] = []
-        for raw_name, val in raw.items():
-            if val is None or val is False:
-                continue
-            name = alias.get(str(raw_name), str(raw_name))
-            if val is True:
-                specs.append({"name": name})
-            elif isinstance(val, Mapping):
-                specs.append({"name": name, **dict(val)})
-            elif dataclasses.is_dataclass(val) and not isinstance(val, type):
-                specs.append({"name": name, **dataclasses.asdict(val)})
-            else:
-                specs.append({"name": name, "config": val})
-        return specs
-    if isinstance(raw, Sequence):
-        specs = []
-        for item in raw:
-            specs.extend(_normalize_aug_specs(item, canonical=alias))
-        return specs
-    raise TypeError(
-        f"Unsupported augmentation specification type: {type(raw).__name__}"
-    )
-
-
-def _unwrap_spec_kwargs(spec: Mapping[str, Any]) -> dict[str, Any]:
-    kwargs = dict(spec)
-    kwargs.pop("name", None)
-    nested = kwargs.pop("config", None)
-    if nested is not None:
-        merged = _as_dict_if_structured(nested)
-        merged.update({k: v for k, v in kwargs.items() if v is not None})
-        return merged
-    return kwargs
 
 
 def _has_multi_crop_eval_views(preset: Any, mode: PipelineMode) -> bool:
@@ -179,94 +92,6 @@ def _has_multi_crop_eval_views(preset: Any, mode: PipelineMode) -> bool:
         and duration_policy in (None, "none")
         and eval_mode == "multi_crop"
     )
-
-
-def _ast_config_dict(preset: Any) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    metadata = _get_field(preset, "metadata", None)
-    train_augment = _get_field(preset, "train_augment", None)
-    if isinstance(metadata, Mapping) and isinstance(metadata.get("ast"), Mapping):
-        merged.update(metadata["ast"])
-    if isinstance(train_augment, Mapping) and isinstance(
-        train_augment.get("ast"), Mapping
-    ):
-        merged.update(train_augment["ast"])
-    return merged
-
-
-def _resolve_ast_target_length(
-    layout: str,
-    static_shape: Sequence[int | None] | None,
-    ast_cfg: Mapping[str, Any],
-) -> int:
-    if "target_length" in ast_cfg:
-        return int(ast_cfg["target_length"])
-    if static_shape is None:
-        raise ValueError(
-            "AST device stage requires static_shape or metadata['ast']['target_length']"
-        )
-    if layout not in _AST_TIME_AXIS:
-        raise ValueError(f"Unsupported AST layout: {layout!r}")
-    target_len = static_shape[_AST_TIME_AXIS[layout]]
-    if target_len is None:
-        raise ValueError(
-            "AST device stage requires a static time dimension in static_shape"
-        )
-    return int(target_len)
-
-
-def _extract_device_aug_specs(
-    preset: Any,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return ``(spectrogram_specs, batch_specs)`` extracted from ``preset``."""
-    train_augment = _get_field(preset, "train_augment", None) or {}
-    if not isinstance(train_augment, Mapping):
-        train_augment = {}
-
-    raw_spec = _get_field(preset, "spectrogram_augmentations", None)
-    if raw_spec is None:
-        if "spectrogram" in train_augment:
-            raw_spec = train_augment["spectrogram"]
-        else:
-            raw_spec = {
-                k: v for k, v in train_augment.items() if k in _SPECTROGRAM_AUG_NAMES
-            }
-
-    raw_batch = _get_field(preset, "batch_augmentations", None)
-    if raw_batch is None:
-        if "batch" in train_augment:
-            raw_batch = train_augment["batch"]
-        else:
-            raw_batch = {
-                k: v for k, v in train_augment.items() if k in _BATCH_AUG_NAMES
-            }
-
-    spec_specs = _normalize_aug_specs(
-        raw_spec, canonical={"patchout": "passt_patchout"}
-    )
-    batch_specs = _normalize_aug_specs(raw_batch, canonical=_BATCH_ALIASES)
-
-    # Promote batch-level mixstyle specs declared under spectrogram augmentations.
-    kept_spec_specs: list[dict[str, Any]] = []
-    for spec in spec_specs:
-        name = spec["name"]
-        if name == "none":
-            continue
-        if name == "mixstyle":
-            promoted = dict(spec)
-            promoted["name"] = "batch_mixstyle"
-            promoted.setdefault("mix", "global")
-            batch_specs.append(promoted)
-        elif name == "frequency_mixstyle":
-            promoted = dict(spec)
-            promoted["name"] = "batch_mixstyle"
-            promoted.setdefault("mix", "frequency")
-            batch_specs.append(promoted)
-        else:
-            kept_spec_specs.append(spec)
-
-    filtered_batch = [s for s in batch_specs if s["name"] != "none"]
-    return kept_spec_specs, filtered_batch
 
 
 def _build_spectrogram_op(
@@ -381,8 +206,8 @@ def _build_ast_stage(
 
     ast_cfg = _ast_config_dict(preset)
     target_length = _resolve_ast_target_length(layout, static_shape, ast_cfg)
-    mean = float(ast_cfg.get("mean", -4.2677393))
-    std = float(ast_cfg.get("std", 4.5689974))
+    mean = float(ast_cfg.get("mean", AST_RECIPE_CONFIGS["audioset"]["mean"]))
+    std = float(ast_cfg.get("std", AST_RECIPE_CONFIGS["audioset"]["std"]))
     freqm = int(ast_cfg.get("freqm", 0))
     timem = int(ast_cfg.get("timem", 0))
     noise = bool(ast_cfg.get("noise", False))
@@ -411,7 +236,6 @@ def _build_ast_stage(
         ops.append(
             ASTMixWaveformsOp(
                 mixup_prob=mixup_prob,
-                alpha=10.0,
                 label_mode=ast_label_mode,
                 num_classes=num_classes,
                 label_smoothing=smoothing,
@@ -505,6 +329,24 @@ def build_acoustic_device_stage(
         raise ValueError("build_acoustic_device_stage requires preset.frontend")
     frontend_name = str(_get_field(frontend, "name"))
 
+    # Validated in every mode so a spec the selected branch cannot run fails at compile
+    # time instead of being dropped from both the train and eval stages.
+    declared_spec_specs, declared_batch_specs = _extract_device_aug_specs(preset)
+    if frontend_name == "ast_kaldi_fbank" and (
+        declared_spec_specs or declared_batch_specs
+    ):
+        raise ValueError(
+            "AST presets configure device augmentation only through "
+            "train_augment['ast'] keys ('freqm', 'timem', 'noise', 'mixup'); got "
+            f"{sorted(str(s['name']) for s in declared_spec_specs + declared_batch_specs)}."
+        )
+    if frontend_name == "raw_waveform" and declared_spec_specs:
+        raise ValueError(
+            "Spectrogram augmentations and Patchout only support spectrogram inputs; "
+            f"got {sorted(str(s['name']) for s in declared_spec_specs)} on frontend "
+            f"{frontend_name!r}."
+        )
+
     has_view_axis = _has_multi_crop_eval_views(preset, mode)
     augment_eval = bool(_get_field(preset, "augment_eval", False))
     apply_aug = (mode == "train") or augment_eval
@@ -539,7 +381,7 @@ def build_acoustic_device_stage(
     smoothing = float(_get_field(label_transform, "smoothing", 0.0))
 
     spec_specs, batch_specs = (
-        _extract_device_aug_specs(preset) if apply_aug else ([], [])
+        (declared_spec_specs, declared_batch_specs) if apply_aug else ([], [])
     )
     pre_stft_wavmix_specs = [s for s in batch_specs if s["name"] == "wavmix"]
     post_frontend_batch_specs = [s for s in batch_specs if s["name"] != "wavmix"]
@@ -554,6 +396,10 @@ def build_acoustic_device_stage(
     if apply_aug and not has_view_axis and lt_mode != "text":
         for spec in pre_stft_wavmix_specs:
             kwargs = _unwrap_spec_kwargs(spec)
+            prob = float(kwargs.get("prob", 1.0))
+            # An inert mixer must not take over label preparation or smoothing.
+            if prob <= 0.0:
+                continue
             spec_label_mode: LabelMixMode = kwargs.get(
                 "label_mode",
                 resolved_label_mode
@@ -563,7 +409,7 @@ def build_acoustic_device_stage(
             ops.append(
                 WavMix(
                     alpha=float(kwargs.get("alpha", 0.8)),
-                    prob=float(kwargs.get("prob", 1.0)),
+                    prob=prob,
                     label_mode=spec_label_mode,
                     num_classes=kwargs.get("num_classes", num_classes),
                     label_smoothing=float(
@@ -612,7 +458,7 @@ def build_acoustic_device_stage(
         )
 
     # 4. Per-sample spectrogram augmentations on canonical [B, T, F, C] before layout permute.
-    if apply_aug and not has_view_axis and output_kind == "features":
+    if apply_aug and not has_view_axis:
         for spec in pre_layout_spec_specs:
             ops.append(
                 _build_spectrogram_op(spec, feature_key="features", layout="tfc")
@@ -629,7 +475,7 @@ def build_acoustic_device_stage(
     )
 
     # 6. PaSST Patchout after layout conversion (handles structured + unstructured cleanly).
-    if apply_aug and not has_view_axis and output_kind == "features":
+    if apply_aug and not has_view_axis:
         sample_layout = _BATCH_TO_SAMPLE_LAYOUT.get(layout, "tfc")
         for spec in patchout_specs:
             ops.append(
@@ -649,6 +495,12 @@ def build_acoustic_device_stage(
             if name in ("mixup", "cutmix_spec"):
                 if lt_mode == "text":
                     continue
+                if name == "cutmix_spec" and output_kind != "features":
+                    raise ValueError("CutMixSpec only supports spectrogram inputs.")
+                prob = float(kwargs.get("prob", 1.0))
+                # An inert mixer must not take over label preparation or smoothing.
+                if prob <= 0.0:
+                    continue
                 spec_label_mode = kwargs.get(
                     "label_mode",
                     resolved_label_mode
@@ -660,7 +512,7 @@ def build_acoustic_device_stage(
                     ops.append(
                         AudioMixup(
                             alpha=float(kwargs.get("alpha", 0.8)),
-                            prob=float(kwargs.get("prob", 1.0)),
+                            prob=prob,
                             label_mode=spec_label_mode,
                             num_classes=spec_num_classes,
                             label_smoothing=float(
@@ -674,12 +526,10 @@ def build_acoustic_device_stage(
                         )
                     )
                 else:
-                    if output_kind != "features":
-                        raise ValueError("CutMixSpec only supports spectrogram inputs.")
                     ops.append(
                         AudioCutMix(
                             alpha=float(kwargs.get("alpha", 1.0)),
-                            prob=float(kwargs.get("prob", 1.0)),
+                            prob=prob,
                             axes=kwargs.get("axes", "time_frequency"),
                             label_mode=spec_label_mode,
                             num_classes=spec_num_classes,

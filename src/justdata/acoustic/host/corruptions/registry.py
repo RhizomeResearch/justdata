@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 import re
 import threading
 from typing import Any, TypeVar, get_args
@@ -18,6 +19,7 @@ from justdata.acoustic.host._signal import (
     _resize_time as _resize_time,
 )
 from justdata.acoustic.host.adapters import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
+from justdata.core.metadata import stable_int64_hash
 from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY, qualified_name
 
 SeverityTable = Mapping[int, float | int | tuple[float, ...]]
@@ -47,6 +49,8 @@ class RegisteredAudioCorruption:
     version: str
     fn: AudioCorruptionFn
     uses_randomness: bool = True
+    # ``None`` accepts any per-example rank; ``2`` means ``[T]`` or ``[T, C]`` only.
+    max_input_rank: int | None = 2
 
 
 def _registry_key(name: str, version: str) -> str:
@@ -66,11 +70,25 @@ def register_audio_corruption(
     *,
     version: str = DEFAULT_AUDIO_CORRUPTION_VERSION,
     uses_randomness: bool = True,
+    max_input_rank: int | None = 2,
 ) -> Callable[[_FnT], _FnT]:
-    """Register a versioned pure-NumPy audio corruption in ``ACOUSTIC_CORRUPTION_REGISTRY``."""
+    """Register a versioned pure-NumPy audio corruption in ``ACOUSTIC_CORRUPTION_REGISTRY``.
+
+    ``max_input_rank`` bounds the per-example input rank the operator accepts
+    (``None`` for any rank); spectrogram-domain builds reject higher-rank features
+    before materializing their base cache.
+    """
     if not isinstance(name, str) or not name or "@" in name:
         raise ValueError(
             f"Audio corruption name must be a non-empty string without '@'; got {name!r}."
+        )
+    if max_input_rank is not None and (
+        isinstance(max_input_rank, bool)
+        or not isinstance(max_input_rank, int)
+        or max_input_rank < 1
+    ):
+        raise ValueError(
+            f"Audio corruption max_input_rank must be a positive int or None; got {max_input_rank!r}."
         )
     validated_version = _validate_version(version)
     key = _registry_key(name, validated_version)
@@ -81,6 +99,7 @@ def register_audio_corruption(
             version=validated_version,
             fn=fn,
             uses_randomness=bool(uses_randomness),
+            max_input_rank=max_input_rank,
         )
         with _META_LOCK:
             aliases: tuple[str, ...] = (
@@ -206,6 +225,11 @@ def has_audio_corruption(name: str, *, version: str | None = None) -> bool:
 
 def corruption_uses_randomness(name: str, *, version: str | None = None) -> bool:
     return _get_registered_audio_corruption(name, version=version).uses_randomness
+
+
+def corruption_max_input_rank(name: str, *, version: str | None = None) -> int | None:
+    """Return the largest per-example input rank ``name`` accepts, or ``None`` for any."""
+    return _get_registered_audio_corruption(name, version=version).max_input_rank
 
 
 def _validate_severity(severity: Any) -> int:
@@ -360,7 +384,7 @@ def _metadata_with_corruption(
     return result
 
 
-@register_audio_corruption("identity", uses_randomness=False)
+@register_audio_corruption("identity", uses_randomness=False, max_input_rank=None)
 def identity_corruption(
     audio_or_features: Any,
     severity: int,
@@ -383,12 +407,28 @@ def apply_audio_corruption(
 ) -> np.ndarray:
     """Apply a registered pure-NumPy audio corruption with a validated severity 1..5."""
     sev = _validate_severity(severity)
-    fn = get_audio_corruption(corruption, version=version)
+    return _apply_audio_corruption_fn(
+        get_audio_corruption(corruption, version=version),
+        audio_or_features,
+        sev,
+        seed=seed,
+        config=config,
+    )
+
+
+def _apply_audio_corruption_fn(
+    fn: AudioCorruptionFn,
+    audio_or_features: Any,
+    severity: int,
+    *,
+    seed: SeedLike | None,
+    config: Mapping[str, Any] | None,
+) -> np.ndarray:
     seed_key = _normalize_seed(seed)
     return np.ascontiguousarray(
         fn(
             np.asarray(audio_or_features, dtype=np.float32),
-            severity=sev,
+            severity=severity,
             seed=seed_key,
             config=config,
         ),
@@ -411,8 +451,7 @@ class AudioCorruptionTransform:
     def __post_init__(self) -> None:
         if self.domain not in get_args(CorruptionDomain):
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
-        entry = _get_registered_audio_corruption(self.name, version=self.version)
-        object.__setattr__(self, "version", entry.version)
+        object.__setattr__(self, "version", self._entry.version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
         resolved_key = (
@@ -428,9 +467,16 @@ class AudioCorruptionTransform:
                 raise TypeError("config must be a mapping or None.")
             object.__setattr__(self, "config", dict(self.config))
 
+    @cached_property
+    def _entry(self) -> RegisteredAudioCorruption:
+        # Cached in the instance ``__dict__`` (not a dataclass field) by
+        # ``__post_init__``, so pickled copies run in spawned workers whose
+        # registry lacks registrations made only in the main process.
+        return _get_registered_audio_corruption(self.name, version=self.version)
+
     @property
     def is_stochastic(self) -> bool:
-        return corruption_uses_randomness(self.name, version=self.version)
+        return self._entry.uses_randomness
 
     def view_descriptor(self) -> dict[str, Any]:
         assert self.version is not None
@@ -472,32 +518,37 @@ class AudioCorruptionTransform:
                     "requires a record-addressed PCG64 rng."
                 )
             raw = rng.integers(0, _MAX_SEED, size=2, dtype=np.int64)
-            base_seed: SeedKey = (int(raw[0]), int(raw[1]), int(self.salt))
+            # The record rng is shared by every corruption applied to a record,
+            # so the corruption identity keeps their noise draws independent.
+            identity_salt = stable_int64_hash(_registry_key(self.name, self.version))
+            base_seed: SeedKey = (
+                int(raw[0]),
+                int(raw[1]),
+                (identity_salt + int(self.salt)) % _MAX_SEED,
+            )
         else:
             base_seed = (0, 0)
 
         arr = np.asarray(sample[self.input_key], dtype=np.float32)
         if self.domain == "waveform" and arr.ndim == 3:
             views = [
-                apply_audio_corruption(
+                _apply_audio_corruption_fn(
+                    self._entry.fn,
                     arr[view_idx],
-                    self.name,
                     self.severity,
                     seed=(*base_seed, view_idx),
                     config=corruption_config,
-                    version=self.version,
                 )
                 for view_idx in range(arr.shape[0])
             ]
             corrupted = np.stack(views, axis=0)
         else:
-            corrupted = apply_audio_corruption(
+            corrupted = _apply_audio_corruption_fn(
+                self._entry.fn,
                 arr,
-                self.name,
                 self.severity,
                 seed=base_seed,
                 config=corruption_config,
-                version=self.version,
             )
 
         updated = dict(sample)
@@ -538,6 +589,7 @@ __all__ = [
     "_split_seed",
     "_validate_severity",
     "apply_audio_corruption",
+    "corruption_max_input_rank",
     "corruption_uses_randomness",
     "get_audio_corruption",
     "has_audio_corruption",

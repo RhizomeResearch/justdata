@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from justdata.acoustic.device.compat.ast import (
     ast_add_noise_and_roll,
@@ -70,6 +71,21 @@ def test_ast_kaldi_fbank_waveform_length_masks_dc_and_trailing_frames():
         np.asarray(masked[:valid_frames]), np.asarray(ref), rtol=1e-5, atol=1e-5
     )
     np.testing.assert_array_equal(np.asarray(masked[valid_frames:]), 0.0)
+
+
+def test_ast_kaldi_fbank_rejects_f_max_above_nyquist():
+    config = {
+        "stft": {
+            "sample_rate": 16000,
+            "n_fft": 512,
+            "win_length": 400,
+            "hop_length": 160,
+        },
+        "mel": {"n_mels": 128, "f_max": 9000.0},
+    }
+
+    with pytest.raises(ValueError, match="Nyquist"):
+        ast_kaldi_fbank(jnp.zeros((16000, 1), dtype=jnp.float32), config)
 
 
 def test_ast_pad_or_crop_fbank_right_pads_and_front_crops():

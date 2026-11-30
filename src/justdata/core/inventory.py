@@ -980,9 +980,16 @@ def open_inventory(
         report_path = path / _REPORT_FILE
         if not report_path.is_file():
             raise ValueError(f"Snapshot is missing {_REPORT_FILE}.")
+        if not manifest.fingerprint:
+            _fail(
+                report,
+                "invalid_snapshot",
+                f"Snapshot manifest has an empty fingerprint binding {_REPORT_FILE}.",
+                path=os.fspath(path / MANIFEST_FILE),
+            )
         if verify_sha256:
             actual_report_sha = file_sha256(report_path)
-            if manifest.fingerprint and actual_report_sha != manifest.fingerprint:
+            if actual_report_sha != manifest.fingerprint:
                 _fail(
                     report,
                     "snapshot_digest_mismatch",

@@ -157,6 +157,44 @@ def test_eval_mode_disables_spectrogram_augmentations():
     )
 
 
+@pytest.mark.parametrize(
+    "train_augment",
+    [
+        {"spectrogram": {"frequency_mask": {"max_width": 8, "fill_value": "zero"}}},
+        {"patchout": {"structured_time": 4}},
+        {"spec_augment": {"freqm": 4}},
+    ],
+    ids=["frequency_mask", "patchout", "spec_augment"],
+)
+def test_raw_waveform_frontend_rejects_spectrogram_augmentations(train_augment):
+    preset = AudioPreset(
+        name="unit_raw_waveform_spec_aug",
+        input_duration=1.0,
+        target_sample_rate=16000,
+        preprocess=AudioPreprocessConfig(
+            target_sample_rate=16000,
+            resampler="identity",
+        ),
+        segment=SegmentStrategyConfig(
+            clip_duration=1.0,
+            train_mode="pad_or_crop",
+            eval_mode="center_crop",
+            pad_mode="zero",
+            pad_position="right",
+        ),
+        frontend=FrontendConfig(name="raw_waveform"),
+        label_transform=LabelTransformConfig(mode="index", num_classes=4),
+        layout="bt",
+        train_augment=train_augment,
+    )
+
+    for mode in ("train", "eval"):
+        with pytest.raises(ValueError, match="spectrogram"):
+            build_acoustic_device_stage(preset, mode=mode)
+        with pytest.raises(ValueError, match="spectrogram"):
+            preset.compile(mode)
+
+
 def test_time_roll_preserves_values():
     x = jnp.arange(20, dtype=jnp.float32).reshape((4, 5))
 

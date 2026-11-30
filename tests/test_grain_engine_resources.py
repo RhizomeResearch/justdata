@@ -414,6 +414,43 @@ def test_linux_dev_shm_preflight_fails_fast() -> None:
                         topology=TopologySpec(),
                     )
 
+                # Variable-length leaves are sized from a record measured in the
+                # main process before workers spawn.
+                dynamic_plan = _make_plan(
+                    8, extra_fields={"x": ArraySpec((8, None, 4), "float32")}
+                )
+                with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
+                    build_host_iterator(
+                        _InMemorySource(8, value_shape=(4096, 4)),
+                        dynamic_plan,
+                        loader_options=opts,
+                        topology=TopologySpec(),
+                    )
+
+
+def test_shm_batch_estimate_sizes_dynamic_leaves_from_a_measured_record() -> None:
+    """Dynamic inner dimensions are budgeted from a measured record, never skipped."""
+    schema = BatchSchema(
+        {
+            "waveform": ArraySpec((None, None, 1), "float32"),
+            "image": ArraySpec((None, 64, 64, 4), "float32"),
+            "label": ArraySpec((None,), "int32"),
+        }
+    )
+    record = {
+        "waveform": np.zeros((16_000, 1), dtype=np.float32),
+        "image": np.zeros((64, 64, 4), dtype=np.float32),
+        "label": np.int32(0),
+    }
+    assert estimate_shm_batch_bytes(schema, 8, record=record) == (
+        8 * 16_000 * 4 + 8 * 64 * 64 * 4 * 4
+    )
+    # A dynamic leaf whose measured batch stays under SHM_MIN_NBYTES is not shared.
+    short = {**record, "waveform": np.zeros((100, 1), dtype=np.float32)}
+    assert estimate_shm_batch_bytes(schema, 8, record=short) == 8 * 64 * 64 * 4 * 4
+    with pytest.raises(ValueError, match=r"waveform.*dynamic"):
+        estimate_shm_batch_bytes(schema, 8)
+
 
 def test_selective_shared_memory_fd_cap_and_zero_shm_leaks() -> None:
     """Only leaves >= 65_536 bytes use SharedMemoryArray; early close leaks 0 SHM segments."""
@@ -777,12 +814,15 @@ def test_sharding_repeated_augmentation_edge_cardinalities_and_sentinel() -> Non
     opts_r3 = LoaderOptions(
         global_batch_size=8, mode="train", seed=11, num_workers=0, drop_remainder=True
     )
-    assert (
+    # Repeated Augmentation keeps the N-slot epoch, so the count ignores R.
+    assert compute_epoch_cardinality(13, global_batch_size=8, drop_remainder=True) == 1
+    with pytest.raises(TypeError, match="num_repeats"):
         compute_epoch_cardinality(
-            13, global_batch_size=8, drop_remainder=True, num_repeats=3
+            13,
+            global_batch_size=8,
+            drop_remainder=True,
+            num_repeats=3,  # type: ignore[call-arg]
         )
-        == 1
-    )
     with build_host_iterator(
         source, plan_r3, loader_options=opts_r3, topology=topo_d4
     ) as it_r3:
@@ -1056,6 +1096,37 @@ def test_concat_indexed_canonical_trace_and_error_attribution() -> None:
     json.dumps(tf_exc.value.attribution)
 
 
+@pytest.mark.parametrize("index_map", [None, (0, 5)])
+def test_host_worker_error_names_failing_record_split_on_multi_split_load(
+    index_map: tuple[int, ...] | None,
+) -> None:
+    concat = ConcatRecordSource(
+        [
+            _InMemorySource(4, prefix="ok"),
+            _InMemorySource(4, prefix="bad", fail_index=1),
+        ],
+        split_names=("train", "val"),
+    )
+    source: RecordSource = concat
+    if index_map is not None:
+        source = IndexedRecordSource(
+            concat, np.array(index_map, dtype=np.int64), pre_filter_digest="pf"
+        )
+    with pytest.raises(HostWorkerError) as exc_info:
+        with build_host_iterator(
+            source,
+            _make_plan(2),
+            loader_options=LoaderOptions(
+                global_batch_size=2, mode="eval", num_workers=0
+            ),
+            topology=TopologySpec(),
+            split_name="train,val",
+        ) as it:
+            list(it)
+    assert exc_info.value.split == "val"
+    assert exc_info.value.attribution["split"] == "val"
+
+
 class _InflateToLargeArrayTransform:
     """Host transform inflating a tiny input into a >=64 KiB array."""
 
@@ -1211,3 +1282,85 @@ def test_numeric_only_and_empty_view_descriptors_align_with_sidecar() -> None:
         batch_empty_sc["metadata"]["view_id"], np.zeros((4,), dtype=np.int64)
     )
     assert empty_sidecar.view_records == {}
+
+
+class _ViewIdMetadataSource(_InMemorySource):
+    """Source whose records from ``view_id_from`` onward carry a reserved ``view_id`` key."""
+
+    def __init__(self, n: int, *, view_id_from: int) -> None:
+        super().__init__(n)
+        self._view_id_from = view_id_from
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        sample = super().__getitem__(index)
+        if index >= self._view_id_from:
+            sample["metadata"]["view_id"] = np.int64(7)
+        return sample
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        metadata = dict(super().get_record_metadata(index))
+        if index >= self._view_id_from:
+            metadata["view_id"] = 7
+        return metadata
+
+
+@pytest.mark.parametrize(
+    ("view_id_from", "num_workers", "with_sidecar"),
+    [
+        (0, 0, False),
+        (0, 0, True),
+        (3, 0, False),
+        (3, 0, True),
+        (3, 2, False),
+    ],
+)
+def test_record_metadata_view_id_is_rejected(
+    view_id_from: int, num_workers: int, with_sidecar: bool
+) -> None:
+    """view_id is derived from the plan only; a record-level view_id raises ValueError."""
+    from justdata.core.metadata import MetadataSidecar
+
+    opts = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        num_workers=num_workers,
+        per_worker_buffer_size=1,
+        intra_op_threads=1,
+        drop_remainder=False,
+        metadata_mode="numeric_only",
+    )
+    plan = _make_plan(4, view_descriptors=({"severity": 3},))
+    sidecar = MetadataSidecar() if with_sidecar else None
+    expected = "record 0" if view_id_from == 0 else r"record 'rec_000[3-7]'"
+    with pytest.raises(ValueError, match=rf"'view_id' is reserved.*{expected}"):
+        with build_host_iterator(
+            _ViewIdMetadataSource(8, view_id_from=view_id_from),
+            plan,
+            loader_options=opts,
+            topology=TopologySpec(),
+            sidecar=sidecar,
+        ) as it:
+            list(it)
+
+
+class _MetadataUnavailableSource(_InMemorySource):
+    """Source whose record metadata lookup fails."""
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        raise RuntimeError("metadata unavailable")
+
+
+def test_record_metadata_lookup_failure_propagates_from_build_host_iterator() -> None:
+    """A failing metadata probe surfaces instead of yielding a metadata-free sentinel."""
+    opts = LoaderOptions(
+        global_batch_size=2,
+        num_workers=0,
+        metadata_mode="numeric_only",
+    )
+    with pytest.raises(RuntimeError, match="metadata unavailable"):
+        build_host_iterator(
+            _MetadataUnavailableSource(4),
+            _make_plan(2),
+            loader_options=opts,
+            topology=TopologySpec(),
+        )

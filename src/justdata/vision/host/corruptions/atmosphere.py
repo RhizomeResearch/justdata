@@ -31,6 +31,7 @@ HAZE_FAR_DISTANCE_M = 2000.0
 DARK_CHANNEL_WINDOW_PX = 15
 BRIGHTEST_DARK_CHANNEL_FRACTION = 1.0 / 1000.0
 PLASMA_MAP_SIZE = 256
+PLASMA_INITIAL_WIBBLE = 100.0
 PLASMA_WIBBLE_DECAY = 3.0
 _GRAY_WEIGHTS = (0.2989, 0.5870, 0.1140)
 _DARK_CHANNEL_KERNEL = np.ones(
@@ -67,7 +68,7 @@ HAZE_DESCRIPTOR = photometric_condition(
         ),
         ("homogeneous_transmission", "transmission_power_patch_factor"),
         ("patch_factor", "1_plus_patchiness_times_plasma_minus_0.5"),
-        ("plasma", "imagenet_c_diamond_square_wibble_100"),
+        ("plasma", f"imagenet_c_diamond_square_wibble_{PLASMA_INITIAL_WIBBLE:g}"),
         ("plasma_map_size", PLASMA_MAP_SIZE),
         ("plasma_wibble_decay", PLASMA_WIBBLE_DECAY),
         ("plasma_to_image", "crop_longer_side_to_aspect_then_bilinear_resize"),
@@ -122,7 +123,7 @@ def _wibbled_mean(total: np.ndarray, seed: SeedKey, wibble: float) -> np.ndarray
 def plasma_field(seed: SeedKey, height: int, width: int) -> np.ndarray:
     """ImageNet-C diamond-square heightmap in ``[0, 1]``, fitted to ``[H, W]``."""
     grid = np.zeros((1, 1), dtype=np.float32)
-    wibble = 100.0
+    wibble = PLASMA_INITIAL_WIBBLE
     level = 0
     stepsize = PLASMA_MAP_SIZE
     while stepsize >= 2:

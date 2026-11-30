@@ -74,7 +74,7 @@ def compute_feature_stats(
     if getattr(bundle, "mode", None) != "eval":
         raise ValueError(
             "compute_feature_stats requires `bundle.mode == 'eval'`. "
-            "Build a single-host LoaderOptions(..., mode='eval') bundle over the target split."
+            "Build a single-host LoaderOptions(..., mode='eval') bundle over the training split."
         )
     topology = getattr(bundle, "topology", None)
     if topology is None or topology.process_count != 1:
@@ -82,7 +82,7 @@ def compute_feature_stats(
         raise ValueError(
             "compute_feature_stats requires a single-host bundle "
             f"(`bundle.topology.process_count == 1`), got process_count={process_count!r}. "
-            "Build a single-host LoaderOptions(..., mode='eval') bundle over the target split."
+            "Build a single-host LoaderOptions(..., mode='eval') bundle over the training split."
         )
     if not isinstance(feature_key, str) or not feature_key:
         raise ValueError("`feature_key` must be a non-empty string.")
@@ -94,8 +94,8 @@ def compute_feature_stats(
     loader_options = bundle._loader_options
 
     # At `cutpoint="device_frontend"`, acoustic frontends emit canonical rank-4
-    # [B, T, F, C] spectrograms or rank-3 [B, T, F] / [B, T, C] tensors prior to
-    # layout remapping; `layout=None` resolves named axes across all of them.
+    # [B, T, F, C] spectrograms, or rank-3 [B, T, C] for `raw_waveform`, before
+    # layout remapping; `layout=None` resolves named axes across both.
     layout = None if cutpoint == "device_frontend" else plan.layout
     accumulators: dict[Any, WelfordAccumulator] = {}
 

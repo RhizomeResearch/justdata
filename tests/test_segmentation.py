@@ -182,6 +182,21 @@ def test_v2_segmentation_and_panoptic_spec_validation_invariants():
         )
 
 
+@pytest.mark.parametrize("option", ["photometric", "color_jitter"])
+def test_v2_non_recorded_segmentation_device_builder_rejects_device_color_ops(option):
+    from justdata.vision.device import build_segmentation_device_stage
+    from justdata.vision.specs import ColorJitterConfig, PhotometricDistortionConfig
+
+    configs = {
+        "photometric": PhotometricDistortionConfig(),
+        "color_jitter": ColorJitterConfig(brightness=0.4),
+    }
+    with pytest.raises(ValueError, match=rf"recorded_geometry=False.*{option}"):
+        build_segmentation_device_stage(
+            None, recorded_geometry=False, **{option: configs[option]}
+        )
+
+
 @pytest.mark.parametrize(
     "augment_type", ["rand_augment", "trivial_augment", "trivial_augment_wide"]
 )
@@ -243,15 +258,27 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
     assert set(np.unique(masks)) <= {0, 1, 2, 99, 255}
 
 
-def test_v2_non_recorded_segmentation_patch_align_eval():
+@pytest.mark.parametrize(
+    ("eval_canvas", "expected_canvas", "valid_extents"),
+    [
+        # Default: the 42x42 square (32 rounded up to a multiple of 14). Short-side
+        # resizes to 32x47 and 47x32 overflow it and shrink to 29x42 and 42x29.
+        (None, (42, 42), ((29, 42), (42, 29))),
+        # Explicit canvas: 32x47 and 47x32 shrink to 28x41 and 28x19.
+        ((28, 56), (28, 56), ((28, 41), (28, 19))),
+    ],
+)
+def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
+    eval_canvas, expected_canvas, valid_extents
+):
     import justdata
     from justdata.core.specs import LoaderOptions, TopologySpec
     from justdata.vision.specs import VisionSegmentationSpec
     from loader_harness import InMemoryRecordSource
 
     source = InMemoryRecordSource(
-        records=_v2_semantic_records(((30, 44),)),
-        name="v2-patch-align",
+        records=_v2_semantic_records(((30, 44), (44, 30), (30, 44), (44, 30))),
+        name=f"v2-patch-align-{eval_canvas}",
     )
     spec = VisionSegmentationSpec(
         recorded_geometry=False,
@@ -259,21 +286,39 @@ def test_v2_non_recorded_segmentation_patch_align_eval():
         image_size=32,
         patch_align=True,
         patch_size=14,
+        eval_canvas=eval_canvas,
+        mask_fill_value=77,
     )
+    canvas_h, canvas_w = expected_canvas
+    plan = spec.compile("eval")
+    assert plan.host_schema["image"].shape == (None, canvas_h, canvas_w, 3)
+    assert plan.device_schema["image"].shape == (None, 3, canvas_h, canvas_w)
+
     bundle = justdata.load(
         source,
         None,
         spec,
-        loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
+        loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=1),
         topology=TopologySpec(),
     )
-    with bundle.iter_ready() as it:
-        batch = next(iter(it))
-    assert batch["image"].shape[1] == 3
-    assert batch["image"].shape[2] % 14 == 0
-    assert batch["image"].shape[3] % 14 == 0
-    assert batch["mask"].shape[1] % 14 == 0
-    assert batch["mask"].shape[2] % 14 == 0
+    with bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
+        assert ready_it.is_jitted is True
+        batches = list(ready_it)
+        compiled_fn = (
+            ready_it._compiled_with_key
+            if ready_it._key is not None
+            else ready_it._compiled
+        )
+        assert compiled_fn._cache_size() == 1
+    assert len(batches) == 2
+    for batch in batches:
+        assert batch["image"].shape == (2, 3, canvas_h, canvas_w)
+        masks = np.asarray(batch["mask"])
+        assert masks.shape == (2, canvas_h, canvas_w)
+        for mask, (valid_h, valid_w) in zip(masks, valid_extents, strict=True):
+            assert not np.any(mask[:valid_h, :valid_w] == 77)
+            assert np.all(mask[valid_h:] == 77)
+            assert np.all(mask[:, valid_w:] == 77)
 
 
 @pytest.mark.parametrize("num_workers", [0, 2])
@@ -645,7 +690,10 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         seeds=other_seeds,
         topology=TopologySpec(),
     )
-    assert "record_seeds_sha256" in seeded_a.config.to_dict()["source"]
+    # SHA-256 of the compact sorted-key JSON '[[1,2],[3,4],[5,6]]'.
+    assert seeded_a.config.to_dict()["source"]["record_seeds_sha256"] == (
+        "2bce069c4c2636c49eb4fe3c7b4a61c7ba7ced1b0930668505f4df68de55e208"
+    )
     assert seeded_a.config.sha256() == seeded_b.config.sha256()
     assert seeded_c.config.sha256() != seeded_a.config.sha256()
     with seeded_a.iter_ready() as ita, seeded_b.iter_ready() as itb:

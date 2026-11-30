@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
 import json
 from pathlib import Path
 import pickle
@@ -223,12 +224,48 @@ def test_canonical_source_digest_and_backend_versions_and_count_real_examples() 
     assert "justdata" in versions
     assert versions["pillow"] == "12.2.0"
 
+    assert set(collect_backend_versions()) == {
+        "python",
+        "grain",
+        "numpy",
+        "jax",
+        "pyarrow",
+        "justdata",
+    }
+
     assert count_real_examples({"padding_mask": np.array([True, False, True])}) == 2
     assert count_real_examples({"padding_mask": np.array([False, False])}) == 0
     assert count_real_examples({"padding_mask": np.array([], dtype=np.bool_)}) == 0
     assert type(count_real_examples({"padding_mask": [True, True]})) is int
     with pytest.raises(KeyError):
         count_real_examples({})
+
+
+def test_collect_backend_versions_raises_when_core_backend_metadata_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import justdata.core.replay as replay_mod
+
+    real_version = replay_mod.package_version
+
+    def _version_without_jax(name: str) -> str:
+        if name == "jax":
+            raise PackageNotFoundError(name)
+        return real_version(name)
+
+    monkeypatch.setattr(replay_mod, "package_version", _version_without_jax)
+    with pytest.raises(PackageNotFoundError):
+        collect_backend_versions()
+
+
+@pytest.mark.parametrize(
+    "core_key", ["python", "grain", "numpy", "jax", "pyarrow", "justdata"]
+)
+def test_collect_backend_versions_rejects_extra_shadowing_core_key(
+    core_key: str,
+) -> None:
+    with pytest.raises(ValueError, match=core_key):
+        collect_backend_versions({core_key: "0"})
 
 
 class _CountingSource:

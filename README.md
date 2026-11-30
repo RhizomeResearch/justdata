@@ -67,9 +67,11 @@ Every `justdata` v2.0 pipeline crosses a strict **one-way Host-to-Device (H2D) b
    |   + block-interleaved global-batch sharding; spawned workers with threadpool clamping)
    v
 [HostStage (JAX-free: justdata.core, vision.host, acoustic.host)]
-   |  1. host_preprocess (deterministic: decode, header/byte guards, format norm, soxr resample)
-   |  2. host_augment    (crops, CPU Pillow RA/TA, recorded dense geometry, compact int16 targets,
-   |                      waveform augmentations/corruptions -> audio segmentation + waveform_length)
+   |  1. host_preprocess (deterministic: decode, header/byte guards, format norm, soxr resample, vision eval
+   |                      views/crops, non-stochastic crops, eval-mode dense geometry and compact int16 targets)
+   |  2. host_augment    (stochastic crops, CPU Pillow RA/TA, train-mode recorded dense geometry and compact int16
+   |                      targets, vision corruptions, waveform augmentations/corruptions -> audio segmentation +
+   |                      waveform_length)
    v
 [Worker Batching & Selective SharedMemoryArray (>= 64 KiB leaves; zero strings over IPC)]
    |
@@ -367,10 +369,17 @@ ______________________________________________________________________
   numeric metadata plus `row_id` and `view_id`). Pass `sidecar=MetadataSidecar.from_inventory(admitted)` or
   `MetadataSidecar(path="metadata.jsonl")` for main-process JSONL joins; use `bundle.iter_host(metadata_mode="full")` to
   inspect original strings on host.
-- **Synchronous eager debugging:** Set `LoaderOptions(global_batch_size=..., num_workers=0)` and pass `prefetch=0` to
-  `iter_device()` / `iter_ready()` to run host transforms synchronously on the calling thread and run `iter_ready()`
-  without JIT compilation (with the default `prefetch=2`, host code runs on the background prefetch thread) so standard
-  Python tracebacks and `breakpoint()` work directly while preserving identical RNG outputs.
+- **Worker and memory tuning:** `LoaderOptions` defaults to `num_workers=4` and `per_worker_buffer_size=2`, so host
+  shared memory holds up to `num_workers * per_worker_buffer_size` in-flight batches (only leaves `>= 64 KiB` travel
+  through `/dev/shm`). On Linux a `/dev/shm` free-space preflight fails fast before workers start when the estimated
+  in-flight bytes do not fit; lower `num_workers`, `per_worker_buffer_size`, or `global_batch_size`, or enlarge
+  `/dev/shm` (e.g. Docker `--shm-size`). `iter_device()` / `iter_ready()` keep up to `prefetch` (default `2` when
+  `num_workers > 0`) batches staged on device; pass `prefetch=1` for large DINOv2 or 1024 px batches to cap accelerator
+  memory.
+- **Synchronous eager debugging:** Setting `LoaderOptions(global_batch_size=..., num_workers=0)` alone runs host
+  transforms synchronously on the calling thread (`prefetch` defaults to `0`) and runs `iter_ready()` without JIT
+  compilation, so standard Python tracebacks and `breakpoint()` work directly while preserving identical RNG outputs.
+  Pass an explicit `prefetch=N` to `iter_device()` / `iter_ready()` to enable background H2D overlap.
 
 ______________________________________________________________________
 

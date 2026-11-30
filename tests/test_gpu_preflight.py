@@ -44,6 +44,59 @@ def test_gpu_preflight_top_level_imports_are_host_safe() -> None:
     assert not leaked, f"gpu_preflight.py has non-host-safe top-level imports: {leaked}"
 
 
+_LOAD_PROBE_AFTER_GRAIN = (
+    "import importlib.util\n"
+    "import sys\n"
+    "import grain\n"
+    "assert 'jax' in sys.modules and 'jax._src.xla_bridge' in sys.modules\n"
+    "assert not hasattr(sys.modules['jax'], 'extend')\n"
+    "spec = importlib.util.spec_from_file_location(\n"
+    "    '_preflight_under_test', 'benchmarks/gpu_preflight.py'\n"
+    ")\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules[spec.name] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "probe = mod._WorkerIsolationProbe()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param(
+            "sys.modules['jax._src.xla_bridge']._backends['gpu'] = object()\n"
+            "out = probe({'x': 0})\n"
+            "assert int(out['non_cpu_backends']) == 1, out\n"
+            "assert 'jax.extend.backend' not in sys.modules\n",
+            id="counts_non_cpu_cache_entries",
+        ),
+        pytest.param(
+            "del sys.modules['jax._src.xla_bridge']\n"
+            "try:\n"
+            "    probe({'x': 0})\n"
+            "except RuntimeError as exc:\n"
+            "    assert 'jax._src.xla_bridge' in str(exc), exc\n"
+            "else:\n"
+            "    raise AssertionError('probe reported backends without the cache')\n",
+            id="raises_when_backend_cache_is_unreadable",
+        ),
+    ],
+)
+def test_gpu_preflight_worker_probe_reads_backend_cache_after_grain_import(
+    scenario: str,
+) -> None:
+    """Grain loads jax without jax.extend in workers, so the probe reads the XLA backend cache."""
+    result = subprocess.run(
+        [sys.executable, "-c", _LOAD_PROBE_AFTER_GRAIN + scenario],
+        cwd=os.fspath(REPO_ROOT),
+        env=os.environ | {"JAX_PLATFORMS": "cpu"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_gpu_preflight_runs_cleanly_with_isolated_grain_workers() -> None:
     """Running benchmarks/gpu_preflight.py verifies worker isolation and CPU parity."""
     result = subprocess.run(

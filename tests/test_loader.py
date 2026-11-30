@@ -278,7 +278,7 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
         topology=topo,
         cache=blur_cache,
     )
-    assert blur_cached.config.to_dict()["cache"]["cutpoint"] == "host_ready"
+    assert blur_cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
 
     # pre_filter selects only the 3 "keep" records.
     filtered = create_minic_datasets(
@@ -321,6 +321,84 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     with mc_bundle.iter_ready(prefetch=1) as it_mc:
         batch = next(iter(it_mc))
     assert batch["image"].shape == (2, 5, 3, 16, 16)
+
+
+def test_v2_create_minic_datasets_share_one_base_cache_across_corruptions(
+    tmp_path: Path,
+) -> None:
+    source = _v2_vision_record_source(6)
+    spec = VisionClassificationSpec(
+        image_size=16,
+        val_resize_size=None,
+        num_classes=5,
+        normalize_image=False,
+    )
+    opts = LoaderOptions(global_batch_size=2, mode="eval", seed=3, num_workers=0)
+    topo = TopologySpec()
+    corruptions = ["blur", "haze"]
+
+    uncached = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types=corruptions,
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+    )
+    cached = create_minic_datasets(
+        source,
+        None,
+        spec,
+        corruption_types=corruptions,
+        severity=2,
+        loader_options=opts,
+        topology=topo,
+        cache=CachePolicy(
+            tmp_path / "shared",
+            max_bytes=64 * 1024 * 1024,
+            max_examples=100,
+        ),
+    )
+
+    assert len(cached) == 2
+    descriptors = [bundle.config.to_dict()["cache"] for bundle in cached]
+    assert [d["cutpoint"] for d in descriptors] == ["host_preprocessed"] * 2
+    assert descriptors[0]["fingerprint"] == descriptors[1]["fingerprint"]
+    for bundle_u, bundle_c in zip(uncached, cached, strict=True):
+        with bundle_u.iter_host() as it_u, bundle_c.iter_host() as it_c:
+            for bu, bc in zip(it_u, it_c, strict=True):
+                np.testing.assert_array_equal(bu["image"], bc["image"])
+
+
+@pytest.mark.parametrize("cutpoint", ["host_ready", "device_frontend"])
+def test_v2_create_minic_datasets_rejects_corruption_dependent_cache_cutpoint(
+    tmp_path: Path, cutpoint: str
+) -> None:
+    spec = VisionClassificationSpec(
+        image_size=16,
+        val_resize_size=None,
+        num_classes=5,
+        normalize_image=False,
+    )
+    with pytest.raises(ValueError, match="corruption-independent base cache"):
+        create_minic_datasets(
+            _v2_vision_record_source(2),
+            None,
+            spec,
+            corruption_types="blur",
+            severity=2,
+            loader_options=LoaderOptions(
+                global_batch_size=2, mode="eval", seed=3, num_workers=0
+            ),
+            topology=TopologySpec(),
+            cache=CachePolicy(
+                tmp_path / "c",
+                cutpoint=cutpoint,
+                max_bytes=64 * 1024 * 1024,
+                max_examples=100,
+            ),
+        )
 
 
 def test_v2_create_corruption_datasets_vision_dispatch() -> None:

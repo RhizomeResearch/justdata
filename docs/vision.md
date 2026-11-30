@@ -34,18 +34,18 @@ ______________________________________________________________________
 
 Raw, host, and device vision samples use these keys:
 
-| Key                 | Meaning                                                                                                    |
-| :------------------ | :--------------------------------------------------------------------------------------------------------- |
-| `image`             | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.       |
-| `label`             | Optional class index, one-hot/multi-hot vector, or task target.                                            |
-| `mask`              | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                      |
-| `panoptic_mask`     | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                            |
-| `segments`          | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`).                 |
-| `geometry`          | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).           |
-| `source_valid_mask` | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).           |
-| `pixel_valid_mask`  | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds, overflow).         |
-| `targets`           | Optional semantic/panoptic targets: compact `int16` `target_index_map` on host; 4D bool `masks` on device. |
-| `metadata`          | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).              |
+| Key                 | Meaning                                                                                                                                                                                                   |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`             | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                      |
+| `label`             | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                           |
+| `mask`              | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                                                                                                                     |
+| `panoptic_mask`     | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                                                                                                                           |
+| `segments`          | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`).                                                                                                                |
+| `geometry`          | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).                                                                                                          |
+| `source_valid_mask` | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                          |
+| `pixel_valid_mask`  | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds); panoptic `targets["pixel_valid_mask"]` also drops overflow things under `overflow_policy="exclude_supervision"`. |
+| `targets`           | Optional semantic/panoptic targets: compact `int16` `target_index_map` on host; 4D bool `masks` on device.                                                                                                |
+| `metadata`          | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                             |
 
 Every batched `PipelineBundle` element also carries `padding_mask`, `global_record_index`, `epoch`, `view`, and
 `batch_index` (plus `repetition_index` when Repeated Augmentation `num_repeats > 1` is active).
@@ -61,9 +61,11 @@ into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
 [RecordSource: hf: / zenodo: / wilds: / tfds: / FilePairRecordSource / AdmittedInventory]
    v
 [HostStage (justdata.vision.host — zero JAX, zero SciPy)]
-   1. host_preprocess: decode & header guards (256 MiB / 32,768 px / 64M px), PNG IHDR mask checks, RGB uint8
-   2. host_augment:    7 crop_type modes / EvalViewConfig / DINOv2 stacked crops / CPU Pillow RA/TA
-                       or recorded dense geometry + compact int16 target_index_map + host corruptions
+   1. host_preprocess: decode & header guards (256 MiB / 32,768 px / 64M px), PNG IHDR mask checks, RGB uint8,
+                       EvalViewConfig views / eval crops / non-stochastic crop_type crops /
+                       eval-mode dense geometry + compact int16 target_index_map
+   2. host_augment:    host corruptions, stochastic crop_type crops / train-mode DINOv2 stacked crops /
+                       CPU Pillow RA/TA, or train-mode recorded dense geometry + compact int16 target_index_map
    v  === ONE-WAY ASYNC H2D (uint8 images + int16 target_index_map) ===>
 [DeviceStage (justdata.vision.device — pure JAX)]
    1. ScaleUint8ToFloat32 (restoring exact float32 image_pad_value/255.0 on ~source_valid_mask for CONSTANT pad)
@@ -84,8 +86,9 @@ input throughput.
 
 - Preserves the canonical 14-operation `RAND_AUGMENT_OPS` pool (`Identity`, `AutoContrast`, `Equalize`, `Rotate`,
   `Posterize`, `Solarize`, `Color`, `Contrast`, `Brightness`, `Sharpness`, `ShearX`, `ShearY`, `TranslateX`,
-  `TranslateY`) and 31-bin (`0..30`) discrete magnitude scale in `[0, 255]` `uint8` image space between sequential
-  layers.
+  `TranslateY`) and the 31-bin magnitude scale (`B = 30`: `RandAugment` takes a continuous `magnitude` in `[0, 30]` plus
+  optional Gaussian `magnitude_std` noise, the noisy level clipped to `[0, 30]`, while `TrivialAugment` and
+  `TrivialAugmentWide` draw an integer bin `m ~ U{0..30}`) in `[0, 255]` `uint8` image space between sequential layers.
 - Configured via frozen `RandAugmentConfig` and `TrivialAugmentConfig` (`wide=True` for `TrivialAugmentWide`,
   `wide=False` for `TrivialAugment`) on `VisionClassificationSpec` or non-recorded `VisionSegmentationSpec`.
 - For non-recorded segmentation (`VisionSegmentationSpec(recorded_geometry=False)`), affine ops (`Rotate`, `ShearX`,
@@ -101,7 +104,8 @@ input throughput.
   inherits target `image_size` from `VisionClassificationSpec.image_size` (using `resize_size` when set else
   `val_resize_size`, where `"auto"` — or `None` under `mode="resize_crop"` — resolves to `int(image_size / 0.875)`).
   Every mode emits `view_metadata` (`crop_box`, `scale`, `flip`, `view_index`); multi-view 5D `[B, V, H, W, 3]` output
-  (with `DeviceStage` `vmap`-ing over `V`) is emitted whenever `num_views > 1`
+  (each `DeviceOp` handling the view axis itself through rank-generic broadcasting, nested `jax.vmap`, or axis-aware
+  transposes; `DeviceStage` adds no `vmap`) is emitted whenever `num_views > 1`
   (`V = (num_crops if mode == "multi_crop" else 1) * (2 if include_flip else 1)`), while `V == 1` emits 4D
   `[B, H, W, 3]`.
 - **Stage-typed caching (`CachePolicy`):** Vision plans support `"host_preprocessed"` (auto-selected when
@@ -136,7 +140,9 @@ ______________________________________________________________________
 
 Install `justdata[vision,wilds]` and import `justdata.vision`. WILDS sources (`wilds:`) construct their path and
 metadata tables strictly in the **main process** (`justdata.vision.host.sources.wilds`) so spawned Grain workers never
-import `torch` or `wilds`:
+import `torch` or `wilds`. A dataset exposing on-disk image paths raises `FileNotFoundError` for a missing image file
+and `ValueError` for a missing `metadata_array` or required `y_array`; only datasets exposing no on-disk paths are
+decoded into in-memory `uint8` arrays:
 
 ```python
 from pathlib import Path
@@ -229,7 +235,9 @@ For string-identity joins alongside numeric JAX batches, pass `sidecar=MetadataS
 `MetadataSidecar.from_metadata(records)` (immutable, required for multi-host and `load_replay_epoch`), or
 `MetadataSidecar(path="metadata.jsonl", policy="resume")` (single-host, buffered in RAM and flushed atomically on
 iterator `.close()`). Always check `padding_mask` before joining `row_id` or `(row_id, view_id)` against
-`sidecar.records` / `sidecar.view_records`.
+`sidecar.records` / `sidecar.view_records`. `view_id` is reserved in record metadata: it always comes from
+`PipelinePlan.view_descriptors`, and a record that carries a `view_id` key raises `ValueError` under
+`metadata_mode="numeric_only"`.
 
 ______________________________________________________________________
 
@@ -275,7 +283,9 @@ shifted = apply_corruption(
 `justdata.vision.minic.create_minic_datasets` (also dispatched via `justdata.create_corruption_datasets("vision", ...)`)
 returns a `PipelineBundle` for a single string or `list[PipelineBundle]` for a sequence, applying corruptions on host
 before crops/resizing/device normalization and recording `corruption`, `corruption_version`, `corruption_identity`,
-`corruption_identity_hash`, `severity`, and `corruption_domain` in view descriptors and metadata:
+`corruption_identity_hash`, `severity`, and `corruption_domain` in view descriptors and metadata. Every per-corruption
+`load()` shares one corruption-independent base `cache: CachePolicy`: `cutpoint="auto"` resolves to
+`"host_preprocessed"`, and an explicit `"host_ready"` or `"device_frontend"` raises `ValueError`:
 
 ```python
 import justdata.vision
@@ -410,14 +420,20 @@ spec = VisionSegmentationSpec(
   `source_valid_mask` (with an empty-mask guard across all pad modes) and restores `image_pad_value / 255.0` on
   `~source_valid_mask` for `CONSTANT` borders; `ColorJitterOp` remains unmasked. Neither alters masks or validity.
 - **Validity masks:** `source_valid_mask` marks pixels coming from the resized source frame (including ignore regions);
-  `pixel_valid_mask` additionally excludes ignore labels, unavailable `annotation_valid_mask`, and panoptic void/crowd/
-  overflow pixels; `padding_mask` marks real batch rows.
+  `pixel_valid_mask` additionally excludes ignore labels, unavailable `annotation_valid_mask`, and panoptic void/crowd
+  pixels, while panoptic `targets["pixel_valid_mask"]` also drops overflow thing pixels under
+  `overflow_policy="exclude_supervision"`; `padding_mask` marks real batch rows.
 - **Original ground-truth mask lookup:** Static batched evaluation omits variable-shape `original_mask`. Retrieve
   original-resolution ground truth on host via
   `justdata.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
-  `key="panoptic_mask"`), which handles materialized ndarrays, 8-/16-bit grayscale PNG masks (`decode_mask_png`), and
-  RGB/grayscale panoptic PNGs uniformly across `AdmittedInventory`, `FilePairRecordSource`, `ConcatRecordSource`, `hf:`,
-  and custom `RecordSource`s (or use `iter_host` at `global_batch_size=1` with `keep_original_mask=True`).
+  `key="panoptic_mask"`), which reads `source[index][key]` from any `RecordSource` (`AdmittedInventory`,
+  `FilePairRecordSource`, `ConcatRecordSource`, `hf:`, or custom): materialized integer `[H, W]` / `[H, W, 1]` arrays
+  return as 2D (a `uint8[H, W, 3]` `"panoptic_mask"` decodes via `decode_panoptic_rgb`), while PNG bytes, paths, and
+  `{bytes, path}` payloads decode `"mask"` as an 8-/16-bit grayscale PNG (`decode_mask_png`) and `"panoptic_mask"` as an
+  8-bit RGB/RGBA or grayscale panoptic PNG, which only custom sources or inventory readers returning raw payloads reach,
+  because `FilePairRecordSource` emits only an already-decoded `"mask"` and `hf:` decodes both mask columns through
+  grayscale-only `decode_mask_payload`, rejecting RGB panoptic PNGs (or use `iter_host` at `global_batch_size=1` with
+  `keep_original_mask=True`).
 
 ### Numeric records and replay
 

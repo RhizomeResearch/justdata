@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from justdata.acoustic.host.adapters import standardize_waveform_layout
 from justdata.acoustic.host.resampling import ResampleAudioTransform, resample_waveform
@@ -57,3 +58,18 @@ def test_resample_audio_transform_updates_sample_rate():
 
     assert out["waveform"].shape == (80, 1)
     assert int(out["sample_rate"]) == 8000
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: ResampleAudioTransform(16000, quality="bogus"),
+        lambda: resample_waveform(
+            np.zeros(8, np.float32), 16000, 16000, quality="bogus"
+        ),
+    ],
+    ids=["transform", "equal_rate_waveform"],
+)
+def test_resample_rejects_unknown_quality(call):
+    with pytest.raises(ValueError, match="quality"):
+        call()

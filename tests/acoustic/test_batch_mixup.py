@@ -3,10 +3,18 @@ from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
+from justdata.acoustic.configs import (
+    AudioPreprocessConfig,
+    AudioPreset,
+    FrontendConfig,
+    LabelTransformConfig,
+    MelConfig,
+    SegmentStrategyConfig,
+    STFTConfig,
+)
 from justdata.acoustic.device.augment.batch import (
     AudioCutMix,
     AudioMixup,
@@ -14,17 +22,17 @@ from justdata.acoustic.device.augment.batch import (
     WavMix,
     audio_mixup,
 )
+from justdata.acoustic.device.labels import PrepareAudioLabelsOp
+from justdata.acoustic.device.pipelines import build_acoustic_device_stage
 from justdata.core.protocols import ArraySpec, BatchSchema
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
 from justdata.jax.loader import load
 from justdata.jax.stages import DeviceStage
 from loader_harness import InMemoryRecordSource
-
-_FORBIDDEN_COLLECTIVES = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
 )
 
 
@@ -240,16 +248,10 @@ def test_mixup_handles_zero_and_one_valid_rows_without_nan(mask_values):
 
 
 def test_mixup_per_device_hlo_has_zero_collectives():
-    devices = jax.devices()
-    data_shards = 4 if len(devices) >= 4 else 2
-    op = AudioMixup(
-        alpha=0.8,
-        prob=1.0,
-        label_mode="single_label",
-        num_classes=4,
-        mixing_scope="per_device",
-        data_shards=data_shards,
-    )
+    if not require_4_devices(
+        __file__, "test_mixup_per_device_hlo_has_zero_collectives"
+    ):
+        return
     batch = {
         "features": jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
         "label": jnp.arange(8, dtype=jnp.int32) % 4,
@@ -257,21 +259,22 @@ def test_mixup_per_device_hlo_has_zero_collectives():
     }
     key = jax.random.key(10)
 
-    if len(devices) >= 4:
-        mesh = Mesh(np.asarray(devices[:4]), ("data",))
-        sharding = NamedSharding(mesh, P("data"))
+    for mesh_label, sharding, data_shards in data_parallel_shardings():
+        op = AudioMixup(
+            alpha=0.8,
+            prob=1.0,
+            label_mode="single_label",
+            num_classes=4,
+            mixing_scope="per_device",
+            data_shards=data_shards,
+        )
         batch_sharded = jax.device_put(batch, sharding)
         compiled = (
             jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
             .lower(batch_sharded, key)
             .compile()
         )
-    else:
-        compiled = jax.jit(op).lower(batch, key).compile()
-
-    hlo = compiled.as_text()
-    for collective in _FORBIDDEN_COLLECTIVES:
-        assert collective not in hlo
+        assert_zero_collectives(compiled.as_text(), f"AudioMixup on {mesh_label}")
 
 
 @pytest.mark.parametrize(
@@ -314,3 +317,81 @@ def test_batch_mixers_prob_zero_are_non_stochastic_noops(op, batch):
     out = stage(batch)
     for key, expected in batch.items():
         np.testing.assert_array_equal(np.asarray(out[key]), np.asarray(expected))
+
+
+def _one_hot_smoothed_preset(
+    train_batch_augment: dict[str, Any], frontend_name: str = "logmel"
+) -> AudioPreset:
+    frontend = (
+        FrontendConfig(name="raw_waveform")
+        if frontend_name == "raw_waveform"
+        else FrontendConfig(
+            name="logmel",
+            stft=STFTConfig(
+                sample_rate=16000, n_fft=400, win_length=400, hop_length=160
+            ),
+            mel=MelConfig(n_mels=32, filterbank_impl="kaldi_compatible"),
+        )
+    )
+    return AudioPreset(
+        name="one_hot_smoothed_mixers",
+        input_duration=1.0,
+        target_sample_rate=16000,
+        preprocess=AudioPreprocessConfig(
+            target_sample_rate=16000, resampler="identity"
+        ),
+        segment=SegmentStrategyConfig(
+            clip_duration=1.0,
+            train_mode="pad_or_crop",
+            eval_mode="center_crop",
+            pad_mode="zero",
+            pad_position="right",
+        ),
+        frontend=frontend,
+        layout="bt" if frontend_name == "raw_waveform" else "btf",
+        label_transform=LabelTransformConfig(
+            mode="one_hot", num_classes=4, smoothing=0.1
+        ),
+        train_augment={"batch": train_batch_augment},
+    )
+
+
+@pytest.mark.parametrize("mixer", ["wavmix", "mixup", "cutmix_spec"])
+def test_device_stage_omits_zero_prob_label_mixer_and_prepares_labels(mixer):
+    preset = _one_hot_smoothed_preset({mixer: {"prob": 0.0}})
+
+    stage = build_acoustic_device_stage(preset, mode="train")
+
+    assert not any(
+        isinstance(op, (WavMix, AudioMixup, AudioCutMix)) for op in stage.ops
+    )
+    label_op = stage.ops[-1]
+    assert isinstance(label_op, PrepareAudioLabelsOp)
+    out = label_op({"label": jnp.asarray([0, 1], dtype=jnp.int32)})
+    # one_hot * (1 - 0.1) + 0.1 / 4
+    hot, cold = 0.9 + 0.025, 0.025
+    np.testing.assert_allclose(
+        np.asarray(out["label"]),
+        np.asarray([[hot, cold, cold, cold], [cold, hot, cold, cold]]),
+        atol=1e-6,
+    )
+
+
+def test_device_stage_zero_prob_wavmix_leaves_label_smoothing_to_active_mixup():
+    preset = _one_hot_smoothed_preset({"wavmix": {"prob": 0.0}, "mixup": {"prob": 1.0}})
+
+    stage = build_acoustic_device_stage(preset, mode="train")
+
+    assert not any(isinstance(op, WavMix) for op in stage.ops)
+    mixups = [op for op in stage.ops if isinstance(op, AudioMixup)]
+    assert len(mixups) == 1
+    assert mixups[0].label_smoothing == pytest.approx(0.1)
+
+
+def test_device_stage_zero_prob_cutmix_spec_still_rejects_waveform_frontend():
+    preset = _one_hot_smoothed_preset(
+        {"cutmix_spec": {"prob": 0.0}}, frontend_name="raw_waveform"
+    )
+
+    with pytest.raises(ValueError, match="CutMixSpec only supports spectrogram"):
+        build_acoustic_device_stage(preset, mode="train")

@@ -187,6 +187,23 @@ def _audio_payload(
     return audio, None, None
 
 
+def _resolve_sample_rate(decoded_sr: int | None, *declared_srs: Any) -> int | None:
+    """Return the decoded header rate, or the first declared rate for raw arrays.
+
+    A container header describes the samples actually decoded, so a declared rate
+    that disagrees with it would mislabel the audio and is rejected.
+    """
+    if decoded_sr is None:
+        return next((int(sr) for sr in declared_srs if sr is not None), None)
+    for sr in declared_srs:
+        if sr is not None and int(sr) != decoded_sr:
+            raise ValueError(
+                f"Declared sample rate {int(sr)} contradicts the decoded audio "
+                f"header sample rate {decoded_sr}."
+            )
+    return decoded_sr
+
+
 def _decode_or_get_waveform(
     sample: Mapping[str, Any],
     *,
@@ -194,7 +211,12 @@ def _decode_or_get_waveform(
     path_key: str,
     max_samples: int | None = None,
     allow_ffmpeg: bool = True,
-) -> tuple[np.ndarray, int | None, LayoutHint | None]:
+) -> tuple[np.ndarray, int | None, Any | None, LayoutHint | None]:
+    """Return ``(waveform, decoded_sr, payload_sr, layout)``.
+
+    ``decoded_sr`` is set only when the waveform was decoded from bytes or a path;
+    ``payload_sr`` is the rate declared by the audio payload itself.
+    """
     payload, payload_sr, detected_layout = _audio_payload(sample, audio_key)
     if payload is not None:
         if isinstance(payload, (bytes, bytearray, memoryview, str, os.PathLike)):
@@ -212,7 +234,7 @@ def _decode_or_get_waveform(
             waveform, sr = decoder.decode_payload(
                 payload, fallback_sample_rate=payload_sr
             )
-            return waveform, int(sr), "tc"
+            return waveform, int(sr), payload_sr, "tc"
         if isinstance(payload, Mapping) and (
             payload.get("bytes") is not None or payload.get("path") is not None
         ):
@@ -230,12 +252,8 @@ def _decode_or_get_waveform(
             waveform, sr = decoder.decode_payload(
                 payload, fallback_sample_rate=payload_sr
             )
-            return waveform, int(sr), "tc"
-        return (
-            np.asarray(payload),
-            (int(payload_sr) if payload_sr is not None else None),
-            detected_layout,
-        )
+            return waveform, int(sr), payload_sr, "tc"
+        return np.asarray(payload), None, payload_sr, detected_layout
 
     path = sample.get(path_key)
     if path is None:
@@ -253,7 +271,7 @@ def _decode_or_get_waveform(
         allow_ffmpeg=allow_ffmpeg,
     )
     waveform, decoded_sr = decoder.decode_file(path)
-    return waveform, int(decoded_sr), "tc"
+    return waveform, int(decoded_sr), None, "tc"
 
 
 def slice_waveform_window(
@@ -291,7 +309,7 @@ def adapt_acoustic_sample(
     allow_ffmpeg: bool = True,
 ) -> dict[str, Any]:
     """Normalize a raw acoustic record into canonical pure-NumPy ``[T, C]`` form."""
-    waveform, decoded_sr, detected_layout = _decode_or_get_waveform(
+    waveform, decoded_sr, payload_sr, detected_layout = _decode_or_get_waveform(
         sample,
         audio_key=audio_key,
         path_key=path_key,
@@ -300,9 +318,9 @@ def adapt_acoustic_sample(
     )
     input_dtype = waveform.dtype
 
-    raw_sr = _get(sample, sample_rate_key, "sampling_rate")
-    if raw_sr is None:
-        raw_sr = decoded_sr
+    raw_sr = _resolve_sample_rate(
+        decoded_sr, _get(sample, sample_rate_key, "sampling_rate"), payload_sr
+    )
     if raw_sr is None:
         raw_sr = default_sample_rate
     if raw_sr is None:
@@ -418,8 +436,10 @@ class AdaptAcousticRecordTransform:
             raise ValueError("clip_value must be positive when set.")
         if self.default_sample_rate is not None and self.default_sample_rate <= 0:
             raise ValueError("default_sample_rate must be positive when set.")
-        if self.max_samples is not None and self.max_samples <= 0:
-            raise ValueError("max_samples must be positive when set.")
+        # Lazy: decoding imports this module at load time.
+        from justdata.acoustic.host.decoding import _resolve_max_samples
+
+        _resolve_max_samples(self.max_samples)
 
     @property
     def is_stochastic(self) -> bool:

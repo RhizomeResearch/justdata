@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-import subprocess
-import sys
 from typing import Any
 
 import jax
@@ -25,39 +21,7 @@ from justdata.vision.device.mixing import (
 )
 from justdata.vision.device.normalize import permute_nhwc_to_nchw
 from justdata.vision.device.pipelines import build_classification_device_stage
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-COLLECTIVE_HLO_OPS = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
-    "reduce-scatter",
-)
-
-
-def _assert_zero_collectives(hlo_text: str, label: str) -> None:
-    found = [op for op in COLLECTIVE_HLO_OPS if op in hlo_text]
-    assert not found, f"{label} emitted cross-device collectives: {found}"
-
-
-def _require_4_devices(test_name: str) -> bool:
-    """Return True if 4+ JAX devices are live; otherwise re-run this test in a 4-device subprocess."""
-    if len(jax.devices()) >= 4:
-        return True
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
-    env["JAX_PLATFORMS"] = "cpu"
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", f"{__file__}::{test_name}"],
-        cwd=os.fspath(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    return False
+from sharding_harness import assert_zero_collectives, require_4_devices
 
 
 class TestRandomErasing:
@@ -460,8 +424,8 @@ class TestMixupCutMixOp:
 
 def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
     """Verify MixupCutMixOp and full classification DeviceStage emit zero HLO collectives on 4 devices."""
-    if not _require_4_devices(
-        "test_4_device_compiled_hlo_zero_collectives_for_vision_mixing"
+    if not require_4_devices(
+        __file__, "test_4_device_compiled_hlo_zero_collectives_for_vision_mixing"
     ):
         return
 
@@ -524,7 +488,7 @@ def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
         num_classes=5,
     )
     compiled_1d = jax.jit(stage_1d).lower(batch_1d, key_1d).compile()
-    _assert_zero_collectives(
+    assert_zero_collectives(
         compiled_1d.as_text(),
         "classification DeviceStage (RandomErasing + MixupCutMix per_device) on 1D D=4 mesh",
     )
@@ -564,7 +528,7 @@ def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
         num_classes=5,
     )
     compiled_2d = jax.jit(stage_2d).lower(batch_2d, key_2d).compile()
-    _assert_zero_collectives(
+    assert_zero_collectives(
         compiled_2d.as_text(),
         "classification DeviceStage (BCE MixupCutMix per_device) on 2D (dp=2, mp=2) mesh",
     )

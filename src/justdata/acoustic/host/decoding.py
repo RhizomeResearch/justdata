@@ -1,7 +1,8 @@
 """Host-side audio decoding via ``soundfile`` and optional ``av`` with sample budgets.
 
-Enforces a 256 MiB / ``_MAX_DECODED_AUDIO_SAMPLES = 67_108_864`` total ``float32``
-sample budget via header inspection and bounded chunk reads before truncation.
+Enforces a 256 MiB (67,108,864 ``float32`` samples) decoded-audio budget through
+header inspection and bounded chunk reads; input over the budget raises
+``ValueError`` and is never truncated. ``max_samples`` may only lower the budget.
 Imports ``soundfile`` and ``av`` lazily so host packages remain light and optional
 extras remain isolated.
 """
@@ -28,7 +29,7 @@ from justdata.acoustic.host.adapters import (
 )
 
 _MAX_DECODED_AUDIO_BYTES = 256 * 1024**2
-_MAX_DECODED_AUDIO_SAMPLES = 67_108_864  # 256 MiB / 4 bytes per float32 sample
+_MAX_DECODED_AUDIO_SAMPLES = _MAX_DECODED_AUDIO_BYTES // np.dtype(np.float32).itemsize
 MAX_DECODED_AUDIO_BYTES = _MAX_DECODED_AUDIO_BYTES
 MAX_DECODED_AUDIO_SAMPLES = _MAX_DECODED_AUDIO_SAMPLES
 
@@ -87,12 +88,19 @@ def _import_av() -> Any:
 
 
 def _resolve_max_samples(max_samples: int | None) -> int:
-    limit = _MAX_DECODED_AUDIO_SAMPLES if max_samples is None else int(max_samples)
-    if isinstance(max_samples, bool) or limit <= 0:
+    if max_samples is None:
+        return _MAX_DECODED_AUDIO_SAMPLES
+    if (
+        isinstance(max_samples, bool)
+        or not isinstance(max_samples, int)
+        or not 0 < max_samples <= _MAX_DECODED_AUDIO_SAMPLES
+    ):
         raise ValueError(
-            f"max_samples must be a positive integer; got {max_samples!r}."
+            "max_samples must be a positive integer no greater than "
+            f"{_MAX_DECODED_AUDIO_SAMPLES} (it may only lower the default budget); "
+            f"got {max_samples!r}."
         )
-    return limit
+    return max_samples
 
 
 def _resolve_desired_channels(desired_channels: int | None) -> int | None:

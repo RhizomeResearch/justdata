@@ -13,13 +13,20 @@ from justdata.acoustic.device.compat.ast import (
     ASTPadOrCropFbankOp,
 )
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
+from justdata.acoustic.host.waveform_augment import RandomGain
 from justdata.acoustic.presets import (
     ast_audioset_16k_10s_fbank128,
+    ast_esc50_16k_5s_fbank128,
     ast_speechcommands_16k_1s_fbank128,
 )
 from justdata.core.specs import LoaderOptions
 from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
+)
 
 
 def _waveform(num_samples: int = 16000) -> np.ndarray:
@@ -101,6 +108,51 @@ def test_ast_train_pipeline_mixes_explicit_partner_waveform_and_labels():
     np.testing.assert_allclose(float(result["label"][0, 3]), 0.75, rtol=1e-6)
 
 
+def test_ast_waveform_mixup_per_device_hlo_has_zero_collectives():
+    if not require_4_devices(
+        __file__, "test_ast_waveform_mixup_per_device_hlo_has_zero_collectives"
+    ):
+        return
+    waveform = jnp.arange(8 * 16 * 1, dtype=jnp.float32).reshape((8, 16, 1))
+    shard_local = {
+        "waveform": waveform,
+        "waveform_length": jnp.full((8,), 16, dtype=jnp.int32),
+        "label": jnp.arange(8, dtype=jnp.int32) % 4,
+        "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
+    }
+    # Without AST_MIX_LAMBDA the explicit partner path samples its own Beta weights.
+    explicit_partner = {
+        **shard_local,
+        AST_MIX_WAVEFORM: -waveform,
+        AST_MIX_LABEL: (jnp.arange(8, dtype=jnp.int32) + 1) % 4,
+    }
+    key = jax.random.key(41)
+
+    for mesh_label, sharding, data_shards in data_parallel_shardings():
+        op = ASTMixWaveformsOp(
+            mixup_prob=1.0,
+            alpha=10.0,
+            label_mode="single_label",
+            num_classes=4,
+            mixing_scope="per_device",
+            data_shards=data_shards,
+        )
+        for path_label, batch in (
+            ("shard-local", shard_local),
+            ("explicit partner", explicit_partner),
+        ):
+            batch_sharded = jax.device_put(batch, sharding)
+            compiled = (
+                jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
+                .lower(batch_sharded, key)
+                .compile()
+            )
+            assert_zero_collectives(
+                compiled.as_text(),
+                f"ASTMixWaveformsOp {path_label} path on {mesh_label}",
+            )
+
+
 def test_ast_cutpoint_and_pre_stft_mixup_auto_gating():
     eval_stage = build_acoustic_device_stage(
         ast_speechcommands_16k_1s_fbank128(), mode="eval"
@@ -140,3 +192,34 @@ def test_ast_pipeline_requires_a_static_time_dimension_without_target_length():
 
     with pytest.raises(ValueError, match="static time dimension"):
         build_acoustic_device_stage(invalid, mode="eval")
+
+
+@pytest.mark.parametrize(
+    "generic_augment",
+    [
+        {"spec_augment": {"freqm": 10}},
+        {"batch": {"mixup": {}}},
+        {"patchout": {"structured_time": 4}},
+    ],
+    ids=["spec_augment", "batch_mixup", "patchout"],
+)
+def test_ast_preset_rejects_generic_device_augmentations(generic_augment):
+    base = ast_esc50_16k_5s_fbank128()
+    invalid = replace(base, train_augment={**base.train_augment, **generic_augment})
+
+    with pytest.raises(ValueError, match=r"train_augment\['ast'\]"):
+        build_acoustic_device_stage(invalid, mode="train")
+    with pytest.raises(ValueError, match=r"train_augment\['ast'\]"):
+        invalid.compile("eval")
+
+
+def test_ast_preset_accepts_host_waveform_augmentations():
+    base = ast_esc50_16k_5s_fbank128()
+    preset = replace(
+        base,
+        train_augment={**base.train_augment, "random_gain": {"prob": 0.5}},
+    )
+
+    plan = preset.compile("train")
+
+    assert any(isinstance(op, RandomGain) for op in plan.host.augment)

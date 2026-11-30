@@ -1,4 +1,7 @@
+import io
+
 import numpy as np
+import pytest
 
 import justdata.acoustic  # noqa: F401
 from justdata.acoustic.host.adapters import (
@@ -91,3 +94,54 @@ def test_dataset_registrations_resolve_acoustic_modality():
         info = DATASET_REGISTRY.get(dataset)
         assert info.modality == "acoustic"
         assert info.default_preset
+
+
+def _wav_bytes(sample_rate: int, num_samples: int) -> bytes:
+    import soundfile as sf
+
+    buffer = io.BytesIO()
+    sf.write(
+        buffer,
+        np.zeros(num_samples, dtype=np.float32),
+        sample_rate,
+        format="WAV",
+        subtype="PCM_16",
+    )
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("payload_rate", "record_rate"),
+    [(None, None), (8000, None), (None, 8000), (8000, 8000)],
+)
+def test_adapter_uses_decoded_header_rate_for_encoded_audio(payload_rate, record_rate):
+    payload: dict = {"bytes": _wav_bytes(8000, 8000)}
+    if payload_rate is not None:
+        payload["sampling_rate"] = payload_rate
+    sample: dict = {"audio": payload}
+    if record_rate is not None:
+        sample["sample_rate"] = record_rate
+
+    result = adapt_acoustic_sample(sample, default_sample_rate=16000)
+
+    assert result["waveform"].shape == (8000, 1)
+    assert int(result["sample_rate"]) == 8000
+    assert int(result["metadata"]["original_sample_rate"]) == 8000
+
+
+@pytest.mark.parametrize(
+    ("payload_rate", "record_key"),
+    [(16000, None), (None, "sample_rate"), (None, "sampling_rate")],
+)
+def test_adapter_rejects_declared_rate_contradicting_decoded_header(
+    payload_rate, record_key
+):
+    payload: dict = {"bytes": _wav_bytes(8000, 8000)}
+    if payload_rate is not None:
+        payload["sampling_rate"] = payload_rate
+    sample: dict = {"audio": payload}
+    if record_key is not None:
+        sample[record_key] = 16000
+
+    with pytest.raises(ValueError, match=r"16000.*8000|8000.*16000"):
+        adapt_acoustic_sample(sample)

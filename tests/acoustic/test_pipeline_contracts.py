@@ -1,5 +1,6 @@
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import io
+import math
 import wave
 
 import jax
@@ -30,6 +31,9 @@ from justdata.acoustic.device.augment.spectrogram import (
     time_frequency_erasing,
     time_mask,
 )
+from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
+from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
+from justdata.acoustic.device.frontends import AcousticFrontendOp
 from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
 from justdata.acoustic.host.waveform_augment import (
     additive_noise,
@@ -43,6 +47,12 @@ from justdata.acoustic.host.waveform_augment import (
     rir_convolution,
     speed_perturb,
     time_shift,
+)
+from justdata.acoustic.presets import (
+    PATCHOUT,
+    ast_frontend,
+    ced_frontend,
+    efficientat_frontend,
 )
 from justdata.core.cache import CachePolicy
 from justdata.core.registry import PRESET_REGISTRY
@@ -229,6 +239,57 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
     )
     with pytest.raises(ValueError, match="sliding"):
         sliding_spec.compile("eval")
+
+
+@pytest.mark.parametrize(
+    ("layout", "static_shape", "train_augment"),
+    [
+        ("bcft", None, {"patchout": PATCHOUT}),
+        ("bcft", None, {"spectrogram": {"patchout": PATCHOUT}}),
+        ("bcft", None, {"patchout": {**PATCHOUT, "unstructured": 5}}),
+        ("bcft", None, {"patchout": {**PATCHOUT, "n_patches": 5, "unstructured": 0}}),
+        ("btfc", (1000, 128, 1), {"spectrogram": {"patchout": PATCHOUT}}),
+        ("btfc", (1000, 128, 1), {"patchout": {**PATCHOUT, "unstructured": 5}}),
+        ("btf", (1000, 128), {"spectrogram": {"patchout": PATCHOUT}}),
+        ("btf", (1000, 128), {"patchout": {**PATCHOUT, "unstructured": 5}}),
+    ],
+    ids=[
+        "top-level",
+        "nested-spectrogram",
+        "unstructured",
+        "n-patches-precedence",
+        "btfc-nested",
+        "btfc-unstructured",
+        "btf-nested",
+        "btf-unstructured",
+    ],
+)
+def test_passt_patchout_device_schema_matches_device_output(
+    layout, static_shape, train_augment
+):
+    base = PRESET_REGISTRY.get("passt_32k_10s_logmel128")
+    preset = replace(
+        base,
+        layout=layout,
+        static_shape=static_shape or base.static_shape,
+        train_augment=train_augment,
+    )
+    plan = preset.compile("train")
+    host_batch = {
+        name[0]: np.zeros(
+            tuple(2 if dim is None else dim for dim in spec.shape), dtype=spec.dtype
+        )
+        for name, spec in plan.host_schema.to_leaves()
+    }
+    host_batch["label"] = np.zeros((2, 527), dtype=np.float32)
+
+    out = plan.device(host_batch, jax.random.key(3))
+
+    schema_shape = plan.device_schema["features"].shape
+    concrete = out["features"].shape
+    assert len(concrete) == len(schema_shape)
+    for schema_dim, dim in zip(schema_shape, concrete, strict=True):
+        assert schema_dim is None or schema_dim == dim
 
 
 def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
@@ -428,6 +489,38 @@ def test_device_batch_augment_contract(name):
     for left, right in zip(first, second, strict=True):
         assert np.all(np.isfinite(np.asarray(left)))
         np.testing.assert_allclose(np.asarray(left), np.asarray(right))
+
+
+@pytest.mark.parametrize(
+    ("op_type", "make_frontend"),
+    [
+        (AcousticFrontendOp, ast_frontend),
+        (ASTKaldiFbankOp, ast_frontend),
+        (EfficientATLogMelOp, efficientat_frontend),
+    ],
+)
+def test_frontend_device_op_hash_rejects_non_finite_frontend_values(
+    op_type, make_frontend
+):
+    frontend = asdict(make_frontend())
+    assert hash(op_type(frontend)) == hash(op_type(make_frontend()))
+    frontend["mel"]["f_max"] = math.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        hash(op_type(frontend))
+
+
+@pytest.mark.parametrize(
+    ("op_type", "make_frontend"),
+    [
+        (AcousticFrontendOp, ced_frontend),
+        (ASTKaldiFbankOp, ast_frontend),
+        (EfficientATLogMelOp, efficientat_frontend),
+    ],
+)
+def test_frontend_device_op_rejects_batch_without_waveform(op_type, make_frontend):
+    op = op_type(frontend=make_frontend())
+    with pytest.raises(KeyError, match=r"'waveform'.*'features'"):
+        op({"features": jnp.zeros((2, 4, 8, 1))})
 
 
 @pytest.mark.parametrize("name", list_audio_corruptions())

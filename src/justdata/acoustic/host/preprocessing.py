@@ -18,6 +18,7 @@ from justdata.acoustic.host.adapters import (
     SAMPLE_RATE,
     WAVEFORM,
     LayoutHint,
+    _resolve_sample_rate,
     infer_duration,
     standardize_waveform_layout,
     to_float32_waveform,
@@ -26,7 +27,10 @@ from justdata.acoustic.host.channel import (
     VALID_CHANNEL_STRATEGIES,
     apply_channel_strategy,
 )
-from justdata.acoustic.host.decoding import _MAX_DECODED_AUDIO_SAMPLES
+from justdata.acoustic.host.decoding import (
+    _MAX_DECODED_AUDIO_SAMPLES,
+    _resolve_max_samples,
+)
 from justdata.acoustic.host.resampling import (
     VALID_RESAMPLE_METHODS,
     ResampleMethod,
@@ -95,6 +99,7 @@ def _extract_audio(
     max_samples: int,
     allow_ffmpeg: bool,
 ) -> tuple[np.ndarray, int | None, LayoutHint | None]:
+    """Return ``(waveform, decoded_sr, layout)``; ``decoded_sr`` is ``None`` for raw arrays."""
     if WAVEFORM in sample and sample[WAVEFORM] is not None:
         raw = sample[WAVEFORM]
         if isinstance(raw, (bytes, bytearray, memoryview, str, os.PathLike)):
@@ -111,7 +116,7 @@ def _extract_audio(
         waveform = audio_payload.get("array", audio_payload.get(WAVEFORM))
         sr = audio_payload.get(SAMPLE_RATE, audio_payload.get("sampling_rate"))
         if waveform is not None:
-            return np.asarray(waveform), (int(sr) if sr is not None else None), None
+            return np.asarray(waveform), None, None
         if (
             audio_payload.get("bytes") is not None
             or audio_payload.get("path") is not None
@@ -150,16 +155,16 @@ def _extract_sample_rate(
     audio_payload: Any,
     decoded_sr: int | None,
 ) -> int:
-    sr = sample.get(SAMPLE_RATE)
-    if sr is None:
-        sr = sample.get("sampling_rate")
-    if sr is None and isinstance(audio_payload, Mapping):
-        sr = audio_payload.get(SAMPLE_RATE, audio_payload.get("sampling_rate"))
-    if sr is None:
-        sr = decoded_sr
+    record_sr = sample.get(SAMPLE_RATE)
+    if record_sr is None:
+        record_sr = sample.get("sampling_rate")
+    payload_sr = None
+    if isinstance(audio_payload, Mapping):
+        payload_sr = audio_payload.get(SAMPLE_RATE, audio_payload.get("sampling_rate"))
+    sr = _resolve_sample_rate(decoded_sr, record_sr, payload_sr)
     if sr is None:
         raise ValueError("Acoustic sample is missing a sample rate.")
-    return int(sr)
+    return sr
 
 
 def _extract_original_sample_rate(sample: Mapping[str, Any], sample_rate: int) -> int:
@@ -216,8 +221,7 @@ class PreprocessWaveformTransform:
             raise ValueError("clip_value must be positive when set.")
         if self.layout_hint not in get_args(LayoutHint):
             raise ValueError(f"Unknown audio layout_hint: {self.layout_hint!r}")
-        if self.max_samples <= 0:
-            raise ValueError("max_samples must be positive.")
+        object.__setattr__(self, "max_samples", _resolve_max_samples(self.max_samples))
 
     @classmethod
     def from_config(cls, config: Any) -> PreprocessWaveformTransform:

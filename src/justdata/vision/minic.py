@@ -281,6 +281,7 @@ def create_minic_datasets(
     ``list[PipelineBundle]`` for a sequence. Default Mini-C families resolve to
     version ``"2.0.0"``.
     """
+    from justdata.core.cache import _corruption_base_cache
     from justdata.jax.loader import load
     import justdata.vision.host.corruptions as host_corruptions
 
@@ -327,6 +328,7 @@ def create_minic_datasets(
                 f"must be one of {descriptor.severity_values}."
             )
 
+    base_cache = _corruption_base_cache(cache)
     bundles: list[PipelineBundle] = []
     for descriptor in descriptors:
         wrapped_spec = CorruptedVisionSpec(
@@ -345,7 +347,7 @@ def create_minic_datasets(
                 loader_options=loader_options,
                 data_dir=data_dir,
                 topology=topology,
-                cache=cache,
+                cache=base_cache,
                 sidecar=sidecar,
                 pre_filter=pre_filter,
             )

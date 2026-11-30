@@ -123,7 +123,7 @@ class DenseGeometryConfig(_SerializableConfig):
     eval_upscale: bool = False
     eval_canvas: tuple[int, int] | None = None
     patch_size: int = 16
-    image_pad_mode: str = "CONSTANT"
+    image_pad_mode: PadMode = "CONSTANT"
     image_pad_value: tuple[float, float, float] = (0.0, 0.0, 0.0)
     image_antialias: bool = True
 
@@ -222,7 +222,7 @@ class PanopticGeometryConfig(_SerializableConfig):
     eval_upscale: bool = False
     eval_canvas: tuple[int, int] | None = None
     patch_size: int = 16
-    image_pad_mode: str = "CONSTANT"
+    image_pad_mode: PadMode = "CONSTANT"
     image_pad_value: tuple[float, float, float] = (0.0, 0.0, 0.0)
     image_antialias: bool = True
 
@@ -270,6 +270,27 @@ def resolve_eval_canvas(
         return config.eval_canvas
     side = _align_to_patch(config.eval_long_side, config.patch_size)
     return (side, side)
+
+
+def _resolve_paired_eval_canvas(
+    image_size: int,
+    *,
+    patch_align: bool,
+    patch_size: int,
+    eval_canvas: tuple[int, int] | None,
+) -> tuple[int, int]:
+    """Resolve the fixed ``(H, W)`` canvas of non-recorded paired segmentation eval.
+
+    Uses explicit ``eval_canvas`` if passed, otherwise the square of side ``image_size``
+    rounded up to a ``patch_size`` multiple when ``patch_align``, otherwise
+    ``(image_size, image_size)``.
+    """
+    if eval_canvas is not None:
+        return eval_canvas
+    if patch_align:
+        side = _align_to_patch(image_size, patch_size)
+        return (side, side)
+    return (image_size, image_size)
 
 
 def _normalize_seed_pair(seed: Any) -> tuple[int, ...]:
@@ -1812,6 +1833,19 @@ class PairedSegmentationEvalTransform:
                 self.eval_canvas, self.patch_size if self.patch_align else 1
             )
             object.__setattr__(self, "eval_canvas", canvas)
+        elif self.patch_align:
+            # Stored so every record pads to one static shape and cache fingerprints
+            # (built from these fields) see the canvas actually used.
+            object.__setattr__(
+                self,
+                "eval_canvas",
+                _resolve_paired_eval_canvas(
+                    self.image_size,
+                    patch_align=True,
+                    patch_size=self.patch_size,
+                    eval_canvas=None,
+                ),
+            )
         if self.interpolation not in _VALID_INTERPOLATIONS:
             raise ValueError(f"Unsupported interpolation {self.interpolation!r}.")
 
@@ -1844,18 +1878,13 @@ class PairedSegmentationEvalTransform:
                 image, self.image_size, interpolation=interp
             )
             rh, rw = int(resized_img.shape[0]), int(resized_img.shape[1])
-            if self.eval_canvas is not None:
-                th, tw = self.eval_canvas
-                if rh > th or rw > tw:
-                    scale = min(float(th) / rh, float(tw) / rw)
-                    rh = max(1, min(th, int(round(rh * scale))))
-                    rw = max(1, min(tw, int(round(rw * scale))))
-                    resized_img = resize_rgb_uint8(
-                        image, (rh, rw), interpolation=interp
-                    )
-            else:
-                th = _align_to_patch(rh, self.patch_size)
-                tw = _align_to_patch(rw, self.patch_size)
+            assert self.eval_canvas is not None
+            th, tw = self.eval_canvas
+            if rh > th or rw > tw:
+                scale = min(float(th) / rh, float(tw) / rw)
+                rh = max(1, min(th, int(round(rh * scale))))
+                rw = max(1, min(tw, int(round(rw * scale))))
+                resized_img = resize_rgb_uint8(image, (rh, rw), interpolation=interp)
             pad_b, pad_r = th - rh, tw - rw
             out_img = np.ascontiguousarray(
                 np.pad(

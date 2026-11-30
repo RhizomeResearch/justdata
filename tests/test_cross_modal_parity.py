@@ -6,6 +6,8 @@ import ast
 import json
 import os
 from pathlib import Path
+import threading
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -38,15 +40,9 @@ from justdata.vision.host.corruptions import list_corruptions
 from justdata.vision.minic import create_minic_datasets
 from justdata.vision.specs import VisionClassificationSpec
 from loader_harness import InMemoryRecordSource
+from sharding_harness import assert_zero_collectives, require_4_devices
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-COLLECTIVE_HLO_OPS = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
-    "reduce-scatter",
-)
 
 
 def _vision_source(num_examples: int = 5) -> InMemoryRecordSource:
@@ -236,6 +232,43 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
         full_bundle.iter_device(prefetch=0)
 
 
+@pytest.mark.parametrize("method", ["iter_device", "iter_ready"])
+@pytest.mark.parametrize(
+    ("prefetch_kwargs", "expect_background_thread"),
+    [({}, False), ({"prefetch": 2}, True)],
+    ids=["default", "explicit_prefetch_2"],
+)
+def test_num_workers_zero_reads_records_on_consumer_thread_by_default(
+    method: str,
+    prefetch_kwargs: dict[str, int],
+    expect_background_thread: bool,
+) -> None:
+    reader_threads: list[threading.Thread] = []
+
+    class _ThreadRecordingSource(InMemoryRecordSource):
+        def __getitem__(self, index: int) -> dict[str, Any]:
+            reader_threads.append(threading.current_thread())
+            return super().__getitem__(index)
+
+    base = _vision_source(4)
+    source = _ThreadRecordingSource(records=base.records, name=base.name)
+    opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
+    bundle = justdata.load(source, None, _vision_spec(), loader_options=opts)
+
+    with getattr(bundle, method)(**prefetch_kwargs) as it:
+        batches = [next(it)]
+        alive_names = {t.name for t in threading.enumerate()}
+        batches.extend(it)
+
+    assert len(batches) == 2
+    assert reader_threads
+    if expect_background_thread:
+        assert {t.name for t in reader_threads} == {"justdata-device-prefetch"}
+    else:
+        assert "justdata-device-prefetch" not in alive_names
+        assert set(reader_threads) == {threading.current_thread()}
+
+
 def test_both_modalities_have_registry_and_corruption_apis() -> None:
     assert DATASET_REGISTRY.has("cifar10")
     assert DATASET_REGISTRY.has("dcase2025_task1")
@@ -288,7 +321,11 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
 
 def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
     """Both vision MixupCutMixOp and acoustic AudioMixup/WavMix respect [D, B_local] padding_mask with 0 collectives."""
-    devices = np.array(jax.devices())
+    if not require_4_devices(
+        __file__, "test_cross_modal_padding_mask_sharded_mixing_zero_collectives"
+    ):
+        return
+    devices = np.array(jax.devices()[:4])
     d_shards = len(devices)
     mesh = Mesh(devices, ("data",))
     sharded = NamedSharding(mesh, P("data"))
@@ -296,7 +333,7 @@ def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
 
     b_local = 4
     g_batch = d_shards * b_local
-    # Each shard gets mixed valid/padded rows; when D >= 4, shard 2 gets 1 valid and shard 3 gets 0 valid!
+    # Each shard gets mixed valid/padded rows: shard 2 gets 1 valid and shard 3 gets 0 valid.
     mask_per_shard: list[list[bool]] = []
     for s in range(d_shards):
         if s == 0:
@@ -313,11 +350,6 @@ def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
 
     def _put(arr: np.ndarray) -> jax.Array:
         return jax.device_put(jnp.asarray(arr), sharded)
-
-    def _assert_no_collectives(hlo: str, label: str) -> None:
-        if d_shards > 1:
-            found = [op for op in COLLECTIVE_HLO_OPS if op in hlo]
-            assert not found, f"{label} emitted cross-device collectives: {found}"
 
     # 1. Vision MixupCutMixOp
     vis_img = rng.uniform(0.0, 1.0, size=(g_batch, 8, 8, 3)).astype(np.float32)
@@ -340,7 +372,7 @@ def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
         data_shards=d_shards,
     )
     vis_compiled = jax.jit(lambda b, k: vis_op(b, k)).lower(vis_batch, key).compile()
-    _assert_no_collectives(vis_compiled.as_text(), "vision MixupCutMixOp")
+    assert_zero_collectives(vis_compiled.as_text(), "vision MixupCutMixOp")
     vis_out = np.asarray(vis_compiled(vis_batch, key)["image"])
     assert not np.any(np.isnan(vis_out[mask_np]))
 
@@ -364,7 +396,7 @@ def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
         data_shards=d_shards,
     )
     aud_compiled = jax.jit(lambda b, k: aud_op(b, k)).lower(aud_batch, key).compile()
-    _assert_no_collectives(aud_compiled.as_text(), "acoustic AudioMixup")
+    assert_zero_collectives(aud_compiled.as_text(), "acoustic AudioMixup")
     aud_out = np.asarray(aud_compiled(aud_batch, key)["features"])
     assert not np.any(np.isnan(aud_out[mask_np]))
 
@@ -388,7 +420,7 @@ def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
         data_shards=d_shards,
     )
     wav_compiled = jax.jit(lambda b, k: wav_op(b, k)).lower(wf_batch, key).compile()
-    _assert_no_collectives(wav_compiled.as_text(), "acoustic WavMix")
+    assert_zero_collectives(wav_compiled.as_text(), "acoustic WavMix")
     wav_out = np.asarray(wav_compiled(wf_batch, key)["waveform"])
     assert not np.any(np.isnan(wav_out[mask_np]))
 

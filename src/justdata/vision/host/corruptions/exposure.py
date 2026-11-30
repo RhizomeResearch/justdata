@@ -17,8 +17,13 @@ from justdata.vision.host.corruptions.registry import (
 
 LOW_LIGHT_EXPOSURE_GAIN = (0.5, 0.25, 0.12, 0.06, 0.03)
 LOW_LIGHT_SHOT_NOISE = (1 / 2000, 1 / 1000, 1 / 500, 1 / 250, 1 / 120)
+LOW_LIGHT_READ_NOISE_SLOPE = 2.18
+LOW_LIGHT_READ_NOISE_INTERCEPT = 1.20
 LOW_LIGHT_READ_NOISE_VARIANCE = tuple(
-    math.exp(2.18 * math.log(shot) + 1.20) for shot in LOW_LIGHT_SHOT_NOISE
+    math.exp(
+        LOW_LIGHT_READ_NOISE_SLOPE * math.log(shot) + LOW_LIGHT_READ_NOISE_INTERCEPT
+    )
+    for shot in LOW_LIGHT_SHOT_NOISE
 )
 LOW_LIGHT_COMPENSATION_CAP = (1.5, 2.0, 3.0, 4.0, 6.0)
 LOW_LIGHT_TARGET_MEAN_FRACTION = 0.6
@@ -87,7 +92,11 @@ LOW_LIGHT_DESCRIPTOR = photometric_condition(
         _SRGB,
         ("signal_domain", "linear_light"),
         ("noise_model", "gaussian_variance_signal_times_shot_plus_read"),
-        ("read_noise_line", "ln_read_equals_2.18_ln_shot_plus_1.20"),
+        (
+            "read_noise_line",
+            f"ln_read_equals_{LOW_LIGHT_READ_NOISE_SLOPE}"
+            f"_ln_shot_plus_{LOW_LIGHT_READ_NOISE_INTERCEPT:.2f}",
+        ),
         ("target_mean_fraction", LOW_LIGHT_TARGET_MEAN_FRACTION),
         (
             "compensation_gain",

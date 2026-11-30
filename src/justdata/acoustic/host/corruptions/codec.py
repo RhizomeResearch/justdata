@@ -50,7 +50,9 @@ def _mulaw_roundtrip(x: np.ndarray, levels: int) -> np.ndarray:
     )
 
 
-@register_audio_corruption("codec_compression", uses_randomness=False)
+@register_audio_corruption(
+    "codec_compression", uses_randomness=False, max_input_rank=None
+)
 def codec_compression(
     audio_or_features: Any,
     severity: int,

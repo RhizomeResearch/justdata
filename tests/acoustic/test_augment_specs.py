@@ -1,12 +1,18 @@
 import copy
 from dataclasses import dataclass
+from typing import get_args
 
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import RandomGainConfig
-from justdata.acoustic.device.pipelines import _normalize_aug_specs
+from justdata.acoustic import configs
+from justdata.acoustic.configs import (
+    RandomGainConfig,
+    WaveformAugmentName,
+    _normalize_aug_specs,
+)
 from justdata.acoustic.host.waveform_augment import (
+    _WAVEFORM_AUGMENT_FNS,
     normalize_waveform_augment_specs,
     random_gain,
 )
@@ -63,6 +69,26 @@ def test_explicit_spec_is_copied(normalize):
     normalized = normalize(source)
     normalized[0]["prob"] = 1.0
     assert source["prob"] == 0.5
+
+
+def test_waveform_augment_names_match_literal_alias():
+    names = {
+        "random_gain",
+        "time_shift",
+        "random_time_shift",
+        "random_crop",
+        "additive_noise",
+        "colored_noise",
+        "polarity_inversion",
+        "random_clipping",
+        "dynamic_range_compression",
+        "rir_convolution",
+        "speed_perturb",
+        "codec_simulation",
+    }
+    assert set(get_args(WaveformAugmentName)) == names
+    assert set(_WAVEFORM_AUGMENT_FNS) == names
+    assert configs._WAVEFORM_AUG_NAMES == names
 
 
 @pytest.mark.parametrize("name", ["cutmix", "mixstyle", "patchout"])

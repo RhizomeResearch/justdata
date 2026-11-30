@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -57,7 +56,7 @@ def load_dense_from_files(
     import numpy as np
 
     from justdata.core.engine import compute_epoch_cardinality
-    from justdata.core.executed_config import ExecutedConfig
+    from justdata.core.executed_config import ExecutedConfig, canonical_config_json
     from justdata.core.metadata import validate_sidecar_usage
     from justdata.core.protocols import HostTransform
     from justdata.core.replay import collect_backend_versions
@@ -216,7 +215,6 @@ def load_dense_from_files(
         len(source),
         global_batch_size=resolved_options.global_batch_size,
         drop_remainder=resolved_options.effective_drop_remainder,
-        num_repeats=1,
     )
     host_batch_size = resolved_topology.host_batch_size(
         resolved_options.global_batch_size
@@ -238,11 +236,7 @@ def load_dense_from_files(
         "num_examples": len(source),
         "is_admitted_inventory": False,
         "record_seeds_sha256": hashlib.sha256(
-            json.dumps(
-                view_transform.record_seeds,
-                separators=(",", ":"),
-                sort_keys=True,
-            ).encode("utf-8")
+            canonical_config_json(view_transform.record_seeds).encode("utf-8")
         ).hexdigest(),
     }
     sidecar_descriptor = (

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass, fields, is_dataclass
+from dataclasses import KW_ONLY, dataclass, fields, is_dataclass, replace
 import hashlib
 import math
 import os
@@ -23,6 +23,7 @@ from justdata.core._storage import (
 )
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.protocols import (
+    HOST_CUTPOINTS,
     BatchSchema,
     DeviceOp,
     HostTransform,
@@ -40,9 +41,7 @@ _SHM_MIN_NBYTES = 65_536
 CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
 
 _VALID_CUTPOINTS: frozenset[str] = frozenset(get_args(CacheCutpoint))
-_HOST_CUTPOINTS: frozenset[str] = frozenset(get_args(ResolvedCutpoint)) - {
-    "device_frontend"
-}
+_HOST_CUTPOINTS: frozenset[str] = frozenset(HOST_CUTPOINTS)
 
 
 def _is_positive_int(value: Any) -> bool:
@@ -99,6 +98,30 @@ class CachePolicy:
             raise TypeError("CachePolicy.mmap must be a boolean.")
         if not isinstance(self.allow_stochastic_freeze, bool):
             raise TypeError("CachePolicy.allow_stochastic_freeze must be a boolean.")
+
+
+def _corruption_base_cache(cache: CachePolicy | None) -> CachePolicy | None:
+    """Return the policy every per-corruption ``load()`` of one builder call shares.
+
+    Corruption builders prepend the corruption to ``HostStage.augment``, so only the
+    ``"host_preprocessed"`` fingerprint is independent of the corruption and severity;
+    any later cutpoint would give each corruption a different fingerprint at one path.
+    """
+    if cache is None:
+        return None
+    if not isinstance(cache, CachePolicy):
+        raise TypeError(
+            f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
+        )
+    if cache.cutpoint == "auto":
+        return replace(cache, cutpoint="host_preprocessed")
+    if cache.cutpoint != "host_preprocessed":
+        raise ValueError(
+            "Corruption datasets share one corruption-independent base cache and "
+            "accept only cutpoint='auto' or 'host_preprocessed'; "
+            f"got {cache.cutpoint!r}."
+        )
+    return cache
 
 
 def _detect_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:

@@ -284,8 +284,6 @@ def build_dinov2_device_stage(
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
     eff_n_global: int = int(_resolve_field(spec, n_global_crops, "n_global_crops", 2))
-    eff_n_local: int = int(_resolve_field(spec, n_local_crops, "n_local_crops", 8))
-    del eff_n_global
     eff_cj = _resolve_field(spec, color_jitter, "color_jitter", None)
     eff_gray_prob: float = float(
         _resolve_field(spec, grayscale_prob, "grayscale_prob", 0.2)
@@ -302,6 +300,15 @@ def build_dinov2_device_stage(
     eff_l_sol: float = float(
         _resolve_field(spec, local_solarize_prob, "local_solarize_prob", 0.0)
     )
+    for name, probs in (
+        ("global_blur_probs", eff_g_blur),
+        ("global_solarize_probs", eff_g_sol),
+    ):
+        if len(probs) != eff_n_global:
+            raise ValueError(
+                f"{name} length ({len(probs)}) must match "
+                f"n_global_crops ({eff_n_global})."
+            )
     eff_sigma = tuple(
         _resolve_field(spec, blur_sigma_range, "blur_sigma_range", (0.1, 2.0))
     )
@@ -316,12 +323,13 @@ def build_dinov2_device_stage(
     )
     eff_permute: bool = bool(_resolve_field(spec, permute_image, "permute_image", True))
 
-    if mode == "train":
-        image_keys: tuple[str, ...] = (
-            ("global_crops", "local_crops") if eff_n_local > 0 else ("global_crops",)
-        )
-    else:
-        image_keys = ("image", "global_crops", "local_crops")
+    # Every op skips absent keys, so targeting local_crops unconditionally keeps a
+    # carried local_crops leaf scaled before DINOv2PhotometricOp transforms it.
+    image_keys: tuple[str, ...] = (
+        ("global_crops", "local_crops")
+        if mode == "train"
+        else ("image", "global_crops", "local_crops")
+    )
 
     ops: list[DeviceOp] = [ScaleUint8ToFloat32(keys=image_keys)]
 
@@ -467,6 +475,17 @@ def build_segmentation_device_stage(
     eff_geometry = _resolve_field(spec, geometry, "geometry", None)
     eff_photometric = _resolve_field(spec, photometric, "photometric", None)
     eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    if not eff_recorded:
+        if eff_photometric is not None:
+            raise ValueError(
+                "build_segmentation_device_stage(recorded_geometry=False) forbids "
+                "photometric."
+            )
+        if eff_color_jitter is not None:
+            raise ValueError(
+                "build_segmentation_device_stage(recorded_geometry=False) forbids "
+                "color_jitter."
+            )
     eff_emit_targets = bool(
         _resolve_field(
             spec,
@@ -502,7 +521,7 @@ def build_segmentation_device_stage(
     _append_dense_rgb_ops(
         ops,
         mode=mode,
-        photometric=eff_photometric if eff_recorded else None,
+        photometric=eff_photometric,
         color_jitter=eff_color_jitter,
         image_pad_mode=eff_pad_mode,
         image_pad_value=eff_pad_value,

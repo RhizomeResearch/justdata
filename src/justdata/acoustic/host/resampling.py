@@ -8,10 +8,11 @@ from typing import Any, get_args
 
 import numpy as np
 
-from justdata.acoustic.configs import ResamplerMode as ResampleMethod
+from justdata.acoustic.configs import ResampleQuality, ResamplerMode as ResampleMethod
 from justdata.acoustic.host.adapters import SAMPLE_RATE, WAVEFORM
 
 VALID_RESAMPLE_METHODS: frozenset[str] = frozenset(get_args(ResampleMethod))
+_VALID_RESAMPLE_QUALITIES: tuple[str, ...] = get_args(ResampleQuality)
 
 
 def _import_soxr() -> Any:
@@ -37,13 +38,21 @@ def _validate_positive_rate(name: str, value: Any) -> int:
     return rate
 
 
+def _validate_quality(quality: Any) -> None:
+    if quality not in _VALID_RESAMPLE_QUALITIES:
+        raise ValueError(
+            f"Unknown soxr resampling quality: {quality!r}. "
+            f"Expected one of {list(_VALID_RESAMPLE_QUALITIES)}."
+        )
+
+
 def resample_waveform(
     waveform: np.ndarray,
     original_sample_rate: int | np.integer[Any],
     target_sample_rate: int | np.integer[Any],
     method: ResampleMethod = "soxr",
     *,
-    quality: str = "HQ",
+    quality: ResampleQuality = "HQ",
 ) -> np.ndarray:
     """Resample a ``[T]`` or ``[T, C]`` float32 waveform to ``target_sample_rate``."""
     arr = np.asarray(waveform, dtype=np.float32)
@@ -53,6 +62,7 @@ def resample_waveform(
         )
     orig_sr = _validate_positive_rate("original_sample_rate", original_sample_rate)
     target_sr = _validate_positive_rate("target_sample_rate", target_sample_rate)
+    _validate_quality(quality)
 
     if method == "identity":
         if orig_sr != target_sr:
@@ -90,7 +100,7 @@ def resample_sample(
     *,
     target_sample_rate: int,
     method: ResampleMethod = "soxr",
-    quality: str = "HQ",
+    quality: ResampleQuality = "HQ",
     waveform_key: str = WAVEFORM,
     sample_rate_key: str = SAMPLE_RATE,
 ) -> dict[str, Any]:
@@ -113,7 +123,7 @@ class ResampleAudioTransform:
 
     target_sample_rate: int
     method: ResampleMethod = "soxr"
-    quality: str = "HQ"
+    quality: ResampleQuality = "HQ"
     waveform_key: str = WAVEFORM
     sample_rate_key: str = SAMPLE_RATE
 
@@ -128,6 +138,7 @@ class ResampleAudioTransform:
                 f"Unknown resampling method: {self.method!r}. "
                 f"Expected one of {sorted(VALID_RESAMPLE_METHODS)}."
             )
+        _validate_quality(self.quality)
         if not isinstance(self.waveform_key, str) or not self.waveform_key:
             raise ValueError("waveform_key must be a non-empty string.")
         if not isinstance(self.sample_rate_key, str) or not self.sample_rate_key:

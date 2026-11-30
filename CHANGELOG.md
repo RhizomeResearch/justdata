@@ -4,19 +4,239 @@
 
 ### Fixed
 
+- **Acoustic manifests cannot leak split-less rows across splits:** `local_audio:`, `dcase2025:`, and `dcase2025_task1`
+  manifests in which some rows carry a `split` / `subset` / `partition` value and others do not now raise `ValueError`
+  naming the first split-less row. Previously that row was added to every requested split, so
+  `make_source_dataset(split="dev_train_25")` statistics could include rows also served by
+  `make_target_dataset(split="dev_test")`. Manifests in which no row has a split value still serve every row to each
+  requested split.
+
+- **`hf_audio:` array cells require their own sampling rate:** An in-memory array cell without `sampling_rate` was
+  labelled as already at `target_sample_rate` (or `hf_audio_sampling_rate`) and skipped resampling. Such cells now raise
+  `ValueError` whether or not a target rate is set; byte and path cells keep the decoded header rate.
+
+- **`wilds:` fails fast on missing on-disk files:** A dataset exposing on-disk image paths with one missing image file,
+  a missing or non-2-D `metadata_array`, or a missing `y_array` for a labeled split silently decoded the whole split
+  into in-memory `uint8` arrays. It now raises `FileNotFoundError` (naming the dataset, split, WILDS index, and paths
+  tried) or `ValueError`; only datasets exposing no on-disk paths load into memory. FMoW image paths now follow
+  `dataset.full_idxs` (previously a split with sequestered rows read the wrong `rgb_img_<i>.png`), and unlabeled
+  iWildCam resolves `<_data_dir>/images/`.
+
+- **In-memory `WILDSVisionRecordSource` enforces its dimension caps:** A source built directly with `images=` accepted
+  `max_dim` and `max_pixels` but never applied them, nor the default 32,768 px and 64M-pixel caps. The constructor now
+  checks every array against them and raises `ValueError` naming the dataset, split, and WILDS index; the `wilds:`
+  loader already capped these images when decoding them in the main process.
+
+- **Spectrogram corruption caches reject explicit cutpoints:**
+  `create_audio_corruption_datasets(corruption_domain="spectrogram", cache=CachePolicy(cutpoint=...))` ignored any
+  cutpoint other than `"auto"` and always cached the full deterministic eval output. It now raises `ValueError` for any
+  cutpoint other than `"auto"`.
+
 - **Frozen `"host_preprocessed"` caches keep host augment RNG streams:** With
   `CachePolicy(allow_stochastic_freeze=True)` and a stochastic `host_preprocess` op, the cached tail plan restarted
   `host_augment` at host `op_index` 0, reusing the frozen preprocess op's `PCG64` stream at epoch 0. `HostStage` now
   carries `op_index_offset`, which `load()` sets to the number of frozen stochastic preprocess ops, so cached epoch 0
-  matches the uncached run.
+  matches the uncached run. `justdata.jax.etl.iter_valid_device_batches(..., canonical_order=True)` passes the same
+  offset, so canonical-order ETL over a cached tail plan draws the same `host_augment` noise as the uncached plan.
+
 - **`describe_upstream_host_plan` reproduces `load()` cache fingerprints:** The public helper omitted the device ops
   through the frontend cutpoint, so a `"device_frontend"` fingerprint built with it never matched the cache `load()`
   wrote. It now takes `device_ops=` (required for `"device_frontend"`, rejected otherwise) and is the descriptor
   `load()` itself uses; fingerprints of existing caches are unchanged.
 
+- **`/dev/shm` preflight budgets variable-length leaves:** `estimate_shm_batch_bytes` skipped host-schema leaves with a
+  dynamic (`None`) inner dimension, so `build_host_iterator` let pipelines with large variable-length payloads (for
+  example unsegmented waveforms) spawn workers that later crashed with `SIGBUS`/`ENOSPC`. It now sizes those leaves from
+  a `record=` measured sample (raising `ValueError` without one), and `build_host_iterator` measures its first host slot
+  in the main process before the preflight.
+
+- **Multi-host `"device_frontend"` cache misses build node-local caches:** `load(..., cache=CachePolicy(...))` raised
+  `ValueError` when a `"device_frontend"` cache (including `cutpoint="auto"` on deterministic-host acoustic pipelines)
+  missed under `topology.process_count > 1`. Each host now materializes the full cache on its own node-local path, and
+  simultaneous misses on one shared path raise `CacheError(code="concurrent_multihost_build")` with a shared-path
+  diagnostic.
+
+- **`groupby_metadata` groups only records its filters select:** A record lacking a group key, or every record when the
+  key has no `metadata.arrow` column, formed a `None` group whose `filter_by_metadata(key=None)` selected none of them.
+  Such records now belong to no group, and an explicit null still forms the `None` group. Records whose group value is
+  `NaN`, which no filter matches, also belong to no group. Booleans no longer merge with equal numbers under Python
+  equality: `{"a": 1}` and `{"a": True}` formed one group `1` whose filter selected only the first record, and such keys
+  now raise `ValueError` because one result key cannot name both groups.
+
+- **Record metadata lookup failures surface at iterator construction:** `build_host_iterator` treated a `RecordSource`
+  whose `get_record_metadata(0)` raised as metadata-free, so `"numeric_only"` sentinel rows lacked the numeric leaves
+  and `row_id`/`view_id` that real rows carried. The exception now propagates from `build_host_iterator` and every
+  `iter_*` call built on it.
+
+- **Acoustic corruptions of one record draw independent noise:** `AudioCorruptionTransform` seeded every stochastic
+  operator with the same two record-addressed words, so the bundles of one `create_audio_corruption_datasets` call
+  reused one noise draw per record. Stochastic operators are now seeded with
+  `(w0, w1, (stable_int64_hash(f"{name}@{version}") + salt) % (2**31 - 1))`, as `VisionCorruptionTransform` salts with
+  its corruption identity; stochastic acoustic corruption outputs change for every record.
+
+- **Corruption builders share one base cache across corruptions:** `create_minic_datasets` and waveform-domain
+  `create_audio_corruption_datasets` passed the caller's `CachePolicy` unchanged to every per-corruption `load()`, so
+  under `cutpoint="auto"` a deterministic corruption cached at `"host_ready"` or `"device_frontend"` and the second
+  corruption at the same path raised `CacheError("incompatible")`. Both builders now resolve `"auto"` to
+  `"host_preprocessed"`, upstream of the corruption, and raise `ValueError` for an explicit `"host_ready"` or
+  `"device_frontend"`; caches previously written by these builders under `"auto"` at a later cutpoint must be rebuilt.
+
+- **`hf_audio:` records with a null `id` get distinct example ids:** `HFAudioRecordSource.__getitem__` and the row-based
+  metadata read reported `metadata["example_id"] == "None"` for every row whose `id` cell was null, so those rows shared
+  one worker row id that matched no `get_record_metadata` key. All paths now fall back to `str(index)`, as the Arrow
+  metadata path already did; caches built earlier from such sources still hold `"None"`.
+
+- **Acoustic label mixers with `prob <= 0.0` compile no op:** `build_acoustic_device_stage` appended an inert `WavMix`,
+  `AudioMixup`, or `AudioCutMix` for a `wavmix`, `mixup`, or `cutmix_spec` spec with `prob=0.0` and treated labels as
+  handled, so a `one_hot` `LabelTransformConfig` left raw indices and a later active mixer lost the label smoothing.
+  Such specs now compile nothing: labels go through `PrepareAudioLabelsOp`, the next active mixer receives the
+  smoothing, and later stochastic device ops shift positional `op_index` (different RNG streams). A `cutmix_spec` on a
+  waveform frontend still raises `ValueError` for every `prob`.
+
+- **Acoustic device stages reject augmentation specs their frontend branch cannot run:** `build_acoustic_device_stage`
+  silently dropped `spectrogram` augmentation and `patchout` specs on a `raw_waveform` frontend and generic spectrogram
+  or batch specs on an AST preset. A `raw_waveform` preset carrying spectrogram specs (including `Patchout`) now raises
+  `ValueError` naming them in `"eval"` mode as well as `"train"`, and compiling an AST preset that carries generic
+  spectrogram or batch specs (top-level, under `spectrogram`/`batch`, or duck-typed
+  `spectrogram_augmentations`/`batch_augmentations`) raises `ValueError` pointing to the `train_augment["ast"]` keys; no
+  built-in preset is affected.
+
+- **Inventories with an empty manifest fingerprint fail to open:** `open_inventory` skipped the `report.json` digest
+  binding when `manifest.json` carried an empty `fingerprint`. It now raises `InventoryLoadError` with code
+  `"invalid_snapshot"`, whether or not `verify_sha256` is set.
+
+- **`HostWorkerError.split` names the failing record's split:** On multi-split loads, `split` (and the split in the
+  reserved-`view_id` error) reported the comma-joined split list. The record's own split from
+  `ConcatRecordSource.split_for_index` now wins, also through the `IndexedRecordSource` of a pre-filtered load, and an
+  exception raised by `split_for_index` propagates instead of being swallowed.
+
+- **Abandoned `iter_ready()` iterators do not flush a `MetadataSidecar`:** Garbage-collecting an unclosed
+  `ReadyBatchIterator` ran the clean-close callbacks and flushed a mutable sidecar as if the epoch had completed. Only
+  an explicit `.close()`, a clean `with` exit, or exhaustion flushes it now.
+
+- **`decode_mask_payload` rejects masks that do not fit the target dtype:** Float mask arrays were truncated and integer
+  class ids outside the `uint8`/`uint16` range wrapped into valid-looking labels (including `hf:` mask columns). Such
+  arrays now raise `ValueError`.
+
+- **Corruption stack fingerprints include `horizon`:** `VisionCorruptionStackTransform.to_dict()` now records `horizon`,
+  so stacks that differ only in `horizon` no longer share a cache fingerprint. Every cache and `ExecutedConfig` whose
+  cached prefix holds such a stack gets a new fingerprint; rebuild existing caches.
+
+- **Custom audio corruptions run in spawned workers:** `AudioCorruptionTransform` resolves its registry entry once at
+  construction and carries it when pickled, so a corruption registered only in the main process runs in spawned Grain
+  workers instead of failing the registry lookup there.
+
+- **`benchmark_training.py --merge-resources-json` keeps the cache check:** It merged only `multihost_scaling` and
+  `dense_profiles`, so `compare_v1_vs_v2.py` run without `--resources-json` silently skipped the cache check's
+  `/dev/shm` budget gate. It now merges `cache_check` as well.
+
+- **Acoustic frontends raise on a missing waveform key:** `AcousticFrontendOp`, `ASTKaldiFbankOp`, and
+  `EfficientATLogMelOp` returned the batch unchanged when `waveform_key` was absent; they now raise `KeyError` listing
+  the available keys. Callers that relied on the pass-through now get an exception.
+
+- **`multi_hot` label detection is per row:** For integer `[B, C]` labels, `transform_audio_labels` and
+  `prepare_labels_for_mixing` treated the whole batch as either 0/1 multi-hot rows or class-index rows, so one
+  non-binary row turned every other row into scattered indices. Each row is now classified on its own, which changes
+  outputs for mixed batches.
+
+- **Decoded header sample rates are authoritative:** For bytes or path audio, a record-level `sample_rate` /
+  `sampling_rate` replaced the decoded header rate, mislabelling the samples. `adapt_acoustic_sample` and
+  `PreprocessWaveformTransform` now use the header rate and raise `ValueError` when a declared record or payload rate
+  contradicts it; in-memory arrays keep their declared rate.
+
+- **Stochastic waveform helpers require `rng` or `seed`:** The functional waveform augmentations, `make_colored_noise`,
+  `pad_waveform`, and `segment_waveform` fell back to a fixed `PCG64(0)` stream when called without `rng` or `seed`,
+  repeating one draw on every call. A call that needs randomness now raises `ValueError` instead.
+
+- **`"full"` segmentation reports the padded length under repeat/reflect padding:** With `static_length` and
+  `pad_mode="repeat"` or `"reflect"`, `segment_waveform` in `"full"` mode reported `waveform_length = min(raw_len, T)`,
+  although every padded sample holds signal. It now reports `T`, as the other modes do, which changes `waveform_length`
+  and the derived masks for short clips.
+
+- **`expected_audio_static_shape` follows the AST frontend:** For an `ast_kaldi_fbank` preset without `static_shape`, it
+  now returns `target_length` frames from the AST config (`metadata["ast"]` or `train_augment["ast"]`) and raises
+  `ValueError` when no `target_length` is set, instead of returning `None` or an STFT frame count.
+
 ### Changed
 
-- `justdata.acoustic.configs.__all__` now lists all 18 acoustic `Literal` aliases.
+- `justdata.acoustic.configs.__all__` now lists every acoustic `Literal` alias the module declares.
+- `LabelTransformConfig` raises `ValueError` when `num_frames`, `frame_hop_seconds`, `hop_length`, or `sample_rate` is
+  set. No transform read them, so a v1.7.0 event-rasterization config validated and was silently ignored; `event_frames`
+  labels must arrive as dense `[T_frames, C]` arrays.
+- `MetadataFilter` rejects non-empty `children` combined with `predicate` or `criteria` with `ValueError`; such a filter
+  previously matched and serialized as its children alone, silently dropping the predicate or criteria. Compose filters
+  with `&`.
+- `CodecSimulationConfig`, `CodecSimulation`, and `codec_simulation` no longer accept `bitrate`, which no codec read;
+  passing it to either constructor, `CodecSimulationConfig.from_dict`, or `codec_simulation` now raises `TypeError`
+  instead of producing the same output as `bitrate=None`.
+- `AudioPreset` raises `ValueError` for a non-empty `eval_views`, which no pipeline reads; configure evaluation views
+  with `segment.eval_mode="multi_crop"` and `segment.num_views`. Built-in preset hashes are unchanged.
+- The acoustic device schema follows the device builder's Patchout spec extraction: Patchout nested under
+  `train_augment["spectrogram"]` (or duck-typed `spectrogram_augmentations`) reports `None` time and frequency
+  dimensions, the channel dimension of `btfc` is kept, and `unstructured > 0` (or `n_patches > 0`) reports the token
+  shape `[N]` / `[N, C]` instead of the spectrogram rank.
+- **Spectrogram-domain corruptions check feature rank up front:**
+  `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` (before it materializes the base cache) and
+  `CorruptedSpectrogramSpec.compile` raise `ValueError` when an operator cannot accept the per-example rank of the
+  corrupted feature field (or the field is missing), instead of failing per record during iteration.
+  `register_audio_corruption` gains `max_input_rank: int | None = 2`, read back by the new `corruption_max_input_rank`;
+  operators registered without it are treated as `[T]`/`[T, C]`-only.
+- Corruption descriptor, `CompositeDescriptor`, and corruption stack identities, the dense-loader `record_seeds_sha256`
+  digest, and the acoustic frontend op hashes encode through `canonical_config_json`. Built-in identities are unchanged;
+  a custom descriptor or frontend mapping with a non-finite value now raises `ValueError` when its identity or hash is
+  computed instead of encoding `NaN` / `Infinity`, and a custom descriptor with non-ASCII strings gets a new identity
+  because they are no longer `\uXXXX`-escaped.
+- **Non-recorded `patch_align` segmentation eval uses one static canvas:**
+  `VisionSegmentationSpec(recorded_geometry=False, patch_align=True)` and `PairedSegmentationEvalTransform` with
+  `eval_canvas=None` pad every frame onto the square of side `image_size` rounded up to `patch_size` (frames whose
+  short-side resize overflows it shrink to fit) instead of each frame's own patch multiple, so the bundle declares a
+  static `host_schema`, batches mixed aspect ratios, and compiles `DeviceStage` once. Pass an explicit `eval_canvas` or
+  use `justdata.vision.load_bucketed_eval` to keep the short side at `image_size` on non-square frames.
+- **`hf:` accepts label-free splits:** The registered `hf:` loader no longer requires a label column, so DINOv2 and
+  other label-free specs run over image-only Hugging Face datasets through `load("hf:...")`. `load()` raises
+  `ValueError` naming the missing label column when a spec whose `host_schema` needs `label` (such as classification) is
+  loaded over such a split, instead of failing at the first device batch. `load_huggingface_vision_splits` keeps
+  `require_label=True` as its default.
+- **`num_workers=0` alone runs synchronously:** `PipelineBundle.iter_device()` / `iter_ready()` take
+  `prefetch: int | None = None`, resolving to `0` when `LoaderOptions.num_workers == 0` and to `2` otherwise, so
+  `RecordSource` and `HostTransform` code runs on the consumer thread without passing `prefetch=0`. Callers that relied
+  on the default H2D overlap at `num_workers=0` (for example `examples/vision/lars_local_inventory.py` and
+  `examples/vision/semantic_targets.py`) now iterate synchronously; pass an explicit `prefetch=2` to keep it.
+- **`view_id` always comes from the plan:** Under `metadata_mode="numeric_only"`, a numeric `view_id` in record metadata
+  replaced the static `PipelinePlan.view_descriptors` id when no `MetadataSidecar` was attached, while the sidecar
+  rejected the same key. Under `"numeric_only"`, record metadata carrying `view_id` now raises `ValueError` with or
+  without a sidecar, naming the offending record.
+- `compute_epoch_cardinality` no longer accepts `num_repeats`. Repeated Augmentation keeps the `N`-slot epoch, so the
+  keyword never changed the count; drop it from calls, which now raise `TypeError`.
+- `ArraySpec` accepts the device-only `bfloat16` dtype. `PipelinePlan` raises `ValueError` for a `bfloat16` leaf in
+  `host_schema`, and Arrow IPC caches cannot store it.
+- `collect_backend_versions` always records `grain`, `jax`, and `pyarrow`, raising `PackageNotFoundError` when one is
+  not installed instead of omitting it, and raises `ValueError` when an `extra` key (such as one returned by
+  `PipelineSpec.backend_versions()`) would shadow a core key; such a key previously overrode the core version silently.
+- `build_segmentation_device_stage(recorded_geometry=False)` raises `ValueError` for `photometric` or `color_jitter`,
+  passed as keywords or through the spec. Previously `photometric` was silently dropped and `color_jitter` was applied.
+- `build_dinov2_device_stage` raises `ValueError` when `global_blur_probs` or `global_solarize_probs` passed as keywords
+  does not have exactly `n_global_crops` entries, including a length-1 tuple, as `VisionDINOv2Spec.validate()` already
+  required for specs.
+- Train-mode `build_dinov2_device_stage` scales a carried `local_crops` leaf to `float32` whatever `n_local_crops` is;
+  with `n_local_crops=0` the leaf previously reached `DINOv2PhotometricOp` unscaled.
+- `TrivialAugmentConfig.resolved_translate_const` is removed. The host `TrivialAugment` op resolves
+  `translate_const=None` per image.
+- `MelConfig` requires `mel_scale` and `mel_norm` to match `filterbank_impl`: `"slaney"` needs `"slaney"`/`"slaney"`,
+  `"htk"` needs `mel_scale="htk"`, and `"kaldi_compatible"`, `"torchaudio"`, and `"efficientat_kaldi"` need
+  `mel_scale="htk"` with `mel_norm="none"`.
+- `FrontendConfig` raises `ValueError` when `mel.f_max` exceeds `stft.sample_rate / 2`, and the `ast_kaldi_fbank`
+  frontend rejects an `f_max` above Nyquist.
+- `FeatureNormConfig.mean` and `std` accept only numeric tuples or `None`; string path references raise `ValueError`.
+- `RIRConvolutionConfig` raises `ValueError` for any `rir_dataset`, which is not implemented; pass an explicit `rir`
+  array to `RIRConvolution`.
+- Acoustic `max_samples` must be a positive `int` no greater than the 67,108,864-sample decode budget; it may only lower
+  the budget, and any other value raises `ValueError`.
+- `soxr` resampling validates `quality` against `ResampleQuality` and raises `ValueError` for any other value.
+- The waveform-augmentation `from_config` constructors raise `ValueError` for mapping keys they do not accept instead of
+  dropping them.
+- `dcase2025_task1:<path>` names raise `ValueError`; use `dcase2025:<path>` for a manifest path or `dcase2025_task1`
+  with `data_dir`. A bare `dcase2025:` without `data_dir` also raises `ValueError`.
 
 ## 2.0.0 — 2026-11-28
 

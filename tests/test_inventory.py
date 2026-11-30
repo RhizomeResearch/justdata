@@ -528,6 +528,24 @@ def test_reopen_rejects_inconsistent_report_even_with_updated_digest(
         open_inventory(admitted.path, verify_sha256=True)
 
 
+@pytest.mark.parametrize("verify_sha256", [True, False])
+def test_reopen_rejects_manifest_without_report_fingerprint(
+    tmp_path: Path, verify_sha256: bool
+) -> None:
+    admitted = _admit(tmp_path)
+    admitted.close()
+    manifest_path = admitted.path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["fingerprint"] = ""
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")), encoding="utf-8"
+    )
+    with pytest.raises(InventoryLoadError) as caught:
+        open_inventory(admitted.path, verify_sha256=verify_sha256)
+    assert caught.value.issue["code"] == "invalid_snapshot"
+    assert "fingerprint" in caught.value.issue["message"]
+
+
 @pytest.mark.parametrize("kind", ["digest", "metadata", "identity_schema", "selection"])
 def test_invalid_declarations_fail_before_reading(tmp_path: Path, kind: str) -> None:
     def unread(*_: Any) -> dict[str, Any]:

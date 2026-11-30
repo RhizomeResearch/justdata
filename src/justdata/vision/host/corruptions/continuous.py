@@ -4,25 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
-import json
 import math
 from numbers import Real
 from typing import Any
 
 import numpy as np
 
+from justdata.core.executed_config import canonical_config_json
 from justdata.vision.host.corruptions.registry import (
     CorruptionDescriptor,
+    CorruptionFn,
+    RegisteredVisionCorruption,
     SeedKey,
     SeedLike,
+    _entry_descriptor,
     _finalize_corruption,
-    _registered_corruption,
+    _get_registered_entry,
     _validate_image,
     _validate_seed,
     _with_input_shape,
     draw_seed,
-    get_corruption_descriptor,
     render_unit_image,
     select_mode,
     stable_int64_hash,
@@ -31,6 +34,7 @@ from justdata.vision.host.corruptions.registry import (
 from justdata.vision.host.horizon import Horizon
 
 StackStep = tuple[str, str, float]
+_ResolvedStep = tuple[CorruptionDescriptor, CorruptionFn, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,13 +102,11 @@ class CorruptionStackResult:
 
 def corruption_stack_identity(steps: Sequence[tuple[str, float]]) -> str:
     """Digest of ordered ``(descriptor identity, strength)`` pairs."""
-    payload = json.dumps(
+    payload = canonical_config_json(
         [
             {"identity": identity, "strength": float(strength)}
             for identity, strength in steps
-        ],
-        sort_keys=True,
-        separators=(",", ":"),
+        ]
     )
     return f"stack:sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
 
@@ -128,7 +130,8 @@ def apply_corruption_at(
     region: np.ndarray | None = None,
 ) -> CorruptionResult:
     """Apply a corruption at a continuous strength and return its record."""
-    descriptor = _strength_descriptor(name, version)
+    entry = _strength_entry(name, version)
+    descriptor = _entry_descriptor(entry)
     validated_strength = _validate_strength(strength, descriptor)
     arr = _validate_image(image, descriptor)
     seed_key = _validate_seed(seed, descriptor)
@@ -144,6 +147,7 @@ def apply_corruption_at(
         rendered = arr.astype(np.float32)
     else:
         rendered = np.float32(255.0) * _render(
+            entry.fn,
             descriptor,
             unit_image(arr),
             parameters,
@@ -180,15 +184,29 @@ def apply_corruption_stack(
     """Apply ordered ``(name, version, strength)`` steps in float, rounding once."""
     if not steps:
         raise ValueError("A corruption stack needs at least one step.")
-    descriptors = [
-        _strength_descriptor(name, version) for name, version, _strength in steps
-    ]
-    strengths = [
-        _validate_strength(strength, descriptor)
-        for (_name, _version, strength), descriptor in zip(
-            steps, descriptors, strict=True
-        )
-    ]
+    return _apply_resolved_stack(
+        image,
+        steps=_resolve_steps(steps),
+        seed=seed,
+        episode_seed=episode_seed,
+        depth_m=depth_m,
+        horizon=horizon,
+        region=region,
+    )
+
+
+def _apply_resolved_stack(
+    image: np.ndarray,
+    *,
+    steps: Sequence[_ResolvedStep],
+    seed: SeedLike,
+    episode_seed: SeedLike | None,
+    depth_m: np.ndarray | None,
+    horizon: Horizon | None,
+    region: np.ndarray | None,
+) -> CorruptionStackResult:
+    descriptors = [descriptor for descriptor, _fn, _strength in steps]
+    strengths = [strength for _descriptor, _fn, strength in steps]
     arr = _validate_image(image, descriptors[0])
     seed_key = _validate_seed(seed, descriptors[0])
     episode_key = (
@@ -201,9 +219,7 @@ def apply_corruption_stack(
 
     image01 = unit_image(arr)
     records: list[CorruptionRecord] = []
-    for index, (descriptor, strength) in enumerate(
-        zip(descriptors, strengths, strict=True)
-    ):
+    for index, (descriptor, fn, strength) in enumerate(steps):
         step_auxiliary = {
             name: value
             for name, value in auxiliary.items()
@@ -213,6 +229,7 @@ def apply_corruption_stack(
         if strength > 0.0:
             salt = stable_int64_hash(f"{index}:{descriptor.identity}") % (2**31)
             image01 = _render(
+                fn,
                 descriptor,
                 image01,
                 parameters,
@@ -268,26 +285,30 @@ class VisionCorruptionStackTransform:
             (str(name), str(version), float(strength))
             for name, version, strength in self.steps
         )
-        if not normalized:
-            raise ValueError("A corruption stack needs at least one step.")
-        for name, version, strength in normalized:
-            descriptor = _strength_descriptor(name, version)
-            _validate_strength(strength, descriptor)
         object.__setattr__(self, "steps", normalized)
+        if not self._resolved_steps:
+            raise ValueError("A corruption stack needs at least one step.")
+
+    @cached_property
+    def _resolved_steps(self) -> tuple[_ResolvedStep, ...]:
+        # Cached in the instance ``__dict__`` (not a dataclass field) by
+        # ``__post_init__``, so pickled copies run in spawned workers whose
+        # registry lacks registrations made only in the main process.
+        return _resolve_steps(self.steps)
 
     @property
     def is_stochastic(self) -> bool:
         return any(
-            get_corruption_descriptor(name, version).uses_randomness and strength > 0.0
-            for name, version, strength in self.steps
+            descriptor.uses_randomness and strength > 0.0
+            for descriptor, _fn, strength in self._resolved_steps
         )
 
     @property
     def identity(self) -> str:
         return corruption_stack_identity(
             [
-                (get_corruption_descriptor(name, version).identity, strength)
-                for name, version, strength in self.steps
+                (descriptor.identity, strength)
+                for descriptor, _fn, strength in self._resolved_steps
             ]
         )
 
@@ -301,6 +322,7 @@ class VisionCorruptionStackTransform:
             "image_key": self.image_key,
             "depth_key": self.depth_key,
             "region_key": self.region_key,
+            "horizon": _horizon_config(self.horizon),
         }
 
     def __call__(
@@ -320,10 +342,11 @@ class VisionCorruptionStackTransform:
 
         depth_m = sample.get(self.depth_key) if self.depth_key is not None else None
         region = sample.get(self.region_key) if self.region_key is not None else None
-        result = apply_corruption_stack(
+        result = _apply_resolved_stack(
             sample[self.image_key],
-            steps=self.steps,
+            steps=self._resolved_steps,
             seed=seed_key,
+            episode_seed=None,
             depth_m=depth_m,
             horizon=self.horizon,
             region=region,
@@ -331,14 +354,45 @@ class VisionCorruptionStackTransform:
         return sample | {self.image_key: result.image}
 
 
+def _horizon_config(horizon: Horizon | None) -> dict[str, float | None] | None:
+    if horizon is None:
+        return None
+    return {
+        "left_row": float(horizon.left_row),
+        "right_row": float(horizon.right_row),
+        "camera_height_m": (
+            None if horizon.camera_height_m is None else float(horizon.camera_height_m)
+        ),
+        "focal_length_px": (
+            None if horizon.focal_length_px is None else float(horizon.focal_length_px)
+        ),
+    }
+
+
 def _strength_descriptor(name: str, version: str) -> CorruptionDescriptor:
-    descriptor = get_corruption_descriptor(name, version)
-    if not descriptor.supports_strength:
+    return _entry_descriptor(_strength_entry(name, version))
+
+
+def _strength_entry(name: str, version: str) -> RegisteredVisionCorruption:
+    entry = _get_registered_entry(name, version)
+    if not _entry_descriptor(entry).supports_strength:
         raise ValueError(
             f"Corruption '{name}@{version}' declares only integer severities; "
             "continuous strengths and stacks need identity_parameters."
         )
-    return descriptor
+    return entry
+
+
+def _resolve_steps(steps: Sequence[StackStep]) -> tuple[_ResolvedStep, ...]:
+    entries = [_strength_entry(name, version) for name, version, _strength in steps]
+    return tuple(
+        (
+            _entry_descriptor(entry),
+            entry.fn,
+            _validate_strength(strength, _entry_descriptor(entry)),
+        )
+        for (_name, _version, strength), entry in zip(steps, entries, strict=True)
+    )
 
 
 def _validate_strength(strength: Any, descriptor: CorruptionDescriptor) -> float:
@@ -382,6 +436,7 @@ def _interpolate(
 
 
 def _render(
+    fn: CorruptionFn,
     descriptor: CorruptionDescriptor,
     image01: np.ndarray,
     parameters: Mapping[str, float],
@@ -391,7 +446,7 @@ def _render(
     auxiliary: Mapping[str, Any],
 ) -> np.ndarray:
     return render_unit_image(
-        _registered_corruption(descriptor.name, descriptor.version),
+        fn,
         descriptor,
         image01,
         parameters,

@@ -424,3 +424,29 @@ def test_corruption_stack_host_transform_is_picklable_and_deterministic() -> Non
     assert det.is_stochastic is False
     out_det = det({"image": image}, None)["image"]
     assert out_det.dtype == np.uint8 and out_det.shape == image.shape
+
+
+def test_corruption_stack_config_records_the_horizon() -> None:
+    from justdata.core.cache import _describe_transform
+
+    steps = (("haze", "2.0.0", 2.0),)
+    near = VisionCorruptionStackTransform(steps, horizon=Horizon(10.0, 12.0))
+    far = VisionCorruptionStackTransform(
+        steps, horizon=Horizon(40.0, 40.0, camera_height_m=2.0, focal_length_px=60.0)
+    )
+
+    assert near.to_dict()["horizon"] == {
+        "left_row": 10.0,
+        "right_row": 12.0,
+        "camera_height_m": None,
+        "focal_length_px": None,
+    }
+    assert far.to_dict()["horizon"] == {
+        "left_row": 40.0,
+        "right_row": 40.0,
+        "camera_height_m": 2.0,
+        "focal_length_px": 60.0,
+    }
+    assert near.to_dict() != far.to_dict()
+    assert _describe_transform(near) != _describe_transform(far)
+    assert VisionCorruptionStackTransform(steps).to_dict()["horizon"] is None

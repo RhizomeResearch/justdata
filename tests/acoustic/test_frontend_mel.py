@@ -46,11 +46,26 @@ def test_mel_slaney_matrix_shape():
 
 
 @pytest.mark.parametrize(
-    "filterbank_impl",
-    ["kaldi_compatible", "slaney", "htk", "torchaudio", "efficientat_kaldi"],
+    ("filterbank_impl", "mel_scale", "mel_norm"),
+    [
+        ("kaldi_compatible", "htk", "none"),
+        ("slaney", "slaney", "slaney"),
+        ("htk", "htk", "none"),
+        ("torchaudio", "htk", "none"),
+        ("efficientat_kaldi", "htk", "none"),
+    ],
 )
-def test_mel_all_filterbank_impls_produce_finite_nonnegative_weights(filterbank_impl):
-    cfg = _frontend(MelConfig(n_mels=40, filterbank_impl=filterbank_impl))
+def test_mel_all_filterbank_impls_produce_finite_nonnegative_weights(
+    filterbank_impl, mel_scale, mel_norm
+):
+    cfg = _frontend(
+        MelConfig(
+            n_mels=40,
+            mel_scale=mel_scale,
+            mel_norm=mel_norm,
+            filterbank_impl=filterbank_impl,
+        )
+    )
     matrix = np.asarray(mel_weight_matrix(cfg))
     waveform = jnp.linspace(-0.5, 0.5, 16000, dtype=jnp.float32)[:, None]
     spec = jax.jit(lambda x: mel_power(x, cfg))(waveform)

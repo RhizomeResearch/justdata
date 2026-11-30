@@ -19,7 +19,7 @@ DRC_THRESHOLD_DB: dict[int, int] = {1: -3, 2: -6, 3: -12, 4: -18, 5: -24}
 DRC_RATIO: dict[int, float] = {1: 1.5, 2: 2.0, 3: 4.0, 4: 8.0, 5: 12.0}
 
 
-@register_audio_corruption("clipping", uses_randomness=False)
+@register_audio_corruption("clipping", uses_randomness=False, max_input_rank=None)
 def clipping(
     audio_or_features: Any,
     severity: int,
@@ -32,7 +32,9 @@ def clipping(
     return np.ascontiguousarray(np.clip(x, -threshold, threshold), dtype=np.float32)
 
 
-@register_audio_corruption("dynamic_range_compression", uses_randomness=False)
+@register_audio_corruption(
+    "dynamic_range_compression", uses_randomness=False, max_input_rank=None
+)
 def dynamic_range_compression(
     audio_or_features: Any,
     severity: int,

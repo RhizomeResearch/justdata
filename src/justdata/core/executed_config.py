@@ -46,8 +46,8 @@ def _json_value(value: Any, *, path: str = "config") -> Any:
     )
 
 
-def canonical_config_json(config: Mapping[str, Any]) -> str:
-    """Encode executed configuration using the versioned canonical JSON form."""
+def canonical_config_json(config: object) -> str:
+    """Encode a JSON-compatible value using the versioned canonical JSON form."""
     plain = _json_value(config)
     return json.dumps(
         plain,

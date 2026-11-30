@@ -10,17 +10,24 @@ Keep top-level imports strictly host-safe so spawned Grain workers unpickling
 Measures:
 - Bounded dense-input profiles (512x512, 1024x1024, 576x1024, 1024x576) in fresh
   subprocesses: input throughput (samples/sec), host-wait latency, H2D-wait latency,
-  native peak RSS (enforcing <= 1 GiB additional RSS), peak /dev/shm usage, and zero
-  leaked /dev/shm segments.
+  native peak RSS (enforcing <= 1 GiB additional RSS), peak /dev/shm usage within its
+  recorded budget, and zero leaked /dev/shm segments.
 - v2 Arrow IPC eager cache materialization and 1-byte ``quota_exceeded`` probe.
 - Simulated multi-host per-host input scaling efficiency (``P=1`` vs ``P=2``/``4``
   processes at constant ``host_batch_size`` with isolated per-host CPU budgets),
-  verifying ``>= 90%`` per-host scaling efficiency and zero leaked /dev/shm segments.
+  verifying ``>= 90%`` per-host scaling efficiency, peak /dev/shm usage within its
+  recorded budget, and zero leaked /dev/shm segments.
+
+Each cell and multi-host run records ``dev_shm_budget_mib``: the ``/dev/shm`` bytes
+present at its start plus, per host, ``2 * (num_workers * (per_worker_buffer_size + 1)
++ prefetch + 1) * estimate_shm_batch_bytes(host_schema, host_batch_size)``; a leaf
+with a dynamic inner dimension is sized from one measured host sample.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass
 import gc
 import importlib.util
@@ -41,6 +48,7 @@ from typing import Any, Literal
 import numpy as np
 
 from justdata.core.cache import CacheError, CachePolicy, inspect_cache
+from justdata.core.engine import estimate_shm_batch_bytes
 from justdata.core.protocols import ArraySpec, BatchSchema
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
 
@@ -57,6 +65,9 @@ SHAPES: dict[str, tuple[int, int]] = {
 MAX_ADDITIONAL_RSS = 1 << 30
 CACHE_BUDGET = 1 << 30
 MIN_MULTIHOST_SCALING_EFFICIENCY = 0.90
+# Consumed batches stay in /dev/shm until Grain's single background thread unlinks
+# them, so the peak can exceed the in-flight batches by up to this factor.
+DEV_SHM_UNLINK_SLACK = 2
 _JSON_MARKER = "__JUSTDATA_RESOURCE_JSON__:"
 
 
@@ -102,6 +113,34 @@ def _stats(values_ms: list[float]) -> dict[str, float]:
         "p50_ms": round(float(np.percentile(arr, 50)), 4),
         "p95_ms": round(float(np.percentile(arr, 95)), 4),
     }
+
+
+def _dev_shm_budget_bytes(
+    host_schema: BatchSchema,
+    host_batch_size: int,
+    *,
+    num_workers: int,
+    per_worker_buffer_size: int,
+    prefetch: int,
+    record: Mapping[str, Any] | None = None,
+) -> int:
+    """Bound the /dev/shm bytes one host's input pipeline may hold at once.
+
+    ``record`` is one measured host sample, required when ``host_schema`` has a
+    dynamic inner dimension (see ``estimate_shm_batch_bytes``).
+    """
+    if num_workers <= 0:
+        return 0
+    # Beyond the engine preflight's worker output buffers, each worker holds the
+    # batch it wrote while waiting on its full queue, and the main process keeps
+    # SharedMemoryArray-backed batches alive in the device prefetch queue and in the
+    # batch being transferred.
+    in_flight = num_workers * (per_worker_buffer_size + 1) + prefetch + 1
+    return (
+        DEV_SHM_UNLINK_SLACK
+        * in_flight
+        * estimate_shm_batch_bytes(host_schema, host_batch_size, record=record)
+    )
 
 
 def _available_cpus() -> list[int]:
@@ -269,7 +308,7 @@ def _run_dense_case(
 
     _ = jax.devices()
     baseline_rss = _rss_bytes()
-    _, shm_before = _snapshot_dev_shm()
+    shm_start_bytes, shm_before = _snapshot_dev_shm()
     source = _DenseFixtureSource(profile, records)
     spec = _DenseResourceSpec(profile=profile)
 
@@ -299,6 +338,13 @@ def _run_dense_case(
         start = time.perf_counter()
         bundle = load(source, None, spec, loader_options=options, cache=policy)
         jit_dt = jax.jit(bundle.device_transform)
+        shm_budget_bytes = shm_start_bytes + _dev_shm_budget_bytes(
+            bundle.host_schema,
+            options.global_batch_size,
+            num_workers=options.num_workers,
+            per_worker_buffer_size=options.per_worker_buffer_size,
+            prefetch=prefetch,
+        )
 
         real_rows = 0
         with _ShmPeakMonitor() as shm_mon:
@@ -337,11 +383,17 @@ def _run_dense_case(
         "additional_peak_rss_mib": round(additional_rss / (1024 * 1024), 2),
         "additional_rss_limit_bytes": MAX_ADDITIONAL_RSS,
         "peak_dev_shm_mib": round(peak_shm_bytes / (1024 * 1024), 2),
+        "dev_shm_budget_mib": round(shm_budget_bytes / (1024 * 1024), 2),
         "leaked_shm_segments": leaked_shm,
         "cache": cache_status,
         "jax_backend": jax.default_backend(),
     }
-    if real_rows != records or additional_rss > MAX_ADDITIONAL_RSS or leaked_shm != 0:
+    if (
+        real_rows != records
+        or additional_rss > MAX_ADDITIONAL_RSS
+        or peak_shm_bytes > shm_budget_bytes
+        or leaked_shm != 0
+    ):
         raise RuntimeError(json.dumps(result))
     return result
 
@@ -475,10 +527,18 @@ def _run_multihost_worker(
         )
         bundle = load(source, None, spec, loader_options=options, topology=topo)
         jit_dt = jax.jit(bundle.device_transform)
+        prefetch = 2
+        shm_budget_bytes = _dev_shm_budget_bytes(
+            bundle.host_schema,
+            host_batch_size,
+            num_workers=options.num_workers,
+            per_worker_buffer_size=options.per_worker_buffer_size,
+            prefetch=prefetch,
+        )
 
         t_start = 0.0
         with open_timed_prefetcher(
-            bundle, sharding=sharding, prefetch=2, epoch=0
+            bundle, sharding=sharding, prefetch=prefetch, epoch=0
         ) as pref:
             for step_idx in range(total_batches):
                 if step_idx == warmup:
@@ -516,6 +576,7 @@ def _run_multihost_worker(
             "h2d_put": h2d_put,
             "h2d_wait": h2d_wait,
             "peak_dev_shm_mib": peak_shm_mib,
+            "dev_shm_budget_bytes": shm_budget_bytes,
             "peak_rss_mib": round(_rss_bytes() / (1024 * 1024), 2),
         }
     finally:
@@ -585,7 +646,7 @@ def _run_multihost_scaling_suite(
         baseline_per_host_sps: float | None = None
 
         for p_count in sorted(set(process_counts)):
-            _, shm_before = _snapshot_dev_shm()
+            shm_start_bytes, shm_before = _snapshot_dev_shm()
             port = _find_free_port()
             procs: list[subprocess.Popen[str]] = []
             with _ShmPeakMonitor() as shm_mon:
@@ -649,6 +710,9 @@ def _run_multihost_scaling_suite(
                     raise RuntimeError("\n".join(errors))
 
             leaked_shm = _wait_shm_clean(shm_before)
+            shm_budget_bytes = shm_start_bytes + sum(
+                int(h["dev_shm_budget_bytes"]) for h in host_results
+            )
             per_host_values = [h["per_host_samples_per_sec"] for h in host_results]
             mean_per_host = statistics.mean(per_host_values)
             agg_sps = sum(per_host_values)
@@ -678,6 +742,8 @@ def _run_multihost_scaling_suite(
                     else True
                 ),
                 "peak_dev_shm_mib": round(shm_mon.peak_bytes / (1024 * 1024), 2),
+                "dev_shm_budget_mib": round(shm_budget_bytes / (1024 * 1024), 2),
+                "within_dev_shm_budget": shm_mon.peak_bytes <= shm_budget_bytes,
                 "leaked_shm_segments": leaked_shm,
                 "hosts": host_results,
             }
@@ -687,12 +753,16 @@ def _run_multihost_scaling_suite(
                 f"{entry['per_host_samples_per_sec']:.1f} samp/s/host "
                 f"(agg={entry['aggregate_samples_per_sec']:.1f} samp/s, "
                 f"eff={entry['per_host_scaling_efficiency'] * 100:.1f}%, "
-                f"peak_shm={entry['peak_dev_shm_mib']:.1f} MiB, leaked={leaked_shm})",
+                f"peak_shm={entry['peak_dev_shm_mib']:.1f}/{entry['dev_shm_budget_mib']:.1f} MiB, "
+                f"leaked={leaked_shm})",
                 flush=True,
             )
 
         all_passed = all(
-            r["passed_efficiency_gate"] and r["leaked_shm_segments"] == 0 for r in runs
+            r["passed_efficiency_gate"]
+            and r["within_dev_shm_budget"]
+            and r["leaked_shm_segments"] == 0
+            for r in runs
         )
         return {
             "workload": "imagenet_rsb_a2",

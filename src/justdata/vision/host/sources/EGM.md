@@ -32,9 +32,10 @@ benchmarks (`wilds:`), and security-bounded Zenodo ImageFolder archives (`zenodo
   `src/justdata` permitted to lazily import `tensorflow_datasets`; `[hf.py:HFVisionRecordSource]` defers Pillow/decode
   imports to `__getitem__` and reads filenames from Arrow metadata without decoding pixels in `get_record_metadata`.
 - **Hugging Face Schema & Undecoded Column Contract**: `[hf.py:load_huggingface_vision_splits]` requires `hf:` prefix
-  and presence of `image_column` (and `label_column` when `require_label=True`), and
-  `[hf.py:_force_undecoded_image_columns]` forces `Image(decode=False)` on image/mask columns so untrusted bytes always
-  pass `decode.py` byte/dimension/pixel limits.
+  and presence of `image_column` (and `label_column` when `require_label=True`, the function default; the registered
+  `hf:` loader passes `require_label=False`, and `[hf.py:HFVisionRecordSource.missing_record_keys]` reports an absent
+  label column so `load()` rejects label-requiring specs early), and `[hf.py:_force_undecoded_image_columns]` forces
+  `Image(decode=False)` on image/mask columns so untrusted bytes always pass `decode.py` byte/dimension/pixel limits.
 - **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_parse_wilds_spec]` and
   `[wilds.py:_validate_wilds_splits]` restrict support to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, reject mixing
   labeled and unlabeled splits or passing `?unlabeled=true` with labeled splits, forbid target-equivalent `fmow`

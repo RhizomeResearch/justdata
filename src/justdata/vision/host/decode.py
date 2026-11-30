@@ -417,7 +417,7 @@ def decode_mask_payload(
     max_dim: int | None = None,
     max_pixels: int | None = None,
 ) -> np.ndarray:
-    """Decode raw PNG bytes/paths/HF dicts or pass through integer mask arrays."""
+    """Decode raw PNG bytes/paths/HF dicts or pass through bool/integer mask arrays."""
     np_dtype = np.dtype(dtype)
     if np_dtype not in _GRAYSCALE_PNG_HEADER:
         raise ValueError("dtype must be uint8 or uint16")
@@ -477,6 +477,20 @@ def decode_mask_payload(
         raise ValueError(
             f"Mask array must have shape [H, W] or [H, W, 1]; got {tuple(array.shape)}."
         )
+    # Class ids must survive the cast exactly; astype would truncate floats and wrap
+    # out-of-range integers into valid-looking labels.
+    if array.dtype != np.bool_ and not np.issubdtype(array.dtype, np.integer):
+        raise ValueError(
+            f"Mask array must have a bool or integer dtype; got {array.dtype}."
+        )
+    if array.size and np.issubdtype(array.dtype, np.integer):
+        low, high = int(array.min()), int(array.max())
+        limits = np.iinfo(np_dtype.name)
+        if low < limits.min or high > limits.max:
+            raise ValueError(
+                f"Mask array values span [{low}, {high}], outside the {np_dtype} "
+                f"range [{limits.min}, {limits.max}]."
+            )
     validate_image_dimensions(
         width,
         height,

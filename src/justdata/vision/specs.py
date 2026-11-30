@@ -11,6 +11,7 @@ from typing import Any, Literal, Self, TypeVar, get_args
 import numpy as np
 
 from justdata.core.protocols import (
+    HOST_CUTPOINTS,
     ArraySpec,
     BatchSchema,
     HostTransform,
@@ -60,7 +61,7 @@ _VALID_AUGMENT_TYPES: frozenset[str] = frozenset(get_args(AugmentType))
 _VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMode))
 _VALID_NORMALIZATION_MODES: frozenset[str] = frozenset(get_args(NormalizationMode))
 _VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(get_args(EvalViewMode))
-_SUPPORTED_CUTPOINTS: tuple[str, ...] = ("host_preprocessed", "host_ready")
+_SUPPORTED_CUTPOINTS: tuple[str, ...] = HOST_CUTPOINTS
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -370,14 +371,6 @@ class TrivialAugmentConfig(_SerializableConfig):
             self, "exclude_ops", _coerce_str_tuple("exclude_ops", self.exclude_ops)
         )
         return self
-
-    def resolved_translate_const(self, image_width: int) -> float:
-        """Resolve ``translate_const=None`` per v1/torchvision rules."""
-        if self.translate_const is not None:
-            return self.translate_const
-        if self.wide:
-            return 32.0
-        return (150.0 / 331.0) * float(image_width)
 
 
 @dataclass(frozen=True)
@@ -1598,8 +1591,12 @@ class VisionSegmentationSpec(PipelineSpec):
         self,
         *,
         mode: PipelineMode,
-    ) -> tuple[int | None, int | None]:
-        from justdata.vision.host.geometry import resolve_eval_canvas, train_input_size
+    ) -> tuple[int, int]:
+        from justdata.vision.host.geometry import (
+            _resolve_paired_eval_canvas,
+            resolve_eval_canvas,
+            train_input_size,
+        )
 
         if self.recorded_geometry:
             assert self.geometry is not None
@@ -1609,11 +1606,12 @@ class VisionSegmentationSpec(PipelineSpec):
 
         if mode == "train":
             return (self.image_size, self.image_size)
-        if self.eval_canvas is not None:
-            return self.eval_canvas
-        if self.patch_align:
-            return (None, None)
-        return (self.image_size, self.image_size)
+        return _resolve_paired_eval_canvas(
+            self.image_size,
+            patch_align=self.patch_align,
+            patch_size=self.patch_size,
+            eval_canvas=self.eval_canvas,
+        )
 
     def _build_schemas(
         self,

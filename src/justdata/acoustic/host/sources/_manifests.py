@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import csv
 import json
 from pathlib import Path
+
+from justdata.acoustic.host.adapters import SPLIT
+
+_SPLIT_COLUMNS: tuple[str, ...] = (SPLIT, "subset", "partition")
 
 
 def _read_manifest(path: Path) -> tuple[list[dict[str, str]], set[str]]:
@@ -34,4 +39,23 @@ def _read_manifest(path: Path) -> tuple[list[dict[str, str]], set[str]]:
         return rows, set(reader.fieldnames or [])
 
 
-__all__ = ["_read_manifest"]
+def _require_uniform_split_values(
+    split_values: Sequence[str | None], manifest_path: Path
+) -> None:
+    """Reject manifests in which only some rows carry a split value.
+
+    A split-less row is served to every requested split. That is only safe when no row names
+    a split; otherwise separately loaded splits (for example a stats split and a test split)
+    would share it.
+    """
+    missing = [index for index, value in enumerate(split_values) if not value]
+    if missing and len(missing) < len(split_values):
+        columns = "/".join(_SPLIT_COLUMNS)
+        raise ValueError(
+            f"Acoustic manifest {manifest_path} mixes rows with and without a split "
+            f"value ({columns} columns): data row {missing[0] + 1} has none. Give every "
+            "row a split value, or none of them to serve all rows to every split."
+        )
+
+
+__all__ = ["_read_manifest", "_require_uniform_split_values"]

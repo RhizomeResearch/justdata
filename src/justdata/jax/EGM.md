@@ -5,9 +5,9 @@
 `justdata.jax` is the pure-JAX runtime, sharding, PRNG, device-stage execution, and pipeline orchestration layer for
 `justdata`. It layers strictly on top of `justdata.core` without importing modality packages (`justdata.vision` or
 `justdata.acoustic`), providing live JAX mesh topology inspection, coordinate-addressed PRNG folding, cutpoint-sliceable
-`DeviceStage` composition, zero-collective GSPMD batch mixing, double-buffered async H2D prefetching, single-host local
-JAX ETL for caches and `float64` Welford statistics, and the top-level `load`, `load_inventory`, and `load_replay_epoch`
-entrypoints.
+`DeviceStage` composition, zero-collective GSPMD batch mixing, double-buffered async H2D prefetching, host-local JAX ETL
+for caches and single-host `float64` Welford statistics, and the top-level `load`, `load_inventory`, and
+`load_replay_epoch` entrypoints.
 
 ## Interface
 
@@ -36,7 +36,7 @@ entrypoints.
   `[topology.py:validate_sharding_for_topology]`, `[topology.py:make_single_device_sharding]`,
   `[topology.py:is_single_device_sharding]` — Live JAX device and 1D/2D `Mesh` inspection into JAX-free `TopologySpec`
   descriptors and sharding compatibility assertions.
-- `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Single-host local JAX ETL driver running
+- `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Host-local JAX ETL driver running
   `HostStage` + local JIT `DeviceStage.prefix_through(cutpoint)`, stripping `padding_mask == False` tail rows, and
   materializing `device_frontend` Arrow IPC v2 caches in canonical `0..N-1` order.
 - `[stats.py:compute_feature_stats]` — Single-host eval-mode `float64` Welford feature statistics streaming over valid
@@ -78,9 +78,10 @@ entrypoints.
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
   `[loader.py:load_replay_epoch]` forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies
   exact `ReplayState` parity, and rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`);
-  `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]`, and `[stats.py:compute_feature_stats]`
-  require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]`
-  JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
+  `[etl.py:materialize_device_cache]` builds the full cache on each host, while `[etl.py:iter_valid_device_batches]` and
+  `[stats.py:compute_feature_stats]` require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats);
+  `[prefetch.py:ReadyBatchIterator]` JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when
+  `num_workers == 0`.
 
 ## Side Effects
 

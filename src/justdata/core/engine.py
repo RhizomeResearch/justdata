@@ -316,12 +316,12 @@ def compute_epoch_cardinality(
     *,
     global_batch_size: int,
     drop_remainder: bool,
-    num_repeats: int = 1,
 ) -> int:
     """Return the exact number of global batches per epoch.
 
-    ``num_repeats > 1`` preserves the ``N``-view truncation contract of ``timm``
-    ``RASampler`` so every host sees the identical global batch count.
+    Repeated Augmentation does not change the count: the epoch keeps ``N`` slots
+    (the ``N``-view truncation contract of ``timm`` ``RASampler``), so every host
+    sees the identical global batch count for any ``num_repeats``.
     """
     if not _is_strict_int(num_examples) or num_examples < 0:
         raise ValueError(f"num_examples must be >= 0; got {num_examples!r}.")
@@ -331,8 +331,6 @@ def compute_epoch_cardinality(
         raise TypeError(
             f"drop_remainder must be bool; got {type(drop_remainder).__name__}."
         )
-    if not _is_strict_int(num_repeats) or num_repeats < 1:
-        raise ValueError(f"num_repeats must be >= 1; got {num_repeats!r}.")
     if num_examples == 0:
         return 0
     if drop_remainder:
@@ -479,19 +477,55 @@ def _estimate_tree_shm_bytes(obj: Any) -> int:
     return 0
 
 
-def estimate_shm_batch_bytes(host_schema: BatchSchema, host_batch_size: int) -> int:
-    """Estimate bytes per batch that exceed ``SHM_MIN_NBYTES`` (64 KiB) for SHM."""
+def _has_dynamic_shm_leaf(host_schema: BatchSchema) -> bool:
+    return any(
+        len(spec.shape) > 0
+        and spec.dtype != "string"
+        and any(dim is None for dim in spec.shape[1:])
+        for _path, spec in host_schema.to_leaves()
+    )
+
+
+def _record_leaf_nbytes(record: Mapping[str, Any], path: tuple[str, ...]) -> int:
+    node: Any = record
+    for key in path:
+        if not isinstance(node, Mapping) or key not in node:
+            # Leaves a worker does not emit (metadata outside numeric_only) never
+            # reach shared memory.
+            return 0
+        node = node[key]
+    if isinstance(node, (np.ndarray, np.generic)) and not node.dtype.hasobject:
+        return int(node.nbytes)
+    return 0
+
+
+def estimate_shm_batch_bytes(
+    host_schema: BatchSchema,
+    host_batch_size: int,
+    *,
+    record: Mapping[str, Any] | None = None,
+) -> int:
+    """Estimate bytes per batch that exceed ``SHM_MIN_NBYTES`` (64 KiB) for SHM.
+
+    Leaves with a dynamic (``None``) inner dimension are sized from ``record``, one
+    measured worker sample, so variable-length payloads give a best-effort estimate.
+    """
     total = 0
-    for _path, spec in host_schema.to_leaves():
+    for path, spec in host_schema.to_leaves():
         if len(spec.shape) == 0 or spec.dtype == "string":
             continue
         inner = spec.shape[1:]
         if any(dim is None for dim in inner):
-            continue
-        concrete_inner = tuple(int(dim) for dim in inner if dim is not None)
-        nbytes = (
-            host_batch_size * math.prod(concrete_inner) * np.dtype(spec.dtype).itemsize
-        )
+            if record is None:
+                raise ValueError(
+                    f"host_schema leaf {path!r} has a dynamic inner dimension "
+                    f"(shape {spec.shape!r}); pass a measured record to size it."
+                )
+            record_nbytes = _record_leaf_nbytes(record, path)
+        else:
+            concrete_inner = tuple(int(dim) for dim in inner if dim is not None)
+            record_nbytes = math.prod(concrete_inner) * np.dtype(spec.dtype).itemsize
+        nbytes = host_batch_size * record_nbytes
         if nbytes >= SHM_MIN_NBYTES:
             total += nbytes
     return total
@@ -580,6 +614,15 @@ def _combined_view_metadata(
     return {"views": [dict(desc) for desc in view_descriptors]}
 
 
+def _reserved_view_id_error(location: str) -> ValueError:
+    # view_id names the plan view; a record-supplied value would disagree with the
+    # MetadataSidecar, which rejects the same key.
+    return ValueError(
+        "Record metadata key 'view_id' is reserved; it is derived from "
+        f"PipelinePlan.view_descriptors ({location})."
+    )
+
+
 def _derive_static_view_id(view_descriptors: tuple[Mapping[str, Any], ...]) -> np.int64:
     view_meta = _combined_view_metadata(view_descriptors)
     if not view_meta:
@@ -605,12 +648,18 @@ def _extract_error_context(
     source_name: str,
     split_name: str,
 ) -> tuple[str, str, str | None, str | None]:
-    resolved_split = split_name
-    if not resolved_split and isinstance(source, ConcatRecordSource):
-        try:
-            resolved_split = source.split_for_index(global_record_index)
-        except Exception:
-            resolved_split = ""
+    # The record's own split wins over split_name, which multi-split loads set to
+    # the comma-joined split list.
+    concat_source: RecordSource = source
+    concat_index = global_record_index
+    if isinstance(source, IndexedRecordSource):
+        concat_source = source.source
+        concat_index = int(source.indices[global_record_index])
+    resolved_split = ""
+    if isinstance(concat_source, ConcatRecordSource):
+        resolved_split = concat_source.split_for_index(concat_index)
+    if not resolved_split:
+        resolved_split = split_name
 
     record_id: str | None = None
     path_str: str | None = None
@@ -667,10 +716,9 @@ def _build_sentinel_metadata_template(
             leaves_by_path[path[1:]] = (sample_shape, spec.dtype)
 
     if len(source) > 0:
-        try:
-            peek_meta = source.get_record_metadata(0)
-        except Exception:
-            peek_meta = None
+        peek_meta = source.get_record_metadata(0)
+        if isinstance(peek_meta, Mapping) and "view_id" in peek_meta:
+            raise _reserved_view_id_error("record 0")
         if isinstance(peek_meta, Mapping) and peek_meta:
             has_any_metadata = True
             numeric = numeric_metadata(peek_meta)
@@ -824,10 +872,7 @@ def _normalize_worker_sample(
                 numeric_metadata(meta_mapping) if meta_mapping is not None else {}
             )
             numeric_meta["row_id"] = _derive_row_id(meta_mapping, global_record_index)
-            if "view_id" in numeric_meta:
-                numeric_meta["view_id"] = np.int64(int(numeric_meta["view_id"]))
-            else:
-                numeric_meta["view_id"] = static_view_id
+            numeric_meta["view_id"] = static_view_id
             out["metadata"] = numeric_meta
         else:
             out.pop("metadata", None)
@@ -987,6 +1032,23 @@ class _SlotExecuteTransform:
             source_name=self._source_name,
             split_name=self._split_name,
         )
+        metadata = sample.get("metadata")
+        if (
+            self._metadata_mode == "numeric_only"
+            and isinstance(metadata, Mapping)
+            and "view_id" in metadata
+        ):
+            src_lbl, split_lbl, rec_id, path_str = _extract_error_context(
+                self._source,
+                global_record_index,
+                sample,
+                self._source_name,
+                self._split_name,
+            )
+            raise _reserved_view_id_error(
+                f"record {rec_id!r}, source={src_lbl!r}, split={split_lbl!r}, "
+                f"path={path_str!r}, pid={os.getpid()}"
+            )
         return _normalize_worker_sample(
             sample,
             global_record_index=global_record_index,
@@ -1600,7 +1662,6 @@ def build_host_iterator(
         num_examples,
         global_batch_size=global_batch_size,
         drop_remainder=drop_remainder,
-        num_repeats=plan.num_repeats,
     )
     if start_batch > global_batches:
         raise ValueError(
@@ -1623,13 +1684,6 @@ def build_host_iterator(
 
     num_workers = loader_options.num_workers
     per_worker_buffer_size = loader_options.per_worker_buffer_size
-    if num_workers > 0:
-        est_shm_bytes = estimate_shm_batch_bytes(plan.host_schema, host_batch_size)
-        check_dev_shm_preflight(
-            num_workers=num_workers,
-            per_worker_buffer_size=per_worker_buffer_size,
-            estimated_shm_batch_bytes=est_shm_bytes,
-        )
 
     # Lazy Grain imports keep module-level import of justdata.core.engine JAX-free.
     import grain
@@ -1692,6 +1746,22 @@ def build_host_iterator(
         view=loader_options.view,
         use_shared_memory=(num_workers > 0),
     )
+
+    if (
+        num_workers > 0
+        and sys.platform.startswith("linux")
+        and os.path.exists("/dev/shm")
+    ):
+        # Slot 0 holds this host's smallest canonical position, so when it is a
+        # sentinel every remaining slot is too and its zero-length dims are exact.
+        measured = slot_fn(0) if _has_dynamic_shm_leaf(plan.host_schema) else None
+        check_dev_shm_preflight(
+            num_workers=num_workers,
+            per_worker_buffer_size=per_worker_buffer_size,
+            estimated_shm_batch_bytes=estimate_shm_batch_bytes(
+                plan.host_schema, host_batch_size, record=measured
+            ),
+        )
 
     total_slots = remaining_batches * host_batch_size
     map_ds = (

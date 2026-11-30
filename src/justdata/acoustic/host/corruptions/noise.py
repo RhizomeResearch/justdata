@@ -54,7 +54,9 @@ def _add_colored_noise(
     return _add_at_snr(arr, noise, snr_db)
 
 
-@register_audio_corruption("additive_white_noise", uses_randomness=True)
+@register_audio_corruption(
+    "additive_white_noise", uses_randomness=True, max_input_rank=None
+)
 def additive_white_noise(
     audio_or_features: Any,
     severity: int,

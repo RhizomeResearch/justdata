@@ -13,6 +13,7 @@ are enforced whenever a GPU device is present and skipped on CPU-only hosts.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import os
@@ -76,14 +77,24 @@ class _WorkerIsolationProbe:
         del rng
         justdata_jax_loaded = int("justdata.jax" in sys.modules)
         non_cpu_backends = 0
-        jax_mod = sys.modules.get("jax")
-        if jax_mod is not None:
-            extend_mod = getattr(jax_mod, "extend", None)
-            backend_mod = getattr(extend_mod, "backend", None)
-            if backend_mod is not None and hasattr(backend_mod, "backends"):
-                non_cpu_backends = sum(
-                    1 for name in backend_mod.backends() if name != "cpu"
+        if "jax" in sys.modules:
+            # Read the backend cache directly: the public `jax.extend.backend.backends()`
+            # initializes XLA clients when none exist, and `import grain` loads `jax`
+            # without `jax.extend`.
+            xla_bridge = sys.modules.get("jax._src.xla_bridge")
+            if xla_bridge is None:
+                raise RuntimeError(
+                    "jax is loaded in the worker but jax._src.xla_bridge is not; "
+                    "cannot read initialized XLA backends."
                 )
+            initialized = getattr(xla_bridge, "_backends", None)
+            if not isinstance(initialized, Mapping):
+                raise RuntimeError(
+                    "jax._src.xla_bridge._backends is not a Mapping "
+                    f"(got {type(initialized).__name__}); cannot read initialized "
+                    "XLA backends."
+                )
+            non_cpu_backends = sum(1 for name in initialized if name != "cpu")
         return dict(sample) | {
             "worker_pid": np.int64(os.getpid()),
             "non_cpu_backends": np.int32(non_cpu_backends),

@@ -19,6 +19,7 @@ from justdata.acoustic.host.corruptions import (
     DEFAULT_AUDIO_CORRUPTION_VERSION,
     AudioCorruptionTransform,
     apply_audio_corruption,
+    corruption_max_input_rank,
     get_audio_corruption,
     has_audio_corruption,
     list_audio_corruption_versions,
@@ -362,6 +363,11 @@ class CorruptedSpectrogramSpec(PipelineSpec):
             mixing_scope=mixing_scope,
             data_shards=data_shards,
         )
+        _require_spectrogram_input_rank(
+            base_plan,
+            self.input_key,
+            ((self.corruption_name, self.corruption_version),),
+        )
         transform = AudioCorruptionTransform(
             name=self.corruption_name,
             severity=self.severity,
@@ -402,6 +408,31 @@ class CorruptedSpectrogramSpec(PipelineSpec):
             view_descriptors=view_descriptors,
             layout=base_plan.layout,
         )
+
+
+def _require_spectrogram_input_rank(
+    base_plan: PipelinePlan,
+    input_key: str,
+    corruptions: Sequence[tuple[str, str]],
+) -> None:
+    """Reject corruptions that cannot accept the base plan's per-example features."""
+    leaf = base_plan.device_schema.fields.get(input_key)
+    if not isinstance(leaf, ArraySpec):
+        raise ValueError(
+            "corruption_domain='spectrogram' requires the base spec's eval device "
+            f"schema to define array field '{input_key}'; got fields "
+            f"{sorted(base_plan.device_schema.fields)}."
+        )
+    # The leading axis is the batch; an eval multi-crop view axis stays per-example.
+    example_rank = len(leaf.shape) - 1
+    for name, version in corruptions:
+        max_rank = corruption_max_input_rank(name, version=version)
+        if max_rank is not None and example_rank > max_rank:
+            raise ValueError(
+                f"Audio corruption '{name}@{version}' accepts per-example inputs of "
+                f"rank <= {max_rank}, but spectrogram field '{input_key}' has "
+                f"per-example rank {example_rank} (batch shape {leaf.shape})."
+            )
 
 
 def _materialize_spectrogram_base(
@@ -569,7 +600,7 @@ def create_audio_corruption_datasets(
     returned ``PipelineBundle``. Built-in acoustic corruptions resolve to version
     ``"2.0.0"`` by default unless overridden via ``corruption_versions``.
     """
-    from justdata.core.cache import CachePolicy
+    from justdata.core.cache import CachePolicy, _corruption_base_cache
     from justdata.jax.loader import load
     from justdata.jax.topology import topology_from_jax
 
@@ -617,6 +648,7 @@ def create_audio_corruption_datasets(
                 "`cache_dir` is only supported when `corruption_domain='spectrogram'`; "
                 "pass `cache: CachePolicy` for waveform corruptions."
             )
+        base_cache = _corruption_base_cache(cache)
         bundles: list[PipelineBundle] = []
         for name, version in resolved_corruptions:
             cfg = (
@@ -638,7 +670,7 @@ def create_audio_corruption_datasets(
                     loader_options=loader_options,
                     data_dir=data_dir,
                     topology=topology,
-                    cache=cache,
+                    cache=base_cache,
                     sidecar=sidecar,
                     pre_filter=pre_filter,
                 )
@@ -670,6 +702,12 @@ def create_audio_corruption_datasets(
             raise TypeError(
                 f"`cache` must be a CachePolicy, got {type(cache).__name__}."
             )
+        if cache.cutpoint != "auto":
+            raise ValueError(
+                "corruption_domain='spectrogram' caches the full deterministic eval "
+                "output as its base, so `cache` accepts only cutpoint='auto'; "
+                f"got cutpoint={cache.cutpoint!r}."
+            )
         base_policy = cache
     else:
         assert cache_dir is not None
@@ -689,6 +727,16 @@ def create_audio_corruption_datasets(
     else:
         output_key = "features"
 
+    _require_spectrogram_input_rank(
+        spec.compile(
+            "eval",
+            start_cutpoint=None,
+            mixing_scope=loader_options.mixing_scope,
+            data_shards=resolved_topology.effective_data_shards,
+        ),
+        output_key,
+        resolved_corruptions,
+    )
     cached_store = _materialize_spectrogram_base(
         source,
         split,

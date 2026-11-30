@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -124,6 +125,50 @@ def test_literal_type_aliases_have_a_single_definition() -> None:
     assert not repeated, f"Literal aliases defined more than once: {repeated}"
 
 
+def test_ast_recipe_constants_are_declared_once() -> None:
+    """AST normalization statistics and preset helpers have one source, so device and spec cannot disagree."""
+    from justdata.acoustic.presets import AST_RECIPE_CONFIGS
+
+    # Negative literals parse as ``-Constant``, so compare magnitudes.
+    stats = {
+        abs(float(recipe[key]))
+        for recipe in AST_RECIPE_CONFIGS.values()
+        for key in ("mean", "std")
+    }
+    helper_names = {"_AST_TIME_AXIS", "_ast_config_dict", "_resolve_ast_target_length"}
+    stat_locations: list[str] = []
+    helper_locations: list[str] = []
+    for path in sorted(SRC_JUSTDATA_DIR.rglob("*.py")):
+        rel = path.relative_to(SRC_JUSTDATA_DIR).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, float)
+                and abs(node.value) in stats
+                and rel != "acoustic/presets.py"
+            ):
+                stat_locations.append(f"{rel}:{node.lineno}")
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {node.name}
+            elif isinstance(node, ast.Assign):
+                names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names = {node.target.id}
+            else:
+                continue
+            if names & helper_names and rel != "acoustic/configs.py":
+                helper_locations.append(f"{rel}:{node.lineno}")
+
+    assert not stat_locations, (
+        f"AST recipe mean/std literals repeated outside acoustic/presets.py: {stat_locations}"
+    )
+    assert not helper_locations, (
+        f"AST preset helpers redefined outside acoustic/configs.py: {helper_locations}"
+    )
+
+
 def _literal_alias_values(node: ast.stmt) -> tuple[str, frozenset[object]] | None:
     if not (
         isinstance(node, ast.Assign)
@@ -146,6 +191,25 @@ def _literal_members(node: ast.Subscript) -> frozenset[object] | None:
     if not all(isinstance(elt, ast.Constant) for elt in elts):
         return None
     return frozenset(elt.value for elt in elts if isinstance(elt, ast.Constant))
+
+
+def _string_collection_members(
+    node: ast.Set | ast.Tuple | ast.List,
+) -> frozenset[object] | None:
+    """Return the ``str`` members of a collection of ``str``/``None`` constants;
+    ``None`` is ignored so an optional value set still matches its alias."""
+    if not all(
+        isinstance(elt, ast.Constant)
+        and (elt.value is None or isinstance(elt.value, str))
+        for elt in node.elts
+    ):
+        return None
+    strings = frozenset(
+        elt.value
+        for elt in node.elts
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+    )
+    return strings or None
 
 
 def test_literal_alias_value_sets_are_declared_once() -> None:
@@ -193,15 +257,9 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
                 values = _literal_members(node)
             elif (
                 isinstance(node, (ast.Set, ast.Tuple, ast.List))
-                and node.elts
-                and all(
-                    isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                    for elt in node.elts
-                )
+                and (strings := _string_collection_members(node)) is not None
             ):
-                values = frozenset(
-                    elt.value for elt in node.elts if isinstance(elt, ast.Constant)
-                )
+                values = strings
             if values is None:
                 continue
             location = f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
@@ -222,6 +280,24 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
         if len(inline_locations) + len(string_collections.get(values, [])) > 1
     ]
     assert not unaliased, f"Repeated Literal value sets without an alias: {unaliased}"
+
+
+def test_host_cutpoints_are_declared_once() -> None:
+    """The host-only cutpoints are declared once, in ``ResolvedCutpoint`` order
+    so ``"host_preprocessed"`` stays the first supported cutpoint; code uses
+    ``HOST_CUTPOINTS`` instead of spelling the pair out."""
+    from justdata.core.protocols import HOST_CUTPOINTS
+
+    assert HOST_CUTPOINTS == ("host_preprocessed", "host_ready")
+    expected = frozenset(HOST_CUTPOINTS)
+    repeats = [
+        f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
+        for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List))
+        and _string_collection_members(node) == expected
+    ]
+    assert not repeats, "Inline host cutpoint sets:\n" + "\n".join(repeats)
 
 
 @pytest.mark.parametrize(
@@ -612,15 +688,25 @@ class _WorkerFirewallAuditTransform:
             assert os.environ.get("JAX_PLATFORMS") == "cpu", (
                 f"Expected JAX_PLATFORMS='cpu' inside worker, got {os.environ.get('JAX_PLATFORMS')!r}"
             )
-            extend_mod = getattr(jax_mod, "extend", None)
-            backend_mod = getattr(extend_mod, "backend", None)
-            if backend_mod is not None and hasattr(backend_mod, "backends"):
-                non_cpu = [k for k in backend_mod.backends() if k != "cpu"]
-                non_cpu_backends = len(non_cpu)
+            # `jax.extend.backend.backends()` would initialize XLA clients, so read
+            # the backend cache the way `assert_worker_isolation()` does.
+            xla_bridge = sys.modules.get("jax._src.xla_bridge")
+            if xla_bridge is None:
+                raise RuntimeError(
+                    "jax is loaded in the worker but jax._src.xla_bridge is not."
+                )
+            initialized = getattr(xla_bridge, "_backends", None)
+            if not isinstance(initialized, Mapping):
+                raise RuntimeError(
+                    "jax._src.xla_bridge._backends is not a Mapping: "
+                    f"{type(initialized).__name__}."
+                )
+            non_cpu_backends = sum(1 for k in initialized if k != "cpu")
 
         out = dict(sample)
         out["worker_pid"] = np.int64(os.getpid())
         out["non_cpu_backends"] = np.int32(non_cpu_backends)
+        out["jax_loaded"] = np.int32(jax_mod is not None)
         return out
 
 
@@ -644,6 +730,35 @@ def test_worker_isolation_check_observes_without_initializing_jax_backends() -> 
     assert result.returncode == 0, result.stderr
 
 
+def test_worker_firewall_audit_reads_backend_cache_after_grain_import() -> None:
+    """After `import grain`, the audit counts non-CPU entries in the XLA backend cache.
+
+    Grain loads `jax` and `jax._src.xla_bridge` into every worker without importing
+    `jax.extend`, so the audit must read the cache directly to observe a GPU client.
+    """
+    result = _run_python_subprocess(
+        "import importlib.util\n"
+        "import sys\n"
+        "import grain\n"
+        "assert 'jax' in sys.modules and 'jax._src.xla_bridge' in sys.modules\n"
+        "assert not hasattr(sys.modules['jax'], 'extend')\n"
+        "sys.modules['jax._src.xla_bridge']._backends['gpu'] = object()\n"
+        "sys.path.insert(0, 'tests')\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        "    '_firewall_under_test', 'tests/test_import_firewall.py'\n"
+        ")\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules[spec.name] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "out = mod._WorkerFirewallAuditTransform()({'x': 0}, None)\n"
+        "assert int(out['non_cpu_backends']) == 1, out\n"
+        "assert int(out['jax_loaded']) == 1, out\n"
+        "assert 'jax.extend.backend' not in sys.modules\n",
+        env_extra={"JAX_PLATFORMS": "cpu"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_spawned_grain_workers_isolate_device_packages_and_gpu_backends() -> None:
     """Spawned Grain workers forbid device packages and never initialize GPU/TPU backends."""
     from justdata.core.engine import build_host_iterator
@@ -655,6 +770,7 @@ def test_spawned_grain_workers_isolate_device_packages_and_gpu_backends() -> Non
             "label": ArraySpec((None,), "int32"),
             "worker_pid": ArraySpec((None,), "int64"),
             "non_cpu_backends": ArraySpec((None,), "int32"),
+            "jax_loaded": ArraySpec((None,), "int32"),
         }
     )
     plan = PipelinePlan(
@@ -682,6 +798,8 @@ def test_spawned_grain_workers_isolate_device_packages_and_gpu_backends() -> Non
     ) as host_iter:
         for batch in host_iter:
             assert np.all(np.asarray(batch["non_cpu_backends"]) == 0)
+            # Grain imports jax into every worker, so the backend cache read must run.
+            assert np.all(np.asarray(batch["jax_loaded"]) == 1)
             worker_pids.update(int(p) for p in np.asarray(batch["worker_pid"]).tolist())
 
     assert worker_pids and any(pid != main_pid for pid in worker_pids), (

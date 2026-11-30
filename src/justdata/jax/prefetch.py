@@ -537,7 +537,10 @@ class ReadyBatchIterator:
                     [dict[str, Any], jax.Array], dict[str, Any]
                 ] = jax.jit(device_transform)
         self._closed = False
-        self._finalizer = weakref.finalize(self, _close_quietly, device_iterator)
+        # Garbage collection is not a clean close: it must never flush a mutable sidecar.
+        self._finalizer = weakref.finalize(
+            self, device_iterator.close, suppress_clean_callbacks=True
+        )
 
     @property
     def sharding(self) -> Sharding:

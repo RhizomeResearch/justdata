@@ -25,6 +25,14 @@ SNOW_PARAMS = (
     (0.55, 0.45),
     (0.85, 0.55),
 )
+SNOW_LAYER_SCALE = 0.25
+SNOW_THRESHOLD_BASE = 2.5
+SNOW_THRESHOLD_SLOPE = 0.5
+SNOW_MOTION_KERNEL_VERTICAL = 17
+SNOW_MOTION_KERNEL_HORIZONTAL = 3
+SNOW_MOTION_SIGMA_VERTICAL = 4.0
+SNOW_MOTION_SIGMA_HORIZONTAL = 0.5
+SNOW_ROTATION_DEGREES = -15.0
 
 WEATHER_DESCRIPTOR = CorruptionDescriptor(
     name="weather",
@@ -54,15 +62,18 @@ WEATHER_DESCRIPTOR = CorruptionDescriptor(
     rounding_policy="clip_then_truncate_toward_zero",
     implementation="justdata_minic_snow_numpy_v2",
     implementation_parameters=(
-        ("snow_layer_scale", 0.25),
-        ("snow_threshold_formula", "2.5_minus_0.5_times_snow_intensity"),
+        ("snow_layer_scale", SNOW_LAYER_SCALE),
+        (
+            "snow_threshold_formula",
+            f"{SNOW_THRESHOLD_BASE}_minus_{SNOW_THRESHOLD_SLOPE}_times_snow_intensity",
+        ),
         ("resize_interpolation", "nearest"),
-        ("motion_sigma_vertical", 4.0),
-        ("motion_sigma_horizontal", 0.5),
-        ("motion_kernel_vertical", 17),
-        ("motion_kernel_horizontal", 3),
+        ("motion_sigma_vertical", SNOW_MOTION_SIGMA_VERTICAL),
+        ("motion_sigma_horizontal", SNOW_MOTION_SIGMA_HORIZONTAL),
+        ("motion_kernel_vertical", SNOW_MOTION_KERNEL_VERTICAL),
+        ("motion_kernel_horizontal", SNOW_MOTION_KERNEL_HORIZONTAL),
         ("motion_padding", "constant_zero"),
-        ("rotation_degrees", -15.0),
+        ("rotation_degrees", SNOW_ROTATION_DEGREES),
         ("rotation_fill", 0),
         ("compute_dtype", "float32"),
     ),
@@ -116,20 +127,21 @@ def snow(image: np.ndarray, severity: int, seed: SeedKey) -> np.ndarray:
     image_f = np.asarray(image, dtype=np.float32)
     h, w = int(image_f.shape[0]), int(image_f.shape[1])
 
-    scale = 0.25
-    h_snow = max(1, int(h * scale))
-    w_snow = max(1, int(w * scale))
+    h_snow = max(1, int(h * SNOW_LAYER_SCALE))
+    w_snow = max(1, int(w * SNOW_LAYER_SCALE))
 
     rng = rng_from_seed(draw_seed(seed, 0))
     snow_noise = rng.standard_normal((h_snow, w_snow, 1)).astype(np.float32)
-    snow_threshold = np.float32(2.5 - (snow_intensity * 0.5))
+    snow_threshold = np.float32(
+        SNOW_THRESHOLD_BASE - snow_intensity * SNOW_THRESHOLD_SLOPE
+    )
     snow_layer = (snow_noise > snow_threshold).astype(np.float32)
     snow_layer = _nearest_resize_hwc(snow_layer, h, w)
 
-    k_motion = 17
-    k_width = 3
-    ky = _get_gaussian_kernel(4.0, k_motion)
-    kx = _get_gaussian_kernel(0.5, k_width)
+    k_motion = SNOW_MOTION_KERNEL_VERTICAL
+    k_width = SNOW_MOTION_KERNEL_HORIZONTAL
+    ky = _get_gaussian_kernel(SNOW_MOTION_SIGMA_VERTICAL, k_motion)
+    kx = _get_gaussian_kernel(SNOW_MOTION_SIGMA_HORIZONTAL, k_width)
     kernel_2d = np.outer(ky, kx).astype(np.float32)
 
     pad_y = (k_motion - 1) // 2
@@ -141,7 +153,9 @@ def snow(image: np.ndarray, severity: int, seed: SeedKey) -> np.ndarray:
         constant_values=0.0,
     )
     snow_blur = depthwise_hwc(snow_padded, kernel_2d)
-    snow_final = _rotate_nearest_constant(snow_blur, degrees=-15.0, fill_value=0.0)
+    snow_final = _rotate_nearest_constant(
+        snow_blur, degrees=SNOW_ROTATION_DEGREES, fill_value=0.0
+    )
     snow_final = snow_final * np.float32(255.0 * snow_intensity)
 
     image_whitened = image_f * np.float32(1.0 - brightness_factor) + np.float32(
@@ -150,4 +164,16 @@ def snow(image: np.ndarray, severity: int, seed: SeedKey) -> np.ndarray:
     return np.clip(image_whitened + snow_final, 0.0, 255.0)
 
 
-__all__ = ["SNOW_PARAMS", "WEATHER_DESCRIPTOR", "snow"]
+__all__ = [
+    "SNOW_LAYER_SCALE",
+    "SNOW_MOTION_KERNEL_HORIZONTAL",
+    "SNOW_MOTION_KERNEL_VERTICAL",
+    "SNOW_MOTION_SIGMA_HORIZONTAL",
+    "SNOW_MOTION_SIGMA_VERTICAL",
+    "SNOW_PARAMS",
+    "SNOW_ROTATION_DEGREES",
+    "SNOW_THRESHOLD_BASE",
+    "SNOW_THRESHOLD_SLOPE",
+    "WEATHER_DESCRIPTOR",
+    "snow",
+]

@@ -17,7 +17,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `open_inventory`).
 - `[protocols.py:RecordSource]`, `[protocols.py:HostTransform]`, `[protocols.py:DeviceOp]`,
   `[protocols.py:DeviceTransform]`, `[protocols.py:ArraySpec]`, `[protocols.py:BatchSchema]`,
-  `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]`, and the shared runtime aliases
+  `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]`, `[protocols.py:HOST_CUTPOINTS]` (the
+  `ResolvedCutpoint` values without `"device_frontend"`, in alias order), and the shared runtime aliases
   `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]`,
   `[protocols.py:PipelineMode]`, `[protocols.py:OpScope]` — Runtime-checkable host/device protocols and immutable,
   picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`, `from_dict`).

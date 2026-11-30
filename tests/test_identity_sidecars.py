@@ -476,7 +476,7 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
 
     cache = CachePolicy(
         tmp_path / "blur_cache",
-        cutpoint="host_ready",
+        cutpoint="host_preprocessed",
         max_bytes=64 * 1024 * 1024,
         max_examples=100,
     )

@@ -110,7 +110,8 @@ def _to_multi_hot_batch(labels: jax.Array, num_classes: int | None) -> jax.Array
     if arr.ndim >= 2 and arr.shape[-1] == num_classes:
         if jnp.issubdtype(arr.dtype, jnp.bool_):
             return arr.astype(jnp.float32)
-        is_binary = jnp.all((arr == 0) | (arr == 1))
+        # Decided per row so a sample's targets never depend on its batch mates.
+        is_binary = jnp.all((arr == 0) | (arr == 1), axis=-1, keepdims=True)
         scattered = jax.vmap(lambda row: _scatter_multi_hot_single(row, num_classes))(
             arr
         )

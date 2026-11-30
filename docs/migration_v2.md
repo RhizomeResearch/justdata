@@ -26,7 +26,7 @@ ______________________________________________________________________
 
 ## 2. Core loading API: `load_ds` -> `load` / `load_inventory` / `load_replay_epoch`
 
-v1's 35-parameter `load_ds`, `fetch_ds`, `return_raw_ds=True` / `finalize_epoch`, and 4-tuple stage factories are
+v1's 34-parameter `load_ds`, `fetch_ds`, `return_raw_ds=True` / `finalize_epoch`, and 4-tuple stage factories are
 replaced by `PipelineBundle`, `LoaderOptions`, and frozen `PipelineSpec` subclasses.
 
 **v1.7.0:**
@@ -88,8 +88,8 @@ Key changes to update in caller code:
 
 - **Single runtime options object (`LoaderOptions`):** `global_batch_size` is **required** (no default). `dataset_type`
   becomes `mode: Literal["train", "eval"] = "train"` (`drop_remainder` defaults to `True` in `"train"` and `False` in
-  `"eval"`). `num_workers=0` with `prefetch=0` on `iter_device()` / `iter_ready()` runs synchronously and eagerly for
-  debugging.
+  `"eval"`). `num_workers=0` alone runs `iter_device()` / `iter_ready()` synchronously and eagerly for debugging (an
+  explicit `prefetch=N` enables background H2D overlap).
 - **Explicit URI prefixes:** Unprefixed dataset names (e.g. `"cifar10"`) are no longer routed to TFDS; pass an explicit
   URI prefix (`"hf:"`, `"hf_audio:"`, `"zenodo:"`, `"local_audio:"`, `"dcase2025:"`, `"dcase2025_task1"`, `"wilds:"`,
   `"tfds:"`) or a `RecordSource` instance.
@@ -221,7 +221,10 @@ ______________________________________________________________________
   `int(image_size / 0.875)`).
 - **Dense evaluation canvases & original masks:** `VisionSegmentationSpec` and `VisionPanopticSpec` pad eval frames onto
   a static patch-aligned `eval_canvas` (1 XLA compile; use `justdata.vision.load_bucketed_eval` for multi-aspect
-  bucketing). Batched dense eval omits variable-shape `original_mask`; read ground truth on host via
+  bucketing). `VisionSegmentationSpec(recorded_geometry=False, patch_align=True)` without `eval_canvas` no longer pads
+  each frame to its own `patch_size` multiple: it evaluates on the square of side `image_size` rounded up to
+  `patch_size`, shrinking frames whose short-side resize overflows it. Batched dense eval omits variable-shape
+  `original_mask`; read ground truth on host via
   `justdata.vision.host.geometry.read_original_mask(source, idx, key="mask"|"panoptic_mask")`.
 - **`dense_views_from_files` return value:** `justdata.vision.host.geometry.dense_views_from_files` now returns
   `(FilePairRecordSource, DenseGeometryTransform)` instead of a `tf.data.Dataset`. Use
@@ -245,7 +248,20 @@ ______________________________________________________________________
   `ast_speechcommands_16k_1s_fbank128`) compile directly through `AudioPreset` + `justdata.load`.
 - **`AudioPreprocessConfig.resampler`:** Narrowed to `Literal["soxr", "identity"] = "soxr"`. Replace `"tf"`,
   `"kaiser_best"`, or `"librosa"` with `"soxr"`.
-- **`MelConfig.filterbank_impl`:** Replaced `"librosa"` with `"slaney"` (all PANNs presets now use `"slaney"`).
+- **`MelConfig.filterbank_impl`:** Replaced `"librosa"` with `"slaney"` (all PANNs presets now use `"slaney"`), which
+  requires `mel_scale="slaney"` and `mel_norm="slaney"`.
+- **`LabelTransformConfig` event rasterization:** v1.7.0 rasterized event lists into `[num_frames, C]` targets from
+  `num_frames`, `frame_hop_seconds`, `hop_length`, and `sample_rate`; `LabelTransformConfig` now raises `ValueError`
+  when any of them is set. Rasterize events before loading and supply `event_frames` labels as dense `[T_frames, C]`
+  arrays.
+- **`CodecSimulationConfig.bitrate`:** Removed; no codec read it. Passing `bitrate` to `CodecSimulationConfig`,
+  `CodecSimulation`, or `codec_simulation` raises `TypeError`; drop the argument.
+- **`RIRConvolutionConfig.rir_dataset`:** Any non-`None` value raises `ValueError` at construction because dataset
+  loading is not implemented. Pass an explicit impulse response with `RIRConvolution(rir=...)`.
+- **`FeatureNormConfig.mean` / `std` path strings:** Only numeric tuples or `None` are accepted; a string raises
+  `ValueError`. Compute the statistics (for example with `compute_feature_stats`) and pass them as tuples.
+- **`AudioPreset.eval_views`:** A non-empty mapping raises `ValueError`. Configure evaluation views with
+  `segment.eval_mode="multi_crop"` and `segment.num_views`.
 - **Torch-free decoding (`AudioDecoder`):** `hf_audio:` always forces `Audio(decode=False)` and decodes via `soundfile`
   (+ optional `[acoustic-ffmpeg]` `av`); v1 `decode_mode="torchcodec"|"justdata"` options are removed.
 - **`WAVEFORM_LENGTH`:** Host segmentation emits `waveform_length: int32` for masked AST DC removal, `valid_frames`
@@ -307,7 +323,7 @@ ______________________________________________________________________
 | `justdata.acoustic.compat.ast.ast_pipeline`                                     | `AudioPreset.from_preset("ast_*")` + `justdata.load`                                           |
 | `justdata.acoustic.corruptions.datasets.create_audio_corruption_datasets`       | `justdata.acoustic.corruptions.create_audio_corruption_datasets`                               |
 | `AudioPreprocessConfig(resampler="tf"\|"kaiser_best"\|"librosa")`               | `AudioPreprocessConfig(resampler="soxr"\|"identity")`                                          |
-| `MelConfig(filterbank_impl="librosa")`                                          | `MelConfig(filterbank_impl="slaney")`                                                          |
+| `MelConfig(filterbank_impl="librosa")`                                          | `MelConfig(mel_scale="slaney", mel_norm="slaney", filterbank_impl="slaney")`                   |
 | `acoustic.stats.compute_feature_stats(ds, feature_key="inputs")`                | `acoustic.stats.compute_feature_stats(eval_bundle, feature_key="features")`                    |
 | `justdata.vision.{geometry,corruptions,compositing,colorspace,horizon,poisson}` | `justdata.vision.host.{geometry,corruptions,compositing,colorspace,horizon,poisson}`           |
 | `justdata.vision.encodings.{semantic_targets,panoptic_targets,heatmaps}`        | `justdata.vision.host.{semantic_targets,panoptic_targets,heatmaps}`                            |

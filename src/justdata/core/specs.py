@@ -13,6 +13,7 @@ from typing import Any, ClassVar, Self, get_args
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.metadata import MetadataMode
 from justdata.core.protocols import (
+    HOST_CUTPOINTS,
     BatchSchema,
     DeviceTransform,
     HostTransform,
@@ -153,7 +154,7 @@ class PipelinePlan:
     host_schema: BatchSchema
     device_schema: BatchSchema
     num_repeats: int = 1
-    supported_cutpoints: tuple[str, ...] = ("host_preprocessed", "host_ready")
+    supported_cutpoints: tuple[str, ...] = HOST_CUTPOINTS
     view_descriptors: tuple[Mapping[str, Any], ...] = ()
     layout: str | None = None
 
@@ -171,6 +172,12 @@ class PipelinePlan:
             raise TypeError("PipelinePlan.host_schema must be a BatchSchema.")
         if not isinstance(self.device_schema, BatchSchema):
             raise TypeError("PipelinePlan.device_schema must be a BatchSchema.")
+        for path, spec in self.host_schema.to_leaves():
+            if spec.dtype == "bfloat16":
+                raise ValueError(
+                    f"PipelinePlan.host_schema leaf {'/'.join(path)!r} has dtype "
+                    "'bfloat16', which is allowed only in device_schema."
+                )
         _require_int("num_repeats", self.num_repeats, minimum=1)
 
         if isinstance(self.supported_cutpoints, (str, bytes)) or not isinstance(

@@ -9,6 +9,7 @@ import pytest
 from justdata.acoustic.configs import AudioPreset
 from justdata.acoustic.corruptions import (
     CorruptedAudioSpec,
+    CorruptedSpectrogramSpec,
     create_audio_corruption_datasets,
     register_audio_corruption,
 )
@@ -158,6 +159,7 @@ class _CountingScaleFrontendOp:
 class _CountingFrontendSpec(PipelineSpec):
     scale: float = 2.0
     time_dim: int | None = None
+    feature_shape: tuple[int | None, ...] | None = None
 
     def compile(
         self,
@@ -174,9 +176,14 @@ class _CountingFrontendSpec(PipelineSpec):
                 **_coord_fields(),
             }
         )
+        feature_shape = (
+            (None, self.time_dim, 1)
+            if self.feature_shape is None
+            else self.feature_shape
+        )
         device_schema = BatchSchema(
             {
-                FEATURES: ArraySpec((None, self.time_dim, 1), "float32"),
+                FEATURES: ArraySpec(feature_shape, "float32"),
                 **_coord_fields(),
             }
         )
@@ -246,6 +253,56 @@ def test_create_audio_corruption_datasets_cardinality_matches_base():
     assert len(bundles) == 2
     assert bundles[0].cardinality == 2
     assert bundles[1].cardinality == 2
+
+
+def test_waveform_corruptions_share_one_base_cache(tmp_path):
+    rng = np.random.default_rng(0)
+    source = _waveform_source(
+        rng.uniform(-1.0, 1.0, size=(4, 256, 1)),
+        sample_rates=[16000] * 4,
+        tag="shared_cache",
+    )
+    kwargs: dict[str, Any] = {
+        "corruption_types": ["clipping", "low_pass"],
+        "severity": 3,
+        "loader_options": _eval_opts(batch_size=2),
+    }
+    spec = _IdentityAudioSpec(time_dim=256)
+
+    uncached = create_audio_corruption_datasets(source, None, spec, **kwargs)
+    cached = create_audio_corruption_datasets(
+        source,
+        None,
+        spec,
+        cache=CachePolicy(tmp_path / "c", max_bytes=10**7, max_examples=100),
+        **kwargs,
+    )
+
+    descriptors = [bundle.config.to_dict()["cache"] for bundle in cached]
+    assert [d["cutpoint"] for d in descriptors] == ["host_preprocessed"] * 2
+    assert descriptors[0]["fingerprint"] == descriptors[1]["fingerprint"]
+    for bundle_u, bundle_c in zip(uncached, cached, strict=True):
+        with bundle_u.iter_host() as it_u, bundle_c.iter_host() as it_c:
+            for bu, bc in zip(it_u, it_c, strict=True):
+                np.testing.assert_array_equal(bu[WAVEFORM], bc[WAVEFORM])
+
+
+@pytest.mark.parametrize("cutpoint", ["host_ready", "device_frontend"])
+def test_waveform_corruptions_reject_corruption_dependent_cache_cutpoint(
+    tmp_path, cutpoint
+):
+    with pytest.raises(ValueError, match="corruption-independent base cache"):
+        create_audio_corruption_datasets(
+            _base_source(2),
+            "validation",
+            _CountingFrontendSpec(scale=1.0, time_dim=32),
+            corruption_types="clipping",
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            cache=CachePolicy(
+                tmp_path / "c", cutpoint=cutpoint, max_bytes=10**7, max_examples=100
+            ),
+        )
 
 
 def test_audio_corruption_finalizer_applies_metadata_sidecar_and_padding(tmp_path):
@@ -350,6 +407,80 @@ def test_spectrogram_corruption_spec_rejects_unsupported_start_cutpoints(tmp_pat
     for cutpoint in ("host_preprocessed", "device_frontend", "unknown"):
         with pytest.raises(ValueError, match="start_cutpoint"):
             bundle.spec.compile("eval", start_cutpoint=cutpoint)
+
+
+@pytest.mark.parametrize(
+    "cutpoint", ["host_preprocessed", "host_ready", "device_frontend"]
+)
+def test_spectrogram_corruptions_reject_explicit_cache_cutpoint(tmp_path, cutpoint):
+    cache_path = tmp_path / "c"
+    with pytest.raises(ValueError, match="cutpoint='auto'"):
+        create_audio_corruption_datasets(
+            _base_source(2),
+            "validation",
+            _CountingFrontendSpec(scale=2.0, time_dim=32),
+            corruption_types="clipping",
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            cache=CachePolicy(
+                cache_path, cutpoint=cutpoint, max_bytes=10**7, max_examples=100
+            ),
+        )
+    assert not cache_path.exists()
+
+
+@pytest.mark.parametrize("feature_shape", [(None, 1, 4, 32), (None, 32, 4, 1, 1)])
+def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_frontend(
+    tmp_path, feature_shape
+):
+    _FRONTEND_CALLS["count"] = 0
+    spec = _CountingFrontendSpec(scale=2.0, feature_shape=feature_shape)
+    example_rank = len(feature_shape) - 1
+
+    with pytest.raises(
+        ValueError, match=rf"low_pass.*rank <= 2.*'features'.*rank {example_rank}"
+    ):
+        create_audio_corruption_datasets(
+            _base_source(2),
+            "validation",
+            spec,
+            corruption_types=["clipping", "low_pass"],
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            cache_dir=tmp_path,
+        )
+    assert _FRONTEND_CALLS["count"] == 0
+    assert not (tmp_path / "spectrogram_base").exists()
+
+    wrapped = CorruptedSpectrogramSpec(
+        base_spec=spec, corruption_name="low_pass", severity=1
+    )
+    with pytest.raises(ValueError, match=rf"low_pass.*rank {example_rank}"):
+        wrapped.compile("eval")
+    rank_agnostic = CorruptedSpectrogramSpec(
+        base_spec=spec, corruption_name="clipping", severity=1
+    )
+    assert rank_agnostic.compile("eval").device_schema[FEATURES] == ArraySpec(
+        feature_shape, "float32"
+    )
+
+
+def test_spectrogram_corruption_requires_output_key_in_device_schema(tmp_path):
+    _FRONTEND_CALLS["count"] = 0
+    with pytest.raises(ValueError, match="'features'"):
+        create_audio_corruption_datasets(
+            _base_source(2),
+            "validation",
+            _IdentityAudioSpec(time_dim=32),
+            corruption_types="clipping",
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            cache_dir=tmp_path,
+        )
+    assert not (tmp_path / "spectrogram_base").exists()
 
 
 def test_spectrogram_corruption_validation_guards(tmp_path):

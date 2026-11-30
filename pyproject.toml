@@ -100,7 +100,6 @@ addopts = ["-m", "not golden"]
 markers = [
     "acoustic: acoustic pipeline tests",
     "golden: optional tests requiring external reference packages/checkpoints",
-    "slow: long-running tests",
 ]
 
 [tool.ruff]

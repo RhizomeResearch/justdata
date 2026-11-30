@@ -35,7 +35,11 @@ from justdata.acoustic.host.adapters import (
     slice_waveform_window,
 )
 from justdata.acoustic.host.sources._dcase import DCASE_CLASSES
-from justdata.acoustic.host.sources._manifests import _read_manifest
+from justdata.acoustic.host.sources._manifests import (
+    _SPLIT_COLUMNS,
+    _read_manifest,
+    _require_uniform_split_values,
+)
 from justdata.core.executed_config import canonical_config_json
 
 
@@ -437,11 +441,22 @@ def _resolve_manifest_path(
 ) -> Path:
     if dataset_name.startswith("dcase2025:"):
         spec = dataset_name[len("dcase2025:") :]
-        path = Path(spec).expanduser() if spec else Path(data_dir or "").expanduser()
-        if not path.is_absolute() and data_dir is not None:
-            candidate = Path(data_dir).expanduser() / path
-            if candidate.exists() or not path.exists():
-                path = candidate
+        if spec:
+            path = Path(spec).expanduser()
+            if not path.is_absolute() and data_dir is not None:
+                candidate = Path(data_dir).expanduser() / path
+                if candidate.exists() or not path.exists():
+                    path = candidate
+        elif data_dir is not None:
+            path = Path(data_dir).expanduser()
+        else:
+            raise ValueError("dcase2025: requires a manifest path or data_dir.")
+    elif dataset_name != "dcase2025_task1":
+        raise ValueError(
+            f"Unsupported DCASE 2025 source name {dataset_name!r}; use "
+            "'dcase2025:<path>' for a manifest path or 'dcase2025_task1' with "
+            "data_dir."
+        )
     elif data_dir is not None:
         path = Path(data_dir).expanduser()
     else:
@@ -561,14 +576,9 @@ class DCASE2025RecordSource:
         max_samples: int | None = None,
         allow_ffmpeg: bool = True,
     ) -> None:
-        if max_samples is not None and (
-            isinstance(max_samples, bool)
-            or not isinstance(max_samples, int)
-            or max_samples <= 0
-        ):
-            raise ValueError(
-                f"max_samples must be a positive integer or None; got {max_samples!r}."
-            )
+        from justdata.acoustic.host.decoding import _resolve_max_samples
+
+        _resolve_max_samples(max_samples)
         self._records: tuple[dict[str, Any], ...] = tuple(dict(r) for r in records)
         self._has_label = any(LABEL in r for r in self._records)
         self._split = str(split)
@@ -628,12 +638,15 @@ class DCASE2025RecordSource:
                 out[LABEL] = np.int64(rec.get(LABEL, -1))
             return out
 
-        from justdata.acoustic.host.decoding import AudioDecoder
+        from justdata.acoustic.host.decoding import (
+            MAX_DECODED_AUDIO_SAMPLES,
+            AudioDecoder,
+        )
 
         decoder = AudioDecoder(
             max_samples=self._max_samples
             if self._max_samples is not None
-            else 67_108_864,
+            else MAX_DECODED_AUDIO_SAMPLES,
             allow_ffmpeg=self._allow_ffmpeg,
         )
         waveform, sample_rate = decoder.decode_file(rec[PATH])
@@ -695,12 +708,14 @@ def load_dcase2025_task1_splits(
     """Load DCASE 2025 Task 1 manifest splits as deterministic ``DCASE2025RecordSource``s."""
     manifest_path = _resolve_manifest_path(dataset_name, data_dir)
     rows, _columns = _read_manifest(manifest_path)
+    row_splits = [_row_value(row, *_SPLIT_COLUMNS) for row in rows]
+    _require_uniform_split_values(row_splits, manifest_path)
     sources: list[DCASE2025RecordSource] = []
     for split in splits:
         split_rows = [
             row
-            for row in rows
-            if (_row_value(row, SPLIT, "subset", "partition") or split) == split
+            for row, row_split in zip(rows, row_splits, strict=True)
+            if (row_split or split) == split
         ]
         records = [_record(row, manifest_path, split, data_dir) for row in split_rows]
         sources.append(

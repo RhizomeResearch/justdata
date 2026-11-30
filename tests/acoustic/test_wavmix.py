@@ -1,6 +1,5 @@
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
@@ -15,12 +14,10 @@ from justdata.acoustic.configs import (
 )
 from justdata.acoustic.device.augment.batch import WavMix, audio_wavmix
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-
-_FORBIDDEN_COLLECTIVES = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
 )
 
 
@@ -130,16 +127,10 @@ def test_wavmix_runs_pre_frontend_and_marks_prefix_stochastic():
 
 
 def test_wavmix_per_device_hlo_has_zero_collectives():
-    devices = jax.devices()
-    data_shards = 4 if len(devices) >= 4 else 2
-    op = WavMix(
-        alpha=0.8,
-        prob=1.0,
-        label_mode="single_label",
-        num_classes=4,
-        mixing_scope="per_device",
-        data_shards=data_shards,
-    )
+    if not require_4_devices(
+        __file__, "test_wavmix_per_device_hlo_has_zero_collectives"
+    ):
+        return
     batch = {
         "waveform": jnp.arange(8 * 16 * 1, dtype=jnp.float32).reshape((8, 16, 1)),
         "waveform_length": jnp.full((8,), 16, dtype=jnp.int32),
@@ -148,18 +139,19 @@ def test_wavmix_per_device_hlo_has_zero_collectives():
     }
     key = jax.random.key(24)
 
-    if len(devices) >= 4:
-        mesh = Mesh(np.asarray(devices[:4]), ("data",))
-        sharding = NamedSharding(mesh, P("data"))
+    for mesh_label, sharding, data_shards in data_parallel_shardings():
+        op = WavMix(
+            alpha=0.8,
+            prob=1.0,
+            label_mode="single_label",
+            num_classes=4,
+            mixing_scope="per_device",
+            data_shards=data_shards,
+        )
         batch_sharded = jax.device_put(batch, sharding)
         compiled = (
             jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
             .lower(batch_sharded, key)
             .compile()
         )
-    else:
-        compiled = jax.jit(op).lower(batch, key).compile()
-
-    hlo = compiled.as_text()
-    for collective in _FORBIDDEN_COLLECTIVES:
-        assert collective not in hlo
+        assert_zero_collectives(compiled.as_text(), f"WavMix on {mesh_label}")

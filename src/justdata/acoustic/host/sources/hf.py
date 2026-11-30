@@ -90,6 +90,11 @@ def _force_undecoded_audio_column(
     return ds_hf
 
 
+def _hf_example_id(raw_id: Any, idx: int) -> str:
+    """Use the row index for missing or null ids so worker and sidecar row ids agree."""
+    return str(idx) if raw_id is None else str(raw_id)
+
+
 def _extract_hf_metadata_without_decode(
     ds_hf: Any,
     audio_column: str,
@@ -103,9 +108,7 @@ def _extract_hf_metadata_without_decode(
         filename = ""
         if "id" in col_names:
             try:
-                raw_id = table.column("id")[idx].as_py()
-                if raw_id is not None:
-                    example_id = str(raw_id)
+                example_id = _hf_example_id(table.column("id")[idx].as_py(), idx)
             except Exception:
                 pass
         if audio_column in col_names:
@@ -127,7 +130,7 @@ def _extract_hf_metadata_without_decode(
         return str(idx), ""
     if not isinstance(row, Mapping):
         return str(idx), ""
-    example_id = str(row.get("id", idx))
+    example_id = _hf_example_id(row.get("id"), idx)
     raw_audio = row.get(audio_column)
     filename = ""
     if isinstance(raw_audio, Mapping) and raw_audio.get("path"):
@@ -155,7 +158,6 @@ def _normalize_hf_label(value: Any) -> Any:
 def _decode_hf_audio_value(
     audio_value: Any,
     *,
-    fallback_sample_rate: int | None,
     max_samples: int | None,
     allow_ffmpeg: bool,
     source: str,
@@ -163,7 +165,7 @@ def _decode_hf_audio_value(
     """Decode one HF audio cell with lazy ``soundfile``/``av`` imports."""
     path: str | None = None
     contents: bytes | bytearray | memoryview | None = None
-    sample_rate = fallback_sample_rate
+    sample_rate: Any = None
     array: Any = None
     layout_hint: LayoutHint = "auto"
 
@@ -171,9 +173,7 @@ def _decode_hf_audio_value(
         raw_path = audio_value.get("path")
         path = os.fspath(raw_path) if raw_path is not None else None
         contents = audio_value.get("bytes")
-        sample_rate = audio_value.get(
-            "sampling_rate", audio_value.get("sample_rate", sample_rate)
-        )
+        sample_rate = audio_value.get("sampling_rate", audio_value.get("sample_rate"))
         array = audio_value.get("array", audio_value.get("waveform"))
     elif isinstance(audio_value, (bytes, bytearray, memoryview)):
         contents = audio_value
@@ -194,21 +194,31 @@ def _decode_hf_audio_value(
         array = audio_value
 
     if contents is not None:
-        from justdata.acoustic.host.decoding import AudioDecoder
+        from justdata.acoustic.host.decoding import (
+            MAX_DECODED_AUDIO_SAMPLES,
+            AudioDecoder,
+        )
 
         hint = Path(path).suffix if path else None
         decoder = AudioDecoder(
-            max_samples=max_samples if max_samples is not None else 67_108_864,
+            max_samples=max_samples
+            if max_samples is not None
+            else MAX_DECODED_AUDIO_SAMPLES,
             allow_ffmpeg=allow_ffmpeg,
         )
         waveform, sr = decoder.decode_bytes(contents, format_hint=hint, source=source)
         return waveform, sr, path
 
     if array is None and path is not None:
-        from justdata.acoustic.host.decoding import AudioDecoder
+        from justdata.acoustic.host.decoding import (
+            MAX_DECODED_AUDIO_SAMPLES,
+            AudioDecoder,
+        )
 
         decoder = AudioDecoder(
-            max_samples=max_samples if max_samples is not None else 67_108_864,
+            max_samples=max_samples
+            if max_samples is not None
+            else MAX_DECODED_AUDIO_SAMPLES,
             allow_ffmpeg=allow_ffmpeg,
         )
         waveform, sr = decoder.decode_file(path)
@@ -225,9 +235,10 @@ def _decode_hf_audio_value(
         standardize_waveform_layout,
         to_float32_waveform,
     )
+    from justdata.acoustic.host.decoding import MAX_DECODED_AUDIO_SAMPLES
 
     raw_arr = np.asarray(array)
-    limit = 67_108_864 if max_samples is None else int(max_samples)
+    limit = MAX_DECODED_AUDIO_SAMPLES if max_samples is None else int(max_samples)
     if int(raw_arr.size) > limit:
         raise ValueError(
             f"{source} audio array has {int(raw_arr.size)} samples, exceeding the "
@@ -262,14 +273,9 @@ class HFAudioRecordSource:
             raise ValueError(
                 f"target_sample_rate must be a positive integer or None; got {target_sample_rate!r}."
             )
-        if max_samples is not None and (
-            isinstance(max_samples, bool)
-            or not isinstance(max_samples, int)
-            or max_samples <= 0
-        ):
-            raise ValueError(
-                f"max_samples must be a positive integer or None; got {max_samples!r}."
-            )
+        from justdata.acoustic.host.decoding import _resolve_max_samples
+
+        _resolve_max_samples(max_samples)
 
         self._dataset = _force_undecoded_audio_column(
             dataset, audio_column, datasets_mod=_datasets_mod
@@ -313,7 +319,6 @@ class HFAudioRecordSource:
         source_label = f"{self._dataset_name}:{self._split}[{idx}]"
         waveform, original_sr, path = _decode_hf_audio_value(
             row[self._audio_column],
-            fallback_sample_rate=self._target_sample_rate,
             max_samples=self._max_samples,
             allow_ffmpeg=self._allow_ffmpeg,
             source=source_label,
@@ -335,7 +340,7 @@ class HFAudioRecordSource:
             sample_rate = np.int32(self._target_sample_rate)
 
         filename = Path(path.replace("\\", "/")).name if path else ""
-        example_id = str(row.get("id", idx))
+        example_id = _hf_example_id(row.get("id"), idx)
         duration = (
             np.float32(np.float32(waveform.shape[0]) / np.float32(int(sample_rate)))
             if int(sample_rate) > 0

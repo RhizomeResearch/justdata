@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
-import json
 import math
 import re
 from typing import Any, cast
 
 import numpy as np
 
+from justdata.core.executed_config import canonical_config_json
 from justdata.core.metadata import stable_int64_hash
 from justdata.core.registry import VISION_CORRUPTION_REGISTRY, qualified_name
 
@@ -356,7 +357,7 @@ class CorruptionDescriptor:
         return result
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return canonical_config_json(self.to_dict())
 
     @property
     def identity(self) -> str:
@@ -460,15 +461,16 @@ def _get_registered_entry(name: str, version: str | None) -> RegisteredVisionCor
     return entry
 
 
-def get_corruption_descriptor(name: str, version: str) -> CorruptionDescriptor:
-    entry = _get_registered_entry(name, version)
+def _entry_descriptor(entry: RegisteredVisionCorruption) -> CorruptionDescriptor:
     if entry.descriptor is None:
-        raise ValueError(f"Corruption '{name}@{version}' has no descriptor.")
+        raise ValueError(
+            f"Corruption '{entry.name}@{entry.version}' has no descriptor."
+        )
     return entry.descriptor
 
 
-def _registered_corruption(name: str, version: str) -> CorruptionFn:
-    return _get_registered_entry(name, version).fn
+def get_corruption_descriptor(name: str, version: str) -> CorruptionDescriptor:
+    return _entry_descriptor(_get_registered_entry(name, version))
 
 
 def list_corruption_descriptors() -> tuple[CorruptionDescriptor, ...]:
@@ -603,11 +605,26 @@ def apply_corruption(
     seed: SeedLike,
 ) -> np.ndarray:
     """Apply an exact versioned corruption using a stateless seed."""
-    descriptor = get_corruption_descriptor(name, version)
+    return _apply_registered_corruption(
+        image,
+        _get_registered_entry(name, version),
+        severity=severity,
+        seed=seed,
+    )
+
+
+def _apply_registered_corruption(
+    image: np.ndarray,
+    entry: RegisteredVisionCorruption,
+    *,
+    severity: int,
+    seed: SeedLike,
+) -> np.ndarray:
+    descriptor = _entry_descriptor(entry)
     arr = _validate_image(image, descriptor)
     sev = _validate_descriptor_severity(severity, descriptor)
     seed_key = _validate_seed(seed, descriptor)
-    fn = _registered_corruption(name, version)
+    fn = entry.fn
     if descriptor.supports_strength:
         rendered = render_unit_image(
             fn,
@@ -838,13 +855,19 @@ class VisionCorruptionTransform:
             raise ValueError("image_key must be a non-empty string.")
         if not isinstance(self.domain, str) or not self.domain:
             raise ValueError("domain must be a non-empty string.")
-        descriptor = get_corruption_descriptor(self.name, self.version)
-        validated = _validate_descriptor_severity(self.severity, descriptor)
+        validated = _validate_descriptor_severity(self.severity, self.descriptor)
         object.__setattr__(self, "severity", validated)
+
+    @cached_property
+    def _entry(self) -> RegisteredVisionCorruption:
+        # Cached in the instance ``__dict__`` (not a dataclass field) on first use in
+        # ``__post_init__``, so pickled copies run in spawned workers whose registry
+        # lacks registrations made only in the main process.
+        return _get_registered_entry(self.name, self.version)
 
     @property
     def descriptor(self) -> CorruptionDescriptor:
-        return get_corruption_descriptor(self.name, self.version)
+        return _entry_descriptor(self._entry)
 
     @property
     def is_stochastic(self) -> bool:
@@ -889,10 +912,9 @@ class VisionCorruptionTransform:
         image = np.asarray(sample[self.image_key])
         if image.ndim == 4:
             views = [
-                apply_corruption(
+                _apply_registered_corruption(
                     image[view_idx],
-                    name=self.name,
-                    version=self.version,
+                    self._entry,
                     severity=self.severity,
                     seed=np.random.SeedSequence([*base_entropy, view_idx]),
                 )
@@ -900,10 +922,9 @@ class VisionCorruptionTransform:
             ]
             corrupted: np.ndarray = np.stack(views, axis=0)
         else:
-            corrupted = apply_corruption(
+            corrupted = _apply_registered_corruption(
                 image,
-                name=self.name,
-                version=self.version,
+                self._entry,
                 severity=self.severity,
                 seed=np.random.SeedSequence(base_entropy),
             )

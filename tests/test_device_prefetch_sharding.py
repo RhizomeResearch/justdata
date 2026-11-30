@@ -35,6 +35,7 @@ from justdata.jax import (
     DeviceBatchIterator,
     DevicePrefetcher,
     DeviceStage,
+    ReadyBatchIterator,
     apply_scoped_batch_mix,
     compute_feature_stats,
     fold_batch_key,
@@ -52,56 +53,15 @@ from justdata.jax import (
 from justdata.jax.etl import materialize_device_cache
 from justdata.jax.topology import make_single_device_sharding
 from loader_harness import SyntheticV2Spec, make_synthetic_record_source
+from sharding_harness import assert_zero_collectives, require_4_devices
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-COLLECTIVE_HLO_OPS = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
-    "reduce-scatter",
-)
-
-
-def _assert_zero_collectives(hlo_text: str, label: str) -> None:
-    found = [op for op in COLLECTIVE_HLO_OPS if op in hlo_text]
-    assert not found, f"{label} emitted cross-device collectives: {found}"
 
 
 def _key_bits(k: jax.Array) -> np.ndarray:
     if jax.dtypes.issubdtype(k.dtype, jax.dtypes.prng_key):
         return np.asarray(jax.random.key_data(k))
     return np.asarray(k)
-
-
-def _run_self_under_4_devices(test_name: str) -> None:
-    """Re-run a single 4-device test under XLA_FLAGS when invoked on a 1-device default host."""
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
-    env["JAX_PLATFORMS"] = "cpu"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            f"{__file__}::{test_name}",
-        ],
-        cwd=os.fspath(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def _require_4_devices(test_name: str) -> bool:
-    """Return True if 4+ devices are live in-process; else run via 4-device subprocess and return False."""
-    if len(jax.devices()) >= 4:
-        return True
-    _run_self_under_4_devices(test_name)
-    return False
 
 
 def test_topology_spec_defaults_and_validation() -> None:
@@ -169,8 +129,8 @@ def test_topology_from_jax_rejects_non_contiguous_and_uneven_hosts(
 
 
 def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
-    if not _require_4_devices(
-        "test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication"
+    if not require_4_devices(
+        __file__, "test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication"
     ):
         return
 
@@ -224,8 +184,8 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
 
 
 def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
-    if not _require_4_devices(
-        "test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback"
+    if not require_4_devices(
+        __file__, "test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback"
     ):
         return
 
@@ -299,9 +259,7 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
         )
 
     compiled = run_mix.lower(batch, key).compile()
-    _assert_zero_collectives(
-        compiled.as_text(), "per_device mixing on 4-device 1D mesh"
-    )
+    assert_zero_collectives(compiled.as_text(), "per_device mixing on 4-device 1D mesh")
     out = compiled(batch, key)
     out_feat = np.asarray(out["features"])
     out_lbl = np.asarray(out["label"])
@@ -355,7 +313,7 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
         .lower(batch_2d, key_2d)
         .compile()
     )
-    _assert_zero_collectives(
+    assert_zero_collectives(
         compiled_2d.as_text(), "per_device mixing on 2D (dp=2, mp=2) mesh"
     )
 
@@ -374,7 +332,7 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
             .compile()
         )
         if d == 4:
-            _assert_zero_collectives(c.as_text(), "fold_sample_keys on D=4")
+            assert_zero_collectives(c.as_text(), "fold_sample_keys on D=4")
         per_d[d] = _key_bits(c(k_r, r_s, rp_s))
     np.testing.assert_array_equal(per_d[1], per_d[2])
     np.testing.assert_array_equal(per_d[1], per_d[4])
@@ -652,12 +610,14 @@ def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
 
 
 @pytest.mark.parametrize("prefetch", [0, 2])
-@pytest.mark.parametrize("wrap_device_iterator", [False, True])
-def test_abandoned_device_prefetcher_is_finalized(
-    prefetch: int, wrap_device_iterator: bool
-) -> None:
-    """Dropping an unclosed prefetcher stops its producer thread and closes the host iterator."""
+@pytest.mark.parametrize("wrapping", ["prefetcher", "device", "ready"])
+def test_abandoned_device_prefetcher_is_finalized(prefetch: int, wrapping: str) -> None:
+    """Dropping an unclosed iterator stops its producer and closes the host iterator.
+
+    Garbage collection is not a clean close, so ``on_clean_close`` must not run.
+    """
     closed = threading.Event()
+    clean_closes: list[None] = []
 
     class _InfiniteHostIter:
         def __iter__(self) -> _InfiniteHostIter:
@@ -674,9 +634,16 @@ def test_abandoned_device_prefetcher_is_finalized(
         topology=TopologySpec(),
         global_batch_size=4,
         prefetch=prefetch,
+        on_clean_close=lambda: clean_closes.append(None),
     )
     thread = pref._thread
-    it: Any = DeviceBatchIterator(pref) if wrap_device_iterator else pref
+    it: Any = pref
+    if wrapping == "device":
+        it = DeviceBatchIterator(pref)
+    elif wrapping == "ready":
+        it = ReadyBatchIterator(
+            DeviceBatchIterator(pref), DeviceStage(), jit_compile=False
+        )
     next(it)
     del it, pref
     gc.collect()
@@ -687,6 +654,7 @@ def test_abandoned_device_prefetcher_is_finalized(
     if thread is not None:
         thread.join(timeout=5.0)
         assert not thread.is_alive()
+    assert clean_closes == []
 
 
 def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
@@ -1242,7 +1210,7 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify materialize_device_cache supports cutpoint=None, checks topology, maps invalid_path, and re-checks post-lock."""
+    """Verify materialize_device_cache supports cutpoint=None, builds per-host multi-host caches, maps invalid_path, and re-checks post-lock."""
     import justdata.jax.etl as etl_mod
 
     source = make_synthetic_record_source(num_examples=5, feature_shape=(3, 4))
@@ -1281,21 +1249,27 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
                 atol=1e-5,
             )
 
-    # 2. Multi-host topology is rejected upfront.
-    with pytest.raises(ValueError, match="process_count == 1"):
-        materialize_device_cache(
-            source,
-            plan,
-            CachePolicy(
-                tmp_path / "multihost_rejected",
-                max_bytes=16 * 1024 * 1024,
-                max_examples=100,
-            ),
-            resolved_cutpoint="device_frontend",
-            fingerprint=fp,
-            loader_options=opts,
-            topology=TopologySpec(process_index=0, process_count=2),
-        )
+    # 2. A multi-host process builds the full cache on its own node-local path.
+    with materialize_device_cache(
+        source,
+        plan,
+        CachePolicy(
+            tmp_path / "node_local_device_cache",
+            max_bytes=16 * 1024 * 1024,
+            max_examples=100,
+        ),
+        resolved_cutpoint="device_frontend",
+        fingerprint=fp,
+        loader_options=opts,
+        topology=TopologySpec(process_index=1, process_count=2),
+    ) as node_store:
+        assert len(node_store) == 5
+        for idx in range(5):
+            np.testing.assert_allclose(
+                node_store[idx]["features"],
+                source[idx]["features"] * np.float32(3.0),
+                atol=1e-5,
+            )
 
     # 3. Missing parent directory translates StorageError("invalid_path") -> CacheError("invalid_path").
     missing_parent_policy = CachePolicy(
@@ -1516,8 +1490,8 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
 
 def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
     """Verify jax.jit(bundle.device_transform) and bundle.iter_ready() compile exactly once across batches and sentinel tails."""
-    if not _require_4_devices(
-        "test_xla_single_compilation_across_batches_and_sentinel_tail"
+    if not require_4_devices(
+        __file__, "test_xla_single_compilation_across_batches_and_sentinel_tail"
     ):
         return
 

@@ -1,15 +1,12 @@
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 
 from justdata.acoustic.device.augment.batch import AudioCutMix, audio_cutmix_spec
-
-_FORBIDDEN_COLLECTIVES = (
-    "all-gather",
-    "all-reduce",
-    "collective-permute",
-    "all-to-all",
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
 )
 
 
@@ -126,18 +123,10 @@ def test_cutmix_event_frame_splice_time_axis():
 
 
 def test_cutmix_respects_padding_mask_and_has_zero_collectives():
-    devices = jax.devices()
-    data_shards = 4 if len(devices) >= 4 else 2
-    op = AudioCutMix(
-        alpha=1.0,
-        prob=1.0,
-        axes="time_frequency",
-        label_mode="single_label",
-        num_classes=4,
-        layout="btf",
-        mixing_scope="per_device",
-        data_shards=data_shards,
-    )
+    if not require_4_devices(
+        __file__, "test_cutmix_respects_padding_mask_and_has_zero_collectives"
+    ):
+        return
     batch = {
         "features": jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
         "label": jnp.arange(8, dtype=jnp.int32) % 4,
@@ -145,26 +134,28 @@ def test_cutmix_respects_padding_mask_and_has_zero_collectives():
     }
     key = jax.random.key(15)
 
-    if len(devices) >= 4:
-        mesh = Mesh(np.asarray(devices[:4]), ("data",))
-        sharding = NamedSharding(mesh, P("data"))
+    for mesh_label, sharding, data_shards in data_parallel_shardings():
+        op = AudioCutMix(
+            alpha=1.0,
+            prob=1.0,
+            axes="time_frequency",
+            label_mode="single_label",
+            num_classes=4,
+            layout="btf",
+            mixing_scope="per_device",
+            data_shards=data_shards,
+        )
         batch_sharded = jax.device_put(batch, sharding)
         compiled = (
             jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
             .lower(batch_sharded, key)
             .compile()
         )
+        assert_zero_collectives(compiled.as_text(), f"AudioCutMix on {mesh_label}")
         out = compiled(batch_sharded, key)
-    else:
-        compiled = jax.jit(op).lower(batch, key).compile()
-        out = compiled(batch, key)
-
-    hlo = compiled.as_text()
-    for collective in _FORBIDDEN_COLLECTIVES:
-        assert collective not in hlo
-    np.testing.assert_array_equal(
-        np.asarray(out["features"][7]), np.asarray(batch["features"][7])
-    )
-    np.testing.assert_array_equal(
-        np.asarray(out["label"][7]), np.zeros((4,), dtype=jnp.float32)
-    )
+        np.testing.assert_array_equal(
+            np.asarray(out["features"][7]), np.asarray(batch["features"][7])
+        )
+        np.testing.assert_array_equal(
+            np.asarray(out["label"][7]), np.zeros((4,), dtype=jnp.float32)
+        )

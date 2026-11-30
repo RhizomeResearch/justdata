@@ -709,6 +709,20 @@ def test_core_immutable_contracts_pickle_roundtrip_across_protocols() -> None:
         assert restored_flt.to_dict() == flt.to_dict()
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [{"criteria": {"a": 1}}, {"predicate": lambda metadata: True}],
+    ids=["criteria", "predicate"],
+)
+def test_metadata_filter_rejects_children_combined_with_predicate_or_criteria(
+    extra: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError, match="children cannot be combined"):
+        MetadataFilter(
+            name="x", version="1", children=(filter_by_metadata(b=2),), **extra
+        )
+
+
 class _MetadataParitySource:
     """Plain in-memory RecordSource mirroring an Arrow store for exact filter/groupby parity."""
 
@@ -726,6 +740,104 @@ class _MetadataParitySource:
 
     def source_digest(self) -> str:
         return "parity-src"
+
+
+@pytest.mark.parametrize(
+    ("records", "expected"),
+    [
+        ([{"a": 1}, {"b": 2}], {1: [0]}),
+        ([{"a": 1}, {"b": 2}, {"a": None}], {1: [0], None: [2]}),
+    ],
+)
+def test_groupby_metadata_leaves_records_missing_a_key_out_of_every_group(
+    records: list[dict[str, Any]], expected: dict[Any, list[int]]
+) -> None:
+    """A missing key forms no group; an explicit null forms the ``None`` group."""
+    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    groups = groupby_metadata(source, "a")
+    assert list(groups.keys()) == list(expected.keys())
+    for key, indices in expected.items():
+        np.testing.assert_array_equal(
+            groups[key].select_indices(source), np.array(indices, dtype=np.int64)
+        )
+
+
+@pytest.mark.parametrize(
+    ("records", "keys", "expected"),
+    [
+        ([{"a": float("nan")}, {"a": 1.0}], "a", {1.0: [1]}),
+        ([{"a": np.float32("nan")}, {"a": float("nan")}], "a", {}),
+        (
+            [{"a": float("nan"), "b": "x"}, {"a": 2.0, "b": "x"}],
+            ["a", "b"],
+            {(2.0, "x"): [1]},
+        ),
+        (
+            [{"a": True}, {"a": 2}, {"a": np.bool_(False)}],
+            "a",
+            {True: [0], 2: [1], False: [2]},
+        ),
+    ],
+)
+def test_groupby_metadata_returns_filters_selecting_exactly_their_group(
+    records: list[dict[str, Any]], keys: str | list[str], expected: dict[Any, list[int]]
+) -> None:
+    """``NaN`` matches nothing so forms no group; booleans group apart from numbers."""
+    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    groups = groupby_metadata(source, keys)
+    assert list(groups.keys()) == list(expected.keys())
+    for key, indices in expected.items():
+        np.testing.assert_array_equal(
+            groups[key].select_indices(source), np.array(indices, dtype=np.int64)
+        )
+
+
+@pytest.mark.parametrize(
+    ("records", "keys"),
+    [
+        ([{"a": 1}, {"a": True}], "a"),
+        ([{"a": False}, {"a": 0.0}], "a"),
+        ([{"a": 1, "b": "x"}, {"a": True, "b": "x"}], ["a", "b"]),
+    ],
+)
+def test_groupby_metadata_rejects_boolean_and_equal_number_under_one_key(
+    records: list[dict[str, Any]], keys: str | list[str]
+) -> None:
+    """``True``/``1`` are distinct groups that one result dict key cannot hold."""
+    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    with pytest.raises(ValueError, match="both a boolean and an equal number"):
+        groupby_metadata(source, keys)
+
+
+def test_arrow_groupby_metadata_forms_no_group_for_nan(tmp_path: Path) -> None:
+    """The columnar path skips ``NaN`` group values exactly like the per-record path."""
+    nan = float("nan")
+    samples: list[dict[str, Any]] = [
+        {
+            "x": np.asarray(i, dtype=np.int32),
+            "metadata": {
+                "score": (1.0, nan, 1.0, nan, 2.0)[i],
+                "device": ("A", "A", "B", "B", "A")[i],
+            },
+        }
+        for i in range(5)
+    ]
+    store_dir = tmp_path / "nan_group_store"
+    write_arrow_store(store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="f" * 64)
+    plain = _MetadataParitySource(samples)
+    with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
+        for keys, expected in (
+            ("score", {1.0: [0, 2], 2.0: [4]}),
+            (["device", "score"], {("A", 1.0): [0], ("B", 1.0): [2], ("A", 2.0): [4]}),
+        ):
+            for source in (store, plain):
+                groups = groupby_metadata(source, keys)
+                assert list(groups.keys()) == list(expected.keys())
+                for key, indices in expected.items():
+                    np.testing.assert_array_equal(
+                        groups[key].select_indices(source),
+                        np.array(indices, dtype=np.int64),
+                    )
 
 
 def test_arrow_vectorized_metadata_filter_and_groupby_parity_without_opening_records(
@@ -850,10 +962,11 @@ def test_arrow_vectorized_metadata_filter_and_groupby_parity_without_opening_rec
             assert list(arrow_groups.keys()) == list(plain_groups.keys())
             for k in plain_groups:
                 assert arrow_groups[k].to_dict() == plain_groups[k].to_dict()
+                arrow_selected = arrow_groups[k].select_indices(store)
                 np.testing.assert_array_equal(
-                    arrow_groups[k].select_indices(store),
-                    plain_groups[k].select_indices(plain),
+                    arrow_selected, plain_groups[k].select_indices(plain)
                 )
+                assert arrow_selected.size > 0
 
         assert store._records_source is None
 

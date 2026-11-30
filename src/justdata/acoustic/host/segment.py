@@ -45,7 +45,7 @@ def _resolve_rng(
     rng: np.random.Generator | None,
     seed: SeedLike | None,
     *,
-    required_for: str | None = None,
+    required_for: str,
 ) -> np.random.Generator:
     if rng is not None:
         return rng
@@ -63,11 +63,8 @@ def _resolve_rng(
             raise TypeError("seed array must have an integer dtype.")
         entropy = [int(v) & 0xFFFFFFFF for v in arr.reshape(-1).tolist()]
         return np.random.Generator(np.random.PCG64(np.random.SeedSequence(entropy)))
-    if required_for is not None:
-        raise ValueError(
-            f"{required_for} is stochastic and requires a record-addressed PCG64 rng."
-        )
-    return np.random.Generator(np.random.PCG64(0))
+    # A fixed fallback seed would silently repeat the same draw on every call.
+    raise ValueError(f"{required_for} is stochastic and requires rng or seed.")
 
 
 def _get_field(config: Any, name: str, default: Any = None) -> Any:
@@ -156,6 +153,7 @@ def _padding_counts(
     pad_position: str,
     rng: np.random.Generator | None,
     seed: SeedLike | None,
+    required_for: str,
 ) -> tuple[int, int]:
     deficit = max(int(target_samples) - int(current_length), 0)
     if pad_position == "right":
@@ -164,7 +162,7 @@ def _padding_counts(
         before = deficit // 2
     elif pad_position == "random":
         if deficit > 0:
-            gen = _resolve_rng(rng, seed)
+            gen = _resolve_rng(rng, seed, required_for=required_for)
             before = int(gen.integers(0, deficit + 1))
         else:
             before = 0
@@ -223,17 +221,38 @@ def pad_waveform(
 ) -> np.ndarray:
     """Pad a ``[T]`` or ``[T, C]`` waveform to ``target_samples`` using zero/repeat/reflect."""
     arr, rank = _as_tc(audio)
-    target = max(int(target_samples), 1)
-    before, after = _padding_counts(int(arr.shape[0]), target, pad_position, rng, seed)
-    if pad_mode == "zero":
-        out = _pad_zero(arr, target, before, after)
-    elif pad_mode == "repeat":
-        out = _pad_repeat(arr, target, before, after)
-    elif pad_mode == "reflect":
-        out = _pad_reflect(arr, target, before, after)
-    else:
-        raise ValueError(f"Unknown audio pad_mode: {pad_mode!r}")
+    out = _pad_tc(
+        arr,
+        max(int(target_samples), 1),
+        pad_mode,
+        pad_position,
+        rng,
+        seed,
+        required_for="pad_waveform",
+    )
     return _restore_rank(out, rank)
+
+
+def _pad_tc(
+    audio: np.ndarray,
+    target_samples: int,
+    pad_mode: str,
+    pad_position: str,
+    rng: np.random.Generator | None,
+    seed: SeedLike | None,
+    *,
+    required_for: str,
+) -> np.ndarray:
+    before, after = _padding_counts(
+        int(audio.shape[0]), target_samples, pad_position, rng, seed, required_for
+    )
+    if pad_mode == "zero":
+        return _pad_zero(audio, target_samples, before, after)
+    if pad_mode == "repeat":
+        return _pad_repeat(audio, target_samples, before, after)
+    if pad_mode == "reflect":
+        return _pad_reflect(audio, target_samples, before, after)
+    raise ValueError(f"Unknown audio pad_mode: {pad_mode!r}")
 
 
 def _crop_or_pad(
@@ -251,13 +270,14 @@ def _crop_or_pad(
     cropped = audio[clipped_start : clipped_start + available]
 
     if int(cropped.shape[0]) < target_samples:
-        padded = pad_waveform(
+        padded = _pad_tc(
             cropped,
             target_samples,
             pad_mode,
-            pad_position=pad_position,
-            rng=rng,
-            seed=seed,
+            pad_position,
+            rng,
+            seed,
+            required_for="segment_waveform",
         )
         valid_len = (
             available if pad_mode == "zero" else (target_samples if t > 0 else 0)
@@ -282,7 +302,7 @@ def _random_start(
     max_start = max(t - target_samples, 0)
     if max_start <= 0:
         return 0
-    gen = _resolve_rng(rng, seed)
+    gen = _resolve_rng(rng, seed, required_for="segment_waveform")
     return int(gen.integers(0, max_start + 1))
 
 
@@ -469,7 +489,7 @@ def segment_waveform(
 
     if mode == "full":
         if static_length is not None:
-            out_tc, _ = _crop_or_pad(
+            out_tc, valid_len = _crop_or_pad(
                 arr,
                 0,
                 target_samples,
@@ -478,7 +498,6 @@ def segment_waveform(
                 rng,
                 seed,
             )
-            valid_len = min(raw_len, target_samples)
         else:
             out_tc = np.ascontiguousarray(arr, dtype=np.float32)
             valid_len = raw_len

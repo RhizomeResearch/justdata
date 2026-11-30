@@ -9,7 +9,12 @@ from typing import Any, cast, get_args
 
 import numpy as np
 
-from justdata.acoustic.configs import CodecKind, NoiseKind, ShiftMode
+from justdata.acoustic.configs import (
+    CodecKind,
+    NoiseKind,
+    ShiftMode,
+    WaveformAugmentName,
+)
 from justdata.acoustic.host._signal import (
     _EPS,
     _add_at_snr,
@@ -56,7 +61,7 @@ def _resolve_rng(
     rng: np.random.Generator | None = None,
     seed: SeedLike | None = None,
     *,
-    required_for: str | None = None,
+    required_for: str,
 ) -> np.random.Generator:
     if rng is not None:
         return rng
@@ -74,11 +79,8 @@ def _resolve_rng(
             raise TypeError("seed array must have an integer dtype.")
         entropy = [int(v) & 0xFFFFFFFF for v in arr.reshape(-1).tolist()]
         return np.random.Generator(np.random.PCG64(np.random.SeedSequence(entropy)))
-    if required_for is not None:
-        raise ValueError(
-            f"{required_for} is stochastic and requires a record-addressed PCG64 rng."
-        )
-    return np.random.Generator(np.random.PCG64(0))
+    # A fixed fallback seed would silently repeat the same draw on every call.
+    raise ValueError(f"{required_for} is stochastic and requires rng or seed.")
 
 
 def _config_data(
@@ -86,12 +88,21 @@ def _config_data(
     overrides: Mapping[str, Any],
     *,
     defaults: Mapping[str, Any],
+    strict_owner: str | None = None,
 ) -> dict[str, Any]:
     data = dict(defaults)
     if config is not None:
         if dataclasses.is_dataclass(config) and not isinstance(config, type):
             data.update(dataclasses.asdict(config))
         elif isinstance(config, Mapping):
+            if strict_owner is not None:
+                unknown = sorted(str(key) for key in config if key not in defaults)
+                if unknown:
+                    # Dropping a misspelled key would silently build a default transform.
+                    raise ValueError(
+                        f"{strict_owner} does not accept parameter(s) {unknown}; "
+                        f"accepted: {sorted(defaults)}"
+                    )
             data.update(config)
         else:
             # Duck-type config-like objects by pulling known default field names.
@@ -128,8 +139,6 @@ def _enabled(is_training: bool, augment_eval: bool) -> bool:
 
 
 def _should_apply(prob: float, gen: np.random.Generator) -> bool:
-    if prob <= 0.0:
-        return False
     if prob >= 1.0:
         return True
     return float(gen.random()) < prob
@@ -157,7 +166,7 @@ def make_colored_noise(
     kind: NoiseKind = "white",
 ) -> np.ndarray:
     """Create unit-RMS white, pink, or brown noise using pure NumPy ``PCG64``."""
-    gen = _resolve_rng(rng, seed)
+    gen = _resolve_rng(rng, seed, required_for="make_colored_noise")
     resolved_shape = tuple(int(dim) for dim in shape)
     noise = gen.standard_normal(size=resolved_shape, dtype=np.float32)
     if kind == "white":
@@ -200,7 +209,9 @@ def random_gain(
     lo_db, hi_db = float(params["min_db"]), float(params["max_db"])
     _ensure_order("min_db", lo_db, "max_db", hi_db)
 
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="random_gain")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -260,7 +271,9 @@ def time_shift(
         raise ValueError(f"Unknown time shift mode: {shift_mode!r}")
 
     audio, rank = _as_waveform_tc(arr)
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="time_shift")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -306,7 +319,9 @@ def random_crop(
         raise ValueError("random_crop requires target_length or crop_duration")
 
     audio, rank = _as_waveform_tc(arr)
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="random_crop")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -359,7 +374,9 @@ def additive_noise(
     if kind not in get_args(NoiseKind):
         raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
 
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="additive_noise")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -416,7 +433,9 @@ def polarity_inversion(
     if not _enabled(is_training, augment_eval):
         return np.ascontiguousarray(arr)
     p = _ensure_probability("prob", prob)
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="polarity_inversion")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
     return np.ascontiguousarray(-arr)
@@ -456,7 +475,9 @@ def random_clipping(
         raise ValueError("clipping thresholds must be positive")
     _ensure_order("min_threshold", lo_thr, "max_threshold", hi_thr)
 
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="random_clipping")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -514,7 +535,9 @@ def dynamic_range_compression(
         raise ValueError("compression ratios must be >= 1")
     _ensure_order("ratio_min", ratio_lo, "ratio_max", ratio_hi)
 
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="dynamic_range_compression")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -592,7 +615,9 @@ def rir_convolution(
         )
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="rir_convolution")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -632,7 +657,9 @@ def speed_perturb(
         raise ValueError("all speed perturb rates must be positive")
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="speed_perturb")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -689,8 +716,7 @@ def _alaw_roundtrip(audio: np.ndarray) -> np.ndarray:
     return (np.sign(encoded) * decoded_mag).astype(np.float32, copy=False)
 
 
-def _mp3_proxy(audio: np.ndarray, bitrate: int | None) -> np.ndarray:
-    del bitrate
+def _mp3_proxy(audio: np.ndarray) -> np.ndarray:
     if audio.shape[0] == 0:
         return np.ascontiguousarray(audio, dtype=np.float32)
     padded = np.pad(audio, ((1, 1), (0, 0)), mode="constant")
@@ -711,7 +737,6 @@ def codec_simulation(
     config: Any = None,
     prob: float | None = None,
     codec: CodecKind | None = None,
-    bitrate: int | None = None,
     is_training: bool = True,
     augment_eval: bool = False,
 ) -> np.ndarray:
@@ -723,19 +748,18 @@ def codec_simulation(
 
     params = _config_data(
         config,
-        {"prob": prob, "codec": codec, "bitrate": bitrate},
-        defaults={"prob": 0.2, "codec": "mulaw", "bitrate": None},
+        {"prob": prob, "codec": codec},
+        defaults={"prob": 0.2, "codec": "mulaw"},
     )
     p = _ensure_probability("prob", params["prob"])
     codec_name = str(params["codec"])
     if codec_name not in get_args(CodecKind):
         raise ValueError(f"Unknown codec simulation: {codec_name!r}")
-    br = params["bitrate"]
-    if br is not None and int(br) <= 0:
-        raise ValueError("bitrate must be positive when set")
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    gen = _resolve_rng(rng, seed)
+    if p <= 0.0:
+        return np.ascontiguousarray(arr)
+    gen = _resolve_rng(rng, seed, required_for="codec_simulation")
     if not _should_apply(p, gen):
         return np.ascontiguousarray(arr)
 
@@ -745,7 +769,7 @@ def codec_simulation(
     elif codec_name == "alaw":
         coded = _alaw_roundtrip(clipped)
     else:
-        coded = _mp3_proxy(clipped, br)
+        coded = _mp3_proxy(clipped)
     out = np.clip(coded, np.float32(-1.0), np.float32(1.0))
     return _restore_rank(out.astype(arr.dtype, copy=False), rank)
 
@@ -786,7 +810,10 @@ class RandomGain:
     @classmethod
     def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> RandomGain:
         params = _config_data(
-            config, {}, defaults={"prob": 0.5, "min_db": -12.0, "max_db": 12.0}
+            config,
+            {},
+            defaults={"prob": 0.5, "min_db": -12.0, "max_db": 12.0},
+            strict_owner="RandomGain",
         )
         return cls(
             prob=float(params["prob"]),
@@ -850,6 +877,7 @@ class RandomTimeShift:
                 "mode": "roll",
                 "shift_samples": None,
             },
+            strict_owner="RandomTimeShift",
         )
         return cls(
             prob=float(params["prob"]),
@@ -909,6 +937,7 @@ class RandomCrop:
             config,
             {},
             defaults={"target_length": None, "crop_duration": None, "prob": 1.0},
+            strict_owner="RandomCrop",
         )
         return cls(
             target_length=params["target_length"],
@@ -975,6 +1004,7 @@ class AdditiveNoise:
                 "snr_db_max": 30.0,
                 "noise_kind": default_kind,
             },
+            strict_owner="AdditiveNoise",
         )
         return cls(
             prob=float(params["prob"]),
@@ -1024,7 +1054,9 @@ class PolarityInversion:
     def from_config(
         cls, config: Any, *, waveform_key: str = WAVEFORM
     ) -> PolarityInversion:
-        params = _config_data(config, {}, defaults={"prob": 0.5})
+        params = _config_data(
+            config, {}, defaults={"prob": 0.5}, strict_owner="PolarityInversion"
+        )
         return cls(prob=float(params["prob"]), waveform_key=waveform_key)
 
     @property
@@ -1075,6 +1107,7 @@ class RandomClipping:
             config,
             {},
             defaults={"prob": 0.2, "min_threshold": 0.2, "max_threshold": 1.0},
+            strict_owner="RandomClipping",
         )
         return cls(
             prob=float(params["prob"]),
@@ -1149,6 +1182,7 @@ class DynamicRangeCompression:
                 "ratio_max": 8.0,
                 "eps": 1e-8,
             },
+            strict_owner="DynamicRangeCompression",
         )
         return cls(
             prob=float(params["prob"]),
@@ -1222,6 +1256,7 @@ class RIRConvolution:
                 "normalize_ir": True,
                 "compensate_delay": True,
             },
+            strict_owner="RIRConvolution",
         )
         return cls(
             prob=float(params["prob"]),
@@ -1279,7 +1314,10 @@ class SpeedPerturb:
     @classmethod
     def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> SpeedPerturb:
         params = _config_data(
-            config, {}, defaults={"prob": 0.3, "rates": (0.9, 1.0, 1.1)}
+            config,
+            {},
+            defaults={"prob": 0.3, "rates": (0.9, 1.0, 1.1)},
+            strict_owner="SpeedPerturb",
         )
         return cls(
             prob=float(params["prob"]),
@@ -1315,15 +1353,12 @@ class CodecSimulation:
 
     prob: float = 0.2
     codec: CodecKind = "mulaw"
-    bitrate: int | None = None
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
         _ensure_probability("prob", self.prob)
         if self.codec not in get_args(CodecKind):
             raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
-        if self.bitrate is not None and self.bitrate <= 0:
-            raise ValueError("bitrate must be positive when set")
         if not isinstance(self.waveform_key, str) or not self.waveform_key:
             raise ValueError("waveform_key must be a non-empty string.")
 
@@ -1334,12 +1369,12 @@ class CodecSimulation:
         params = _config_data(
             config,
             {},
-            defaults={"prob": 0.2, "codec": "mulaw", "bitrate": None},
+            defaults={"prob": 0.2, "codec": "mulaw"},
+            strict_owner="CodecSimulation",
         )
         return cls(
             prob=float(params["prob"]),
             codec=params["codec"],
-            bitrate=params["bitrate"],
             waveform_key=waveform_key,
         )
 
@@ -1361,7 +1396,6 @@ class CodecSimulation:
             rng=gen,
             prob=self.prob,
             codec=self.codec,
-            bitrate=self.bitrate,
         )
         return _update_sample_waveform(sample, self.waveform_key, out)
 
@@ -1407,7 +1441,7 @@ def normalize_waveform_augment_specs(
     return specs
 
 
-_WAVEFORM_AUGMENT_FNS: dict[str, Callable[..., np.ndarray]] = {
+_WAVEFORM_AUGMENT_FNS: dict[WaveformAugmentName, Callable[..., np.ndarray]] = {
     "random_gain": random_gain,
     "time_shift": time_shift,
     "random_time_shift": time_shift,
@@ -1503,7 +1537,7 @@ def apply_waveform_augmentations(
     if not specs or not _enabled(is_training, augment_eval):
         return dict(sample)
 
-    gen = _resolve_rng(rng, seed)
+    gen = _resolve_rng(rng, seed, required_for="apply_waveform_augmentations")
     waveform = sample[audio_key]
     sample_rate = sample.get(SAMPLE_RATE)
 

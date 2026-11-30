@@ -1,3 +1,5 @@
+import io
+
 import numpy as np
 import pytest
 
@@ -105,3 +107,62 @@ def test_audio_preset_compile_wires_structured_preprocess_and_segment_configs():
 
     assert sample["waveform"].shape == (4, 1)
     assert int(sample["waveform_length"]) == 4
+
+
+def _wav_bytes(sample_rate: int, num_samples: int) -> bytes:
+    import soundfile as sf
+
+    buffer = io.BytesIO()
+    sf.write(
+        buffer,
+        np.zeros(num_samples, dtype=np.float32),
+        sample_rate,
+        format="WAV",
+        subtype="PCM_16",
+    )
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("payload_rate", "record_rate"),
+    [(None, None), (8000, None), (None, 8000), (8000, 8000)],
+)
+def test_preprocessing_uses_decoded_header_rate_for_encoded_audio(
+    payload_rate, record_rate
+):
+    payload: dict = {"bytes": _wav_bytes(8000, 8000)}
+    if payload_rate is not None:
+        payload["sampling_rate"] = payload_rate
+    sample: dict = {"audio": payload}
+    if record_rate is not None:
+        sample["sample_rate"] = record_rate
+    preprocess = PreprocessWaveformTransform(
+        target_sample_rate=8000, resampler="soxr", channel_strategy="keep"
+    )
+
+    result = preprocess(sample)
+
+    assert result["waveform"].shape == (8000, 1)
+    assert int(result["sample_rate"]) == 8000
+    assert int(result["metadata"]["original_sample_rate"]) == 8000
+
+
+@pytest.mark.parametrize(
+    ("payload_rate", "record_key"),
+    [(16000, None), (None, "sample_rate"), (None, "sampling_rate")],
+)
+def test_preprocessing_rejects_declared_rate_contradicting_decoded_header(
+    payload_rate, record_key
+):
+    payload: dict = {"bytes": _wav_bytes(8000, 8000)}
+    if payload_rate is not None:
+        payload["sampling_rate"] = payload_rate
+    sample: dict = {"audio": payload}
+    if record_key is not None:
+        sample[record_key] = 16000
+    preprocess = PreprocessWaveformTransform(
+        target_sample_rate=8000, resampler="soxr", channel_strategy="keep"
+    )
+
+    with pytest.raises(ValueError, match=r"16000.*8000|8000.*16000"):
+        preprocess(sample)

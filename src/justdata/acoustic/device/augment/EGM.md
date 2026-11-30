@@ -40,8 +40,8 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
   fixed-step Marsaglia-Tsang `sample_beta`) so `mixing_scope="per_device"` executes across `[D, B_local]` shards with
   zero GSPMD collectives.
 - **Padding-Mask Isolation**:
-  - Per-sample spectrogram ops and `Patchout` leave `padding_mask == False` rows unmodified (and `Patchout` emits
-    sentinel `-1` dropped indices for padded slots when `debug=True`).
+  - Per-sample spectrogram ops leave `padding_mask == False` rows unmodified; `Patchout` keeps the leading indices of
+    padded rows instead of a random subset and emits sentinel `-1` dropped indices for them when `debug=True`.
   - Batch mixers select partners exclusively from `padding_mask == True` rows via `sample_valid_partner_indices` and
     zero sparse padded label slots.
 - **Pre-STFT WavMix & Length Semantics**: `WavMix` executes before frontend extraction with `is_stochastic=True`

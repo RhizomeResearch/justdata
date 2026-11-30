@@ -23,6 +23,7 @@ GAUSSIAN_BLUR_SIGMA = (0.5, 1.0, 2.0, 3.0, 4.0)
 GAUSSIAN_NOISE_STD_UNIT = (0.01, 0.02, 0.04, 0.08, 0.16)
 JPEG_QUALITY = (90, 75, 55, 35, 15)
 CONTRAST_FACTOR = (0.9, 0.75, 0.6, 0.45, 0.3)
+CONTRAST_CENTER = 127.5
 BRIGHTNESS_FACTOR = (0.9, 0.8, 0.7, 0.6, 0.5)
 
 _SEVERITIES = (1, 2, 3, 4, 5)
@@ -135,7 +136,7 @@ CONTRAST_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
     output_dtype="uint8",
     severity_values=_SEVERITIES,
     severity_parameters=tuple(
-        (level, (("factor", factor), ("center_0_255", 127.5)))
+        (level, (("factor", factor), ("center_0_255", CONTRAST_CENTER)))
         for level, factor in enumerate(CONTRAST_FACTOR, start=1)
     ),
     uses_randomness=False,
@@ -237,7 +238,8 @@ def contrast_reduction(
     del seed
     factor = np.float32(CONTRAST_FACTOR[int(severity) - 1])
     image_f = np.asarray(image, dtype=np.float32)
-    return (image_f - np.float32(127.5)) * factor + np.float32(127.5)
+    center = np.float32(CONTRAST_CENTER)
+    return (image_f - center) * factor + center
 
 
 @register_corruption(
@@ -257,6 +259,7 @@ def brightness_reduction(
 __all__ = [
     "BRIGHTNESS_FACTOR",
     "BRIGHTNESS_REDUCTION_DESCRIPTOR",
+    "CONTRAST_CENTER",
     "CONTRAST_FACTOR",
     "CONTRAST_REDUCTION_DESCRIPTOR",
     "GAUSSIAN_BLUR_DESCRIPTOR",

@@ -22,7 +22,11 @@ from urllib.parse import parse_qsl
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_json
-from justdata.vision.host.decode import decode_rgb_file, decode_rgb_payload
+from justdata.vision.host.decode import (
+    decode_rgb_file,
+    decode_rgb_payload,
+    validate_image_dimensions,
+)
 from justdata.vision.host.sources import source_cache_dir
 
 _WILDS_PREFIX = "wilds:"
@@ -426,77 +430,105 @@ def _wilds_fmow_datetime_compat(enabled: bool) -> Iterator[None]:
         pd.to_datetime = original_to_datetime
 
 
-def _resolve_wilds_disk_path(
+_WILDS_PATH_ENTRY_TYPES = (str, os.PathLike, np.str_)
+
+
+def _exposes_wilds_disk_paths(dataset: Any, dataset_name: str) -> bool:
+    """Return whether the dataset carries on-disk image path information."""
+    if getattr(dataset, "image_paths", None) is not None:
+        return True
+    if getattr(dataset, "_data_dir", None) is not None:
+        return True
+    if dataset_name == "fmow" and getattr(dataset, "root", None) is not None:
+        return True
+    input_array = getattr(dataset, "_input_array", None)
+    return input_array is not None and any(
+        isinstance(entry, _WILDS_PATH_ENTRY_TYPES) for entry in input_array
+    )
+
+
+def _wilds_disk_path_candidates(
     dataset: Any,
     dataset_name: str,
     wilds_index: int,
-) -> Path | None:
-    """Resolve the on-disk image path for one WILDS public index when exposed by the dataset."""
+) -> list[Path]:
+    """List on-disk image path candidates for one WILDS public index, in lookup order."""
+    candidates: list[Path] = []
     explicit_paths = getattr(dataset, "image_paths", None)
     if explicit_paths is not None and wilds_index < len(explicit_paths):
-        candidate = Path(explicit_paths[wilds_index])
-        if candidate.is_file():
-            return candidate
+        candidates.append(Path(explicit_paths[wilds_index]))
 
     data_dir = getattr(dataset, "_data_dir", None)
     input_array = getattr(dataset, "_input_array", None)
 
     if dataset_name == "fmow":
+        # FMoW image files are numbered by raw metadata row, which WILDS maps from
+        # the public index through full_idxs (sequestered rows are dropped).
+        full_idxs = getattr(dataset, "full_idxs", None)
+        file_index = wilds_index if full_idxs is None else int(full_idxs[wilds_index])
         root = getattr(dataset, "root", None)
         if root is not None:
-            candidate = Path(root) / f"rgb_img_{wilds_index}.png"
-            if candidate.is_file():
-                return candidate
+            candidates.append(Path(root) / f"rgb_img_{file_index}.png")
         if data_dir is not None:
-            candidate = Path(data_dir) / "images" / f"rgb_img_{wilds_index}.png"
-            if candidate.is_file():
-                return candidate
+            candidates.append(Path(data_dir) / "images" / f"rgb_img_{file_index}.png")
 
     if input_array is not None and wilds_index < len(input_array):
         raw_entry = input_array[wilds_index]
-        if isinstance(raw_entry, (str, os.PathLike, np.str_)):
+        if isinstance(raw_entry, _WILDS_PATH_ENTRY_TYPES):
             entry_str = os.fspath(str(raw_entry))
-            entry_path = Path(entry_str)
-            if entry_path.is_file():
-                return entry_path
+            candidates.append(Path(entry_str))
             if data_dir is not None:
                 base = Path(data_dir)
-                candidates = [base / entry_str]
                 if dataset_name == "iwildcam":
-                    candidates.insert(0, base / "train" / entry_str)
-                for candidate in candidates:
-                    if candidate.is_file():
-                        return candidate
-    return None
+                    # Labeled iWildCam keeps images under train/, unlabeled under images/.
+                    candidates.append(base / "train" / entry_str)
+                    candidates.append(base / "images" / entry_str)
+                candidates.append(base / entry_str)
+    return candidates
 
 
-def _try_extract_disk_table(
+def _extract_disk_table(
     dataset: Any,
     subset: Any,
     *,
     dataset_name: str,
+    split: str,
     wilds_indices: np.ndarray,
     include_label: bool,
     metadata_fields: tuple[str, ...],
-) -> tuple[tuple[str, ...], np.ndarray | None, list[dict[str, np.int64]]] | None:
+) -> tuple[tuple[str, ...], np.ndarray | None, list[dict[str, np.int64]]]:
     """Build path, label, and metadata tables directly from WILDS arrays without loading pixels."""
     y_array = getattr(dataset, "y_array", None)
     metadata_array = getattr(dataset, "metadata_array", None)
     if metadata_array is None:
-        return None
+        raise ValueError(
+            f"WILDS dataset {dataset_name!r} split {split!r} exposes on-disk image "
+            "paths but no metadata_array."
+        )
     if include_label and y_array is None:
-        return None
+        raise ValueError(
+            f"WILDS dataset {dataset_name!r} split {split!r} exposes on-disk image "
+            "paths but no y_array for the requested labels."
+        )
+    meta_np = _as_numpy(metadata_array)
+    if meta_np.ndim != 2:
+        raise ValueError(
+            f"WILDS dataset {dataset_name!r} split {split!r} metadata_array must be "
+            f"2-D, got shape {meta_np.shape}."
+        )
 
     paths: list[str] = []
     for wilds_idx in wilds_indices.tolist():
-        resolved = _resolve_wilds_disk_path(dataset, dataset_name, int(wilds_idx))
+        candidates = _wilds_disk_path_candidates(dataset, dataset_name, int(wilds_idx))
+        resolved = next((c for c in candidates if c.is_file()), None)
         if resolved is None:
-            return None
+            tried = ", ".join(os.fspath(c) for c in candidates) or "none"
+            raise FileNotFoundError(
+                f"WILDS dataset {dataset_name!r} split {split!r}: no image file for "
+                f"WILDS index {int(wilds_idx)} (tried: {tried})."
+            )
         paths.append(os.fspath(resolved))
 
-    meta_np = _as_numpy(metadata_array)
-    if meta_np.ndim != 2:
-        return None
     selected_meta = meta_np[wilds_indices]
     wilds_meta_rows = [
         _metadata_to_int64_dict(selected_meta[i], metadata_fields)
@@ -556,11 +588,22 @@ class WILDSVisionRecordSource:
         self._image_paths: tuple[str, ...] | None = (
             tuple(str(p) for p in image_paths) if image_paths is not None else None
         )
-        self._images: tuple[np.ndarray, ...] | None = (
-            tuple(np.ascontiguousarray(img, dtype=np.uint8) for img in images)
-            if images is not None
-            else None
-        )
+        self._images: tuple[np.ndarray, ...] | None = None
+        if images is not None:
+            arrays = tuple(np.ascontiguousarray(img, dtype=np.uint8) for img in images)
+            # In-memory arrays skip decode, so the dimension caps are checked once
+            # here instead of in every worker read.
+            for wilds_index, array in zip(
+                self._wilds_indices.tolist(), arrays, strict=True
+            ):
+                validate_image_dimensions(
+                    int(array.shape[1]),
+                    int(array.shape[0]),
+                    source=f"wilds:{self._dataset_name}:{self._split}[{wilds_index}]",
+                    max_dim=max_dim,
+                    max_pixels=max_pixels,
+                )
+            self._images = arrays
         self._max_bytes = max_bytes
         self._max_dim = max_dim
         self._max_pixels = max_pixels
@@ -672,16 +715,16 @@ def _build_split_record_source(
                 ) from exc
         return row
 
-    disk_table = _try_extract_disk_table(
-        dataset,
-        subset,
-        dataset_name=spec.name,
-        wilds_indices=wilds_indices,
-        include_label=include_label,
-        metadata_fields=metadata_fields,
-    )
-    if disk_table is not None:
-        image_paths, labels_arr, wilds_meta_rows = disk_table
+    if _exposes_wilds_disk_paths(dataset, spec.name):
+        image_paths, labels_arr, wilds_meta_rows = _extract_disk_table(
+            dataset,
+            subset,
+            dataset_name=spec.name,
+            split=split,
+            wilds_indices=wilds_indices,
+            include_label=include_label,
+            metadata_fields=metadata_fields,
+        )
         metadata_rows = [
             _assemble_metadata_row(int(w_idx), meta_dict, path_str=path_str)
             for w_idx, meta_dict, path_str in zip(
@@ -699,7 +742,7 @@ def _build_split_record_source(
             image_paths=image_paths,
         )
 
-    # In-memory fallback (e.g., synthetic/mock WILDS datasets without on-disk files):
+    # Datasets exposing no on-disk paths (synthetic/in-memory WILDS-like datasets):
     # materialize pure NumPy uint8 arrays + metadata in main process so torch/wilds
     # never cross into spawned Grain workers.
     images: list[np.ndarray] = []

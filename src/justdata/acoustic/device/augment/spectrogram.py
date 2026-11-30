@@ -9,6 +9,7 @@ from typing import Any, Literal, cast, get_args
 import jax
 import jax.numpy as jnp
 
+from justdata.core.protocols import OpScope
 from justdata.jax.prng import require_key
 
 SpectrogramLayout = Literal["tf", "ft", "tfc", "cft"]
@@ -556,7 +557,7 @@ class SpecAugment:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -617,7 +618,7 @@ class FrequencyMaskOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -663,7 +664,7 @@ class TimeMaskOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -709,7 +710,7 @@ class SpectrogramTimeRollOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -754,7 +755,7 @@ class MelBinShiftOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -800,7 +801,7 @@ class TimeFrequencyErasingOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:
@@ -851,7 +852,7 @@ class RandomEQOp:
     layout: SpectrogramLayout | None = None
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
 
     @property
     def is_stochastic(self) -> bool:

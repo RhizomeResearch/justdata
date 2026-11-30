@@ -8,7 +8,7 @@ from dataclasses import Field, dataclass, fields, is_dataclass, replace
 import hashlib
 import json
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal, Self, get_args
+from typing import Any, ClassVar, Self, get_args
 
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.metadata import MetadataMode
@@ -17,6 +17,7 @@ from justdata.core.protocols import (
     DeviceTransform,
     HostTransform,
     MixingScope,
+    PipelineMode,
 )
 from justdata.core.registry import PRESET_REGISTRY
 
@@ -260,7 +261,7 @@ class PipelineSpec(_SerializableConfig, ABC):
     @abstractmethod
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -368,7 +369,7 @@ class LoaderOptions(_SerializableConfig):
     """Runtime execution options (single owner of batch size, mode, seed, and workers)."""
 
     global_batch_size: int
-    mode: Literal["train", "eval"] = "train"
+    mode: PipelineMode = "train"
     seed: int = 0
     view: int = 0
     num_workers: int = 4
@@ -380,7 +381,7 @@ class LoaderOptions(_SerializableConfig):
 
     def validate(self) -> Self:
         _require_int("global_batch_size", self.global_batch_size, minimum=1)
-        if self.mode not in ("train", "eval"):
+        if self.mode not in get_args(PipelineMode):
             raise ValueError(f"mode must be 'train' or 'eval'; got {self.mode!r}.")
         _require_int("seed", self.seed, minimum=0)
         _require_int("view", self.view, minimum=0)

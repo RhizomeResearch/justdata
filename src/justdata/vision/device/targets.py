@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+
+from justdata.core.protocols import OpScope
 
 
 def _validate_max_targets(max_targets: Any) -> int:
@@ -83,7 +85,7 @@ class ExpandTargetIndexMapOp:
     masks_key: str = "masks"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:

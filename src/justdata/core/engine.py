@@ -1058,6 +1058,15 @@ def _stack_tree_with_sentinels(
 ) -> Any:
     ref = values[first_valid_idx] if first_valid_idx is not None else values[0]
     if isinstance(ref, Mapping):
+        for idx, item in enumerate(values):
+            if valid_flags[idx] and isinstance(item, Mapping):
+                extra = item.keys() - ref.keys()
+                if extra:
+                    raise ValueError(
+                        f"Batch sample {idx} has key(s) {sorted(map(str, extra))!r} "
+                        "missing from the first valid sample; every record in a "
+                        "batch must share the same keys."
+                    )
         out: dict[str, Any] = {}
         for key in ref:
             children: list[Any] = []

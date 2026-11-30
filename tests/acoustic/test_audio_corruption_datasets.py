@@ -334,6 +334,24 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
     assert _FRONTEND_CALLS["count"] == 1
 
 
+def test_spectrogram_corruption_spec_rejects_unsupported_start_cutpoints(tmp_path):
+    (bundle,) = create_audio_corruption_datasets(
+        _base_source(2),
+        "validation",
+        _CountingFrontendSpec(scale=2.0, time_dim=32),
+        corruption_types=["clipping"],
+        severity=1,
+        loader_options=_eval_opts(batch_size=2),
+        corruption_domain="spectrogram",
+        cache_dir=tmp_path,
+    )
+
+    assert bundle.spec.compile("eval", start_cutpoint="host_ready").host.augment == ()
+    for cutpoint in ("host_preprocessed", "device_frontend", "unknown"):
+        with pytest.raises(ValueError, match="start_cutpoint"):
+            bundle.spec.compile("eval", start_cutpoint=cutpoint)
+
+
 def test_spectrogram_corruption_validation_guards(tmp_path):
     src = _base_source(2)
     spec = _CountingFrontendSpec(scale=2.0, time_dim=32)

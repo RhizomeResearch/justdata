@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.core.protocols import OpScope
 from justdata.jax.prng import require_key
 from justdata.vision.device.normalize import (
     PadMode,
@@ -508,7 +509,7 @@ class ColorJitterOp:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -570,7 +571,7 @@ class RandomGrayscaleOp:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -616,7 +617,7 @@ class SolarizeOp:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -674,7 +675,7 @@ class GaussianBlur9x9Op:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -753,7 +754,7 @@ class DINOv2PhotometricOp:
     local_key: str = "local_crops"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -945,7 +946,7 @@ class PhotometricDistortionOp:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:

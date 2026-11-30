@@ -7,7 +7,7 @@ import dataclasses
 from dataclasses import dataclass
 import json
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +21,7 @@ from justdata.acoustic.device.labels import (
 )
 from justdata.acoustic.host.segment import ast_waveform_buffer_length
 from justdata.acoustic.presets import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
+from justdata.core.protocols import OpScope
 from justdata.jax.mixing import (
     MixingScope,
     apply_scoped_batch_mix,
@@ -308,7 +309,7 @@ class ASTMixWaveformsOp:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -528,7 +529,7 @@ class ASTKaldiFbankOp:
     has_view_axis: bool = False
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -626,7 +627,7 @@ class ASTPadOrCropFbankOp:
     feature_key: str = "features"
     cutpoint: str | None = "device_frontend"
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -673,7 +674,7 @@ class ASTSpecAugmentOp:
     feature_key: str = "features"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -716,7 +717,7 @@ class ASTNormalizeFbankOp:
     feature_key: str = "features"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -757,7 +758,7 @@ class ASTAddNoiseAndRollOp:
     feature_key: str = "features"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __call__(

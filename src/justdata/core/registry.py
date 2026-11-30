@@ -6,12 +6,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import threading
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, get_args
 
 if TYPE_CHECKING:
     from justdata.core.specs import PipelineSpec
 
 T = TypeVar("T")
+Modality = Literal["vision", "acoustic"]
 
 
 def qualified_name(fn: object) -> str:
@@ -153,14 +154,14 @@ class DatasetInfo:
     """Immutable dataset metadata registered in ``DATASET_REGISTRY``."""
 
     name: str
-    modality: Literal["vision", "acoustic"]
+    modality: Modality
     task_type: str
     default_preset: str
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
             raise ValueError("DatasetInfo.name must be a non-empty string.")
-        if self.modality not in ("vision", "acoustic"):
+        if self.modality not in get_args(Modality):
             raise ValueError(
                 f"DatasetInfo.modality must be 'vision' or 'acoustic'; got {self.modality!r}."
             )
@@ -174,17 +175,15 @@ PRESET_REGISTRY: Registry[PipelineSpec] = Registry("Preset")
 DATASET_REGISTRY: Registry[DatasetInfo] = Registry("Dataset")
 VISION_CORRUPTION_REGISTRY: Registry[Any] = Registry("Vision corruption")
 ACOUSTIC_CORRUPTION_REGISTRY: Registry[Any] = Registry("Acoustic corruption")
-CORRUPTION_REGISTRIES: Mapping[Literal["vision", "acoustic"], Registry[Any]] = (
-    MappingProxyType(
-        {
-            "vision": VISION_CORRUPTION_REGISTRY,
-            "acoustic": ACOUSTIC_CORRUPTION_REGISTRY,
-        }
-    )
+CORRUPTION_REGISTRIES: Mapping[Modality, Registry[Any]] = MappingProxyType(
+    {
+        "vision": VISION_CORRUPTION_REGISTRY,
+        "acoustic": ACOUSTIC_CORRUPTION_REGISTRY,
+    }
 )
 
 
-def get_corruption_registry(modality: Literal["vision", "acoustic"]) -> Registry[Any]:
+def get_corruption_registry(modality: Modality) -> Registry[Any]:
     """Return the versioned corruption registry scoped to ``modality``."""
     if modality not in CORRUPTION_REGISTRIES:
         raise ValueError(

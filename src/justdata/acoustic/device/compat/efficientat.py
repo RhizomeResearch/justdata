@@ -6,7 +6,7 @@ from collections.abc import Mapping
 import dataclasses
 from dataclasses import dataclass
 import json
-from typing import Any, Literal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -18,6 +18,7 @@ from justdata.acoustic.device.frontends.mel import (
 )
 from justdata.acoustic.device.frontends.stft import stft_power_spectrogram
 from justdata.acoustic.device.normalization import apply_feature_normalization
+from justdata.core.protocols import OpScope
 
 
 def _get_field(obj: Any, name: str, default: Any = None) -> Any:
@@ -81,7 +82,7 @@ class EfficientATLogMelOp:
     has_view_axis: bool = False
     cutpoint: str | None = "device_frontend"
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:

@@ -66,6 +66,41 @@ def test_host_iterator_applies_metadata_modes_and_padding_mask(
         assert list(final["metadata"]["source"]) == ["c", ""]
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        ({"example_id": np.int64(11)}, {"example_id": np.int64(12), "score": 0.5}),
+        ({"example_id": np.int64(11), "score": 0.5}, {"example_id": np.int64(12)}),
+        ({}, {"example_id": np.int64(12)}),
+    ],
+    ids=["later_row_adds_key", "later_row_drops_key", "later_row_adds_metadata"],
+)
+def test_host_iterator_rejects_batches_with_mismatched_metadata_keys(
+    metadata: tuple[dict[str, Any], dict[str, Any]],
+) -> None:
+    records = tuple(
+        {
+            "features": np.full((2, 2), float(idx), dtype=np.float32),
+            "label": np.int32(idx),
+            "metadata": meta,
+        }
+        for idx, meta in enumerate(metadata)
+    )
+    opts = LoaderOptions(
+        global_batch_size=2, mode="eval", num_workers=0, metadata_mode="numeric_only"
+    )
+    bundle = load(
+        InMemoryRecordSource(records=records, name="mismatched_metadata"),
+        None,
+        SyntheticV2Spec(feature_shape=(2, 2)),
+        loader_options=opts,
+        topology=TopologySpec(),
+    )
+
+    with pytest.raises(ValueError, match="key"), bundle.iter_host() as it:
+        next(it)
+
+
 def test_finalization_stage_order_and_sidecar_buffered_write(tmp_path: Path) -> None:
     sidecar_path = tmp_path / "metadata.jsonl"
     sidecar = MetadataSidecar(path=sidecar_path, policy="create")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -15,6 +15,7 @@ from justdata.acoustic.device.augment.spectrogram import (
     _resolve_sample_keys,
     _restore_from_tfc,
 )
+from justdata.core.protocols import OpScope
 from justdata.jax.prng import require_key
 
 
@@ -256,7 +257,7 @@ class Patchout:
     debug: bool = False
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:

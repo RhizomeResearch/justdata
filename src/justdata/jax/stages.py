@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
-from justdata.core.protocols import DeviceOp
+from justdata.core.protocols import DeviceOp, OpScope
 from justdata.jax.prng import fold_batch_key, fold_sample_keys, require_key
 
-_VALID_SCOPES = frozenset({"per_sample", "per_batch"})
+_VALID_SCOPES = frozenset(get_args(OpScope))
 
 
 def _op_name(op: DeviceOp) -> str:

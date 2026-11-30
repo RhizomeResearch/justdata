@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.core.protocols import OpScope
 from justdata.jax.mixing import (
     LabelMixMode,
     MixingScope,
@@ -230,7 +231,7 @@ class RandomErasingOp:
     image_key: str = "image"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
@@ -287,7 +288,7 @@ class PrepareLabelsOp:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -374,7 +375,7 @@ class MixupCutMixOp:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:

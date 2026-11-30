@@ -18,7 +18,8 @@ and dataset record sources.
     `[decode.py:validate_image_bytes]`, `[decode.py:validate_image_file]`.
   - Decoders `[decode.py:normalize_rgb_array]`, `[decode.py:decode_rgb_bytes]`, `[decode.py:decode_rgb_file]`,
     `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`, and
-    `HostTransform`s `[decode.py:DecodeVisionImage]`, `[decode.py:NormalizeVisionRecord]`.
+    `HostTransform`s `[decode.py:DecodeVisionImage]`, `[decode.py:NormalizeVisionRecord]`, with the
+    `[decode.py:MaskDtype]` alias (`"uint8"`, `"uint16"`) shared by the file and Hugging Face mask sources.
 - **Crops & Eval Views (`crops.py`)**: `[crops.py:resolve_eval_resize_size]`, `[crops.py:eval_view_count]`,
   `[crops.py:eval_view_descriptors]`, uint8 resize/crop primitives (`[crops.py:resize_rgb_uint8]`,
   `[crops.py:resize_short_side_uint8]`, `[crops.py:center_crop_uint8]`, `[crops.py:sample_random_resized_crop_box]`,

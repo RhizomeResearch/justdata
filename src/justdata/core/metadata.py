@@ -14,6 +14,7 @@ from typing import Any, Literal, get_args
 
 MetadataMode = Literal["full", "numeric_only", "none"]
 VALID_METADATA_MODES: frozenset[str] = frozenset(get_args(MetadataMode))
+SidecarPolicy = Literal["resume", "create", "overwrite"]
 
 
 def python_value(value: Any) -> Any:
@@ -206,10 +207,10 @@ class MetadataSidecar:
         self,
         *,
         path: str | os.PathLike[str] | None = None,
-        policy: Literal["resume", "create", "overwrite"] = "resume",
+        policy: SidecarPolicy = "resume",
         immutable: bool = False,
     ) -> None:
-        if policy not in {"resume", "create", "overwrite"}:
+        if policy not in get_args(SidecarPolicy):
             raise ValueError("Unknown sidecar metadata policy.")
         if not isinstance(immutable, bool):
             raise TypeError("immutable must be a boolean.")
@@ -217,9 +218,9 @@ class MetadataSidecar:
         self.identities: dict[int, dict[str, Any]] = {}
         self.view_records: dict[tuple[int, int], dict[str, Any]] = {}
         self.path: Path | None = None if path is None else Path(path)
-        self.policy: Literal["resume", "create", "overwrite"] = policy
+        self.policy: SidecarPolicy = policy
         self.immutable: bool = immutable
-        self._flush_policy: Literal["resume", "create", "overwrite"] = policy
+        self._flush_policy: SidecarPolicy = policy
         self._dirty: bool = False
         self._needs_initial_write: bool = self.path is not None and policy in {
             "create",
@@ -447,11 +448,9 @@ class MetadataSidecar:
         sidecar.immutable = True
         return sidecar
 
-    def write_jsonl(
-        self, path: str, *, policy: Literal["resume", "create", "overwrite"] = "resume"
-    ) -> None:
+    def write_jsonl(self, path: str, *, policy: SidecarPolicy = "resume") -> None:
         """Persist a validated snapshot without replacing accepted records on failure."""
-        if policy not in {"resume", "create", "overwrite"}:
+        if policy not in get_args(SidecarPolicy):
             raise ValueError("Unknown sidecar metadata policy.")
         output = Path(path)
         if output.parent != Path("."):
@@ -594,7 +593,10 @@ def validate_sidecar_usage(
 
 
 __all__ = [
+    "VALID_METADATA_MODES",
+    "MetadataMode",
     "MetadataSidecar",
+    "SidecarPolicy",
     "apply_metadata_mode",
     "get_metadata_value",
     "json_value",

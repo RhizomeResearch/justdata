@@ -127,10 +127,12 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   `metadata_mode`). Keep `PipelineSpec` presets seed- and mode-agnostic.
 - Keep `justdata.core` schema-neutral: never assume modality keys (`image`, `mask`, `label`, `waveform`, `features`).
 - Declare each `Literal` value set once and use the alias or `typing.get_args(alias)` elsewhere; never repeat its values
-  inline or as a string set/tuple (enforced by `tests/test_import_firewall.py`). Runtime aliases shared across layers
-  (`MixingScope`, `LabelMixMode`, `ResolvedCutpoint`) live in `justdata.core.protocols`, `MetadataMode` in
-  `justdata.core.metadata`, acoustic aliases in `acoustic/configs.py`, and vision geometry aliases in
-  `vision/host/geometry.py` (re-exported by `vision/specs.py`, which imports it eagerly).
+  inline or as a string set/tuple, and give any value set used twice an alias (enforced by
+  `tests/test_import_firewall.py`). Runtime aliases shared across layers (`MixingScope`, `LabelMixMode`,
+  `ResolvedCutpoint`, `PipelineMode`, `OpScope`) live in `justdata.core.protocols`, `Modality` in
+  `justdata.core.registry`, `MetadataMode` and `SidecarPolicy` in `justdata.core.metadata`, acoustic aliases in
+  `acoustic/configs.py`, and vision geometry aliases in `vision/host/geometry.py` (re-exported by `vision/specs.py`,
+  which imports it eagerly).
 - Preserve the canonical acoustic schema: `waveform`, `sample_rate`, and optional `waveform_length`, `label`,
   `features`, `duration`, and `metadata`.
 - **Locked v2.0 Vision RA/TA Backend:** `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` run permanently on
@@ -149,7 +151,8 @@ RecordSource -> HostStage(preprocess, augment) -> Grain batch + selective SHM ->
   Threefry (`fold_sample_keys` / `fold_batch_key`) so `num_workers=0` matches multiprocess execution and mid-epoch
   `ReplayState` v2 resume is exact without checkpointing running JAX keys.
 - A `"host_preprocessed"` tail plan keeps full-pipeline host `op_index` values through `HostStage.op_index_offset` (set
-  in `justdata.jax.loader.load`), mirroring `DeviceStage.op_index_offset`; any new start-cutpoint path must set it.
+  in `justdata.jax.loader.load`); any new start-cutpoint path must set it. Host `op_index` counts only stochastic ops,
+  while `DeviceStage.op_index_offset` is positional over all device ops (`suffix_after` adds the tag position + 1).
 - Acoustic STFT/mel/DCT matmuls must retain `precision=jax.lax.Precision.HIGHEST` to avoid Ampere/TPU TF32 drift.
 
 ### Storage, Presets, Dependencies, And Compatibility

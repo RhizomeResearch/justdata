@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import os
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, overload
 
+from justdata.core.registry import Modality
 from justdata.core.specs import LoaderOptions, PipelineSpec, TopologySpec
 
 if TYPE_CHECKING:
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
 @overload
 def create_corruption_datasets(
-    modality: Literal["vision", "acoustic"],
+    modality: Modality,
     source: str | RecordSource | Sequence[str | RecordSource],
     split: str | Sequence[str] | None,
     spec: PipelineSpec,
@@ -38,7 +39,7 @@ def create_corruption_datasets(
 
 @overload
 def create_corruption_datasets(
-    modality: Literal["vision", "acoustic"],
+    modality: Modality,
     source: str | RecordSource | Sequence[str | RecordSource],
     split: str | Sequence[str] | None,
     spec: PipelineSpec,
@@ -57,7 +58,7 @@ def create_corruption_datasets(
 
 
 def create_corruption_datasets(
-    modality: Literal["vision", "acoustic"],
+    modality: Modality,
     *args: Any,
     **kwargs: Any,
 ) -> PipelineBundle | list[PipelineBundle]:

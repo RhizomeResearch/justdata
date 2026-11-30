@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
@@ -22,6 +22,7 @@ from justdata.acoustic.device.labels import (
     is_sparse_int_labels,
     prepare_labels_for_mixing,
 )
+from justdata.core.protocols import OpScope
 from justdata.jax.mixing import (
     MixingScope,
     apply_scoped_batch_mix,
@@ -184,7 +185,7 @@ class WavMix:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
 
     @property
     def is_stochastic(self) -> bool:
@@ -309,7 +310,7 @@ class AudioMixup:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
 
     @property
     def is_stochastic(self) -> bool:
@@ -424,7 +425,7 @@ class AudioCutMix:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
 
     @property
     def is_stochastic(self) -> bool:
@@ -578,7 +579,7 @@ class BatchMixStyle:
     input_key: str = "features"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_batch"
+    scope: OpScope = "per_batch"
 
     @property
     def is_stochastic(self) -> bool:

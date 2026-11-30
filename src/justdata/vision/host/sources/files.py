@@ -7,12 +7,13 @@ import hashlib
 import operator
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_json
 from justdata.vision.host.decode import (
+    MaskDtype,
     decode_mask_payload,
     decode_rgb_file,
     validate_image_file,
@@ -39,7 +40,7 @@ def _normalize_index(index: Any, length: int) -> int:
 
 def _normalize_mask_dtype(
     dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str,
-) -> Literal["uint8", "uint16"]:
+) -> MaskDtype:
     np_dtype = np.dtype(dtype)
     if np_dtype == np.dtype(np.uint8):
         return "uint8"
@@ -96,7 +97,7 @@ class FilePairRecordSource:
             self._labels = tuple(int(lbl) for lbl in labels)
 
         self._mask_paths: tuple[str, ...] | None = None
-        self._mask_dtype: Literal["uint8", "uint16"] = _normalize_mask_dtype(mask_dtype)
+        self._mask_dtype: MaskDtype = _normalize_mask_dtype(mask_dtype)
         if mask_paths is not None:
             if len(mask_paths) != count:
                 raise ValueError(

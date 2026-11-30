@@ -149,8 +149,10 @@ def _literal_members(node: ast.Subscript) -> frozenset[object] | None:
 
 
 def test_literal_alias_value_sets_are_declared_once() -> None:
-    """An alias's values are never redeclared: not as a second alias, an inline
-    ``Literal[...]``, or a string set/tuple; code uses the alias or ``get_args``."""
+    """A ``Literal`` value set is declared once: an alias's values are never
+    redeclared (as a second alias, an inline ``Literal[...]``, or a string
+    set/tuple), and an inline ``Literal[...]`` used more than once needs an alias;
+    code uses the alias or ``get_args``."""
     trees = {
         path: ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py"))
@@ -169,6 +171,8 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
     )
 
     repeats: list[str] = []
+    inline_sets: dict[frozenset[object], list[str]] = {}
+    string_collections: dict[frozenset[object], list[str]] = {}
     for path, tree in trees.items():
         alias_nodes = {
             id(child)
@@ -198,11 +202,26 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
                 values = frozenset(
                     elt.value for elt in node.elts if isinstance(elt, ast.Constant)
                 )
+            if values is None:
+                continue
+            location = f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
             if values in aliases:
-                repeats.append(
-                    f"{path.relative_to(REPO_ROOT)}:{node.lineno} repeats {aliases[values][0]}"
+                repeats.append(f"{location} repeats {aliases[values][0]}")
+            elif len(values) > 1:
+                target = (
+                    inline_sets
+                    if isinstance(node, ast.Subscript)
+                    else string_collections
                 )
+                target.setdefault(values, []).append(location)
     assert not repeats, "Inline repeats of Literal alias values:\n" + "\n".join(repeats)
+
+    unaliased = [
+        sorted(map(str, values)) + inline_locations + string_collections.get(values, [])
+        for values, inline_locations in inline_sets.items()
+        if len(inline_locations) + len(string_collections.get(values, [])) > 1
+    ]
+    assert not unaliased, f"Repeated Literal value sets without an alias: {unaliased}"
 
 
 @pytest.mark.parametrize(

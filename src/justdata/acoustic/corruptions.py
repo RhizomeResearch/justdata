@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import importlib
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self, get_args, overload
+from typing import TYPE_CHECKING, Any, Self, get_args, overload
 
 from justdata.acoustic.configs import (
     AudioDomain,
@@ -27,7 +27,13 @@ from justdata.acoustic.host.corruptions import (
     resolve_audio_corruption_version,
 )
 from justdata.acoustic.host.corruptions.registry import _validate_severity
-from justdata.core.protocols import ArraySpec, BatchSchema, MixingScope, RecordSource
+from justdata.core.protocols import (
+    ArraySpec,
+    BatchSchema,
+    MixingScope,
+    PipelineMode,
+    RecordSource,
+)
 from justdata.core.specs import (
     HostStage,
     LoaderOptions,
@@ -202,7 +208,7 @@ class CorruptedAudioSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -333,7 +339,7 @@ class CorruptedSpectrogramSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -344,6 +350,11 @@ class CorruptedSpectrogramSpec(PipelineSpec):
         if mode != "eval":
             raise ValueError(
                 "corruption_domain='spectrogram' only supports mode='eval'."
+            )
+        if start_cutpoint is not None and start_cutpoint != "host_ready":
+            raise ValueError(
+                "corruption_domain='spectrogram' only supports start_cutpoint="
+                f"'host_ready' or None; got {start_cutpoint!r}."
             )
         base_plan = self.base_spec.compile(
             "eval",

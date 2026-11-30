@@ -15,6 +15,7 @@ from justdata.core.protocols import (
     HostTransform,
     LabelMixMode,
     MixingScope,
+    PipelineMode,
     ResolvedCutpoint,
 )
 from justdata.core.specs import (
@@ -56,6 +57,24 @@ TrainSegmentMode = Literal[
 ]
 EvalSegmentMode = Literal["center_crop", "full", "sliding", "multi_crop"]
 PadPosition = Literal["right", "center", "random"]
+PresetChannelStrategy = Literal["mono_mean", "mono_left", "mono_right", "keep"]
+WaveformNormalization = Literal["none", "peak", "rms", "lufs"]
+WindowKind = Literal["hann", "hamming", "povey", "rectangular"]
+STFTPadMode = Literal["reflect", "constant"]
+MelScale = Literal["htk", "slaney"]
+MelNorm = Literal["none", "slaney"]
+LogKind = Literal["log", "log10", "db", "pcen"]
+FrontendName = Literal[
+    "raw_waveform",
+    "ast_kaldi_fbank",
+    "stft_magnitude",
+    "mel_power",
+    "logmel",
+    "efficientat_logmel",
+    "kaldi_fbank",
+    "mfcc",
+    "pcen_mel",
+]
 FeatureNormKind = Literal[
     "none",
     "dataset_mean_std",
@@ -67,9 +86,7 @@ FeatureNormKind = Literal[
 ]
 
 _SUPPORTED_CUTPOINTS: tuple[str, ...] = get_args(ResolvedCutpoint)
-_VALID_START_CUTPOINTS: frozenset[str | None] = frozenset(
-    {None, "host_preprocessed", "host_ready", "device_frontend"}
-)
+_VALID_START_CUTPOINTS: frozenset[str | None] = frozenset({None, *_SUPPORTED_CUTPOINTS})
 _AST_TIME_AXIS: dict[str, int] = {"btf": 0, "bft": 1, "bcft": 2, "btfc": 0}
 _WAVEFORM_AUG_NAMES: frozenset[str] = frozenset(
     {
@@ -406,11 +423,9 @@ class AudioPreprocessConfig(_SerializableConfig):
     target_sample_rate: int
     dtype: Literal["float32"] = "float32"
     waveform_range: Literal["[-1,1]"] = "[-1,1]"
-    channel_strategy: Literal["mono_mean", "mono_left", "mono_right", "keep"] = (
-        "mono_mean"
-    )
+    channel_strategy: PresetChannelStrategy = "mono_mean"
     resampler: ResamplerMode = "soxr"
-    normalize_waveform: Literal["none", "peak", "rms", "lufs"] = "none"
+    normalize_waveform: WaveformNormalization = "none"
     remove_dc_offset: bool = False
     clip_value: float | None = None
     cache_after_resample: bool = True
@@ -422,13 +437,13 @@ class AudioPreprocessConfig(_SerializableConfig):
         _ensure_literal(
             "channel_strategy",
             self.channel_strategy,
-            {"mono_mean", "mono_left", "mono_right", "keep"},
+            set(get_args(PresetChannelStrategy)),
         )
         _ensure_literal("resampler", self.resampler, set(get_args(ResamplerMode)))
         _ensure_literal(
             "normalize_waveform",
             self.normalize_waveform,
-            {"none", "peak", "rms", "lufs"},
+            set(get_args(WaveformNormalization)),
         )
         if self.clip_value is not None and self.clip_value <= 0:
             raise ValueError("clip_value must be positive when set")
@@ -482,11 +497,11 @@ class STFTConfig(_SerializableConfig):
     n_fft: int
     win_length: int
     hop_length: int
-    window: Literal["hann", "hamming", "povey", "rectangular"] = "hann"
+    window: WindowKind = "hann"
     window_periodic: bool = True
     periodic: bool | None = None
     center: bool = True
-    pad_mode: Literal["reflect", "constant"] = "reflect"
+    pad_mode: STFTPadMode = "reflect"
     power: float = 2.0
     normalized: bool = False
     onesided: bool = True
@@ -505,10 +520,8 @@ class STFTConfig(_SerializableConfig):
         _ensure_positive("hop_length", self.hop_length)
         if self.win_length > self.n_fft:
             raise ValueError("win_length must be <= n_fft")
-        _ensure_literal(
-            "window", self.window, {"hann", "hamming", "povey", "rectangular"}
-        )
-        _ensure_literal("pad_mode", self.pad_mode, {"reflect", "constant"})
+        _ensure_literal("window", self.window, set(get_args(WindowKind)))
+        _ensure_literal("pad_mode", self.pad_mode, set(get_args(STFTPadMode)))
         _ensure_positive("power", self.power)
         _ensure_positive("eps", self.eps)
         return self
@@ -519,8 +532,8 @@ class MelConfig(_SerializableConfig):
     n_mels: int
     f_min: float = 0.0
     f_max: float | None = None
-    mel_scale: Literal["htk", "slaney"] = "htk"
-    mel_norm: Literal["none", "slaney"] = "none"
+    mel_scale: MelScale = "htk"
+    mel_norm: MelNorm = "none"
     filterbank_impl: FilterbankImpl = "kaldi_compatible"
 
     def validate(self) -> Self:
@@ -529,8 +542,8 @@ class MelConfig(_SerializableConfig):
             raise ValueError("f_min must be non-negative")
         if self.f_max is not None and self.f_max <= self.f_min:
             raise ValueError("f_max must be greater than f_min")
-        _ensure_literal("mel_scale", self.mel_scale, {"htk", "slaney"})
-        _ensure_literal("mel_norm", self.mel_norm, {"none", "slaney"})
+        _ensure_literal("mel_scale", self.mel_scale, set(get_args(MelScale)))
+        _ensure_literal("mel_norm", self.mel_norm, set(get_args(MelNorm)))
         _ensure_literal(
             "filterbank_impl",
             self.filterbank_impl,
@@ -541,7 +554,7 @@ class MelConfig(_SerializableConfig):
 
 @dataclass(frozen=True)
 class LogCompressionConfig(_SerializableConfig):
-    kind: Literal["log", "log10", "db", "pcen"] = "log"
+    kind: LogKind = "log"
     amin: float = 1e-10
     ref: float | Literal["max"] = 1.0
     top_db: float | None = None
@@ -553,7 +566,7 @@ class LogCompressionConfig(_SerializableConfig):
     eps: float = 1e-6
 
     def validate(self) -> Self:
-        _ensure_literal("kind", self.kind, {"log", "log10", "db", "pcen"})
+        _ensure_literal("kind", self.kind, set(get_args(LogKind)))
         _ensure_positive("amin", self.amin)
         if self.ref != "max":
             _ensure_positive("ref", self.ref)
@@ -606,17 +619,7 @@ class FeatureNormConfig(_SerializableConfig):
 
 @dataclass(frozen=True)
 class FrontendConfig(_SerializableConfig):
-    name: Literal[
-        "raw_waveform",
-        "ast_kaldi_fbank",
-        "stft_magnitude",
-        "mel_power",
-        "logmel",
-        "efficientat_logmel",
-        "kaldi_fbank",
-        "mfcc",
-        "pcen_mel",
-    ]
+    name: FrontendName
     stft: STFTConfig | None = None
     mel: MelConfig | None = None
     log: LogCompressionConfig | None = None
@@ -638,17 +641,7 @@ class FrontendConfig(_SerializableConfig):
         _ensure_literal(
             "name",
             self.name,
-            {
-                "raw_waveform",
-                "ast_kaldi_fbank",
-                "stft_magnitude",
-                "mel_power",
-                "logmel",
-                "efficientat_logmel",
-                "kaldi_fbank",
-                "mfcc",
-                "pcen_mel",
-            },
+            set(get_args(FrontendName)),
         )
         if self.stft is not None and not isinstance(self.stft, STFTConfig):
             raise ValueError("stft must be an STFTConfig or None")
@@ -948,7 +941,7 @@ class AudioPreset(PipelineSpec):
     def _build_schemas(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         start_cutpoint: str | None,
         has_view_axis: bool,
         host_time_samples: int | None,
@@ -1065,14 +1058,14 @@ class AudioPreset(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile this ``AudioPreset`` into a host/device ``PipelinePlan``."""
-        if mode not in ("train", "eval"):
+        if mode not in get_args(PipelineMode):
             raise ValueError(f"`mode` must be 'train' or 'eval'; got {mode!r}.")
         if start_cutpoint not in _VALID_START_CUTPOINTS:
             raise ValueError(

@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
+from justdata.core.protocols import OpScope
 from justdata.vision.specs import (
     IMAGENET_MEAN,
     IMAGENET_NORM,
@@ -220,7 +221,7 @@ class ScaleUint8ToFloat32:
     source_valid_mask_key: str = "source_valid_mask"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -268,7 +269,7 @@ class NormalizeImage:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -332,7 +333,7 @@ class PermuteNHWCToNCHW:
     keys: tuple[str, ...] = ("image",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:

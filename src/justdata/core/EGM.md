@@ -18,9 +18,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[protocols.py:RecordSource]`, `[protocols.py:HostTransform]`, `[protocols.py:DeviceOp]`,
   `[protocols.py:DeviceTransform]`, `[protocols.py:ArraySpec]`, `[protocols.py:BatchSchema]`,
   `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]`, and the shared runtime aliases
-  `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]` — Runtime-checkable
-  host/device protocols and immutable, picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`,
-  `from_dict`).
+  `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]`,
+  `[protocols.py:PipelineMode]`, `[protocols.py:OpScope]` — Runtime-checkable host/device protocols and immutable,
+  picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`, `from_dict`).
 - `[specs.py:_SerializableConfig]`, `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`,
   `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]` — Frozen validated config mixin (`to_dict`, `to_json`,
   `from_dict`, `from_json`, `replace`, `hash`), ordered host stage tuple, compiled host/device plan, abstract
@@ -29,8 +29,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
-  `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]` — Thread-safe exact-key registries with
-  explicit aliases and modality-scoped corruption registry lookup.
+  `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]`, `[registry.py:Modality]` — Thread-safe
+  exact-key registries with explicit aliases and modality-scoped corruption registry lookup.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]` — URI prefix `RecordSource` loader protocol,
   longest-prefix resolver, and `~/.cache/justdata` cache directory helper.
@@ -43,9 +43,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `select_with_digest`, `digest_for_indices`, `digest`).
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
-  `[metadata.py:get_metadata_value]`, `[metadata.py:validate_sidecar_usage]` — Metadata projection (`full`,
-  `numeric_only`, `none`), process-stable 63-bit integer hashing, and main-process JSONL sidecar tracking
-  (`record_metadata`, `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
+  `[metadata.py:get_metadata_value]`, `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`,
+  `[metadata.py:VALID_METADATA_MODES]`, `[metadata.py:SidecarPolicy]` — Metadata projection (`full`, `numeric_only`,
+  `none`), process-stable 63-bit integer hashing, and main-process JSONL sidecar tracking (`record_metadata`,
+  `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
 - `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import dataclasses
-from typing import Any, Literal, cast, get_args
+from typing import Any, cast, get_args
 
 from justdata.acoustic.device.augment.batch import (
     AudioCutMix,
@@ -47,7 +47,7 @@ from justdata.acoustic.device.layouts import (
     OutputKind,
 )
 from justdata.acoustic.device.normalization import FeatureNormalizationOp
-from justdata.core.protocols import DeviceOp
+from justdata.core.protocols import DeviceOp, PipelineMode
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 
@@ -161,7 +161,7 @@ def _unwrap_spec_kwargs(spec: Mapping[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
-def _has_multi_crop_eval_views(preset: Any, mode: Literal["train", "eval"]) -> bool:
+def _has_multi_crop_eval_views(preset: Any, mode: PipelineMode) -> bool:
     segment = _get_field(preset, "segment", None)
     if segment is None:
         return False
@@ -366,7 +366,7 @@ def _build_spectrogram_op(
 def _build_ast_stage(
     preset: Any,
     *,
-    mode: Literal["train", "eval"],
+    mode: PipelineMode,
     has_view_axis: bool,
     apply_aug: bool,
     mixing_scope: MixingScope,
@@ -466,7 +466,7 @@ def _build_ast_stage(
 def build_acoustic_device_stage(
     preset: Any,
     *,
-    mode: Literal["train", "eval"] = "train",
+    mode: PipelineMode = "train",
     start_cutpoint: str | None = None,
     mixing_scope: MixingScope = "per_device",
     data_shards: int = 1,
@@ -480,7 +480,7 @@ def build_acoustic_device_stage(
     before the frontend with ``is_stochastic=True`` so ``CachePolicy(cutpoint="auto")``
     rejects ``"device_frontend"`` caching automatically when pre-STFT mixing is active.
     """
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
     if start_cutpoint not in _VALID_CUTPOINTS:
         raise ValueError(

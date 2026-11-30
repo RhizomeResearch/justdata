@@ -16,6 +16,7 @@ from justdata.core.protocols import (
     HostTransform,
     LabelMixMode as LabelMode,
     MixingScope,
+    PipelineMode,
 )
 from justdata.core.specs import (
     HostStage,
@@ -512,12 +513,12 @@ def _validate_trivial_augment_consistency(
 
 
 def _validate_compile_args(
-    mode: Literal["train", "eval"],
+    mode: PipelineMode,
     start_cutpoint: str | None,
     mixing_scope: MixingScope,
     data_shards: int,
 ) -> None:
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"mode must be 'train' or 'eval'; got {mode!r}.")
     if start_cutpoint is not None and start_cutpoint not in _SUPPORTED_CUTPOINTS:
         raise ValueError(
@@ -828,7 +829,7 @@ class VisionClassificationSpec(PipelineSpec):
     def _build_schemas(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         use_augment: bool,
         effective_size: int,
         effective_num_repeats: int,
@@ -910,7 +911,7 @@ class VisionClassificationSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -1236,7 +1237,7 @@ class VisionDINOv2Spec(PipelineSpec):
     def _build_schemas(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
         coord_fields = _coordinate_schema_fields(include_repetition_index=False)
         if mode == "eval":
@@ -1285,7 +1286,7 @@ class VisionDINOv2Spec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -1316,7 +1317,7 @@ class VisionDINOv2Spec(PipelineSpec):
     def _build_host_stage(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         start_cutpoint: str | None,
     ) -> HostStage:
         if start_cutpoint == "host_ready":
@@ -1596,7 +1597,7 @@ class VisionSegmentationSpec(PipelineSpec):
     def _resolved_spatial_size(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
     ) -> tuple[int | None, int | None]:
         from justdata.vision.host.geometry import resolve_eval_canvas, train_input_size
 
@@ -1617,7 +1618,7 @@ class VisionSegmentationSpec(PipelineSpec):
     def _build_schemas(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
         height, width = self._resolved_spatial_size(mode=mode)
         coord_fields = _coordinate_schema_fields(include_repetition_index=False)
@@ -1674,7 +1675,7 @@ class VisionSegmentationSpec(PipelineSpec):
     def _build_host_stage(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         start_cutpoint: str | None,
     ) -> HostStage:
         if start_cutpoint == "host_ready":
@@ -1817,7 +1818,7 @@ class VisionSegmentationSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
@@ -1975,7 +1976,7 @@ class VisionPanopticSpec(PipelineSpec):
     def _build_schemas(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
         from justdata.vision.host.geometry import resolve_eval_canvas, train_input_size
 
@@ -2048,7 +2049,7 @@ class VisionPanopticSpec(PipelineSpec):
     def _build_host_stage(
         self,
         *,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         start_cutpoint: str | None,
     ) -> HostStage:
         if start_cutpoint == "host_ready":
@@ -2132,7 +2133,7 @@ class VisionPanopticSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",

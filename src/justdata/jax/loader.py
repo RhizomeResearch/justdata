@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import os
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import jax
 import jax.numpy as jnp
@@ -23,6 +23,7 @@ from justdata.core.protocols import (
     ArraySpec,
     BatchSchema,
     DeviceTransform,
+    PipelineMode,
     RecordSource,
 )
 from justdata.core.replay import (
@@ -176,21 +177,13 @@ def _has_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
     return device.prefix_through("device_frontend").is_stochastic
 
 
-def _combined_view_metadata(
-    view_descriptors: tuple[Mapping[str, Any], ...],
-) -> dict[str, Any] | None:
-    if not view_descriptors:
-        return None
-    if len(view_descriptors) == 1:
-        return dict(view_descriptors[0])
-    return {"views": [dict(desc) for desc in view_descriptors]}
-
-
 def _make_sidecar_tracking_handler(
     sidecar: MetadataSidecar,
     source: RecordSource,
     view_descriptors: tuple[Mapping[str, Any], ...],
 ):
+    from justdata.core.engine import _combined_view_metadata
+
     combined_view_meta = _combined_view_metadata(view_descriptors)
 
     def _on_consume(tracking: Any) -> None:
@@ -214,7 +207,7 @@ def _make_sidecar_tracking_handler(
 class PipelineBundle:
     """Immutable descriptor of a compiled v2.0 pipeline (holds zero OS resources)."""
 
-    mode: Literal["train", "eval"]
+    mode: PipelineMode
     spec: PipelineSpec
     topology: TopologySpec
     config: ExecutedConfig

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import os
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from justdata.acoustic.configs import AudioPreset
 from justdata.acoustic.host.sources.dcase2025 import (
@@ -25,6 +25,7 @@ from justdata.acoustic.host.sources.dcase2025 import (
     simulated_devices,
 )
 from justdata.core.filters import MetadataFilter, filter_by_metadata
+from justdata.core.protocols import PipelineMode
 from justdata.core.specs import LoaderOptions, TopologySpec
 
 if TYPE_CHECKING:
@@ -45,7 +46,7 @@ def _resolve_audio_spec(spec: AudioPreset | str) -> AudioPreset:
     )
 
 
-def _default_mode_for_split(split: str, *, source: bool) -> Literal["train", "eval"]:
+def _default_mode_for_split(split: str, *, source: bool) -> PipelineMode:
     if source and split == "dev_train_25":
         return "train"
     return "eval"

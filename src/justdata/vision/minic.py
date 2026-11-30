@@ -6,9 +6,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import importlib
 import os
-from typing import TYPE_CHECKING, Any, Literal, Self, overload
+from typing import TYPE_CHECKING, Any, Self, overload
 
-from justdata.core.protocols import MixingScope
+from justdata.core.protocols import MixingScope, PipelineMode
 from justdata.core.specs import (
     HostStage,
     LoaderOptions,
@@ -146,7 +146,7 @@ class CorruptedVisionSpec(PipelineSpec):
 
     def compile(
         self,
-        mode: Literal["train", "eval"],
+        mode: PipelineMode,
         *,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",

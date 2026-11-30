@@ -13,6 +13,8 @@ import numpy as np
 MixingScope = Literal["per_device", "global"]
 LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
+PipelineMode = Literal["train", "eval"]
+OpScope = Literal["per_sample", "per_batch"]
 
 CANONICAL_ARRAY_DTYPES: frozenset[str] = frozenset(
     {
@@ -64,7 +66,7 @@ class DeviceOp(Protocol):
     """Pure batch-level device operation declaring scope, stochasticity, and cutpoint."""
 
     @property
-    def scope(self) -> Literal["per_sample", "per_batch"]: ...
+    def scope(self) -> OpScope: ...
 
     @property
     def is_stochastic(self) -> bool: ...
@@ -310,6 +312,8 @@ __all__ = [
     "ALLOWED_ARRAY_DTYPES",
     "LabelMixMode",
     "MixingScope",
+    "OpScope",
+    "PipelineMode",
     "ResolvedCutpoint",
     "ArraySpec",
     "BatchSchema",

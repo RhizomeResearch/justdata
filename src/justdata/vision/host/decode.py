@@ -8,7 +8,7 @@ import io
 import os
 from pathlib import Path
 import struct
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -19,6 +19,8 @@ _MAX_IMAGE_PIXELS = 64_000_000
 MAX_IMAGE_BYTES = _MAX_IMAGE_BYTES
 MAX_IMAGE_DIM = _MAX_IMAGE_DIM
 MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
+
+MaskDtype = Literal["uint8", "uint16"]
 
 _PNG_SIGNATURE_AND_HEADER_CHUNK = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 # IHDR bit depth and grayscale colour type, at bytes 24 and 25 of the file.
@@ -491,7 +493,7 @@ class DecodeVisionImage:
 
     image_key: str = "image"
     mask_key: str | None = None
-    mask_dtype: Literal["uint8", "uint16"] = "uint8"
+    mask_dtype: MaskDtype = "uint8"
     max_bytes: int | None = None
     max_dim: int | None = None
     max_pixels: int | None = None
@@ -503,7 +505,7 @@ class DecodeVisionImage:
             not isinstance(self.mask_key, str) or not self.mask_key
         ):
             raise ValueError("mask_key must be a non-empty string or None.")
-        if self.mask_dtype not in ("uint8", "uint16"):
+        if self.mask_dtype not in get_args(MaskDtype):
             raise ValueError("mask_dtype must be 'uint8' or 'uint16'.")
 
     @property

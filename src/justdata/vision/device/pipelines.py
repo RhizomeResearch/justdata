@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, get_args
 
-from justdata.core.protocols import DeviceOp
+from justdata.core.protocols import DeviceOp, PipelineMode
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 from justdata.vision.device.mixing import (
@@ -63,7 +63,7 @@ def _has_active_color_jitter(cj: Any) -> bool:
 def build_classification_device_stage(
     spec: Any = None,
     *,
-    mode: Literal["train", "eval"] = "train",
+    mode: PipelineMode = "train",
     mixing_scope: MixingScope = "per_device",
     data_shards: int = 1,
     augment_type: str = _UNSET,
@@ -93,7 +93,7 @@ def build_classification_device_stage(
     Accepts either a duck-typed ``VisionClassificationSpec`` as ``spec`` or explicit
     keyword fields (which override ``spec`` attributes when both are provided).
     """
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
     eff_augment_type: str = _resolve_field(spec, augment_type, "augment_type", "none")
@@ -260,7 +260,7 @@ def build_classification_device_stage(
 def build_dinov2_device_stage(
     spec: Any = None,
     *,
-    mode: Literal["train", "eval"] = "train",
+    mode: PipelineMode = "train",
     n_global_crops: int = _UNSET,
     n_local_crops: int = _UNSET,
     color_jitter: Any = _UNSET,
@@ -280,7 +280,7 @@ def build_dinov2_device_stage(
     Accepts either a duck-typed ``VisionDINOv2Spec`` as ``spec`` or explicit keyword
     fields (which override ``spec`` attributes when both are provided).
     """
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
     eff_n_global: int = int(_resolve_field(spec, n_global_crops, "n_global_crops", 2))
@@ -367,7 +367,7 @@ def build_dinov2_device_stage(
 def _append_dense_rgb_ops(
     ops: list[DeviceOp],
     *,
-    mode: Literal["train", "eval"],
+    mode: PipelineMode,
     photometric: Any,
     color_jitter: Any,
     image_pad_mode: PadMode,
@@ -439,7 +439,7 @@ def _append_dense_rgb_ops(
 def build_segmentation_device_stage(
     spec: Any = None,
     *,
-    mode: Literal["train", "eval"] = "train",
+    mode: PipelineMode = "train",
     recorded_geometry: bool = _UNSET,
     geometry: Any = _UNSET,
     photometric: Any = _UNSET,
@@ -458,7 +458,7 @@ def build_segmentation_device_stage(
     ``ExpandTargetIndexMapOp`` as the final op so 4D boolean target masks never inflate
     intermediate HBM.
     """
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
     eff_recorded = bool(
@@ -530,7 +530,7 @@ def build_segmentation_device_stage(
 def build_panoptic_device_stage(
     spec: Any = None,
     *,
-    mode: Literal["train", "eval"] = "train",
+    mode: PipelineMode = "train",
     geometry: Any = _UNSET,
     photometric: Any = _UNSET,
     color_jitter: Any = _UNSET,
@@ -548,7 +548,7 @@ def build_panoptic_device_stage(
     When ``emit_panoptic_targets=True``, appends ``ExpandTargetIndexMapOp`` as the final
     op to expand ``target_index_map: int16[B, H, W]`` into ``targets['masks']``.
     """
-    if mode not in ("train", "eval"):
+    if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
     eff_geometry = _resolve_field(spec, geometry, "geometry", None)

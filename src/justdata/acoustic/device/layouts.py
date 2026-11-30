@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -15,6 +15,7 @@ from justdata.acoustic.configs import (
     OutputKind,
     unbatched_shape_for_layout,
 )
+from justdata.core.protocols import OpScope
 
 _WAVEFORM_LAYOUTS: frozenset[str] = frozenset({"bt", "btc"})
 _FEATURE_LAYOUTS: frozenset[str] = frozenset({"btf", "bft", "bcft", "btfc"})
@@ -151,7 +152,7 @@ class ConvertAudioLayoutOp:
     drop_input_key: bool = True
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -221,7 +222,7 @@ class CastAudioDtypeOp:
     keys: tuple[str, ...] = ("features",)
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
@@ -253,7 +254,7 @@ class PadOrCropTimeOp:
     feature_key: str = "features"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:

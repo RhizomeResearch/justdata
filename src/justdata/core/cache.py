@@ -40,7 +40,9 @@ _SHM_MIN_NBYTES = 65_536
 CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
 
 _VALID_CUTPOINTS: frozenset[str] = frozenset(get_args(CacheCutpoint))
-_HOST_CUTPOINTS: frozenset[str] = frozenset({"host_preprocessed", "host_ready"})
+_HOST_CUTPOINTS: frozenset[str] = frozenset(get_args(ResolvedCutpoint)) - {
+    "device_frontend"
+}
 
 
 def _is_positive_int(value: Any) -> bool:

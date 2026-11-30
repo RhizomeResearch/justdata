@@ -11,11 +11,12 @@ from collections.abc import Mapping, Sequence
 import hashlib
 import operator
 import os
-from typing import Any, Literal
+from typing import Any, get_args
 
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_json
+from justdata.vision.host.decode import MaskDtype
 from justdata.vision.host.sources import source_cache_dir
 
 _HF_PREFIX = "hf:"
@@ -133,13 +134,13 @@ class HFVisionRecordSource:
         image_column: str = "image",
         label_column: str = "label",
         mask_column: str | None = None,
-        mask_dtype: Literal["uint8", "uint16"] = "uint8",
+        mask_dtype: MaskDtype = "uint8",
         max_bytes: int | None = None,
         max_dim: int | None = None,
         max_pixels: int | None = None,
         _datasets_mod: Any | None = None,
     ) -> None:
-        if mask_dtype not in ("uint8", "uint16"):
+        if mask_dtype not in get_args(MaskDtype):
             raise ValueError("mask_dtype must be 'uint8' or 'uint16'.")
 
         col_names = tuple(getattr(dataset, "column_names", ()) or ())
@@ -169,7 +170,7 @@ class HFVisionRecordSource:
             else ("mask" if "mask" in col_names else None)
         )
         self._mask_targets: tuple[tuple[str, str], ...] = tuple(mask_targets)
-        self._mask_dtype: Literal["uint8", "uint16"] = mask_dtype
+        self._mask_dtype: MaskDtype = mask_dtype
         self._max_bytes = max_bytes
         self._max_dim = max_dim
         self._max_pixels = max_pixels
@@ -281,7 +282,7 @@ def load_huggingface_vision_splits(
     image_column: str = "image",
     label_column: str = "label",
     mask_column: str | None = None,
-    mask_dtype: Literal["uint8", "uint16"] = "uint8",
+    mask_dtype: MaskDtype = "uint8",
     require_label: bool = True,
 ) -> list[HFVisionRecordSource]:
     """Load Hugging Face vision splits as lazy-mmap ``HFVisionRecordSource`` instances."""

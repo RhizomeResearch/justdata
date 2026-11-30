@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 
 from justdata.acoustic.configs import LabelTransformMode as AudioLabelMode
+from justdata.core.protocols import OpScope
 from justdata.jax.mixing import LabelMixMode, smooth_labels
 
 _VALID_LABEL_MIX_MODES: frozenset[str] = frozenset(get_args(LabelMixMode))
@@ -274,7 +275,7 @@ class PrepareAudioLabelsOp:
     label_key: str = "label"
     cutpoint: str | None = None
 
-    scope: Literal["per_sample", "per_batch"] = "per_sample"
+    scope: OpScope = "per_sample"
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:

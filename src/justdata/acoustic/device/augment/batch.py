@@ -19,8 +19,7 @@ from justdata.acoustic.device.augment.spectrogram import (
 from justdata.acoustic.device.labels import (
     LabelMixMode,
     blend_prepared_labels,
-    is_sparse_int_labels,
-    prepare_labels_for_mixing,
+    prepare_batch_labels_for_mixing,
 )
 from justdata.core.protocols import OpScope
 from justdata.jax.mixing import (
@@ -67,42 +66,6 @@ def _validate_scope_and_shards(
         raise ValueError(
             f"`data_shards` must be a positive integer, got {data_shards!r}."
         )
-
-
-def _prepare_batch_labels(
-    batch: dict[str, Any],
-    *,
-    label_key: str,
-    label_mode: LabelMixMode,
-    num_classes: int | None,
-    label_smoothing: float,
-    bce_target: bool,
-) -> dict[str, Any]:
-    if label_key not in batch:
-        return dict(batch)
-
-    raw_labels = jnp.asarray(batch[label_key])
-    was_sparse = is_sparse_int_labels(raw_labels, num_classes)
-    prepared = prepare_labels_for_mixing(
-        raw_labels,
-        label_mode=label_mode,
-        num_classes=num_classes,
-        label_smoothing=label_smoothing if label_mode == "single_label" else 0.0,
-        bce_target=bce_target,
-    )
-    if "padding_mask" in batch:
-        mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-        broadcast = (mask.shape[0],) + (1,) * (prepared.ndim - 1)
-        if was_sparse:
-            prepared = jnp.where(
-                mask.reshape(broadcast), prepared, jnp.zeros_like(prepared)
-            )
-        elif raw_labels.shape == prepared.shape and raw_labels.dtype == prepared.dtype:
-            prepared = jnp.where(mask.reshape(broadcast), prepared, raw_labels)
-
-    out = dict(batch)
-    out[label_key] = prepared
-    return out
 
 
 def _sample_mix_lambdas(
@@ -161,8 +124,119 @@ def _sample_row_starts(
     return jnp.clip(starts, jnp.int32(0), max_starts)
 
 
+class _ScopedBatchMixMixin:
+    """Zero-field validation and stochasticity mixin for acoustic batch mixers."""
+
+    alpha: float
+    prob: float
+    mixing_scope: MixingScope
+    data_shards: int
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
+
+    def _validate_common(self, *, check_label_smoothing: bool = True) -> None:
+        object.__setattr__(
+            self, "alpha", _validate_positive_float(self.alpha, name="alpha")
+        )
+        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        if check_label_smoothing:
+            object.__setattr__(
+                self,
+                "label_smoothing",
+                _validate_probability(
+                    getattr(self, "label_smoothing"), name="label_smoothing"
+                ),
+            )
+        _validate_scope_and_shards(self.mixing_scope, self.data_shards)
+
+
+def _run_linear_batch_mix(
+    batch: dict[str, Any],
+    key: Any,
+    *,
+    op_name: str,
+    input_key: str,
+    label_key: str,
+    alpha: float,
+    prob: float,
+    label_mode: LabelMixMode,
+    num_classes: int | None,
+    label_smoothing: float,
+    bce_target: bool,
+    keep_max_lambda: bool,
+    mixing_scope: MixingScope,
+    data_shards: int,
+    waveform_length_key: str | None = None,
+) -> dict[str, Any]:
+    resolved_key = require_key(key, op_name)
+    prepared_batch = prepare_batch_labels_for_mixing(
+        batch,
+        label_key=label_key,
+        label_mode=label_mode,
+        num_classes=num_classes,
+        label_smoothing=label_smoothing,
+        bce_target=bce_target,
+    )
+
+    def _mix_local(
+        local_batch: dict[str, Any],
+        shard_key: jax.Array,
+    ) -> dict[str, Any]:
+        x = jnp.asarray(local_batch[input_key])
+        b_local = x.shape[0]
+        k_prob, k_partner, k_beta = jax.random.split(shard_key, 3)
+
+        apply_mix = jax.random.uniform(k_prob, (), dtype=jnp.float32) < jnp.float32(
+            prob
+        )
+        mask = (
+            jnp.asarray(local_batch["padding_mask"], dtype=jnp.bool_)
+            if "padding_mask" in local_batch
+            else jnp.ones((b_local,), dtype=jnp.bool_)
+        )
+
+        partners = sample_valid_partner_indices(mask, k_partner)
+        lam = _sample_mix_lambdas(
+            k_beta, alpha, b_local, keep_max_lambda=keep_max_lambda
+        )
+        lam_x = lam.reshape((b_local,) + (1,) * (x.ndim - 1))
+        mixed_x = (
+            lam_x * x.astype(jnp.float32)
+            + (jnp.float32(1.0) - lam_x) * x[partners].astype(jnp.float32)
+        ).astype(x.dtype)
+
+        out = dict(local_batch)
+        out[input_key] = jnp.where(apply_mix, mixed_x, x)
+
+        if waveform_length_key is not None and waveform_length_key in local_batch:
+            len_a = jnp.asarray(local_batch[waveform_length_key], dtype=jnp.int32)
+            len_b = len_a[partners]
+            out[waveform_length_key] = jnp.where(
+                apply_mix, jnp.maximum(len_a, len_b), len_a
+            )
+
+        if label_key in local_batch:
+            lbls = jnp.asarray(local_batch[label_key], dtype=jnp.float32)
+            mixed_lbls = blend_prepared_labels(
+                lbls, lbls[partners], lam, bce_target=bce_target
+            )
+            out[label_key] = jnp.where(apply_mix, mixed_lbls, lbls)
+        return out
+
+    return apply_scoped_batch_mix(
+        prepared_batch,
+        resolved_key,
+        op_index=0,
+        mixing_scope=mixing_scope,
+        data_shards=data_shards,
+        mix_local_fn=_mix_local,
+    )
+
+
 @dataclass(frozen=True)
-class WavMix:
+class WavMix(_ScopedBatchMixMixin):
     """Pre-STFT scoped waveform mixer updating ``waveform_length = maximum(len_a, len_b)``.
 
     Executes before STFT/fbank with ``is_stochastic=True`` so ``CachePolicy(cutpoint='auto')``
@@ -187,21 +261,8 @@ class WavMix:
 
     scope: OpScope = "per_batch"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "alpha", _validate_positive_float(self.alpha, name="alpha")
-        )
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
-        object.__setattr__(
-            self,
-            "label_smoothing",
-            _validate_probability(self.label_smoothing, name="label_smoothing"),
-        )
-        _validate_scope_and_shards(self.mixing_scope, self.data_shards)
+        self._validate_common()
 
     def __call__(
         self,
@@ -219,74 +280,22 @@ class WavMix:
         if self.prob <= 0.0:
             return dict(batch)
 
-        resolved_key = require_key(key, type(self).__name__)
-        prepared_batch = _prepare_batch_labels(
+        return _run_linear_batch_mix(
             batch,
+            key,
+            op_name=type(self).__name__,
+            input_key=self.input_key,
             label_key=self.label_key,
+            alpha=self.alpha,
+            prob=self.prob,
             label_mode=self.label_mode,
             num_classes=self.num_classes,
             label_smoothing=self.label_smoothing,
             bce_target=self.bce_target,
-        )
-
-        input_key = self.input_key
-        len_key = self.waveform_length_key
-        label_key = self.label_key
-        alpha = self.alpha
-        prob = self.prob
-        keep_max_lambda = self.keep_max_lambda
-        bce_target = self.bce_target
-
-        def _mix_local(
-            local_batch: dict[str, Any],
-            shard_key: jax.Array,
-        ) -> dict[str, Any]:
-            x = jnp.asarray(local_batch[input_key])
-            b_local = x.shape[0]
-            k_prob, k_partner, k_beta = jax.random.split(shard_key, 3)
-
-            apply_mix = jax.random.uniform(k_prob, (), dtype=jnp.float32) < jnp.float32(
-                prob
-            )
-            mask = (
-                jnp.asarray(local_batch["padding_mask"], dtype=jnp.bool_)
-                if "padding_mask" in local_batch
-                else jnp.ones((b_local,), dtype=jnp.bool_)
-            )
-
-            partners = sample_valid_partner_indices(mask, k_partner)
-            lam = _sample_mix_lambdas(
-                k_beta, alpha, b_local, keep_max_lambda=keep_max_lambda
-            )
-            lam_x = lam.reshape((b_local,) + (1,) * (x.ndim - 1))
-            mixed_x = (
-                lam_x * x.astype(jnp.float32)
-                + (jnp.float32(1.0) - lam_x) * x[partners].astype(jnp.float32)
-            ).astype(x.dtype)
-
-            out = dict(local_batch)
-            out[input_key] = jnp.where(apply_mix, mixed_x, x)
-
-            if len_key in local_batch:
-                len_a = jnp.asarray(local_batch[len_key], dtype=jnp.int32)
-                len_b = len_a[partners]
-                out[len_key] = jnp.where(apply_mix, jnp.maximum(len_a, len_b), len_a)
-
-            if label_key in local_batch:
-                lbls = jnp.asarray(local_batch[label_key], dtype=jnp.float32)
-                mixed_lbls = blend_prepared_labels(
-                    lbls, lbls[partners], lam, bce_target=bce_target
-                )
-                out[label_key] = jnp.where(apply_mix, mixed_lbls, lbls)
-            return out
-
-        return apply_scoped_batch_mix(
-            prepared_batch,
-            resolved_key,
-            op_index=0,
+            keep_max_lambda=self.keep_max_lambda,
             mixing_scope=self.mixing_scope,
             data_shards=self.data_shards,
-            mix_local_fn=_mix_local,
+            waveform_length_key=self.waveform_length_key,
         )
 
 
@@ -294,7 +303,7 @@ WavMixOp = WavMix
 
 
 @dataclass(frozen=True)
-class AudioMixup:
+class AudioMixup(_ScopedBatchMixMixin):
     """Mesh-agnostic, padding-mask-aware acoustic Mixup ``DeviceOp`` (zero collectives)."""
 
     alpha: float = 0.8
@@ -312,94 +321,32 @@ class AudioMixup:
 
     scope: OpScope = "per_batch"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "alpha", _validate_positive_float(self.alpha, name="alpha")
-        )
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
-        object.__setattr__(
-            self,
-            "label_smoothing",
-            _validate_probability(self.label_smoothing, name="label_smoothing"),
-        )
-        _validate_scope_and_shards(self.mixing_scope, self.data_shards)
+        self._validate_common()
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if self.input_key not in batch:
-            return dict(batch)
-        if self.prob <= 0.0:
+        if self.input_key not in batch or self.prob <= 0.0:
             return dict(batch)
 
-        resolved_key = require_key(key, type(self).__name__)
-        prepared_batch = _prepare_batch_labels(
+        return _run_linear_batch_mix(
             batch,
+            key,
+            op_name=type(self).__name__,
+            input_key=self.input_key,
             label_key=self.label_key,
+            alpha=self.alpha,
+            prob=self.prob,
             label_mode=self.label_mode,
             num_classes=self.num_classes,
             label_smoothing=self.label_smoothing,
             bce_target=self.bce_target,
-        )
-
-        input_key = self.input_key
-        label_key = self.label_key
-        alpha = self.alpha
-        prob = self.prob
-        keep_max_lambda = self.keep_max_lambda
-        bce_target = self.bce_target
-
-        def _mix_local(
-            local_batch: dict[str, Any],
-            shard_key: jax.Array,
-        ) -> dict[str, Any]:
-            x = jnp.asarray(local_batch[input_key])
-            b_local = x.shape[0]
-            k_prob, k_partner, k_beta = jax.random.split(shard_key, 3)
-
-            apply_mix = jax.random.uniform(k_prob, (), dtype=jnp.float32) < jnp.float32(
-                prob
-            )
-            mask = (
-                jnp.asarray(local_batch["padding_mask"], dtype=jnp.bool_)
-                if "padding_mask" in local_batch
-                else jnp.ones((b_local,), dtype=jnp.bool_)
-            )
-
-            partners = sample_valid_partner_indices(mask, k_partner)
-            lam = _sample_mix_lambdas(
-                k_beta, alpha, b_local, keep_max_lambda=keep_max_lambda
-            )
-            lam_x = lam.reshape((b_local,) + (1,) * (x.ndim - 1))
-            mixed_x = (
-                lam_x * x.astype(jnp.float32)
-                + (jnp.float32(1.0) - lam_x) * x[partners].astype(jnp.float32)
-            ).astype(x.dtype)
-
-            out = dict(local_batch)
-            out[input_key] = jnp.where(apply_mix, mixed_x, x)
-
-            if label_key in local_batch:
-                lbls = jnp.asarray(local_batch[label_key], dtype=jnp.float32)
-                mixed_lbls = blend_prepared_labels(
-                    lbls, lbls[partners], lam, bce_target=bce_target
-                )
-                out[label_key] = jnp.where(apply_mix, mixed_lbls, lbls)
-            return out
-
-        return apply_scoped_batch_mix(
-            prepared_batch,
-            resolved_key,
-            op_index=0,
+            keep_max_lambda=self.keep_max_lambda,
             mixing_scope=self.mixing_scope,
             data_shards=self.data_shards,
-            mix_local_fn=_mix_local,
         )
 
 
@@ -407,7 +354,7 @@ AudioMixupOp = AudioMixup
 
 
 @dataclass(frozen=True)
-class AudioCutMix:
+class AudioCutMix(_ScopedBatchMixMixin):
     """Mesh-agnostic, padding-mask-aware spectrogram CutMix ``DeviceOp`` (zero collectives)."""
 
     alpha: float = 1.0
@@ -427,34 +374,19 @@ class AudioCutMix:
 
     scope: OpScope = "per_batch"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "alpha", _validate_positive_float(self.alpha, name="alpha")
-        )
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
-        object.__setattr__(
-            self,
-            "label_smoothing",
-            _validate_probability(self.label_smoothing, name="label_smoothing"),
-        )
+        self._validate_common()
         if self.axes not in _VALID_CUTMIX_AXES:
             raise ValueError(
                 f"axes must be one of {sorted(_VALID_CUTMIX_AXES)}, got {self.axes!r}"
             )
-        _validate_scope_and_shards(self.mixing_scope, self.data_shards)
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if self.input_key not in batch:
-            return dict(batch)
-        if self.prob <= 0.0:
+        if self.input_key not in batch or self.prob <= 0.0:
             return dict(batch)
 
         resolved_key = require_key(key, type(self).__name__)
@@ -471,7 +403,7 @@ class AudioCutMix:
                     f"({lbl_arr.shape[1]} != {x_check.shape[1]})."
                 )
 
-        prepared_batch = _prepare_batch_labels(
+        prepared_batch = prepare_batch_labels_for_mixing(
             batch,
             label_key=self.label_key,
             label_mode=self.label_mode,
@@ -566,7 +498,7 @@ AudioCutMixSpecOp = AudioCutMix
 
 
 @dataclass(frozen=True)
-class BatchMixStyle:
+class BatchMixStyle(_ScopedBatchMixMixin):
     """Mesh-agnostic, padding-mask-aware spectrogram MixStyle ``DeviceOp`` (zero collectives)."""
 
     alpha: float = 0.1
@@ -581,21 +513,13 @@ class BatchMixStyle:
 
     scope: OpScope = "per_batch"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "alpha", _validate_positive_float(self.alpha, name="alpha")
-        )
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common(check_label_smoothing=False)
         object.__setattr__(self, "eps", _validate_positive_float(self.eps, name="eps"))
         if self.mix not in _VALID_MIXSTYLE_MODES:
             raise ValueError(
                 f"mix must be one of {sorted(_VALID_MIXSTYLE_MODES)}, got {self.mix!r}"
             )
-        _validate_scope_and_shards(self.mixing_scope, self.data_shards)
 
     def __call__(
         self,

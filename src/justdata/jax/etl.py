@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-import os
-from pathlib import Path
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import jax
-import jax.numpy as jnp
 from jax.sharding import Mesh, NamedSharding, PartitionSpec, Sharding
 import numpy as np
 
-from justdata.core._storage import (
-    CACHE_SCHEMA_V2,
-    ArrowRecordStore,
-    ArrowRecordWriter,
-    StorageError,
+from justdata.core._storage import ArrowRecordStore, ArrowRecordWriter
+from justdata.core.cache import (
+    CachePolicy,
+    _materialize_cache_store,
+    open_cached_store,
 )
-from justdata.core.cache import CacheError, CachePolicy, open_cached_store
-from justdata.core.metadata import numeric_metadata
+from justdata.core.metadata import apply_metadata_mode
 from justdata.core.protocols import DeviceTransform, RecordSource
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
-from justdata.jax.prefetch import build_leaf_shardings
+from justdata.jax.prefetch import build_leaf_shardings, compile_device_runner
+from justdata.jax.prng import make_run_key
 from justdata.jax.stages import DeviceStage
 from justdata.jax.topology import make_single_device_sharding
 
@@ -68,33 +65,13 @@ def _strip_string_metadata(
     sample: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return a device-safe copy of ``sample`` plus its full original metadata dict."""
-    cleaned = dict(sample)
-    raw_meta = cleaned.get("metadata")
-    full_meta: dict[str, Any] | None = None
-    if isinstance(raw_meta, Mapping):
-        full_meta = dict(raw_meta)
-        num_meta = numeric_metadata(full_meta)
-        if num_meta:
-            cleaned["metadata"] = num_meta
-        else:
-            cleaned.pop("metadata", None)
-    return cleaned, full_meta
+    raw_meta = sample.get("metadata")
+    full_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else None
+    return apply_metadata_mode(dict(sample), "numeric_only"), full_meta
 
 
 def _zero_template_like(sample: Any) -> Any:
-    if isinstance(sample, Mapping):
-        return {k: _zero_template_like(v) for k, v in sample.items()}
-    if isinstance(sample, list):
-        return [_zero_template_like(v) for v in sample]
-    if isinstance(sample, tuple):
-        items = [_zero_template_like(v) for v in sample]
-        if hasattr(sample, "_fields"):
-            return type(sample)(*items)
-        return tuple(items)
-    if sample is None:
-        return None
-    arr = np.asarray(sample)
-    return np.zeros_like(arr)
+    return jax.tree_util.tree_map(lambda x: np.zeros_like(np.asarray(x)), sample)
 
 
 def _stack_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
@@ -102,55 +79,55 @@ def _stack_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _slice_valid_tree(tree: Any, valid_mask: np.ndarray, batch_size: int) -> Any:
-    if isinstance(tree, Mapping):
-        return {
-            k: _slice_valid_tree(v, valid_mask, batch_size) for k, v in tree.items()
-        }
-    if isinstance(tree, list):
-        return [_slice_valid_tree(v, valid_mask, batch_size) for v in tree]
-    if isinstance(tree, tuple):
-        items = [_slice_valid_tree(v, valid_mask, batch_size) for v in tree]
-        if hasattr(tree, "_fields"):
-            return type(tree)(*items)
-        return tuple(items)
-    if tree is None:
-        return None
-    arr = np.asarray(tree)
-    if arr.ndim >= 1 and arr.shape[0] == batch_size:
-        return arr[valid_mask]
-    return arr
+    def _slice_leaf(leaf: Any) -> np.ndarray:
+        arr = np.asarray(leaf)
+        return arr[valid_mask] if arr.ndim >= 1 and arr.shape[0] == batch_size else arr
+
+    return jax.tree_util.tree_map(_slice_leaf, tree)
 
 
 def _unbatch_row(tree: Any, row_idx: int, batch_size: int) -> Any:
-    if isinstance(tree, Mapping):
-        return {k: _unbatch_row(v, row_idx, batch_size) for k, v in tree.items()}
-    if isinstance(tree, list):
-        return [_unbatch_row(v, row_idx, batch_size) for v in tree]
-    if isinstance(tree, tuple):
-        items = [_unbatch_row(v, row_idx, batch_size) for v in tree]
-        if hasattr(tree, "_fields"):
-            return type(tree)(*items)
-        return tuple(items)
-    if tree is None:
-        return None
-    arr = np.asarray(tree)
-    if arr.ndim >= 1 and arr.shape[0] == batch_size:
-        return arr[row_idx]
-    return arr
+    def _row_leaf(leaf: Any) -> np.ndarray:
+        arr = np.asarray(leaf)
+        return arr[row_idx] if arr.ndim >= 1 and arr.shape[0] == batch_size else arr
+
+    return jax.tree_util.tree_map(_row_leaf, tree)
 
 
-def _compile_prefix(
-    device_prefix: DeviceTransform,
+def _run_and_slice_valid_batch(
+    host_batch: dict[str, Any],
     *,
-    key: jax.Array | None,
-    jit_compile: bool,
-) -> Any:
-    if not jit_compile:
-        return lambda batch: device_prefix(batch, key)
-    if key is None:
-        return jax.jit(lambda batch: device_prefix(batch, None))
-    compiled = jax.jit(device_prefix)
-    return lambda batch: compiled(batch, key)
+    sharding: Sharding,
+    runner: Callable[[dict[str, Any]], dict[str, Any]],
+    batch_size: int,
+    fallback_mask: np.ndarray | None = None,
+    fallback_indices: np.ndarray | None = None,
+) -> tuple[dict[str, Any], np.ndarray]:
+    leaf_shardings = build_leaf_shardings(host_batch, sharding)
+    device_in = jax.device_put(host_batch, leaf_shardings)
+    device_out = runner(device_in)
+    host_out = jax.device_get(device_out)
+
+    raw_mask = (
+        host_out.get("padding_mask", fallback_mask)
+        if fallback_mask is not None
+        else host_out["padding_mask"]
+    )
+    raw_indices = (
+        host_out.get("global_record_index", fallback_indices)
+        if fallback_indices is not None
+        else host_out["global_record_index"]
+    )
+    valid_mask = np.asarray(raw_mask, dtype=np.bool_)
+    valid_batch = _slice_valid_tree(host_out, valid_mask, batch_size)
+    valid_indices = np.asarray(raw_indices, dtype=np.int64)[valid_mask]
+    return valid_batch, valid_indices
+
+
+def _close_iterator(iterator: Any) -> None:
+    close_fn = getattr(iterator, "close", None)
+    if callable(close_fn):
+        close_fn()
 
 
 def _iter_canonical_device_batches(
@@ -170,7 +147,7 @@ def _iter_canonical_device_batches(
     device_prefix = _resolve_device_prefix(plan.device, cutpoint)
     batch_size = max(1, loader_options.global_batch_size)
     sharding, _ = _local_etl_sharding(batch_size)
-    runner = _compile_prefix(
+    runner = compile_device_runner(
         device_prefix,
         key=key,
         jit_compile=loader_options.num_workers > 0,
@@ -220,32 +197,32 @@ def _iter_canonical_device_batches(
         stacked["batch_index"] = np.int64(batch_idx)
         batch_idx += 1
 
-        leaf_shardings = build_leaf_shardings(stacked, sharding)
-        device_in = jax.device_put(stacked, leaf_shardings)
-        device_out = runner(device_in)
-        host_out = jax.device_get(device_out)
+        valid_batch, valid_indices = _run_and_slice_valid_batch(
+            stacked,
+            sharding=sharding,
+            runner=runner,
+            batch_size=batch_size,
+            fallback_mask=mask,
+            fallback_indices=rec_indices,
+        )
+        return valid_batch, valid_indices, list(pending_metadata)
 
-        valid_mask = np.asarray(host_out.get("padding_mask", mask), dtype=np.bool_)
-        valid_batch = _slice_valid_tree(host_out, valid_mask, batch_size)
-        valid_indices = np.asarray(
-            host_out.get("global_record_index", rec_indices), dtype=np.int64
-        )[valid_mask]
-        valid_meta = list(pending_metadata)
-        return valid_batch, valid_indices, valid_meta
+    try:
+        for idx, raw_sample in enumerate(record_iter):
+            cleaned, full_meta = _strip_string_metadata(raw_sample)
+            pending_samples.append(cleaned)
+            pending_indices.append(idx)
+            pending_metadata.append(full_meta)
+            if len(pending_samples) == batch_size:
+                yield _run_pending()
+                pending_samples.clear()
+                pending_indices.clear()
+                pending_metadata.clear()
 
-    for idx, raw_sample in enumerate(record_iter):
-        cleaned, full_meta = _strip_string_metadata(raw_sample)
-        pending_samples.append(cleaned)
-        pending_indices.append(idx)
-        pending_metadata.append(full_meta)
-        if len(pending_samples) == batch_size:
+        if pending_samples:
             yield _run_pending()
-            pending_samples.clear()
-            pending_indices.clear()
-            pending_metadata.clear()
-
-    if pending_samples:
-        yield _run_pending()
+    finally:
+        _close_iterator(record_iter)
 
 
 def iter_valid_device_batches(
@@ -273,7 +250,7 @@ def iter_valid_device_batches(
         )
 
     if canonical_order:
-        for valid_batch, valid_indices, _ in _iter_canonical_device_batches(
+        canonical_iter = _iter_canonical_device_batches(
             source,
             plan,
             loader_options=loader_options,
@@ -282,8 +259,12 @@ def iter_valid_device_batches(
             key=key,
             source_name=source_name,
             split_name=split_name,
-        ):
-            yield valid_batch, valid_indices
+        )
+        try:
+            for valid_batch, valid_indices, _ in canonical_iter:
+                yield valid_batch, valid_indices
+        finally:
+            _close_iterator(canonical_iter)
         return
 
     from justdata.core.engine import build_host_iterator
@@ -301,7 +282,7 @@ def iter_valid_device_batches(
         drop_remainder=False,
         metadata_mode="numeric_only",
     )
-    runner = _compile_prefix(
+    runner = compile_device_runner(
         device_prefix,
         key=key,
         jit_compile=loader_options.num_workers > 0,
@@ -323,46 +304,14 @@ def iter_valid_device_batches(
     ) as host_iter:
         for host_batch in host_iter:
             batch_size = int(np.asarray(host_batch["padding_mask"]).shape[0])
-            leaf_shardings = build_leaf_shardings(host_batch, sharding)
-            device_in = jax.device_put(host_batch, leaf_shardings)
-            device_out = runner(device_in)
-            host_out = jax.device_get(device_out)
-
-            valid_mask = np.asarray(host_out["padding_mask"], dtype=np.bool_)
-            valid_batch = _slice_valid_tree(host_out, valid_mask, batch_size)
-            valid_indices = np.asarray(host_out["global_record_index"], dtype=np.int64)[
-                valid_mask
-            ]
+            valid_batch, valid_indices = _run_and_slice_valid_batch(
+                host_batch,
+                sharding=sharding,
+                runner=runner,
+                batch_size=batch_size,
+            )
             if valid_indices.shape[0] > 0:
                 yield valid_batch, valid_indices
-
-
-def _translate_storage_error(
-    exc: StorageError,
-    *,
-    path: str,
-    topology: TopologySpec,
-) -> CacheError:
-    if exc.code == "quota_exceeded":
-        return CacheError("quota_exceeded", path, str(exc))
-    if exc.code == "concurrent_build":
-        if topology.process_count > 1:
-            return CacheError(
-                "concurrent_multihost_build",
-                path,
-                f"Multiple hosts missed simultaneously on shared cache path {path}; "
-                "pre-materialize once or use node-local SSD.",
-            )
-        return CacheError(
-            "concurrent_multihost_build",
-            path,
-            f"Another writer currently holds the cache lock for {path}.",
-        )
-    if exc.code == "unsupported_v1_format":
-        return CacheError("unsupported_v1_format", path, str(exc))
-    if exc.code == "invalid_path":
-        return CacheError("invalid_path", path, str(exc))
-    return CacheError("corrupt", path, str(exc))
 
 
 def materialize_device_cache(
@@ -397,52 +346,26 @@ def materialize_device_cache(
             f"`topology` must be a TopologySpec, got {type(topology).__name__}."
         )
 
-    existing = open_cached_store(policy, expected_fingerprint=fingerprint)
-    if existing is not None:
-        return existing
-
-    root = Path(policy.path).absolute()
-    cache_path = os.fspath(root)
-    device_prefix = _resolve_device_prefix(plan.device, resolved_cutpoint)
-    effective_key = (
-        run_key if (froze_stochastic or device_prefix.is_stochastic) else None
-    )
-    if effective_key is None and device_prefix.is_stochastic:
-        effective_key = jax.random.fold_in(
-            jax.random.key(loader_options.seed),
-            jnp.uint32(loader_options.view),
+    def _populate(writer: ArrowRecordWriter) -> None:
+        device_prefix = _resolve_device_prefix(plan.device, resolved_cutpoint)
+        effective_key = (
+            run_key if (froze_stochastic or device_prefix.is_stochastic) else None
         )
+        if effective_key is None and device_prefix.is_stochastic:
+            effective_key = make_run_key(loader_options.seed, loader_options.view)
 
-    try:
-        with ArrowRecordWriter(
-            root,
-            schema=CACHE_SCHEMA_V2,
-            fingerprint=fingerprint,
-            max_examples=policy.max_examples,
-            max_bytes=policy.max_bytes,
-            reject_if_exists=False,
-        ) as writer:
-            # Re-check after acquiring the exclusive build lock in case another writer
-            # published an identical cache while we were checking.
-            existing = open_cached_store(policy, expected_fingerprint=fingerprint)
-            if existing is not None:
-                writer.abort()
-                return existing
-
-            for (
-                valid_batch,
-                valid_indices,
-                valid_host_meta,
-            ) in _iter_canonical_device_batches(
-                source,
-                plan,
-                loader_options=loader_options,
-                cutpoint=resolved_cutpoint,
-                epoch=0,
-                key=effective_key,
-                source_name=source_name,
-                split_name=split_name,
-            ):
+        batches = _iter_canonical_device_batches(
+            source,
+            plan,
+            loader_options=loader_options,
+            cutpoint=resolved_cutpoint,
+            epoch=0,
+            key=effective_key,
+            source_name=source_name,
+            split_name=split_name,
+        )
+        try:
+            for valid_batch, valid_indices, valid_host_meta in batches:
                 num_valid = int(valid_indices.shape[0])
                 payload_tree = {
                     k: v for k, v in valid_batch.items() if k not in _RUNTIME_BATCH_KEYS
@@ -462,17 +385,15 @@ def materialize_device_cache(
                     if merged_meta:
                         record["metadata"] = merged_meta
                     writer.write(record)
-            writer.commit()
-    except CacheError:
-        raise
-    except StorageError as exc:
-        raise _translate_storage_error(exc, path=cache_path, topology=topology) from exc
+        finally:
+            _close_iterator(batches)
 
-    return ArrowRecordStore.open(
-        root,
-        expected_schema=CACHE_SCHEMA_V2,
-        mmap=policy.mmap,
-        verify_sha256=False,
+    return _materialize_cache_store(
+        policy,
+        fingerprint=fingerprint,
+        topology=topology,
+        populate_writer=_populate,
+        open_store_fn=open_cached_store,
     )
 
 

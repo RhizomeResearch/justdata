@@ -9,17 +9,15 @@ and resample calls so importing ``justdata.acoustic.host.sources.hf`` in an
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import operator
 import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from justdata.acoustic.host.adapters import LayoutHint
 from justdata.acoustic.host.sources import source_cache_dir
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import normalize_record_index, strip_uri_prefix
 
 _HF_AUDIO_PREFIX = "hf_audio:"
 
@@ -33,24 +31,6 @@ def _import_datasets() -> Any:
             "Install justdata with the hf extra."
         ) from exc
     return datasets
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _force_undecoded_audio_column(
@@ -164,89 +144,24 @@ def _decode_hf_audio_value(
 ) -> tuple[np.ndarray, np.int32, str | None]:
     """Decode one HF audio cell with lazy ``soundfile``/``av`` imports."""
     path: str | None = None
-    contents: bytes | bytearray | memoryview | None = None
-    sample_rate: Any = None
-    array: Any = None
-    layout_hint: LayoutHint = "auto"
-
     if isinstance(audio_value, Mapping):
         raw_path = audio_value.get("path")
         path = os.fspath(raw_path) if raw_path is not None else None
-        contents = audio_value.get("bytes")
-        sample_rate = audio_value.get("sampling_rate", audio_value.get("sample_rate"))
-        array = audio_value.get("array", audio_value.get("waveform"))
-    elif isinstance(audio_value, (bytes, bytearray, memoryview)):
-        contents = audio_value
     elif isinstance(audio_value, (str, os.PathLike)):
         path = os.fspath(audio_value)
-    elif not isinstance(audio_value, np.ndarray):
-        try:
-            array = audio_value["array"]
-        except (KeyError, TypeError, IndexError):
-            array = audio_value
-        else:
-            layout_hint = "ct"
-            try:
-                sample_rate = audio_value["sampling_rate"]
-            except (KeyError, TypeError, IndexError):
-                pass
-    else:
-        array = audio_value
 
-    if contents is not None:
-        from justdata.acoustic.host.decoding import (
-            MAX_DECODED_AUDIO_SAMPLES,
-            AudioDecoder,
-        )
+    from justdata.acoustic.host.decoding import AudioDecoder
 
-        hint = Path(path).suffix if path else None
-        decoder = AudioDecoder(
-            max_samples=max_samples
-            if max_samples is not None
-            else MAX_DECODED_AUDIO_SAMPLES,
-            allow_ffmpeg=allow_ffmpeg,
-        )
-        waveform, sr = decoder.decode_bytes(contents, format_hint=hint, source=source)
-        return waveform, sr, path
-
-    if array is None and path is not None:
-        from justdata.acoustic.host.decoding import (
-            MAX_DECODED_AUDIO_SAMPLES,
-            AudioDecoder,
-        )
-
-        decoder = AudioDecoder(
-            max_samples=max_samples
-            if max_samples is not None
-            else MAX_DECODED_AUDIO_SAMPLES,
-            allow_ffmpeg=allow_ffmpeg,
-        )
-        waveform, sr = decoder.decode_file(path)
-        return waveform, sr, path
-
-    if array is None:
-        raise ValueError(
-            f"{source} Hugging Face audio record contains neither bytes, path, nor array."
-        )
-    if sample_rate is None:
-        raise ValueError("Hugging Face audio records must provide a sampling_rate.")
-
-    from justdata.acoustic.host.adapters import (
-        standardize_waveform_layout,
-        to_float32_waveform,
-    )
-    from justdata.acoustic.host.decoding import MAX_DECODED_AUDIO_SAMPLES
-
-    raw_arr = np.asarray(array)
-    limit = MAX_DECODED_AUDIO_SAMPLES if max_samples is None else int(max_samples)
-    if int(raw_arr.size) > limit:
-        raise ValueError(
-            f"{source} audio array has {int(raw_arr.size)} samples, exceeding the "
-            f"budget of {limit} samples."
-        )
-    waveform = to_float32_waveform(raw_arr, input_dtype=raw_arr.dtype)
-    waveform = standardize_waveform_layout(waveform, layout_hint=layout_hint)
-    return waveform, np.int32(int(sample_rate)), path
+    decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
+    try:
+        waveform, sr = decoder.decode_payload(audio_value, source=source)
+    except ValueError as exc:
+        if "missing a sample rate" in str(exc):
+            raise ValueError(
+                "Hugging Face audio records must provide a sampling_rate."
+            ) from exc
+        raise
+    return waveform, sr, path
 
 
 class HFAudioRecordSource:
@@ -297,7 +212,7 @@ class HFAudioRecordSource:
         return self._length
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         example_id, filename = _extract_hf_metadata_without_decode(
             self._dataset, self._audio_column, idx
         )
@@ -309,7 +224,7 @@ class HFAudioRecordSource:
         }
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         row = self._dataset[idx]
         if not isinstance(row, Mapping):
             raise TypeError(
@@ -369,7 +284,7 @@ class HFAudioRecordSource:
     def source_digest(self) -> str:
         fingerprint = getattr(self._dataset, "_fingerprint", None)
         col_names = list(getattr(self._dataset, "column_names", ()) or ())
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "hf_audio",
                 "dataset": self._dataset_name,
@@ -382,7 +297,6 @@ class HFAudioRecordSource:
                 "target_sample_rate": self._target_sample_rate,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_huggingface_audio_splits(
@@ -403,12 +317,7 @@ def load_huggingface_audio_splits(
     decoding uses ``justdata.acoustic.host.decoding.AudioDecoder`` and optional
     resampling uses ``soxr`` inside record reads.
     """
-    if not dataset_name.startswith(_HF_AUDIO_PREFIX):
-        raise ValueError(
-            f"Expected dataset name to start with {_HF_AUDIO_PREFIX!r}; "
-            f"got {dataset_name!r}."
-        )
-    hf_name = dataset_name[len(_HF_AUDIO_PREFIX) :]
+    hf_name = strip_uri_prefix(dataset_name, _HF_AUDIO_PREFIX).strip()
     if not hf_name:
         raise ValueError("Hugging Face audio dataset name cannot be empty.")
 

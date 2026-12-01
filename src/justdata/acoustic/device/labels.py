@@ -12,32 +12,20 @@ import jax.numpy as jnp
 
 from justdata.acoustic.configs import LabelTransformMode as AudioLabelMode
 from justdata.core.protocols import OpScope
-from justdata.jax.mixing import LabelMixMode, smooth_labels
+from justdata.core.specs import get_config_field as _get_field
+from justdata.jax.mixing import (
+    LabelMixMode,
+    blend_prepared_labels,
+    broadcast_mix_coefficient,
+    is_sparse_int_labels,
+    mask_prepared_labels,
+    record_hard_label_metadata,
+    smooth_labels,
+    validate_num_classes,
+)
 
 _VALID_LABEL_MIX_MODES: frozenset[str] = frozenset(get_args(LabelMixMode))
 _VALID_AUDIO_LABEL_MODES: frozenset[str] = frozenset(get_args(AudioLabelMode))
-
-
-def _get_field(obj: Any, key: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
-
-
-def _validate_num_classes(num_classes: int | None) -> int | None:
-    if num_classes is None:
-        return None
-    if (
-        isinstance(num_classes, bool)
-        or not isinstance(num_classes, int)
-        or num_classes < 1
-    ):
-        raise ValueError(
-            f"`num_classes` must be a positive integer or None, got {num_classes!r}."
-        )
-    return num_classes
 
 
 def _validate_smoothing(smoothing: float) -> float:
@@ -75,20 +63,6 @@ def num_classes_from_transform(label_transform: Any) -> int | None:
         return None
     val = _get_field(label_transform, "num_classes", None)
     return None if val is None else int(val)
-
-
-def is_sparse_int_labels(labels: jax.Array, num_classes: int | None) -> bool:
-    """Return True when ``labels`` encodes sparse integer class indices ``[B]`` or ``[B, 1]``."""
-    if not (
-        jnp.issubdtype(labels.dtype, jnp.integer)
-        or jnp.issubdtype(labels.dtype, jnp.bool_)
-    ):
-        return False
-    if labels.ndim == 1:
-        return True
-    if labels.ndim == 2 and labels.shape[-1] == 1:
-        return num_classes != 1
-    return False
 
 
 def _scatter_multi_hot_single(indices: jax.Array, num_classes: int) -> jax.Array:
@@ -162,34 +136,39 @@ def prepare_labels_for_mixing(
     return arr.astype(jnp.float32)
 
 
-def broadcast_mix_coefficient(
-    coefficient: jax.Array | float,
-    labels: jax.Array,
-) -> jax.Array:
-    """Broadcast a scalar or ``[B]`` mix coefficient to match ``labels`` rank."""
-    coeff = jnp.asarray(coefficient, dtype=jnp.float32)
-    if coeff.ndim == 0:
-        return coeff
-    if coeff.ndim >= labels.ndim:
-        return coeff
-    target_shape = coeff.shape + (1,) * (labels.ndim - coeff.ndim)
-    return coeff.reshape(target_shape)
-
-
-def blend_prepared_labels(
-    labels: jax.Array,
-    partner_labels: jax.Array,
-    coefficient: jax.Array | float,
+def prepare_batch_labels_for_mixing(
+    batch: Mapping[str, Any],
     *,
-    bce_target: bool = False,
-) -> jax.Array:
-    """Linearly interpolate dense labels or compute elementwise union for ``bce_target``."""
-    lhs = jnp.asarray(labels, dtype=jnp.float32)
-    rhs = jnp.asarray(partner_labels, dtype=jnp.float32)
-    if bce_target:
-        return jnp.maximum(lhs, rhs)
-    coeff = broadcast_mix_coefficient(coefficient, lhs)
-    return coeff * lhs + (jnp.float32(1.0) - coeff) * rhs
+    label_key: str,
+    label_mode: LabelMixMode,
+    num_classes: int | None,
+    label_smoothing: float,
+    bce_target: bool,
+) -> dict[str, Any]:
+    """Prepare ``batch[label_key]`` for acoustic batch mixing while preserving ``padding_mask``."""
+    if label_key not in batch:
+        return dict(batch)
+
+    raw_labels = jnp.asarray(batch[label_key])
+    was_sparse = is_sparse_int_labels(raw_labels, num_classes)
+    prepared = prepare_labels_for_mixing(
+        raw_labels,
+        label_mode=label_mode,
+        num_classes=num_classes,
+        label_smoothing=label_smoothing if label_mode == "single_label" else 0.0,
+        bce_target=bce_target,
+    )
+    if "padding_mask" in batch:
+        prepared = mask_prepared_labels(
+            raw_labels,
+            prepared,
+            batch["padding_mask"],
+            was_sparse=was_sparse,
+        )
+
+    out = dict(batch)
+    out[label_key] = prepared
+    return out
 
 
 def mix_labels(
@@ -285,7 +264,7 @@ class PrepareAudioLabelsOp:
                 f"Unsupported acoustic label mode: {self.mode!r}. "
                 f"Expected one of {sorted(_VALID_AUDIO_LABEL_MODES)}."
             )
-        object.__setattr__(self, "num_classes", _validate_num_classes(self.num_classes))
+        object.__setattr__(self, "num_classes", validate_num_classes(self.num_classes))
         object.__setattr__(self, "smoothing", _validate_smoothing(self.smoothing))
         if self.mode == "one_hot" and self.num_classes is None:
             raise ValueError("`num_classes` is required for label mode 'one_hot'.")
@@ -328,12 +307,8 @@ class PrepareAudioLabelsOp:
         out = dict(batch)
         was_sparse = is_sparse_int_labels(raw, self.num_classes)
 
-        if self.keep_hard_label_in_metadata and was_sparse:
-            hard = jnp.squeeze(raw, axis=-1) if raw.ndim == 2 else raw
-            existing_meta = batch.get("metadata")
-            meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
-            meta["hard_label"] = hard
-            out["metadata"] = meta
+        if self.keep_hard_label_in_metadata:
+            record_hard_label_metadata(out, raw, num_classes=self.num_classes)
 
         prepared = transform_audio_labels(
             raw,
@@ -344,10 +319,11 @@ class PrepareAudioLabelsOp:
         )
 
         if was_sparse and self.mode != "index" and "padding_mask" in batch:
-            mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            broadcast = (mask.shape[0],) + (1,) * (prepared.ndim - 1)
-            prepared = jnp.where(
-                mask.reshape(broadcast), prepared, jnp.zeros_like(prepared)
+            prepared = mask_prepared_labels(
+                raw,
+                prepared,
+                batch["padding_mask"],
+                was_sparse=True,
             )
 
         out[self.label_key] = prepared
@@ -364,6 +340,7 @@ __all__ = [
     "label_mode_from_transform",
     "mix_labels",
     "num_classes_from_transform",
+    "prepare_batch_labels_for_mixing",
     "prepare_labels_for_mixing",
     "smooth_labels",
     "transform_audio_labels",

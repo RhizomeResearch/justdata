@@ -51,6 +51,19 @@ class Horizon:
                     "positive."
                 )
 
+    def to_dict(self) -> dict[str, float | None]:
+        """Serialize horizon geometry to plain float/None JSON-safe fields."""
+        return {
+            "left_row": float(self.left_row),
+            "right_row": float(self.right_row),
+            "camera_height_m": (
+                None if self.camera_height_m is None else float(self.camera_height_m)
+            ),
+            "focal_length_px": (
+                None if self.focal_length_px is None else float(self.focal_length_px)
+            ),
+        }
+
 
 def horizon_coordinates(
     rows: Sequence[float] | np.ndarray,

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+
+from justdata._lazy import bind_lazy_exports
 
 # Eagerly import JAX-free registration, spec, schema, and NumPy metric modules.
 from justdata.acoustic import configs, datasets, evals, presets, schema
@@ -144,121 +145,47 @@ if TYPE_CHECKING:
     )
     from justdata.acoustic.stats import compute_feature_stats
 
-_LAZY_SUBMODULES: frozenset[str] = frozenset(
-    {
-        "corruptions",
-        "dcase2025",
-        "device",
-        "host",
-        "stats",
-    }
+_LAZY_SUBMODULES: tuple[str, ...] = (
+    "corruptions",
+    "dcase2025",
+    "device",
+    "host",
+    "stats",
 )
 
-_LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "CorruptedAudioSpec": (
-        "justdata.acoustic.corruptions",
+_LAZY_SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
+    "corruptions": (
         "CorruptedAudioSpec",
-    ),
-    "CorruptedSpectrogramSpec": (
-        "justdata.acoustic.corruptions",
         "CorruptedSpectrogramSpec",
-    ),
-    "DCASE2025RecordSource": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "DCASE2025RecordSource",
-    ),
-    "DCASE2025Task1Adapter": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "DCASE2025Task1Adapter",
-    ),
-    "SplitLeakageError": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "SplitLeakageError",
-    ),
-    "allow_stats_on_split": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "allow_stats_on_split",
-    ),
-    "apply_audio_corruption": (
-        "justdata.acoustic.corruptions",
         "apply_audio_corruption",
-    ),
-    "assert_stats_allowed": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "assert_stats_allowed",
-    ),
-    "compute_feature_stats": (
-        "justdata.acoustic.stats",
-        "compute_feature_stats",
-    ),
-    "create_audio_corruption_datasets": (
-        "justdata.acoustic.corruptions",
         "create_audio_corruption_datasets",
-    ),
-    "dcase2025_task1_adapter": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "dcase2025_task1_adapter",
-    ),
-    "get_audio_corruption": (
-        "justdata.acoustic.corruptions",
         "get_audio_corruption",
-    ),
-    "has_audio_corruption": (
-        "justdata.acoustic.corruptions",
         "has_audio_corruption",
-    ),
-    "known_train_devices": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "known_train_devices",
-    ),
-    "list_audio_corruption_versions": (
-        "justdata.acoustic.corruptions",
         "list_audio_corruption_versions",
-    ),
-    "list_audio_corruptions": (
-        "justdata.acoustic.corruptions",
         "list_audio_corruptions",
-    ),
-    "load_dcase2025_task1_splits": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "load_dcase2025_task1_splits",
-    ),
-    "make_source_dataset": (
-        "justdata.acoustic.dcase2025",
-        "make_source_dataset",
-    ),
-    "make_target_dataset": (
-        "justdata.acoustic.dcase2025",
-        "make_target_dataset",
-    ),
-    "parse_city_from_row": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "parse_city_from_row",
-    ),
-    "parse_device_from_row": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "parse_device_from_row",
-    ),
-    "parse_scene_from_row": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "parse_scene_from_row",
-    ),
-    "parse_source_recording_id": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "parse_source_recording_id",
-    ),
-    "real_devices": (
-        "justdata.acoustic.host.sources.dcase2025",
-        "real_devices",
-    ),
-    "register_audio_corruption": (
-        "justdata.acoustic.corruptions",
         "register_audio_corruption",
     ),
-    "simulated_devices": (
-        "justdata.acoustic.host.sources.dcase2025",
+    "dcase2025": (
+        "make_source_dataset",
+        "make_target_dataset",
+    ),
+    "host.sources.dcase2025": (
+        "DCASE2025RecordSource",
+        "DCASE2025Task1Adapter",
+        "SplitLeakageError",
+        "allow_stats_on_split",
+        "assert_stats_allowed",
+        "dcase2025_task1_adapter",
+        "known_train_devices",
+        "load_dcase2025_task1_splits",
+        "parse_city_from_row",
+        "parse_device_from_row",
+        "parse_scene_from_row",
+        "parse_source_recording_id",
+        "real_devices",
         "simulated_devices",
     ),
+    "stats": ("compute_feature_stats",),
 }
 
 __all__ = [
@@ -391,21 +318,9 @@ __all__ = [
     "unbatched_shape_for_layout",
 ]
 
-
-def __getattr__(name: str) -> Any:
-    if name in _LAZY_SUBMODULES:
-        module = importlib.import_module(f"justdata.acoustic.{name}")
-        globals()[name] = module
-        return module
-    target = _LAZY_ATTRS.get(name)
-    if target is not None:
-        module_name, attr_name = target
-        module = importlib.import_module(module_name)
-        value = getattr(module, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = bind_lazy_exports(
+    __name__,
+    globals(),
+    submodules=_LAZY_SUBMODULES,
+    submodule_exports=_LAZY_SUBMODULE_EXPORTS,
+)

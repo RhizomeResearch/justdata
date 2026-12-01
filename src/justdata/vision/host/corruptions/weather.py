@@ -16,7 +16,7 @@ from justdata.vision.host.corruptions.registry import (
     register_corruption,
     rng_from_seed,
 )
-from justdata.vision.host.filters import depthwise_hwc
+from justdata.vision.host.filters import _softmax_gaussian_kernel_1d, depthwise_hwc
 
 SNOW_PARAMS = (
     (0.1, 0.3),
@@ -80,15 +80,6 @@ WEATHER_DESCRIPTOR = CorruptionDescriptor(
 )
 
 
-def _get_gaussian_kernel(sigma: float, filter_size: int) -> np.ndarray:
-    """Compute a softmax-normalized 1D Gaussian kernel matching v1."""
-    x = np.arange(-filter_size // 2 + 1, filter_size // 2 + 1, dtype=np.float32)
-    logits = -(x * x) / np.float32(2.0 * (sigma * sigma))
-    logits = logits - np.max(logits)
-    weights = np.exp(logits).astype(np.float32)
-    return (weights / np.sum(weights, dtype=np.float32)).astype(np.float32)
-
-
 def _rotate_nearest_constant(
     image: np.ndarray,
     *,
@@ -140,8 +131,12 @@ def snow(image: np.ndarray, severity: int, seed: SeedKey) -> np.ndarray:
 
     k_motion = SNOW_MOTION_KERNEL_VERTICAL
     k_width = SNOW_MOTION_KERNEL_HORIZONTAL
-    ky = _get_gaussian_kernel(SNOW_MOTION_SIGMA_VERTICAL, k_motion)
-    kx = _get_gaussian_kernel(SNOW_MOTION_SIGMA_HORIZONTAL, k_width)
+    ky = _softmax_gaussian_kernel_1d(
+        k_motion, SNOW_MOTION_SIGMA_VERTICAL, np.dtype(np.float32)
+    )
+    kx = _softmax_gaussian_kernel_1d(
+        k_width, SNOW_MOTION_SIGMA_HORIZONTAL, np.dtype(np.float32)
+    )
     kernel_2d = np.outer(ky, kx).astype(np.float32)
 
     pad_y = (k_motion - 1) // 2

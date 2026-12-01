@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -12,14 +12,62 @@ import numpy as np
 
 from justdata.acoustic.configs import compute_num_frames
 from justdata.acoustic.device.normalization import apply_feature_normalization
+from justdata.core.specs import get_config_field as _get_field
 
 
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+def _vmap_waveform_frontend(
+    batch: Mapping[str, Any],
+    *,
+    op_name: str,
+    waveform_key: str,
+    output_key: str,
+    has_view_axis: bool,
+    fn: Callable[..., jax.Array],
+    waveform_length_key: str | None = None,
+) -> dict[str, Any]:
+    """Run a per-sample waveform frontend across ``[B, ...]`` or ``[B, V, ...]`` batches."""
+    if waveform_key not in batch:
+        raise KeyError(
+            f"{op_name} waveform key {waveform_key!r} not "
+            f"found in device batch; available keys: {sorted(batch)}."
+        )
+
+    wf = jnp.asarray(batch[waveform_key], dtype=jnp.float32)
+    wf_len = None if waveform_length_key is None else batch.get(waveform_length_key)
+
+    if has_view_axis or wf.ndim == 4:
+        if wf.ndim not in (3, 4):
+            raise ValueError(
+                f"Multi-view {op_name} expects waveform shape "
+                f"[B, V, T] or [B, V, T, C], got {wf.shape}."
+            )
+        if wf_len is None:
+            features = jax.vmap(jax.vmap(fn))(wf)
+        else:
+            len_arr = jnp.asarray(wf_len, dtype=jnp.int32)
+            if len_arr.ndim == 2:
+                features = jax.vmap(jax.vmap(fn))(wf, len_arr)
+            elif len_arr.ndim == 1:
+                features = jax.vmap(
+                    lambda views, ln: jax.vmap(lambda x: fn(x, ln))(views)
+                )(wf, len_arr)
+            else:
+                raise ValueError(f"Unsupported waveform_length shape {len_arr.shape}.")
+    elif wf.ndim in (2, 3):
+        if wf_len is None:
+            features = jax.vmap(fn)(wf)
+        else:
+            len_arr = jnp.asarray(wf_len, dtype=jnp.int32)
+            features = jax.vmap(fn)(wf, len_arr)
+    else:
+        raise ValueError(
+            f"{op_name} expects waveform shape [B, T], [B, T, C], "
+            f"[B, V, T], or [B, V, T, C], got {wf.shape}."
+        )
+
+    out = dict(batch)
+    out[output_key] = features
+    return out
 
 
 def _extract_stft_params(

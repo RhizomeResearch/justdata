@@ -11,14 +11,7 @@ import jax
 from justdata.acoustic.device.frontends.log import pcen_compression
 from justdata.acoustic.device.frontends.mel import mel_spectrogram
 from justdata.acoustic.device.normalization import apply_feature_normalization
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+from justdata.core.specs import get_config_field as _get_field
 
 
 def _pcen_log_dict(log_cfg: Any) -> dict[str, Any]:

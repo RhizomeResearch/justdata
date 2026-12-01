@@ -14,9 +14,12 @@ import numpy as np
 from justdata.acoustic.configs import AudioDomain as CorruptionDomain
 from justdata.acoustic.host._signal import (
     _EPS,
+    SeedLike,
+    _as_tc as _signal_as_tc,
     _convolve_channels,
     _fit_length as _fit_length,
     _resize_time as _resize_time,
+    _restore_rank as _restore_rank,
 )
 from justdata.acoustic.host.adapters import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
 from justdata.core.metadata import stable_int64_hash
@@ -24,14 +27,6 @@ from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY, qualified_name
 
 SeverityTable = Mapping[int, float | int | tuple[float, ...]]
 SeedKey = tuple[int, ...]
-SeedLike = (
-    int
-    | np.integer[Any]
-    | Sequence[int]
-    | np.ndarray
-    | np.random.SeedSequence
-    | np.random.Generator
-)
 AudioCorruptionFn = Callable[..., np.ndarray]
 _FnT = TypeVar("_FnT", bound=AudioCorruptionFn)
 
@@ -250,10 +245,6 @@ def _validate_severity(severity: Any) -> int:
     return value
 
 
-def _severity_index(severity: Any) -> int:
-    return _validate_severity(severity) - 1
-
-
 def _severity_value(table: SeverityTable, severity: Any) -> Any:
     level = _validate_severity(severity)
     return table[level]
@@ -301,26 +292,10 @@ def _split_seed(seed: SeedLike | None, count: int) -> tuple[SeedKey, ...]:
     )
 
 
-def _seed_from_index(seed: SeedLike, index: int, salt: int = 0) -> SeedKey:
-    base = _normalize_seed(seed)
-    first = int(base[0])
-    second = (int(base[1] if len(base) > 1 else 0) + int(index) + int(salt)) % _MAX_SEED
-    return (first, second)
-
-
 def _as_tc(x: Any) -> tuple[np.ndarray, int]:
-    arr = np.asarray(x, dtype=np.float32)
-    if arr.ndim == 1:
-        return arr[:, np.newaxis], 1
-    if arr.ndim == 2:
-        return arr, 2
-    raise ValueError("Audio corruption input must have shape [T] or [T, C].")
-
-
-def _restore_rank(x: np.ndarray, rank: int) -> np.ndarray:
-    if rank == 1:
-        return np.ascontiguousarray(x[:, 0], dtype=np.float32)
-    return np.ascontiguousarray(x, dtype=np.float32)
+    return _signal_as_tc(
+        x, error_message="Audio corruption input must have shape [T] or [T, C]."
+    )
 
 
 def _sample_rate(config: Mapping[str, Any] | None, default: int = 32000) -> float:
@@ -579,8 +554,6 @@ __all__ = [
     "_rfft_filter",
     "_rng_from_seed",
     "_sample_rate",
-    "_seed_from_index",
-    "_severity_index",
     "_severity_value",
     "_split_seed",
     "_validate_severity",

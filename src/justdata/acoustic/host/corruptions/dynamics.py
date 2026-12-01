@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from justdata.acoustic.host._signal import _compress_drc_db
 from justdata.acoustic.host.corruptions.registry import (
-    _EPS,
     SeedLike,
     _severity_value,
     register_audio_corruption,
@@ -42,15 +42,11 @@ def dynamic_range_compression(
     config: Mapping[str, Any] | None = None,
 ) -> np.ndarray:
     del seed, config
-    threshold_db = np.float32(_severity_value(DRC_THRESHOLD_DB, severity))
-    ratio = np.float32(_severity_value(DRC_RATIO, severity))
-    x = np.asarray(audio_or_features, dtype=np.float32)
-    magnitude = np.abs(x)
-    level_db = np.float32(20.0) * np.log10(magnitude + np.float32(_EPS))
-    over = level_db - threshold_db
-    gain_db = np.where(over > 0.0, over / ratio - over, np.float32(0.0))
-    gain = np.power(np.float32(10.0), gain_db / np.float32(20.0))
-    return np.ascontiguousarray(np.sign(x) * magnitude * gain, dtype=np.float32)
+    return _compress_drc_db(
+        audio_or_features,
+        _severity_value(DRC_THRESHOLD_DB, severity),
+        _severity_value(DRC_RATIO, severity),
+    )
 
 
 __all__ = [

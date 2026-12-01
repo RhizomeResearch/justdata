@@ -9,7 +9,7 @@ extras remain isolated.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import io
 import os
@@ -301,7 +301,7 @@ def _decode_av(
 class AudioDecoder:
     """Bounded host audio decoder routing WAV/FLAC/OGG via ``soundfile`` and containers via ``av``."""
 
-    max_samples: int = _MAX_DECODED_AUDIO_SAMPLES
+    max_samples: int | None = _MAX_DECODED_AUDIO_SAMPLES
     desired_channels: int | None = None
     allow_ffmpeg: bool = True
 
@@ -321,9 +321,53 @@ class AudioDecoder:
         ext: str | None,
         magic: str | None,
     ) -> bool:
-        if ext in AV_EXTENSIONS or magic in AV_EXTENSIONS:
-            return True
-        return False
+        return ext in AV_EXTENSIONS or magic in AV_EXTENSIONS
+
+    def _decode_with_fallback(
+        self,
+        source_factory: Callable[[], str | os.PathLike[str] | io.BytesIO],
+        *,
+        ext: str | None,
+        magic: str | None,
+        label: str,
+    ) -> tuple[np.ndarray, np.int32]:
+        assert self.max_samples is not None
+        if self._should_use_av(ext=ext, magic=magic):
+            if not self.allow_ffmpeg:
+                raise ValueError(
+                    f"{label} requires the optional acoustic-ffmpeg (av) decoder, "
+                    "which is disabled on this AudioDecoder."
+                )
+            return _decode_av(
+                source_factory(),
+                label=label,
+                max_samples=self.max_samples,
+                desired_channels=self.desired_channels,
+            )
+
+        sf = _import_soundfile()
+        try:
+            return _decode_soundfile(
+                source_factory(),
+                label=label,
+                max_samples=self.max_samples,
+                desired_channels=self.desired_channels,
+            )
+        except sf.LibsndfileError as exc:
+            if not self.allow_ffmpeg:
+                raise ValueError(f"Failed to decode {label}: {exc}") from exc
+            try:
+                return _decode_av(
+                    source_factory(),
+                    label=label,
+                    max_samples=self.max_samples,
+                    desired_channels=self.desired_channels,
+                )
+            except ImportError:
+                raise ValueError(
+                    f"Failed to decode {label} with soundfile ({exc}); "
+                    "install the acoustic-ffmpeg extra (av) for MP4/M4A/AAC/WebM containers."
+                ) from exc
 
     def decode_bytes(
         self,
@@ -340,44 +384,12 @@ class AudioDecoder:
         if len(contents) == 0:
             raise ValueError(f"{source} audio bytes are empty.")
 
-        ext = _normalize_format_hint(format_hint)
-        magic = _sniff_container_magic(contents)
-        if self._should_use_av(ext=ext, magic=magic):
-            if not self.allow_ffmpeg:
-                raise ValueError(
-                    f"{source} requires the optional acoustic-ffmpeg (av) decoder, "
-                    "which is disabled on this AudioDecoder."
-                )
-            return _decode_av(
-                io.BytesIO(contents),
-                label=source,
-                max_samples=self.max_samples,
-                desired_channels=self.desired_channels,
-            )
-
-        sf = _import_soundfile()
-        try:
-            return _decode_soundfile(
-                io.BytesIO(contents),
-                label=source,
-                max_samples=self.max_samples,
-                desired_channels=self.desired_channels,
-            )
-        except sf.LibsndfileError as exc:
-            if not self.allow_ffmpeg:
-                raise ValueError(f"Failed to decode {source}: {exc}") from exc
-            try:
-                return _decode_av(
-                    io.BytesIO(contents),
-                    label=source,
-                    max_samples=self.max_samples,
-                    desired_channels=self.desired_channels,
-                )
-            except ImportError:
-                raise ValueError(
-                    f"Failed to decode {source} with soundfile ({exc}); "
-                    "install the acoustic-ffmpeg extra (av) for MP4/M4A/AAC/WebM containers."
-                ) from exc
+        return self._decode_with_fallback(
+            lambda: io.BytesIO(contents),
+            ext=_normalize_format_hint(format_hint),
+            magic=_sniff_container_magic(contents),
+            label=source,
+        )
 
     def decode_file(
         self,
@@ -399,42 +411,13 @@ class AudioDecoder:
             with file_path.open("rb") as handle:
                 magic = _sniff_container_magic(handle.read(16))
 
-        if self._should_use_av(ext=ext, magic=magic):
-            if not self.allow_ffmpeg:
-                raise ValueError(
-                    f"{label} requires the optional acoustic-ffmpeg (av) decoder, "
-                    "which is disabled on this AudioDecoder."
-                )
-            return _decode_av(
-                os.fspath(file_path),
-                label=label,
-                max_samples=self.max_samples,
-                desired_channels=self.desired_channels,
-            )
-
-        sf = _import_soundfile()
-        try:
-            return _decode_soundfile(
-                os.fspath(file_path),
-                label=label,
-                max_samples=self.max_samples,
-                desired_channels=self.desired_channels,
-            )
-        except sf.LibsndfileError as exc:
-            if not self.allow_ffmpeg:
-                raise ValueError(f"Failed to decode {label}: {exc}") from exc
-            try:
-                return _decode_av(
-                    os.fspath(file_path),
-                    label=label,
-                    max_samples=self.max_samples,
-                    desired_channels=self.desired_channels,
-                )
-            except ImportError:
-                raise ValueError(
-                    f"Failed to decode {label} with soundfile ({exc}); "
-                    "install the acoustic-ffmpeg extra (av) for MP4/M4A/AAC/WebM containers."
-                ) from exc
+        file_str = os.fspath(file_path)
+        return self._decode_with_fallback(
+            lambda: file_str,
+            ext=ext,
+            magic=magic,
+            label=label,
+        )
 
     def decode_payload(
         self,
@@ -507,6 +490,7 @@ class AudioDecoder:
         source: str,
         layout_hint: LayoutHint = "auto",
     ) -> np.ndarray:
+        assert self.max_samples is not None
         raw = np.asarray(array)
         if int(raw.size) > self.max_samples:
             raise ValueError(
@@ -526,7 +510,7 @@ def decode_wav_bytes(
 ) -> tuple[np.ndarray, np.int32]:
     """Decode WAV bytes to contiguous ``float32 [T, C]`` and ``int32`` sample rate."""
     decoder = AudioDecoder(
-        max_samples=_resolve_max_samples(max_samples),
+        max_samples=max_samples,
         desired_channels=desired_channels,
         allow_ffmpeg=False,
     )
@@ -541,7 +525,7 @@ def decode_wav_file(
 ) -> tuple[np.ndarray, np.int32]:
     """Decode a WAV file on disk to contiguous ``float32 [T, C]`` and ``int32`` sample rate."""
     decoder = AudioDecoder(
-        max_samples=_resolve_max_samples(max_samples),
+        max_samples=max_samples,
         desired_channels=desired_channels,
         allow_ffmpeg=False,
     )
@@ -558,7 +542,7 @@ def decode_audio_bytes(
 ) -> tuple[np.ndarray, np.int32]:
     """Decode encoded audio bytes using ``AudioDecoder``."""
     decoder = AudioDecoder(
-        max_samples=_resolve_max_samples(max_samples),
+        max_samples=max_samples,
         desired_channels=desired_channels,
         allow_ffmpeg=allow_ffmpeg,
     )
@@ -575,7 +559,7 @@ def decode_audio_file(
 ) -> tuple[np.ndarray, np.int32]:
     """Decode an audio file on disk using ``AudioDecoder``."""
     decoder = AudioDecoder(
-        max_samples=_resolve_max_samples(max_samples),
+        max_samples=max_samples,
         desired_channels=desired_channels,
         allow_ffmpeg=allow_ffmpeg,
     )
@@ -594,7 +578,7 @@ def decode_audio_payload(
 ) -> tuple[np.ndarray, np.int32]:
     """Decode any supported audio payload via ``AudioDecoder``."""
     decoder = AudioDecoder(
-        max_samples=_resolve_max_samples(max_samples),
+        max_samples=max_samples,
         desired_channels=desired_channels,
         allow_ffmpeg=allow_ffmpeg,
     )
@@ -614,7 +598,7 @@ class DecodeAudioTransform:
     path_key: str = PATH
     output_key: str = WAVEFORM
     sample_rate_key: str = SAMPLE_RATE
-    max_samples: int = _MAX_DECODED_AUDIO_SAMPLES
+    max_samples: int | None = _MAX_DECODED_AUDIO_SAMPLES
     desired_channels: int | None = None
     allow_ffmpeg: bool = True
     format_hint: str | None = None

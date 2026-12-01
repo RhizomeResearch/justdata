@@ -12,23 +12,23 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 import hashlib
-import json
 import math
-import operator
 import os
 import sys
 import threading
-from typing import TYPE_CHECKING, Any, get_args
+from typing import Any, get_args
 import weakref
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
 from justdata.core.metadata import (
     MetadataMode,
-    json_value,
+    MetadataSidecar,
+    combined_view_metadata,
+    derive_row_id,
     numeric_metadata,
-    stable_int64_hash,
+    validate_sidecar_usage,
 )
 from justdata.core.protocols import (
     ArraySpec,
@@ -36,10 +36,8 @@ from justdata.core.protocols import (
     HostTransform,
     RecordSource,
 )
+from justdata.core.sources import normalize_record_index
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
-
-if TYPE_CHECKING:
-    from justdata.core.metadata import MetadataSidecar
 
 SHM_MIN_NBYTES = 65_536
 _FEISTEL_ROUNDS = 4
@@ -58,24 +56,6 @@ _WORKER_CLAMP_LOCK = threading.Lock()
 
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _rebuild_host_worker_error(
@@ -209,7 +189,7 @@ class ConcatRecordSource:
 
     def locate(self, index: int) -> tuple[int, int]:
         """Map global index to ``(source_index, local_index)`` in O(log K)."""
-        norm_idx = _normalize_index(index, self._total)
+        norm_idx = normalize_record_index(index, self._total)
         src_idx = bisect_right(self._offsets, norm_idx) - 1
         return src_idx, norm_idx - self._offsets[src_idx]
 
@@ -237,8 +217,7 @@ class ConcatRecordSource:
             if self._split_names is not None:
                 entry["split"] = self._split_names[idx]
             entries.append(entry)
-        payload = canonical_config_json({"kind": "concat", "sources": entries})
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return canonical_config_sha256({"kind": "concat", "sources": entries})
 
 
 class IndexedRecordSource:
@@ -292,15 +271,15 @@ class IndexedRecordSource:
         return int(self._indices.shape[0])
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        norm_idx = _normalize_index(index, int(self._indices.shape[0]))
+        norm_idx = normalize_record_index(index, int(self._indices.shape[0]))
         return self._source[int(self._indices[norm_idx])]
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        norm_idx = _normalize_index(index, int(self._indices.shape[0]))
+        norm_idx = normalize_record_index(index, int(self._indices.shape[0]))
         return self._source.get_record_metadata(int(self._indices[norm_idx]))
 
     def source_digest(self) -> str:
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "indexed",
                 "source_digest": self._source.source_digest(),
@@ -308,7 +287,6 @@ class IndexedRecordSource:
                 "count": int(self._indices.shape[0]),
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def compute_epoch_cardinality(
@@ -563,57 +541,6 @@ def check_dev_shm_preflight(
         )
 
 
-def _view_key(metadata: Mapping[str, Any]) -> int:
-    encoded = json.dumps(
-        json_value(metadata),
-        ensure_ascii=False,
-        sort_keys=True,
-        allow_nan=False,
-        separators=(",", ":"),
-    )
-    return stable_int64_hash(encoded) or 1
-
-
-def _derive_row_id(
-    raw_metadata: Mapping[str, Any] | None, global_record_index: int
-) -> np.int64:
-    if isinstance(raw_metadata, Mapping):
-        existing = raw_metadata.get("row_id")
-        if isinstance(existing, (int, np.integer)) and not isinstance(
-            existing, (bool, np.bool_)
-        ):
-            return np.int64(int(existing))
-        if all(
-            raw_metadata.get(k) is not None for k in ("dataset", "split", "clip_id")
-        ):
-            composite = (
-                f"{raw_metadata['dataset']}::{raw_metadata['split']}::"
-                f"{raw_metadata['clip_id']}"
-            )
-            return np.int64(stable_int64_hash(composite))
-        example_id = raw_metadata.get("example_id")
-        if example_id is not None:
-            if isinstance(example_id, (int, np.integer)) and not isinstance(
-                example_id, (bool, np.bool_)
-            ):
-                iv = int(example_id)
-                if 0 <= iv < (1 << 63):
-                    return np.int64(iv)
-            return np.int64(stable_int64_hash(example_id))
-    return np.int64(global_record_index)
-
-
-def _combined_view_metadata(
-    view_descriptors: tuple[Mapping[str, Any], ...],
-) -> dict[str, Any] | None:
-    if not view_descriptors:
-        return None
-    if len(view_descriptors) == 1:
-        single = dict(view_descriptors[0])
-        return single or None
-    return {"views": [dict(desc) for desc in view_descriptors]}
-
-
 def _reserved_view_id_error(location: str) -> ValueError:
     # view_id names the plan view; a record-supplied value would disagree with the
     # MetadataSidecar, which rejects the same key.
@@ -624,10 +551,10 @@ def _reserved_view_id_error(location: str) -> ValueError:
 
 
 def _derive_static_view_id(view_descriptors: tuple[Mapping[str, Any], ...]) -> np.int64:
-    view_meta = _combined_view_metadata(view_descriptors)
+    view_meta = combined_view_metadata(view_descriptors)
     if not view_meta:
         return np.int64(0)
-    return np.int64(_view_key(view_meta))
+    return np.int64(MetadataSidecar.view_key(view_meta))
 
 
 def _set_nested(root: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
@@ -871,7 +798,9 @@ def _normalize_worker_sample(
             numeric_meta = (
                 numeric_metadata(meta_mapping) if meta_mapping is not None else {}
             )
-            numeric_meta["row_id"] = _derive_row_id(meta_mapping, global_record_index)
+            numeric_meta["row_id"] = np.int64(
+                derive_row_id(meta_mapping, global_record_index)
+            )
             numeric_meta["view_id"] = static_view_id
             out["metadata"] = numeric_meta
         else:
@@ -885,7 +814,42 @@ def _normalize_worker_sample(
     return out
 
 
-class _SlotExecuteTransform:
+class _WorkerTransformBase:
+    """Shared worker unpickling isolation, thread-clamping, and attributed source reads."""
+
+    _source: RecordSource
+    _source_name: str
+    _split_name: str
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        if _IN_GRAIN_WORKER:
+            assert_worker_isolation()
+            if _WORKER_INTRA_OP_THREADS is not None:
+                _apply_worker_thread_limits(_WORKER_INTRA_OP_THREADS)
+
+    def _read_source_record(self, index: int) -> dict[str, Any]:
+        try:
+            return self._source[index]
+        except HostWorkerError:
+            raise
+        except Exception as exc:
+            src_lbl, split_lbl, rec_id, path_str = _extract_error_context(
+                self._source, index, None, self._source_name, self._split_name
+            )
+            raise HostWorkerError(
+                f"RecordSource.__getitem__ failed for record {rec_id!r} "
+                f"(source={src_lbl!r}, split={split_lbl!r}, pid={os.getpid()}): {exc}",
+                source=src_lbl,
+                split=split_lbl,
+                record_id=rec_id,
+                path=path_str,
+                worker_pid=os.getpid(),
+                stage="source_getitem",
+            ) from exc
+
+
+class _SlotExecuteTransform(_WorkerTransformBase):
     """Per-slot Feistel shuffle, block-interleaved sharding, and HostStage runner."""
 
     def __init__(
@@ -943,13 +907,6 @@ class _SlotExecuteTransform:
         self._source_name = source_name
         self._split_name = split_name
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        if _IN_GRAIN_WORKER:
-            assert_worker_isolation()
-            if _WORKER_INTRA_OP_THREADS is not None:
-                _apply_worker_thread_limits(_WORKER_INTRA_OP_THREADS)
-
     def _map_slot_to_record(self, slot_k: int) -> tuple[int, int, int]:
         rel_b, s = divmod(slot_k, self._host_batch_size)
         b = self._start_batch + rel_b
@@ -995,28 +952,7 @@ class _SlotExecuteTransform:
                 batch_index=batch_index,
             )
 
-        try:
-            sample = self._source[global_record_index]
-        except HostWorkerError:
-            raise
-        except Exception as exc:
-            src_lbl, split_lbl, rec_id, path_str = _extract_error_context(
-                self._source,
-                global_record_index,
-                None,
-                self._source_name,
-                self._split_name,
-            )
-            raise HostWorkerError(
-                f"RecordSource.__getitem__ failed for record {rec_id!r} "
-                f"(source={src_lbl!r}, split={split_lbl!r}, pid={os.getpid()}): {exc}",
-                source=src_lbl,
-                split=split_lbl,
-                record_id=rec_id,
-                path=path_str,
-                worker_pid=os.getpid(),
-                stage="source_getitem",
-            ) from exc
+        sample = self._read_source_record(global_record_index)
 
         sample = _apply_host_transforms(
             sample,
@@ -1208,7 +1144,7 @@ class _PostBatchTransform:
         return batch
 
 
-class _CanonicalRecordTransform:
+class _CanonicalRecordTransform(_WorkerTransformBase):
     """Unbatched canonical 0..N-1 worker transform for ``iter_canonical_records``."""
 
     def __init__(
@@ -1234,34 +1170,10 @@ class _CanonicalRecordTransform:
         self._source_name = source_name
         self._split_name = split_name
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        if _IN_GRAIN_WORKER:
-            assert_worker_isolation()
-            if _WORKER_INTRA_OP_THREADS is not None:
-                _apply_worker_thread_limits(_WORKER_INTRA_OP_THREADS)
-
     def __call__(self, index: int) -> dict[str, Any]:
         _ensure_current_worker_thread_clamped()
         idx = int(index)
-        try:
-            sample = self._source[idx]
-        except HostWorkerError:
-            raise
-        except Exception as exc:
-            src_lbl, split_lbl, rec_id, path_str = _extract_error_context(
-                self._source, idx, None, self._source_name, self._split_name
-            )
-            raise HostWorkerError(
-                f"RecordSource.__getitem__ failed for record {rec_id!r} "
-                f"(source={src_lbl!r}, split={split_lbl!r}, pid={os.getpid()}): {exc}",
-                source=src_lbl,
-                split=split_lbl,
-                record_id=rec_id,
-                path=path_str,
-                worker_pid=os.getpid(),
-                stage="source_getitem",
-            ) from exc
+        sample = self._read_source_record(idx)
 
         sample = _apply_host_transforms(
             sample,
@@ -1556,20 +1468,18 @@ class HostBatchIterator:
 
         view_ids = np.zeros(batch_size, dtype=np.int64)
         if self._sidecar is not None:
-            row_ids = np.zeros(batch_size, dtype=np.int64)
-            for i in range(batch_size):
-                if bool(padding_mask[i]) and int(global_record_index[i]) >= 0:
-                    meta = self._source.get_record_metadata(int(global_record_index[i]))
-                    row_id, view_id = self._sidecar.record_metadata(
-                        meta, view_metadata=self._view_metadata
-                    )
-                    row_ids[i] = row_id
-                    view_ids[i] = view_id
+            row_ids_list, view_ids_list = self._sidecar.record_batch(
+                self._source,
+                global_record_index,
+                padding_mask,
+                view_metadata=self._view_metadata,
+            )
             meta_dict = batch.get("metadata")
             if not isinstance(meta_dict, dict):
                 meta_dict = {}
                 batch["metadata"] = meta_dict
-            meta_dict["row_id"] = row_ids
+            meta_dict["row_id"] = np.asarray(row_ids_list, dtype=np.int64)
+            view_ids = np.asarray(view_ids_list, dtype=np.int64)
             meta_dict["view_id"] = view_ids
         elif (
             self._metadata_mode == "numeric_only"
@@ -1595,6 +1505,49 @@ class HostBatchIterator:
     def close(self) -> None:
         """Stop worker processes, unlink buffered SHM, and flush sidecar updates."""
         self._close_internal(flush_sidecar=True)
+
+
+def _grain_map(map_ds: Any, fn: Callable[[Any], Any]) -> Any:
+    """Apply a callable to a Grain ``MapDataset`` via a lazy ``grain.transforms.Map``."""
+    import grain
+
+    class _CallableMap(grain.transforms.Map):
+        def __init__(self, inner: Callable[[Any], Any]) -> None:
+            self._inner = inner
+
+        def map(self, element: Any) -> Any:
+            return self._inner(element)
+
+    return map_ds.map(_CallableMap(fn))
+
+
+def _start_grain_mp_iterator(
+    map_ds: Any,
+    *,
+    num_workers: int,
+    per_worker_buffer_size: int,
+    intra_op_threads: int | None,
+) -> tuple[Iterator[dict[str, Any]], type[Any]]:
+    """Convert a Grain ``MapDataset`` to a SHM-configured multiprocess iterator."""
+    import grain
+    import grain.experimental as grain_exp
+    import grain.python as grain_py
+
+    iter_ds = map_ds.to_iter_dataset(
+        grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+    )
+    iter_ds = grain_exp.WithOptionsIterDataset(
+        iter_ds,
+        grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
+    )
+    iter_ds = iter_ds.mp_prefetch(
+        grain.MultiprocessingOptions(
+            num_workers=num_workers,
+            per_worker_buffer_size=per_worker_buffer_size,
+        ),
+        worker_init_fn=_WorkerInitFn(intra_op_threads),
+    )
+    return iter(iter_ds), grain_py.SharedMemoryArray
 
 
 def build_host_iterator(
@@ -1641,8 +1594,6 @@ def build_host_iterator(
             f"got {resolved_mode!r}."
         )
     if sidecar is not None:
-        from justdata.core.metadata import validate_sidecar_usage
-
         validate_sidecar_usage(
             sidecar,
             metadata_mode=resolved_mode,
@@ -1668,7 +1619,7 @@ def build_host_iterator(
             f"start_batch ({start_batch}) exceeds epoch cardinality ({global_batches})."
         )
 
-    view_metadata = _combined_view_metadata(plan.view_descriptors)
+    view_metadata = combined_view_metadata(plan.view_descriptors)
     remaining_batches = global_batches - start_batch
     if remaining_batches == 0:
         return HostBatchIterator(
@@ -1685,24 +1636,8 @@ def build_host_iterator(
     num_workers = loader_options.num_workers
     per_worker_buffer_size = loader_options.per_worker_buffer_size
 
-    # Lazy Grain imports keep module-level import of justdata.core.engine JAX-free.
+    # Lazy Grain import keeps module-level import of justdata.core.engine JAX-free.
     import grain
-    import grain.experimental as grain_exp
-    import grain.python as grain_py
-
-    class _SlotMapAdapter(grain.transforms.Map):
-        def __init__(self, fn: _SlotExecuteTransform) -> None:
-            self._fn = fn
-
-        def map(self, element: int) -> dict[str, Any]:
-            return self._fn(element)
-
-    class _PostBatchMapAdapter(grain.transforms.Map):
-        def __init__(self, fn: _PostBatchTransform) -> None:
-            self._fn = fn
-
-        def map(self, element: dict[str, Any]) -> dict[str, Any]:
-            return self._fn(element)
 
     host_schema_leaves = plan.host_schema.to_leaves()
     sentinel_metadata_template = _build_sentinel_metadata_template(
@@ -1764,15 +1699,13 @@ def build_host_iterator(
         )
 
     total_slots = remaining_batches * host_batch_size
-    map_ds = (
-        grain.MapDataset.range(total_slots)
-        .map(_SlotMapAdapter(slot_fn))
-        .batch(
+    map_ds = _grain_map(
+        _grain_map(grain.MapDataset.range(total_slots), slot_fn).batch(
             host_batch_size,
             drop_remainder=False,
             batch_fn=_batch_samples_with_sentinel_reconciliation,
-        )
-        .map(_PostBatchMapAdapter(post_batch_fn))
+        ),
+        post_batch_fn,
     )
 
     if num_workers == 0:
@@ -1787,24 +1720,14 @@ def build_host_iterator(
                 yield batch
 
         raw_iter: Iterator[dict[str, Any]] = _sync_batches()
-        shm_cls = None
+        shm_cls: type[Any] | None = None
     else:
-        iter_ds = map_ds.to_iter_dataset(
-            grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+        raw_iter, shm_cls = _start_grain_mp_iterator(
+            map_ds,
+            num_workers=num_workers,
+            per_worker_buffer_size=per_worker_buffer_size,
+            intra_op_threads=loader_options.intra_op_threads,
         )
-        iter_ds = grain_exp.WithOptionsIterDataset(
-            iter_ds,
-            grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
-        )
-        iter_ds = iter_ds.mp_prefetch(
-            grain.MultiprocessingOptions(
-                num_workers=num_workers,
-                per_worker_buffer_size=per_worker_buffer_size,
-            ),
-            worker_init_fn=_WorkerInitFn(loader_options.intra_op_threads),
-        )
-        raw_iter = iter(iter_ds)
-        shm_cls = grain_py.SharedMemoryArray
 
     return HostBatchIterator(
         raw_iter,
@@ -1916,33 +1839,15 @@ def iter_canonical_records(
 
     def _mp_records() -> Iterator[dict[str, Any]]:
         import grain
-        import grain.experimental as grain_exp
-        import grain.python as grain_py
 
-        class _CanonicalMapAdapter(grain.transforms.Map):
-            def __init__(self, inner: _CanonicalRecordTransform) -> None:
-                self._inner = inner
-
-            def map(self, element: int) -> dict[str, Any]:
-                return self._inner(element)
-
-        map_ds = grain.MapDataset.range(num_examples).map(_CanonicalMapAdapter(fn))
-        iter_ds = map_ds.to_iter_dataset(
-            grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+        map_ds = _grain_map(grain.MapDataset.range(num_examples), fn)
+        raw_iter, shm_cls = _start_grain_mp_iterator(
+            map_ds,
+            num_workers=num_workers,
+            per_worker_buffer_size=per_worker_buffer_size,
+            intra_op_threads=intra_op_threads,
         )
-        iter_ds = grain_exp.WithOptionsIterDataset(
-            iter_ds,
-            grain_exp.DatasetOptions(min_shm_size=SHM_MIN_NBYTES),
-        )
-        iter_ds = iter_ds.mp_prefetch(
-            grain.MultiprocessingOptions(
-                num_workers=num_workers,
-                per_worker_buffer_size=per_worker_buffer_size,
-            ),
-            worker_init_fn=_WorkerInitFn(intra_op_threads),
-        )
-        raw_holder: list[Any] = [iter(iter_ds)]
-        shm_cls = grain_py.SharedMemoryArray
+        raw_holder: list[Any] = [raw_iter]
         try:
             while True:
                 try:

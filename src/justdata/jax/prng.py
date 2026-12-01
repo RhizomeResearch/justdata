@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 import jax
 import jax.numpy as jnp
@@ -38,6 +38,67 @@ def require_key(
     )
 
 
+def make_run_key(seed: int, view: int = 0) -> jax.Array:
+    """Derive a deterministic root JAX PRNG key from ``(seed, view)``."""
+    return jax.random.fold_in(jax.random.key(seed), jnp.uint32(view))
+
+
+def resolve_sample_keys(
+    key: jax.Array | None,
+    batch_size: int,
+    op_name: str,
+) -> jax.Array:
+    """Accept either ``Key[B]`` from ``DeviceStage`` or a single scalar PRNG key."""
+    resolved = require_key(key, op_name)
+    if jax.dtypes.issubdtype(resolved.dtype, jax.dtypes.prng_key):
+        if resolved.ndim == 0:
+            return jax.random.split(resolved, batch_size)
+        if resolved.ndim == 1 and resolved.shape[0] == batch_size:
+            return resolved
+        raise ValueError(
+            f"{op_name} expected a scalar PRNG key or Key[{batch_size}], "
+            f"got shape {resolved.shape}."
+        )
+    if resolved.ndim == 1 and resolved.shape == (2,):
+        return jax.random.split(resolved, batch_size)
+    if resolved.ndim == 2 and resolved.shape == (batch_size, 2):
+        return resolved
+    raise ValueError(
+        f"{op_name} expected a PRNG key of shape (2,) or ({batch_size}, 2), "
+        f"got shape {resolved.shape}."
+    )
+
+
+def _split_array_words(
+    arr: Any,
+    xp: Any,
+    *,
+    name: str,
+) -> tuple[Any, Any, Any]:
+    if xp.issubdtype(arr.dtype, xp.bool_) or not xp.issubdtype(arr.dtype, xp.integer):
+        raise TypeError(f"`{name}` must have an integer dtype, got {arr.dtype!r}.")
+    if arr.dtype.itemsize == 8:
+        if xp.issubdtype(arr.dtype, xp.signedinteger):
+            is_neg = (arr < 0).astype(xp.uint32)
+            u64 = arr.astype(xp.uint64)
+        else:
+            is_neg = xp.zeros(arr.shape, dtype=xp.uint32)
+            u64 = arr
+        hi = (u64 >> xp.uint64(32)).astype(xp.uint32)
+        lo = (u64 & xp.uint64(_U32_MASK)).astype(xp.uint32)
+        return is_neg, hi, lo
+    if xp.issubdtype(arr.dtype, xp.signedinteger):
+        i32 = arr.astype(xp.int32)
+        is_neg = (i32 < 0).astype(xp.uint32)
+        hi = xp.where(i32 < 0, xp.uint32(_U32_MASK), xp.uint32(0))
+        lo = i32.astype(xp.uint32)
+        return is_neg, hi, lo
+    is_neg = xp.zeros(arr.shape, dtype=xp.uint32)
+    hi = xp.zeros(arr.shape, dtype=xp.uint32)
+    lo = arr.astype(xp.uint32)
+    return is_neg, hi, lo
+
+
 def _split_int64_words(
     value: IntLike,
     *,
@@ -63,58 +124,11 @@ def _split_int64_words(
         return is_neg, hi, lo
 
     if isinstance(value, np.ndarray):
-        if value.dtype == np.bool_ or not np.issubdtype(value.dtype, np.integer):
-            raise TypeError(
-                f"`{name}` must have an integer dtype, got {value.dtype!r}."
-            )
-        if value.dtype.itemsize == 8:
-            if np.issubdtype(value.dtype, np.signedinteger):
-                is_neg_np = (value < 0).astype(np.uint32)
-                u64_np = value.astype(np.uint64)
-            else:
-                is_neg_np = np.zeros(value.shape, dtype=np.uint32)
-                u64_np = value
-            hi_np = (u64_np >> np.uint64(32)).astype(np.uint32)
-            lo_np = (u64_np & np.uint64(_U32_MASK)).astype(np.uint32)
-        elif np.issubdtype(value.dtype, np.signedinteger):
-            i32_np = value.astype(np.int32)
-            is_neg_np = (i32_np < 0).astype(np.uint32)
-            hi_np = np.where(i32_np < 0, np.uint32(_U32_MASK), np.uint32(0))
-            lo_np = i32_np.astype(np.uint32)
-        else:
-            is_neg_np = np.zeros(value.shape, dtype=np.uint32)
-            hi_np = np.zeros(value.shape, dtype=np.uint32)
-            lo_np = value.astype(np.uint32)
+        # Split 64-bit NumPy arrays before jnp.asarray so jax_enable_x64=False never truncates them.
+        is_neg_np, hi_np, lo_np = _split_array_words(value, np, name=name)
         return jnp.asarray(is_neg_np), jnp.asarray(hi_np), jnp.asarray(lo_np)
 
-    arr = jnp.asarray(value)
-    if jnp.issubdtype(arr.dtype, jnp.bool_) or not jnp.issubdtype(
-        arr.dtype, jnp.integer
-    ):
-        raise TypeError(f"`{name}` must have an integer dtype, got {arr.dtype!r}.")
-
-    if arr.dtype.itemsize == 8:
-        if jnp.issubdtype(arr.dtype, jnp.signedinteger):
-            is_neg = (arr < 0).astype(jnp.uint32)
-            u64 = arr.astype(jnp.uint64)
-        else:
-            is_neg = jnp.zeros(arr.shape, dtype=jnp.uint32)
-            u64 = arr
-        hi = (u64 >> jnp.uint64(32)).astype(jnp.uint32)
-        lo = (u64 & jnp.uint64(_U32_MASK)).astype(jnp.uint32)
-        return is_neg, hi, lo
-
-    if jnp.issubdtype(arr.dtype, jnp.signedinteger):
-        i32 = arr.astype(jnp.int32)
-        is_neg = (i32 < 0).astype(jnp.uint32)
-        hi = jnp.where(i32 < 0, jnp.uint32(_U32_MASK), jnp.uint32(0))
-        lo = i32.astype(jnp.uint32)
-        return is_neg, hi, lo
-
-    is_neg = jnp.zeros(arr.shape, dtype=jnp.uint32)
-    hi = jnp.zeros(arr.shape, dtype=jnp.uint32)
-    lo = arr.astype(jnp.uint32)
-    return is_neg, hi, lo
+    return _split_array_words(jnp.asarray(value), jnp, name=name)
 
 
 def _fold_words(
@@ -215,5 +229,7 @@ __all__ = [
     "IntLike",
     "fold_batch_key",
     "fold_sample_keys",
+    "make_run_key",
     "require_key",
+    "resolve_sample_keys",
 ]

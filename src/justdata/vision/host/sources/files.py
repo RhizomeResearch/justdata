@@ -3,39 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import operator
 import os
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import file_stat_entry, normalize_record_index
 from justdata.vision.host.decode import (
     MaskDtype,
     decode_mask_payload,
     decode_rgb_file,
     validate_image_file,
 )
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _normalize_mask_dtype(
@@ -47,19 +27,6 @@ def _normalize_mask_dtype(
     if np_dtype == np.dtype(np.uint16):
         return "uint16"
     raise ValueError("mask_dtype must be uint8 or uint16")
-
-
-def _file_stat_entry(path_str: str) -> dict[str, Any]:
-    path = Path(path_str)
-    try:
-        st = path.stat()
-    except OSError:
-        return {"path": path_str, "exists": False}
-    return {
-        "path": path_str,
-        "size": int(st.st_size),
-        "mtime_ns": int(st.st_mtime_ns),
-    }
 
 
 class FilePairRecordSource:
@@ -140,7 +107,7 @@ class FilePairRecordSource:
         return len(self._image_paths)
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, len(self._image_paths))
+        idx = normalize_record_index(index, len(self._image_paths))
         image_path = self._image_paths[idx]
         meta: dict[str, Any] = {
             "dataset": self._dataset_name,
@@ -156,7 +123,7 @@ class FilePairRecordSource:
         return meta
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, len(self._image_paths))
+        idx = normalize_record_index(index, len(self._image_paths))
         image = decode_rgb_file(
             self._image_paths[idx],
             max_bytes=self._max_bytes,
@@ -182,11 +149,11 @@ class FilePairRecordSource:
     def source_digest(self) -> str:
         entries: list[dict[str, Any]] = []
         for idx, image_path in enumerate(self._image_paths):
-            entry: dict[str, Any] = {"image": _file_stat_entry(image_path)}
+            entry: dict[str, Any] = {"image": file_stat_entry(image_path)}
             if self._labels is not None:
                 entry["label"] = self._labels[idx]
             if self._mask_paths is not None:
-                entry["mask"] = _file_stat_entry(self._mask_paths[idx])
+                entry["mask"] = file_stat_entry(self._mask_paths[idx])
             if self._metadata is not None:
                 # Per-record metadata overrides record identifiers (e.g. example_id),
                 # so it is part of the source identity.
@@ -195,7 +162,7 @@ class FilePairRecordSource:
                     for key, value in self._metadata[idx].items()
                 }
             entries.append(entry)
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "file_pair",
                 "dataset": self._dataset_name,
@@ -204,7 +171,6 @@ class FilePairRecordSource:
                 "records": entries,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 __all__ = ["FilePairRecordSource"]

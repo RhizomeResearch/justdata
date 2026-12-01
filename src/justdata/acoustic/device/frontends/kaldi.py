@@ -2,31 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import dataclasses
 from typing import Any
 
 import jax
 
+from justdata.acoustic.configs import _as_dict_if_structured
 from justdata.acoustic.device.frontends.log import compress_log
 from justdata.acoustic.device.frontends.mel import mel_spectrogram
 from justdata.acoustic.device.normalization import apply_feature_normalization
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _as_dict(obj: Any) -> dict[str, Any]:
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    if isinstance(obj, Mapping):
-        return dict(obj)
-    raise TypeError(f"Expected a dataclass or mapping, got {type(obj).__name__}.")
+from justdata.core.specs import get_config_field as _get_field
 
 
 def kaldi_fbank(
@@ -40,7 +24,7 @@ def kaldi_fbank(
     if mel_cfg is None:
         raise ValueError("kaldi_fbank frontend requires config.mel")
 
-    mel_dict = _as_dict(mel_cfg)
+    mel_dict = _as_dict_if_structured(mel_cfg)
     mel_dict["filterbank_impl"] = "kaldi_compatible"
     mel_dict["mel_scale"] = "htk"
     mel_dict["mel_norm"] = "none"

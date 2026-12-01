@@ -8,14 +8,7 @@ from typing import Any
 import numpy as np
 
 
-def _labels(values: Any) -> np.ndarray:
-    arr = np.asarray(values)
-    if arr.ndim > 1:
-        return np.argmax(arr, axis=-1)
-    return arr.astype(np.int64)
-
-
-def _predictions(values: Any) -> np.ndarray:
+def _as_class_indices(values: Any) -> np.ndarray:
     arr = np.asarray(values)
     if arr.ndim > 1:
         return np.argmax(arr, axis=-1)
@@ -27,8 +20,8 @@ def macro_classwise_accuracy(
     y_pred: Any,
     num_classes: int = 10,
 ) -> float:
-    true = _labels(y_true)
-    pred = _predictions(y_pred)
+    true = _as_class_indices(y_true)
+    pred = _as_class_indices(y_pred)
 
     class_acc: list[float] = []
     for class_id in range(num_classes):
@@ -45,8 +38,8 @@ def _group_accuracy(
     y_pred: Any,
     groups: Sequence[Any],
 ) -> dict[Any, float]:
-    true = _labels(y_true)
-    pred = _predictions(y_pred)
+    true = _as_class_indices(y_true)
+    pred = _as_class_indices(y_pred)
     group_values = np.asarray(groups)
     result: dict[Any, float] = {}
     for group in sorted(set(group_values.tolist()), key=str):
@@ -76,12 +69,14 @@ def confusion_matrix(
     y_pred: Any,
     num_classes: int = 10,
 ) -> np.ndarray:
-    true = _labels(y_true)
-    pred = _predictions(y_pred)
+    true = _as_class_indices(y_true).reshape(-1)
+    pred = _as_class_indices(y_pred).reshape(-1)
+    n = min(true.size, pred.size)
+    true, pred = true[:n], pred[:n]
     matrix = np.zeros((num_classes, num_classes), dtype=np.int64)
-    for target, prediction in zip(true, pred):
-        if 0 <= target < num_classes and 0 <= prediction < num_classes:
-            matrix[int(target), int(prediction)] += 1
+    valid = (true >= 0) & (true < num_classes) & (pred >= 0) & (pred < num_classes)
+    if np.any(valid):
+        np.add.at(matrix, (true[valid], pred[valid]), 1)
     return matrix
 
 

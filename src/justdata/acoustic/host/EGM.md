@@ -70,9 +70,11 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[waveform_augment.py:speed_perturb]`, `[waveform_augment.py:codec_simulation]`), and compilers
     `[waveform_augment.py:normalize_waveform_augment_specs]`, `[waveform_augment.py:build_waveform_augment_transforms]`,
     `[waveform_augment.py:apply_waveform_augmentations]`.
-  - Shared pure-NumPy DSP helpers in `_signal.py` (`[_signal.py:_EPS]`, `[_signal.py:_fit_length]`,
+  - Shared pure-NumPy DSP and seeding helpers in `_signal.py` (`[_signal.py:SeedLike]`, `[_signal.py:_EPS]`,
+    `[_signal.py:_resolve_rng]`, `[_signal.py:_as_tc]`, `[_signal.py:_restore_rank]`, `[_signal.py:_fit_length]`,
     `[_signal.py:_convolve_channels]`, `[_signal.py:_normalize_noise]`, `[_signal.py:_add_at_snr]`,
-    `[_signal.py:_pink_noise]`, `[_signal.py:_resize_time]`).
+    `[_signal.py:_pink_noise]`, `[_signal.py:_colored_noise_from_rng]`, `[_signal.py:_quantize_unit]`,
+    `[_signal.py:_mulaw_roundtrip]`, `[_signal.py:_compress_drc_db]`, `[_signal.py:_resize_time]`).
 - **Subdirectories**:
   - `./sources/EGM.md`: Hugging Face (`hf_audio:`), local manifest (`local_audio:`), and DCASE 2025 Task 1
     (`dcase2025:`) `RecordSource`s.

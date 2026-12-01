@@ -11,9 +11,10 @@ import jax
 import jax.numpy as jnp
 
 from justdata.core.protocols import OpScope
-from justdata.jax.prng import require_key
+from justdata.jax.prng import resolve_sample_keys
 from justdata.vision.device.normalize import (
     PadMode,
+    _restore_constant_pad_border,
     _validate_keys,
     _validate_pad_value,
 )
@@ -84,32 +85,6 @@ def _validate_prob_tuple(probs: Sequence[float], *, name: str) -> tuple[float, .
         raise ValueError(f"`{name}` must be a non-empty sequence of probabilities.")
     return tuple(
         _validate_probability(p, name=f"{name}[{i}]") for i, p in enumerate(probs)
-    )
-
-
-def _resolve_sample_keys(
-    key: jax.Array | None,
-    batch_size: int,
-    op_name: str,
-) -> jax.Array:
-    """Accept either ``Key[B]`` from ``DeviceStage`` or a single scalar key."""
-    resolved = require_key(key, op_name)
-    if jax.dtypes.issubdtype(resolved.dtype, jax.dtypes.prng_key):
-        if resolved.ndim == 0:
-            return jax.random.split(resolved, batch_size)
-        if resolved.ndim == 1 and resolved.shape[0] == batch_size:
-            return resolved
-        raise ValueError(
-            f"{op_name} expected a scalar PRNG key or Key[{batch_size}], "
-            f"got shape {resolved.shape}."
-        )
-    if resolved.ndim == 1 and resolved.shape == (2,):
-        return jax.random.split(resolved, batch_size)
-    if resolved.ndim == 2 and resolved.shape == (batch_size, 2):
-        return resolved
-    raise ValueError(
-        f"{op_name} expected a PRNG key of shape (2,) or ({batch_size}, 2), "
-        f"got shape {resolved.shape}."
     )
 
 
@@ -476,6 +451,55 @@ def _color_jitter_single(
     return jnp.where(should_apply, out, img)
 
 
+def _random_grayscale_single(
+    image: jax.Array,
+    sample_key: jax.Array,
+    probability: float | jax.Array,
+) -> jax.Array:
+    apply_gray = jax.random.uniform(sample_key, (), dtype=jnp.float32) < jnp.asarray(
+        probability, dtype=jnp.float32
+    )
+    return jnp.where(apply_gray, rgb_to_grayscale_3ch(image), image)
+
+
+def _random_solarize_single(
+    image: jax.Array,
+    sample_key: jax.Array,
+    probability: float | jax.Array,
+    threshold: float | jax.Array,
+) -> jax.Array:
+    apply_sol = jax.random.uniform(sample_key, (), dtype=jnp.float32) < jnp.asarray(
+        probability, dtype=jnp.float32
+    )
+    return jnp.where(
+        apply_sol,
+        solarize_image(image, jnp.asarray(threshold, dtype=jnp.float32)),
+        image,
+    )
+
+
+def _random_blur_single(
+    image: jax.Array,
+    k_gate: jax.Array,
+    k_sigma: jax.Array,
+    *,
+    probability: float | jax.Array,
+    sigma_range: tuple[float, float],
+    padding: PadMode = "REFLECT",
+) -> jax.Array:
+    should_blur = jax.random.uniform(k_gate, (), dtype=jnp.float32) < jnp.asarray(
+        probability, dtype=jnp.float32
+    )
+    lo, hi = sigma_range
+    sigma = (
+        jnp.float32(lo)
+        if lo == hi
+        else jax.random.uniform(k_sigma, (), dtype=jnp.float32, minval=lo, maxval=hi)
+    )
+    blurred = _gaussian_blur_9x9_hwc(image, sigma, padding=padding)
+    return jnp.where(should_blur, blurred, image)
+
+
 def _apply_per_sample_images(
     images: jax.Array,
     sample_keys: jax.Array,
@@ -495,6 +519,30 @@ def _apply_per_sample_images(
     raise ValueError(
         f"Expected 4D [B, H, W, 3] or 5D [B, K, H, W, 3] image batch, got shape {arr.shape}."
     )
+
+
+def _apply_keyed_per_sample_op(
+    batch: dict[str, Any],
+    keys: tuple[str, ...],
+    key: Any,
+    op_name: str,
+    apply_leaf: Any,
+) -> dict[str, Any]:
+    present = [k for k in keys if k in batch]
+    if not present:
+        return dict(batch)
+
+    batch_size = jnp.asarray(batch[present[0]]).shape[0]
+    sample_keys = resolve_sample_keys(key, batch_size, op_name)
+    out = dict(batch)
+    for idx, img_key in enumerate(present):
+        key_stream = (
+            sample_keys
+            if len(present) == 1
+            else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(sample_keys)
+        )
+        out[img_key] = apply_leaf(batch[img_key], key_stream)
+    return out
 
 
 @dataclass(frozen=True)
@@ -532,24 +580,14 @@ class ColorJitterOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        present = [k for k in self.keys if k in batch]
-        if not present:
-            return dict(batch)
-
-        batch_size = jnp.asarray(batch[present[0]]).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
-        out = dict(batch)
-        for idx, img_key in enumerate(present):
-            key_stream = (
-                sample_keys
-                if len(present) == 1
-                else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(
-                    sample_keys
-                )
-            )
-            out[img_key] = _apply_per_sample_images(
-                batch[img_key],
-                key_stream,
+        return _apply_keyed_per_sample_op(
+            batch,
+            self.keys,
+            key,
+            type(self).__name__,
+            lambda leaf, stream: _apply_per_sample_images(
+                leaf,
+                stream,
                 lambda x, k: _color_jitter_single(
                     x,
                     k,
@@ -559,8 +597,8 @@ class ColorJitterOp:
                     hue=self.hue,
                     probability=self.probability,
                 ),
-            )
-        return out
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -583,29 +621,16 @@ class RandomGrayscaleOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        present = [k for k in self.keys if k in batch]
-        if not present:
-            return dict(batch)
-
-        batch_size = jnp.asarray(batch[present[0]]).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
         prob = jnp.float32(self.probability)
-
-        def _single(img: jax.Array, k: jax.Array) -> jax.Array:
-            apply_gray = jax.random.uniform(k, (), dtype=jnp.float32) < prob
-            return jnp.where(apply_gray, rgb_to_grayscale_3ch(img), img)
-
-        out = dict(batch)
-        for idx, img_key in enumerate(present):
-            key_stream = (
-                sample_keys
-                if len(present) == 1
-                else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(
-                    sample_keys
-                )
-            )
-            out[img_key] = _apply_per_sample_images(batch[img_key], key_stream, _single)
-        return out
+        return _apply_keyed_per_sample_op(
+            batch,
+            self.keys,
+            key,
+            type(self).__name__,
+            lambda leaf, stream: _apply_per_sample_images(
+                leaf, stream, lambda x, k: _random_grayscale_single(x, k, prob)
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -621,16 +646,11 @@ class SolarizeOp:
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.threshold, bool)
-            or not isinstance(self.threshold, (int, float))
-            or not math.isfinite(self.threshold)
-            or not (0.0 <= float(self.threshold) <= 1.0)
-        ):
-            raise ValueError(
-                f"`threshold` must be a finite float in [0, 1], got {self.threshold!r}."
-            )
-        object.__setattr__(self, "threshold", float(self.threshold))
+        object.__setattr__(
+            self,
+            "threshold",
+            _validate_probability(self.threshold, name="threshold"),
+        )
         object.__setattr__(self, "probability", _validate_probability(self.probability))
         object.__setattr__(self, "keys", _validate_keys(self.keys))
 
@@ -639,30 +659,17 @@ class SolarizeOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        present = [k for k in self.keys if k in batch]
-        if not present:
-            return dict(batch)
-
-        batch_size = jnp.asarray(batch[present[0]]).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
         prob = jnp.float32(self.probability)
         thresh = jnp.float32(self.threshold)
-
-        def _single(img: jax.Array, k: jax.Array) -> jax.Array:
-            apply_sol = jax.random.uniform(k, (), dtype=jnp.float32) < prob
-            return jnp.where(apply_sol, solarize_image(img, thresh), img)
-
-        out = dict(batch)
-        for idx, img_key in enumerate(present):
-            key_stream = (
-                sample_keys
-                if len(present) == 1
-                else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(
-                    sample_keys
-                )
-            )
-            out[img_key] = _apply_per_sample_images(batch[img_key], key_stream, _single)
-        return out
+        return _apply_keyed_per_sample_op(
+            batch,
+            self.keys,
+            key,
+            type(self).__name__,
+            lambda leaf, stream: _apply_per_sample_images(
+                leaf, stream, lambda x, k: _random_solarize_single(x, k, prob, thresh)
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -693,39 +700,26 @@ class GaussianBlur9x9Op:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        present = [k for k in self.keys if k in batch]
-        if not present:
-            return dict(batch)
-
-        batch_size = jnp.asarray(batch[present[0]]).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
         prob = jnp.float32(self.probability)
-        lo, hi = self.sigma_range
 
         def _single(img: jax.Array, k: jax.Array) -> jax.Array:
             k_gate, k_sigma = jax.random.split(k)
-            should_blur = jax.random.uniform(k_gate, (), dtype=jnp.float32) < prob
-            sigma = (
-                jnp.float32(lo)
-                if lo == hi
-                else jax.random.uniform(
-                    k_sigma, (), dtype=jnp.float32, minval=lo, maxval=hi
-                )
+            return _random_blur_single(
+                img,
+                k_gate,
+                k_sigma,
+                probability=prob,
+                sigma_range=self.sigma_range,
+                padding=self.padding,
             )
-            blurred = _gaussian_blur_9x9_hwc(img, sigma, padding=self.padding)
-            return jnp.where(should_blur, blurred, img)
 
-        out = dict(batch)
-        for idx, img_key in enumerate(present):
-            key_stream = (
-                sample_keys
-                if len(present) == 1
-                else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(
-                    sample_keys
-                )
-            )
-            out[img_key] = _apply_per_sample_images(batch[img_key], key_stream, _single)
-        return out
+        return _apply_keyed_per_sample_op(
+            batch,
+            self.keys,
+            key,
+            type(self).__name__,
+            lambda leaf, stream: _apply_per_sample_images(leaf, stream, _single),
+        )
 
 
 @dataclass(frozen=True)
@@ -800,16 +794,11 @@ class DINOv2PhotometricOp:
         object.__setattr__(
             self, "blur_sigma_range", _validate_sigma_range(self.blur_sigma_range)
         )
-        if (
-            isinstance(self.solarize_threshold, bool)
-            or not isinstance(self.solarize_threshold, (int, float))
-            or not math.isfinite(self.solarize_threshold)
-            or not (0.0 <= float(self.solarize_threshold) <= 1.0)
-        ):
-            raise ValueError(
-                f"`solarize_threshold` must be in [0, 1], got {self.solarize_threshold!r}."
-            )
-        object.__setattr__(self, "solarize_threshold", float(self.solarize_threshold))
+        object.__setattr__(
+            self,
+            "solarize_threshold",
+            _validate_probability(self.solarize_threshold, name="solarize_threshold"),
+        )
 
     def _transform_crop(
         self,
@@ -828,27 +817,18 @@ class DINOv2PhotometricOp:
             hue=self.hue,
             probability=self.color_jitter_prob,
         )
-
-        should_gray = jax.random.uniform(k_gray, (), dtype=jnp.float32) < jnp.float32(
-            self.grayscale_prob
+        img = _random_grayscale_single(img, k_gray, self.grayscale_prob)
+        img = _random_blur_single(
+            img,
+            k_blur_gate,
+            k_sigma,
+            probability=blur_prob,
+            sigma_range=self.blur_sigma_range,
+            padding="REFLECT",
         )
-        img = jnp.where(should_gray, rgb_to_grayscale_3ch(img), img)
-
-        should_blur = jax.random.uniform(k_blur_gate, (), dtype=jnp.float32) < blur_prob
-        lo, hi = self.blur_sigma_range
-        sigma = (
-            jnp.float32(lo)
-            if lo == hi
-            else jax.random.uniform(
-                k_sigma, (), dtype=jnp.float32, minval=lo, maxval=hi
-            )
+        return _random_solarize_single(
+            img, k_sol, solarize_prob, self.solarize_threshold
         )
-        blurred = _gaussian_blur_9x9_hwc(img, sigma, padding="REFLECT")
-        img = jnp.where(should_blur, blurred, img)
-
-        should_sol = jax.random.uniform(k_sol, (), dtype=jnp.float32) < solarize_prob
-        solarized = solarize_image(img, jnp.float32(self.solarize_threshold))
-        return jnp.where(should_sol, solarized, img)
 
     def _resolve_crop_probs(
         self,
@@ -864,6 +844,34 @@ class DINOv2PhotometricOp:
             f"`{name}` length ({len(probs)}) must be 1 or match crop count ({n_crops})."
         )
 
+    def _transform_crop_stream(
+        self,
+        crops_batch: jax.Array,
+        stream_keys: jax.Array,
+        *,
+        leaf_name: str,
+        blur_probs: tuple[float, ...],
+        blur_name: str,
+        solarize_probs: tuple[float, ...],
+        solarize_name: str,
+    ) -> jax.Array:
+        crops = jnp.asarray(crops_batch, dtype=jnp.float32)
+        if crops.ndim != 5:
+            raise ValueError(
+                f"`{leaf_name}` must have shape [B, n_crops, H, W, 3], got {crops.shape}."
+            )
+        n_crops = crops.shape[1]
+        b_probs = self._resolve_crop_probs(blur_probs, n_crops, blur_name)
+        s_probs = self._resolve_crop_probs(solarize_probs, n_crops, solarize_name)
+
+        def _apply_one(sample_crops: jax.Array, k: jax.Array) -> jax.Array:
+            crop_keys = jax.random.split(k, n_crops)
+            return jax.vmap(self._transform_crop)(
+                sample_crops, crop_keys, b_probs, s_probs
+            )
+
+        return jax.vmap(_apply_one)(crops, stream_keys)
+
     def __call__(
         self,
         batch: dict[str, Any],
@@ -876,51 +884,30 @@ class DINOv2PhotometricOp:
 
         ref = batch[self.global_key] if has_global else batch[self.local_key]
         batch_size = jnp.asarray(ref).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
+        sample_keys = resolve_sample_keys(key, batch_size, type(self).__name__)
         split_keys = jax.vmap(lambda k: jax.random.split(k, 2))(sample_keys)
-        global_keys = split_keys[:, 0]
-        local_keys = split_keys[:, 1]
 
         out = dict(batch)
-
         if has_global:
-            g_crops = jnp.asarray(batch[self.global_key], dtype=jnp.float32)
-            if g_crops.ndim != 5:
-                raise ValueError(
-                    f"`{self.global_key}` must have shape [B, n_global, H, W, 3], "
-                    f"got {g_crops.shape}."
-                )
-            n_global = g_crops.shape[1]
-            g_blur = self._resolve_crop_probs(
-                self.global_blur_probs, n_global, "global_blur_probs"
+            out[self.global_key] = self._transform_crop_stream(
+                batch[self.global_key],
+                split_keys[:, 0],
+                leaf_name=self.global_key,
+                blur_probs=self.global_blur_probs,
+                blur_name="global_blur_probs",
+                solarize_probs=self.global_solarize_probs,
+                solarize_name="global_solarize_probs",
             )
-            g_sol = self._resolve_crop_probs(
-                self.global_solarize_probs, n_global, "global_solarize_probs"
-            )
-
-            def _apply_global(crops: jax.Array, k: jax.Array) -> jax.Array:
-                crop_keys = jax.random.split(k, n_global)
-                return jax.vmap(self._transform_crop)(crops, crop_keys, g_blur, g_sol)
-
-            out[self.global_key] = jax.vmap(_apply_global)(g_crops, global_keys)
-
         if has_local:
-            l_crops = jnp.asarray(batch[self.local_key], dtype=jnp.float32)
-            if l_crops.ndim != 5:
-                raise ValueError(
-                    f"`{self.local_key}` must have shape [B, n_local, H, W, 3], "
-                    f"got {l_crops.shape}."
-                )
-            n_local = l_crops.shape[1]
-            l_blur = jnp.full((n_local,), self.local_blur_prob, dtype=jnp.float32)
-            l_sol = jnp.full((n_local,), self.local_solarize_prob, dtype=jnp.float32)
-
-            def _apply_local(crops: jax.Array, k: jax.Array) -> jax.Array:
-                crop_keys = jax.random.split(k, n_local)
-                return jax.vmap(self._transform_crop)(crops, crop_keys, l_blur, l_sol)
-
-            out[self.local_key] = jax.vmap(_apply_local)(l_crops, local_keys)
-
+            out[self.local_key] = self._transform_crop_stream(
+                batch[self.local_key],
+                split_keys[:, 1],
+                leaf_name=self.local_key,
+                blur_probs=(self.local_blur_prob,),
+                blur_name="local_blur_prob",
+                solarize_probs=(self.local_solarize_prob,),
+                solarize_name="local_solarize_prob",
+            )
         return out
 
 
@@ -978,22 +965,13 @@ class PhotometricDistortionOp:
         orig: jax.Array,
         source_valid_mask: jax.Array | None,
     ) -> jax.Array:
-        if source_valid_mask is not None and self.image_pad_mode == "CONSTANT":
-            valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
-            if valid.ndim == 2:
-                valid = valid[..., None]
-            elif valid.ndim != 3 or valid.shape[-1] != 1:
-                raise ValueError(
-                    "`source_valid_mask` must have shape [H, W] or [H, W, 1]; "
-                    f"got {valid.shape}."
-                )
-            if self.image_pad_value is not None:
-                pad_fill = jnp.asarray(
-                    self.image_pad_value, dtype=jnp.float32
-                ) / jnp.float32(255.0)
-                return jnp.where(valid, out, pad_fill)
-            return jnp.where(valid, out, orig)
-        return out
+        return _restore_constant_pad_border(
+            out,
+            source_valid_mask=source_valid_mask,
+            image_pad_mode=self.image_pad_mode,
+            image_pad_value=self.image_pad_value,
+            fallback=orig,
+        )
 
     def _distort_single(
         self,
@@ -1080,36 +1058,24 @@ class PhotometricDistortionOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        present = [k for k in self.keys if k in batch]
-        if not present:
-            return dict(batch)
-
-        batch_size = jnp.asarray(batch[present[0]]).shape[0]
-        sample_keys = _resolve_sample_keys(key, batch_size, type(self).__name__)
         valid_mask = batch.get(self.source_valid_mask_key)
 
-        out = dict(batch)
-        for idx, img_key in enumerate(present):
-            key_stream = (
-                sample_keys
-                if len(present) == 1
-                else jax.vmap(lambda k: jax.random.fold_in(k, jnp.uint32(idx)))(
-                    sample_keys
-                )
-            )
-            arr = jnp.asarray(batch[img_key], dtype=jnp.float32)
+        def _apply_leaf(leaf: jax.Array, key_stream: jax.Array) -> jax.Array:
+            arr = jnp.asarray(leaf, dtype=jnp.float32)
             if arr.ndim != 4:
                 raise ValueError(
                     f"PhotometricDistortionOp expects 4D [B, H, W, 3] input, got shape {arr.shape}."
                 )
             if valid_mask is None:
-                out[img_key] = jax.vmap(lambda x, k: self._distort_single(x, k, None))(
+                return jax.vmap(lambda x, k: self._distort_single(x, k, None))(
                     arr, key_stream
                 )
-            else:
-                mask_arr = jnp.asarray(valid_mask, dtype=jnp.bool_)
-                out[img_key] = jax.vmap(self._distort_single)(arr, key_stream, mask_arr)
-        return out
+            mask_arr = jnp.asarray(valid_mask, dtype=jnp.bool_)
+            return jax.vmap(self._distort_single)(arr, key_stream, mask_arr)
+
+        return _apply_keyed_per_sample_op(
+            batch, self.keys, key, type(self).__name__, _apply_leaf
+        )
 
 
 __all__ = [

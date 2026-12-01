@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-import hashlib
 from importlib.metadata import version as package_version
 import json
 import platform
@@ -13,7 +12,11 @@ from typing import Any, get_args
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import (
+    canonical_config_json,
+    canonical_config_sha256,
+    normalize_backend_versions,
+)
 from justdata.core.protocols import MixingScope
 
 REPLAY_SCHEMA_V2 = "justdata.replay.v2"
@@ -75,10 +78,9 @@ def canonical_source_digest(
         not isinstance(pre_filter_digest, str) or not pre_filter_digest
     ):
         raise ValueError("pre_filter_digest must be a non-empty string or None.")
-    payload = canonical_config_json(
+    return canonical_config_sha256(
         {"source": source_digest, "pre_filter": pre_filter_digest}
     )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def collect_backend_versions(
@@ -94,18 +96,10 @@ def collect_backend_versions(
         "pyarrow": package_version("pyarrow"),
     }
     if extra is not None:
-        if not isinstance(extra, Mapping):
-            raise TypeError("extra backend_versions must be a mapping or None.")
-        for key, val in extra.items():
-            if (
-                not isinstance(key, str)
-                or not key
-                or not isinstance(val, str)
-                or not val
-            ):
-                raise ValueError(
-                    "backend_versions entries must map non-empty strings to non-empty strings."
-                )
+        normalized_extra = normalize_backend_versions(
+            extra, label="extra backend_versions"
+        )
+        for key, val in normalized_extra.items():
             if key in versions:
                 raise ValueError(
                     f"extra backend_versions key {key!r} would shadow a core backend version."
@@ -167,22 +161,16 @@ class ReplayState:
             raise ReplayError(
                 "incompatible_replay", "state_format", "Invalid data_shards."
             )
-        if not isinstance(self.backend_versions, Mapping) or not self.backend_versions:
+        try:
+            coerced = normalize_backend_versions(self.backend_versions)
+        except (TypeError, ValueError) as exc:
+            raise ReplayError(
+                "incompatible_replay", "state_format", "Invalid backend_versions."
+            ) from exc
+        if not coerced:
             raise ReplayError(
                 "incompatible_replay", "state_format", "Invalid backend_versions."
             )
-        coerced: dict[str, str] = {}
-        for key, val in sorted(self.backend_versions.items()):
-            if (
-                not isinstance(key, str)
-                or not key
-                or not isinstance(val, str)
-                or not val
-            ):
-                raise ReplayError(
-                    "incompatible_replay", "state_format", "Invalid backend_versions."
-                )
-            coerced[key] = val
         object.__setattr__(self, "backend_versions", MappingProxyType(coerced))
 
     def __getstate__(self) -> dict[str, Any]:

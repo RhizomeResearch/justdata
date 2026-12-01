@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import operator
 import os
 from pathlib import Path
 import threading
-from typing import Protocol
+from typing import Any, Protocol
+
+import numpy as np
 
 from justdata.core.protocols import RecordSource
 
@@ -75,6 +78,51 @@ def get_source_loader(dataset_name: str) -> SourceLoader:
     )
 
 
+def normalize_record_index(index: Any, length: int, *, label: str = "source") -> int:
+    """Validate and normalize a possibly negative integer index against ``length``."""
+    if isinstance(index, (bool, np.bool_)):
+        raise TypeError("Record index must be an integer, not bool.")
+    try:
+        idx = operator.index(index)
+    except TypeError as exc:
+        raise TypeError(
+            f"Record index must be an integer; got {type(index).__name__}."
+        ) from exc
+    if idx < 0:
+        idx += length
+    if idx < 0 or idx >= length:
+        raise IndexError(
+            f"Record index {index} out of range for {label} of length {length}."
+        )
+    return idx
+
+
+def file_stat_entry(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Return a canonical ``path``/``size``/``mtime_ns`` stat dict for source digests."""
+    path_str = os.fspath(path)
+    try:
+        st = Path(path_str).stat()
+    except OSError:
+        return {"path": path_str, "exists": False}
+    return {
+        "path": path_str,
+        "size": int(st.st_size),
+        "mtime_ns": int(st.st_mtime_ns),
+    }
+
+
+def strip_uri_prefix(uri: str, prefix: str, *, allow_empty: bool = False) -> str:
+    """Strip a required URI ``prefix`` from ``uri``."""
+    if not uri.startswith(prefix):
+        raise ValueError(
+            f"Expected dataset name to start with {prefix!r}; got {uri!r}."
+        )
+    rest = uri[len(prefix) :]
+    if not allow_empty and not rest:
+        raise ValueError(f"Expected a non-empty dataset name after {prefix!r}.")
+    return rest
+
+
 def list_source_prefixes() -> tuple[str, ...]:
     """Return sorted registered ``RecordSource`` URI prefixes."""
     with _SOURCE_LOCK:
@@ -83,8 +131,11 @@ def list_source_prefixes() -> tuple[str, ...]:
 
 __all__ = [
     "SourceLoader",
+    "file_stat_entry",
     "get_source_loader",
     "list_source_prefixes",
+    "normalize_record_index",
     "register_source_loader",
     "source_cache_dir",
+    "strip_uri_prefix",
 ]

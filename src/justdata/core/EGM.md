@@ -22,22 +22,25 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]`,
   `[protocols.py:PipelineMode]`, `[protocols.py:OpScope]` — Runtime-checkable host/device protocols and immutable,
   picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`, `from_dict`).
-- `[specs.py:_SerializableConfig]`, `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`,
-  `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]` — Frozen validated config mixin (`to_dict`, `to_json`,
-  `from_dict`, `from_json`, `replace`, `hash`), ordered host stage tuple (with `op_index_offset` preserving
-  full-pipeline host RNG `op_index` on cutpoint tails), compiled host/device plan, abstract preset-resolvable spec
-  (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology, and runtime loader
-  options.
+- `[specs.py:_SerializableConfig]`, `[specs.py:_WrappedPipelineSpecMixin]`, `[specs.py:HostStage]`,
+  `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`, `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]`,
+  `[specs.py:coordinate_schema_fields]`, `[specs.py:get_config_field]`, `[specs.py:resolve_pipeline_spec_class]` —
+  Frozen validated config mixin (`to_dict`, `to_json`, `from_dict`, `from_json`, `replace`, `hash`), wrapped-spec
+  serialization mixin, ordered host stage tuple (with `op_index_offset` preserving full-pipeline host RNG `op_index` on
+  cutpoint tails), compiled host/device plan, abstract preset-resolvable spec (`from_preset`, `preset_hash`,
+  `backend_versions`, `compile`), data-parallel shard topology, runtime loader options, and shared spec/schema helpers.
 - `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
   `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]`, `[registry.py:Modality]` — Thread-safe
   exact-key registries with explicit aliases and modality-scoped corruption registry lookup.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
-  `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]` — URI prefix `RecordSource` loader protocol,
-  longest-prefix resolver, and `~/.cache/justdata` cache directory helper.
+  `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
+  `[sources.py:file_stat_entry]`, `[sources.py:strip_uri_prefix]` — URI prefix `RecordSource` loader protocol,
+  longest-prefix resolver, `~/.cache/justdata` cache directory helper, and shared index/stat/URI utilities.
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
-  `[executed_config.py:canonical_config_json]` — Frozen `schema_version=2` canonical JSON execution snapshot
+  `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
+  `[executed_config.py:normalize_backend_versions]` — Frozen `schema_version=2` canonical JSON execution snapshot
   (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`).
 - `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
   `[filters.py:groupby_metadata]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`

@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
-import operator
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -21,7 +20,8 @@ from urllib.parse import parse_qsl
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import normalize_record_index, strip_uri_prefix
 from justdata.vision.host.decode import (
     decode_rgb_file,
     decode_rgb_payload,
@@ -63,24 +63,6 @@ class _WILDSDatasetSpec:
     download: bool
     unlabeled: bool
     source_metadata: tuple[str, ...]
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _parse_bool(value: str, *, key: str) -> bool:
@@ -139,13 +121,7 @@ def _parse_wilds_source_metadata(
 
 
 def _parse_wilds_spec(dataset_name: str) -> _WILDSDatasetSpec:
-    if not dataset_name.startswith(_WILDS_PREFIX):
-        raise ValueError(
-            f"Expected WILDS dataset name to start with {_WILDS_PREFIX!r}; "
-            f"got {dataset_name!r}."
-        )
-
-    raw = dataset_name[len(_WILDS_PREFIX) :]
+    raw = strip_uri_prefix(dataset_name, _WILDS_PREFIX, allow_empty=True)
     name, sep, query = raw.partition("?")
     if not name:
         raise ValueError("WILDS dataset name cannot be empty.")
@@ -617,7 +593,7 @@ class WILDSVisionRecordSource:
         return self._length
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         row = self._metadata_rows[idx]
         out = dict(row)
         if "wilds" in out and isinstance(out["wilds"], Mapping):
@@ -627,7 +603,7 @@ class WILDSVisionRecordSource:
         return out
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         if self._image_paths is not None:
             image = decode_rgb_file(
                 self._image_paths[idx],
@@ -649,7 +625,7 @@ class WILDSVisionRecordSource:
 
     def source_digest(self) -> str:
         idx_hash = hashlib.sha256(self._wilds_indices.tobytes()).hexdigest()
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "wilds_vision",
                 "dataset": self._dataset_name,
@@ -662,7 +638,6 @@ class WILDSVisionRecordSource:
                 "wilds_indices_sha256": idx_hash,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _build_split_record_source(

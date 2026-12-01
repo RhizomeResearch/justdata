@@ -11,7 +11,9 @@ import numpy as np
 from justdata.vision.host.semantic_targets import (
     _CATEGORICAL_DTYPES,
     _MAX_INT16_TARGETS,
+    _validate_annotation_valid_mask,
     _validate_bool_scalar,
+    _validate_rgb_image_hwc,
 )
 
 OverflowPolicy = Literal["error", "exclude_supervision", "merge_by_category"]
@@ -206,11 +208,7 @@ def validate_panoptic_sample(
 ) -> dict[str, Any]:
     """Return a sorted, padded segment table and verify exact map references."""
     classes, _ = _values(class_values, thing_class_values, void_value, max_segments)
-    image = np.asarray(sample["image"])
-    if image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError(f"image must have shape [H, W, 3]; got {image.shape}")
-    if image.shape[0] <= 0 or image.shape[1] <= 0:
-        raise ValueError("image spatial dimensions must be positive")
+    image = _validate_rgb_image_hwc(sample["image"])
     mask, ids, categories, crowd = _validate_map_segments(
         sample["panoptic_mask"], sample["segments"], classes, void_value, max_segments
     )
@@ -225,14 +223,10 @@ def validate_panoptic_sample(
         "segments": padded,
     }
     if "annotation_valid_mask" in sample:
-        validity = np.asarray(sample["annotation_valid_mask"])
-        if validity.dtype != np.bool_:
-            raise TypeError("annotation_valid_mask must be boolean")
-        if validity.shape != mask.shape:
-            raise ValueError(
-                f"annotation validity size mismatch: {validity.shape} vs {mask.shape}"
-            )
-        result["annotation_valid_mask"] = np.ascontiguousarray(validity, dtype=np.bool_)
+        result["annotation_valid_mask"] = _validate_annotation_valid_mask(
+            sample["annotation_valid_mask"],
+            (int(mask.shape[0]), int(mask.shape[1])),
+        )
     return result
 
 

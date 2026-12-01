@@ -12,11 +12,10 @@ import jax.numpy as jnp
 from justdata.acoustic.device.augment.spectrogram import (
     SpectrogramLayout,
     _as_tfc,
-    _resolve_sample_keys,
     _restore_from_tfc,
 )
 from justdata.core.protocols import OpScope
-from justdata.jax.prng import require_key
+from justdata.jax.prng import require_key, resolve_sample_keys
 
 
 def _validate_count(name: str, value: int | None) -> int:
@@ -288,7 +287,7 @@ class Patchout:
             return dict(batch)
 
         arr = jnp.asarray(batch[self.feature_key])
-        sample_keys = _resolve_sample_keys(key, arr.shape[0], type(self).__name__)
+        sample_keys = resolve_sample_keys(key, arr.shape[0], type(self).__name__)
         mask = (
             jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
             if "padding_mask" in batch

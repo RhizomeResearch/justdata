@@ -447,19 +447,12 @@ class DevicePrefetcher:
         if self._closed:
             return
         self._closed = True
-        self._stop_event.set()
-        while True:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                break
-        if (
-            self._thread is not None
-            and self._thread.is_alive()
-            and self._thread is not threading.current_thread()
-        ):
-            self._thread.join(timeout=5.0)
-        self._close_host_iter()
+        _finalize_prefetcher(
+            self._stop_event,
+            self._queue,
+            self._thread,
+            self._close_host_iter,
+        )
         self._finalizer.detach()
         if (
             not suppress_clean_callbacks
@@ -501,6 +494,36 @@ class DeviceBatchIterator:
         self.close(suppress_clean_callbacks=exc_type is not None)
 
 
+def _build_device_runner(
+    device_transform: DeviceTransform,
+    *,
+    key: jax.Array | None,
+    jit_compile: bool,
+) -> tuple[Callable[[dict[str, Any]], dict[str, Any]], Any]:
+    if not jit_compile:
+        return (lambda batch: device_transform(batch, key)), None
+    if key is None:
+        compiled = jax.jit(lambda batch: device_transform(batch, None))
+        return compiled, compiled
+    compiled = jax.jit(device_transform)
+    return (lambda batch: compiled(batch, key)), compiled
+
+
+def compile_device_runner(
+    device_transform: DeviceTransform,
+    *,
+    key: jax.Array | None,
+    jit_compile: bool,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Bind ``key`` and optionally JIT-compile ``device_transform`` into a single-arg runner."""
+    runner, _ = _build_device_runner(
+        device_transform,
+        key=key,
+        jit_compile=jit_compile,
+    )
+    return runner
+
+
 class ReadyBatchIterator:
     """Context-managed iterator yielding post-``DeviceStage`` ready batches.
 
@@ -526,16 +549,14 @@ class ReadyBatchIterator:
         if effective_key is None and device_transform.is_stochastic:
             effective_key = run_key
         self._key = effective_key
-
-        if jit_compile:
-            if self._key is None:
-                self._compiled: Callable[[dict[str, Any]], dict[str, Any]] = jax.jit(
-                    lambda batch: device_transform(batch, None)
-                )
-            else:
-                self._compiled_with_key: Callable[
-                    [dict[str, Any], jax.Array], dict[str, Any]
-                ] = jax.jit(device_transform)
+        self._runner, compiled = _build_device_runner(
+            device_transform,
+            key=self._key,
+            jit_compile=jit_compile,
+        )
+        # Keep the underlying jitted handle for XLA single-compilation checks.
+        self._compiled = compiled if self._key is None else None
+        self._compiled_with_key = compiled if self._key is not None else None
         self._closed = False
         # Garbage collection is not a clean close: it must never flush a mutable sidecar.
         self._finalizer = weakref.finalize(
@@ -567,11 +588,7 @@ class ReadyBatchIterator:
 
         try:
             with jax.profiler.TraceAnnotation("justdata.device_transform"):
-                if self._jit_compile:
-                    if self._key is None:
-                        return self._compiled(batch)
-                    return self._compiled_with_key(batch, self._key)
-                return self._device_transform(batch, self._key)
+                return self._runner(batch)
         except BaseException:
             self.close(suppress_clean_callbacks=True)
             raise
@@ -595,6 +612,7 @@ __all__ = [
     "DevicePrefetcher",
     "ReadyBatchIterator",
     "build_leaf_shardings",
+    "compile_device_runner",
     "resolve_device_sharding",
     "validate_host_batch_for_device",
 ]

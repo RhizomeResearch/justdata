@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import importlib
 import os
 from typing import TYPE_CHECKING, Any, Self, overload
 
@@ -15,7 +14,7 @@ from justdata.core.specs import (
     PipelinePlan,
     PipelineSpec,
     TopologySpec,
-    _SerializableConfig,
+    _WrappedPipelineSpecMixin,
 )
 from justdata.vision.host.corruptions.registry import (
     _MINIC_VERSIONS as _LEGACY_MINIC_VERSIONS,
@@ -29,52 +28,8 @@ if TYPE_CHECKING:
     from justdata.jax.loader import PipelineBundle
 
 
-def _resolve_pipeline_spec_class(qualified_type: str) -> type[PipelineSpec]:
-    """Resolve a concrete ``PipelineSpec`` subclass by module-qualified name."""
-    if not isinstance(qualified_type, str) or "." not in qualified_type:
-        raise ValueError(
-            f"base_spec_type must be a module-qualified PipelineSpec name; got {qualified_type!r}."
-        )
-
-    def _walk_subclasses(base: type[PipelineSpec]) -> dict[str, type[PipelineSpec]]:
-        found: dict[str, type[PipelineSpec]] = {}
-        for sub in base.__subclasses__():
-            found[f"{sub.__module__}.{sub.__qualname__}"] = sub
-            found.update(_walk_subclasses(sub))
-        return found
-
-    loaded = _walk_subclasses(PipelineSpec)
-    if qualified_type in loaded:
-        return loaded[qualified_type]
-
-    if not qualified_type.startswith("justdata."):
-        raise ValueError(
-            f"Unknown or disallowed PipelineSpec class {qualified_type!r}."
-        )
-
-    module_name, attr_name = qualified_type.rsplit(".", 1)
-    if "." in attr_name or not module_name or not attr_name:
-        raise ValueError(f"Invalid PipelineSpec class name {qualified_type!r}.")
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        raise ValueError(
-            f"Could not import module {module_name!r} for base_spec_type {qualified_type!r}."
-        ) from exc
-    candidate = getattr(module, attr_name, None)
-    if (
-        not isinstance(candidate, type)
-        or not issubclass(candidate, PipelineSpec)
-        or candidate is PipelineSpec
-    ):
-        raise TypeError(
-            f"base_spec_type {qualified_type!r} does not resolve to a PipelineSpec subclass."
-        )
-    return candidate
-
-
 @dataclass(frozen=True)
-class CorruptedVisionSpec(PipelineSpec):
+class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
     """Frozen, serializable ``PipelineSpec`` wrapping a vision spec with one corruption."""
 
     base_spec: PipelineSpec
@@ -103,46 +58,6 @@ class CorruptedVisionSpec(PipelineSpec):
         if not isinstance(self.corruption_domain, str) or not self.corruption_domain:
             raise ValueError("corruption_domain must be a non-empty string.")
         return self
-
-    def to_dict(self) -> dict[str, Any]:
-        base_cls = type(self.base_spec)
-        data = super().to_dict()
-        data["base_spec_type"] = f"{base_cls.__module__}.{base_cls.__qualname__}"
-        return data
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
-        if isinstance(data, cls):
-            return data
-        if not isinstance(data, Mapping):
-            raise TypeError(f"{cls.__name__} requires a mapping or {cls.__name__}.")
-        payload = dict(data)
-        base_type_name = payload.pop("base_spec_type", None)
-        raw_base = payload.get("base_spec")
-        if isinstance(raw_base, PipelineSpec):
-            if base_type_name is not None:
-                expected_cls = _resolve_pipeline_spec_class(base_type_name)
-                if not isinstance(raw_base, expected_cls):
-                    raise TypeError(
-                        f"base_spec has type {type(raw_base).__name__}, "
-                        f"expected {expected_cls.__name__}."
-                    )
-        elif isinstance(raw_base, Mapping):
-            if base_type_name is None:
-                raise ValueError(
-                    f"{cls.__name__}.from_dict requires 'base_spec_type' when "
-                    "'base_spec' is serialized as a mapping."
-                )
-            spec_cls = _resolve_pipeline_spec_class(base_type_name)
-            payload["base_spec"] = spec_cls.from_dict(raw_base)
-        else:
-            raise TypeError(
-                f"base_spec must be a PipelineSpec or mapping; got {type(raw_base).__name__}."
-            )
-        return cls(**payload)
-
-    def backend_versions(self) -> dict[str, str]:
-        return self.base_spec.backend_versions()
 
     def compile(
         self,

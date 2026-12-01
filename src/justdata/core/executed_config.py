@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import copy
 import dataclasses
 from dataclasses import dataclass
 import hashlib
@@ -58,25 +57,31 @@ def canonical_config_json(config: object) -> str:
     )
 
 
-def _normalize_backend_versions(
+def canonical_config_sha256(config: object) -> str:
+    """Return the lowercase SHA-256 hex digest of ``canonical_config_json(config)``."""
+    return hashlib.sha256(canonical_config_json(config).encode("utf-8")).hexdigest()
+
+
+def normalize_backend_versions(
     backend_versions: Mapping[str, str],
+    *,
+    label: str = "backend_versions",
 ) -> dict[str, str]:
     if not isinstance(backend_versions, Mapping):
-        raise TypeError(
-            "backend_versions must be a mapping of string names to versions."
-        )
+        raise TypeError(f"{label} must be a mapping of string names to versions.")
     normalized: dict[str, str] = {}
     for key, val in sorted(backend_versions.items()):
         if not isinstance(key, str) or not key:
-            raise ValueError(
-                f"backend_versions key must be a non-empty string; got {key!r}."
-            )
+            raise ValueError(f"{label} key must be a non-empty string; got {key!r}.")
         if not isinstance(val, str) or not val:
             raise ValueError(
-                f"backend_versions[{key!r}] must be a non-empty string; got {val!r}."
+                f"{label}[{key!r}] must be a non-empty string; got {val!r}."
             )
         normalized[key] = val
     return normalized
+
+
+_normalize_backend_versions = normalize_backend_versions
 
 
 def build_executed_config_v2(
@@ -196,7 +201,7 @@ class ExecutedConfig:
     def from_dict(cls, config: Mapping[str, Any]) -> ExecutedConfig:
         if not isinstance(config, Mapping):
             raise TypeError("ExecutedConfig requires a mapping")
-        return cls(canonical_config_json(copy.deepcopy(config)))
+        return cls(canonical_config_json(config))
 
     @classmethod
     def from_v2(
@@ -245,4 +250,10 @@ class ExecutedConfig:
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
-__all__ = ["ExecutedConfig", "build_executed_config_v2", "canonical_config_json"]
+__all__ = [
+    "ExecutedConfig",
+    "build_executed_config_v2",
+    "canonical_config_json",
+    "canonical_config_sha256",
+    "normalize_backend_versions",
+]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import os
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -18,6 +17,9 @@ from justdata.acoustic.host.adapters import (
     SAMPLE_RATE,
     WAVEFORM,
     LayoutHint,
+    _decode_or_get_waveform,
+    _get,
+    _resolve_original_sample_rate,
     _resolve_sample_rate,
     infer_duration,
     standardize_waveform_layout,
@@ -36,6 +38,7 @@ from justdata.acoustic.host.resampling import (
     ResampleMethod,
     resample_waveform,
 )
+from justdata.core.specs import get_config_field as _get_field
 
 WaveformNormMode = Literal["none", "peak", "rms"]
 _EPS = 1e-8
@@ -85,94 +88,6 @@ def clip_value(audio: Any, value: float | None) -> np.ndarray:
         raise ValueError("clip_value must be positive when set.")
     limit_f32 = np.float32(limit)
     return np.ascontiguousarray(np.clip(arr, -limit_f32, limit_f32), dtype=np.float32)
-
-
-def _get_field(config: Any, name: str, default: Any = None) -> Any:
-    if isinstance(config, Mapping):
-        return config.get(name, default)
-    return getattr(config, name, default)
-
-
-def _extract_audio(
-    sample: Mapping[str, Any],
-    *,
-    max_samples: int,
-    allow_ffmpeg: bool,
-) -> tuple[np.ndarray, int | None, LayoutHint | None]:
-    """Return ``(waveform, decoded_sr, layout)``; ``decoded_sr`` is ``None`` for raw arrays."""
-    if WAVEFORM in sample and sample[WAVEFORM] is not None:
-        raw = sample[WAVEFORM]
-        if isinstance(raw, (bytes, bytearray, memoryview, str, os.PathLike)):
-            from justdata.acoustic.host.decoding import AudioDecoder
-
-            waveform, sr = AudioDecoder(
-                max_samples=max_samples, allow_ffmpeg=allow_ffmpeg
-            ).decode_payload(raw)
-            return waveform, int(sr), "tc"
-        return np.asarray(raw), None, None
-
-    audio_payload = sample.get(AUDIO)
-    if isinstance(audio_payload, Mapping):
-        waveform = audio_payload.get("array", audio_payload.get(WAVEFORM))
-        sr = audio_payload.get(SAMPLE_RATE, audio_payload.get("sampling_rate"))
-        if waveform is not None:
-            return np.asarray(waveform), None, None
-        if (
-            audio_payload.get("bytes") is not None
-            or audio_payload.get("path") is not None
-        ):
-            from justdata.acoustic.host.decoding import AudioDecoder
-
-            decoded, decoded_sr = AudioDecoder(
-                max_samples=max_samples, allow_ffmpeg=allow_ffmpeg
-            ).decode_payload(audio_payload, fallback_sample_rate=sr)
-            return decoded, int(decoded_sr), "tc"
-    if audio_payload is not None:
-        if isinstance(audio_payload, (bytes, bytearray, memoryview, str, os.PathLike)):
-            from justdata.acoustic.host.decoding import AudioDecoder
-
-            decoded, decoded_sr = AudioDecoder(
-                max_samples=max_samples, allow_ffmpeg=allow_ffmpeg
-            ).decode_payload(audio_payload)
-            return decoded, int(decoded_sr), "tc"
-        return np.asarray(audio_payload), None, None
-
-    if PATH in sample and sample[PATH] is not None:
-        from justdata.acoustic.host.decoding import AudioDecoder
-
-        decoded, decoded_sr = AudioDecoder(
-            max_samples=max_samples, allow_ffmpeg=allow_ffmpeg
-        ).decode_file(sample[PATH])
-        return decoded, int(decoded_sr), "tc"
-
-    raise ValueError(
-        f"Acoustic sample must contain '{WAVEFORM}', '{AUDIO}', or '{PATH}'."
-    )
-
-
-def _extract_sample_rate(
-    sample: Mapping[str, Any],
-    audio_payload: Any,
-    decoded_sr: int | None,
-) -> int:
-    record_sr = sample.get(SAMPLE_RATE)
-    if record_sr is None:
-        record_sr = sample.get("sampling_rate")
-    payload_sr = None
-    if isinstance(audio_payload, Mapping):
-        payload_sr = audio_payload.get(SAMPLE_RATE, audio_payload.get("sampling_rate"))
-    sr = _resolve_sample_rate(decoded_sr, record_sr, payload_sr)
-    if sr is None:
-        raise ValueError("Acoustic sample is missing a sample rate.")
-    return sr
-
-
-def _extract_original_sample_rate(sample: Mapping[str, Any], sample_rate: int) -> int:
-    metadata = sample.get(METADATA)
-    orig = sample.get(ORIGINAL_SAMPLE_RATE)
-    if orig is None and isinstance(metadata, Mapping):
-        orig = metadata.get(ORIGINAL_SAMPLE_RATE)
-    return sample_rate if orig is None else int(orig)
 
 
 @dataclass(frozen=True)
@@ -248,14 +163,19 @@ class PreprocessWaveformTransform:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         del rng
-        raw_waveform, decoded_sr, detected_layout = _extract_audio(
+        raw_waveform, decoded_sr, payload_sr, detected_layout = _decode_or_get_waveform(
             sample,
+            audio_key=AUDIO,
+            path_key=PATH,
             max_samples=self.max_samples,
             allow_ffmpeg=self.allow_ffmpeg,
         )
-        audio_payload = sample.get(AUDIO)
-        sample_rate = _extract_sample_rate(sample, audio_payload, decoded_sr)
-        original_sample_rate = _extract_original_sample_rate(sample, sample_rate)
+        sample_rate = _resolve_sample_rate(
+            decoded_sr, _get(sample, SAMPLE_RATE, "sampling_rate"), payload_sr
+        )
+        if sample_rate is None:
+            raise ValueError("Acoustic sample is missing a sample rate.")
+        original_sample_rate = _resolve_original_sample_rate(sample, sample_rate)
 
         effective_layout: LayoutHint = (
             detected_layout

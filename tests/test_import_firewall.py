@@ -470,19 +470,37 @@ def test_geometry_pad_mode_codes_cover_pad_mode() -> None:
 
 
 def test_core_acyclic_from_jax_and_modalities() -> None:
-    """justdata.core must never import justdata.jax, justdata.vision, or justdata.acoustic."""
-    forbidden_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
+    """Dependency DAG is strictly acyclic: core never imports jax/modalities; jax never imports modalities."""
+    forbidden_core_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
     for path in sorted(CORE_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
         mods = _iter_imported_modules(tree)
         leaked = sorted(
             m
             for m in mods
-            if any(m == p or m.startswith(f"{p}.") for p in forbidden_prefixes)
+            if any(m == p or m.startswith(f"{p}.") for p in forbidden_core_prefixes)
         )
         assert not leaked, (
             f"{path.relative_to(REPO_ROOT)} violates core acyclicity: {leaked}"
         )
+
+    jax_dir = SRC_JUSTDATA_DIR / "jax"
+    forbidden_jax_prefixes = ("justdata.vision", "justdata.acoustic")
+    jax_imports_core = False
+    for path in sorted(jax_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        mods = _iter_imported_modules(tree)
+        if any(m == "justdata.core" or m.startswith("justdata.core.") for m in mods):
+            jax_imports_core = True
+        leaked = sorted(
+            m
+            for m in mods
+            if any(m == p or m.startswith(f"{p}.") for p in forbidden_jax_prefixes)
+        )
+        assert not leaked, (
+            f"{path.relative_to(REPO_ROOT)} illegally imports modality: {leaked}"
+        )
+    assert jax_imports_core
 
 
 def test_static_ast_and_ruff_tid251_host_firewall() -> None:

@@ -727,18 +727,12 @@ def admit_inventory(
         )
 
     try:
-        writer = ArrowRecordWriter(
+        with ArrowRecordWriter(
             path,
             schema=INVENTORY_SCHEMA_V2,
             schema_spec=schema,
             reject_if_exists=True,
-        )
-    except StorageError as exc:
-        code = "snapshot_exists" if exc.code == "snapshot_exists" else "snapshot_io"
-        _fail(report, code, exc.message, cause=exc, path=os.fspath(path))
-
-    try:
-        with writer:
+        ) as writer:
             for source, group, records in plans:
                 for record in records:
                     context = {
@@ -819,11 +813,9 @@ def admit_inventory(
                             )
 
                     try:
-                        sample = _validate_sample_node(
-                            _with_identity(sample, record.record_id),
-                            schema,
-                            (),
-                        )
+                        if source.adapter is not None:
+                            sample = _with_identity(sample, record.record_id)
+                        sample = _validate_sample_node(sample, schema, ())
                         if source.validate is not None:
                             validation_copy = copy.deepcopy(sample)
                             if source.validate(validation_copy) is not None:

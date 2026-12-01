@@ -84,19 +84,44 @@ def validate_image_dimensions(
     return width, height
 
 
-def validate_image_bytes(
-    contents: bytes | bytearray | memoryview,
+def _read_bounded_file_bytes(
+    path: str | os.PathLike[str],
     *,
-    source: str = "image",
     max_bytes: int | None = None,
-    max_dim: int | None = None,
-    max_pixels: int | None = None,
-) -> tuple[int, int]:
-    """Validate encoded image byte budget and Pillow header without decoding pixels."""
+    source_prefix: str = "Image",
+) -> bytes:
+    file_path = Path(path)
+    limit_bytes, _, _ = _resolve_limits(max_bytes, None, None)
+    if file_path.stat().st_size > limit_bytes:
+        raise ValueError(
+            f"{source_prefix} {file_path} exceeds the encoded-file limit of {limit_bytes} bytes."
+        )
+    raw = file_path.read_bytes()
+    if len(raw) > limit_bytes:
+        raise ValueError(
+            f"{source_prefix} {file_path} exceeds the encoded-file limit of {limit_bytes} bytes."
+        )
+    return raw
+
+
+def _open_bounded_image(
+    source_input: bytes | bytearray | memoryview | Path,
+    *,
+    source: str,
+    max_bytes: int | None,
+    max_dim: int | None,
+    max_pixels: int | None,
+    decode_rgb: bool,
+) -> tuple[int, int] | np.ndarray:
     limit_bytes, limit_dim, limit_pixels = _resolve_limits(
         max_bytes, max_dim, max_pixels
     )
-    nbytes = len(contents)
+    if isinstance(source_input, Path):
+        nbytes = source_input.stat().st_size
+        pil_arg: Any = source_input
+    else:
+        nbytes = len(source_input)
+        pil_arg = io.BytesIO(source_input)
     if nbytes > limit_bytes:
         raise ValueError(
             f"{source} exceeds the encoded-file limit of {limit_bytes} bytes."
@@ -104,7 +129,14 @@ def validate_image_bytes(
 
     pil_image, unidentified_error = _import_pil_image()
     try:
-        with pil_image.open(io.BytesIO(contents)) as image:
+        with pil_image.open(pil_arg) as image:
+            if decode_rgb:
+                return _pil_to_rgb_uint8(
+                    image,
+                    source=source,
+                    max_dim=limit_dim,
+                    max_pixels=limit_pixels,
+                )
             width, height = image.size
     except (pil_image.DecompressionBombError, unidentified_error, OSError) as exc:
         raise ValueError(f"{source} has an invalid image header.") from exc
@@ -116,6 +148,27 @@ def validate_image_bytes(
         max_dim=limit_dim,
         max_pixels=limit_pixels,
     )
+
+
+def validate_image_bytes(
+    contents: bytes | bytearray | memoryview,
+    *,
+    source: str = "image",
+    max_bytes: int | None = None,
+    max_dim: int | None = None,
+    max_pixels: int | None = None,
+) -> tuple[int, int]:
+    """Validate encoded image byte budget and Pillow header without decoding pixels."""
+    result = _open_bounded_image(
+        contents,
+        source=source,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+        decode_rgb=False,
+    )
+    assert isinstance(result, tuple)
+    return result
 
 
 def validate_image_file(
@@ -129,29 +182,16 @@ def validate_image_file(
     """Validate an on-disk image's byte size and Pillow header without decoding pixels."""
     file_path = Path(path)
     source = label if label is not None else f"Image {file_path}"
-    limit_bytes, limit_dim, limit_pixels = _resolve_limits(
-        max_bytes, max_dim, max_pixels
-    )
-    size = file_path.stat().st_size
-    if size > limit_bytes:
-        raise ValueError(
-            f"{source} exceeds the encoded-file limit of {limit_bytes} bytes."
-        )
-
-    pil_image, unidentified_error = _import_pil_image()
-    try:
-        with pil_image.open(file_path) as image:
-            width, height = image.size
-    except (pil_image.DecompressionBombError, unidentified_error, OSError) as exc:
-        raise ValueError(f"{source} has an invalid image header.") from exc
-
-    return validate_image_dimensions(
-        int(width),
-        int(height),
+    result = _open_bounded_image(
+        file_path,
         source=source,
-        max_dim=limit_dim,
-        max_pixels=limit_pixels,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+        decode_rgb=False,
     )
+    assert isinstance(result, tuple)
+    return result
 
 
 def normalize_rgb_array(
@@ -234,25 +274,16 @@ def decode_rgb_bytes(
     max_pixels: int | None = None,
 ) -> np.ndarray:
     """Decode encoded image bytes to contiguous ``uint8 [H, W, 3]`` RGB."""
-    limit_bytes, limit_dim, limit_pixels = _resolve_limits(
-        max_bytes, max_dim, max_pixels
+    result = _open_bounded_image(
+        contents,
+        source=source,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+        decode_rgb=True,
     )
-    if len(contents) > limit_bytes:
-        raise ValueError(
-            f"{source} exceeds the encoded-file limit of {limit_bytes} bytes."
-        )
-
-    pil_image, unidentified_error = _import_pil_image()
-    try:
-        with pil_image.open(io.BytesIO(contents)) as image:
-            return _pil_to_rgb_uint8(
-                image,
-                source=source,
-                max_dim=limit_dim,
-                max_pixels=limit_pixels,
-            )
-    except (pil_image.DecompressionBombError, unidentified_error, OSError) as exc:
-        raise ValueError(f"{source} has an invalid image header.") from exc
+    assert isinstance(result, np.ndarray)
+    return result
 
 
 def decode_rgb_file(
@@ -266,26 +297,16 @@ def decode_rgb_file(
     """Decode an on-disk image file to contiguous ``uint8 [H, W, 3]`` RGB."""
     file_path = Path(path)
     source = label if label is not None else f"Image {file_path}"
-    limit_bytes, limit_dim, limit_pixels = _resolve_limits(
-        max_bytes, max_dim, max_pixels
+    result = _open_bounded_image(
+        file_path,
+        source=source,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+        decode_rgb=True,
     )
-    size = file_path.stat().st_size
-    if size > limit_bytes:
-        raise ValueError(
-            f"{source} exceeds the encoded-file limit of {limit_bytes} bytes."
-        )
-
-    pil_image, unidentified_error = _import_pil_image()
-    try:
-        with pil_image.open(file_path) as image:
-            return _pil_to_rgb_uint8(
-                image,
-                source=source,
-                max_dim=limit_dim,
-                max_pixels=limit_pixels,
-            )
-    except (pil_image.DecompressionBombError, unidentified_error, OSError) as exc:
-        raise ValueError(f"{source} has an invalid image header.") from exc
+    assert isinstance(result, np.ndarray)
+    return result
 
 
 def decode_rgb_payload(
@@ -431,14 +452,8 @@ def decode_mask_payload(
             max_pixels=max_pixels,
         )
     if isinstance(value, (str, os.PathLike)):
-        file_path = Path(value)
-        limit_bytes, _, _ = _resolve_limits(max_bytes, max_dim, max_pixels)
-        if file_path.stat().st_size > limit_bytes:
-            raise ValueError(
-                f"Mask {file_path} exceeds the encoded-file limit of {limit_bytes} bytes."
-            )
         return decode_mask_png(
-            file_path.read_bytes(),
+            _read_bounded_file_bytes(value, max_bytes=max_bytes, source_prefix="Mask"),
             dtype=np_dtype,
             max_bytes=max_bytes,
             max_dim=max_dim,

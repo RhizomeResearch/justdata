@@ -31,9 +31,9 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
 - **Labels & Mixing Preparation (`labels.py`)**:
   - `[labels.py:AudioLabelMode]`, `[../../core/protocols.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
     `[labels.py:num_classes_from_transform]`, `[labels.py:is_sparse_int_labels]`,
-    `[labels.py:prepare_labels_for_mixing]`, `[labels.py:broadcast_mix_coefficient]`,
-    `[labels.py:blend_prepared_labels]`, `[labels.py:mix_labels]`, `[labels.py:smooth_labels]`,
-    `[labels.py:transform_audio_labels]`, and `[labels.py:PrepareAudioLabelsOp]`.
+    `[labels.py:prepare_labels_for_mixing]`, `[labels.py:prepare_batch_labels_for_mixing]`,
+    `[labels.py:broadcast_mix_coefficient]`, `[labels.py:blend_prepared_labels]`, `[labels.py:mix_labels]`,
+    `[labels.py:smooth_labels]`, `[labels.py:transform_audio_labels]`, and `[labels.py:PrepareAudioLabelsOp]`.
 - **Subdirectories**:
   - `./frontends/EGM.md`: 9 pure-JAX STFT/Mel/log-mel/Kaldi/MFCC/PCEN/AST frontends and `AcousticFrontendOp`.
   - `./compat/EGM.md`: AST and EfficientAT/DyMN/PaSST compatibility ops (`ast.py`, `efficientat.py`).

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from justdata.core.cache import CachePolicy
 from justdata.core.engine import HostWorkerError
 from justdata.core.metadata import MetadataSidecar
 from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
 from justdata.core.specs import (
     HostStage,
     LoaderOptions,
@@ -27,55 +28,56 @@ from justdata.core.specs import (
 )
 from justdata.corruptions import create_corruption_datasets
 from justdata.jax.stages import DeviceStage
+from loader_harness import InMemoryRecordSource
 
 _ECHO_SAMPLE_RATE = "test_echo_sample_rate"
 
 
-@register_audio_corruption(_ECHO_SAMPLE_RATE, uses_randomness=False)
-def _echo_sample_rate(audio_or_features, severity, seed, config=None):
-    del severity, seed
-    value = -1 if config is None else config.get("sample_rate", -1)
-    return np.ones_like(audio_or_features, dtype=np.float32) * np.float32(value)
+def _unregister_audio_corruption(name: str) -> None:
+    """Remove all versioned entries and aliases for a test-only audio corruption."""
+    prefix = f"{name}@"
+    with ACOUSTIC_CORRUPTION_REGISTRY._lock:
+        for key in list(ACOUSTIC_CORRUPTION_REGISTRY._entries):
+            if key == name or key.startswith(prefix):
+                del ACOUSTIC_CORRUPTION_REGISTRY._entries[key]
+        for alias, target in list(ACOUSTIC_CORRUPTION_REGISTRY._aliases.items()):
+            if alias == name or target == name or target.startswith(prefix):
+                del ACOUSTIC_CORRUPTION_REGISTRY._aliases[alias]
 
 
-class _InMemoryAudioSource:
-    def __init__(self, records: list[dict[str, Any]], *, tag: str = "mem") -> None:
-        self._records = records
-        self._tag = tag
+@pytest.fixture
+def echo_sample_rate_corruption() -> Any:
+    @register_audio_corruption(_ECHO_SAMPLE_RATE, uses_randomness=False)
+    def _echo_sample_rate(audio_or_features, severity, seed, config=None):
+        del severity, seed
+        value = -1 if config is None else config.get("sample_rate", -1)
+        return np.ones_like(audio_or_features, dtype=np.float32) * np.float32(value)
 
-    def __len__(self) -> int:
-        return len(self._records)
-
-    def get_record_metadata(self, index: int) -> dict[str, Any]:
-        return dict(self._records[index].get(METADATA, {}))
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        rec = self._records[index]
-        out = {k: v for k, v in rec.items() if k != METADATA}
-        if METADATA in rec:
-            out[METADATA] = dict(rec[METADATA])
-        return out
-
-    def source_digest(self) -> str:
-        return f"in_memory_audio:{self._tag}:{len(self._records)}"
+    try:
+        yield _ECHO_SAMPLE_RATE
+    finally:
+        _unregister_audio_corruption(_ECHO_SAMPLE_RATE)
 
 
-def _base_source(num_examples: int = 4) -> _InMemoryAudioSource:
-    records = []
-    for i in range(num_examples):
-        records.append(
-            {
-                WAVEFORM: np.ones((32, 1), dtype=np.float32),
-                SAMPLE_RATE: np.int32(16000),
-                "label": np.int64(i),
-                METADATA: {
-                    "example_id": np.int64(i),
-                    "clip_id": f"clip-{i}",
-                    "quality": np.float32(i),
-                },
-            }
-        )
-    return _InMemoryAudioSource(records, tag=f"base_{num_examples}")
+def _base_source(num_examples: int = 4) -> InMemoryRecordSource:
+    records = tuple(
+        {
+            WAVEFORM: np.ones((32, 1), dtype=np.float32),
+            SAMPLE_RATE: np.int32(16000),
+            "label": np.int64(i),
+            METADATA: {
+                "example_id": np.int64(i),
+                "clip_id": f"clip-{i}",
+                "quality": np.float32(i),
+            },
+        }
+        for i in range(num_examples)
+    )
+    return InMemoryRecordSource(
+        records=records,
+        name=f"base_{num_examples}",
+        digest=f"in_memory_audio:base_{num_examples}:{num_examples}",
+    )
 
 
 def _waveform_source(
@@ -83,7 +85,7 @@ def _waveform_source(
     sample_rates: list[int] | None = None,
     *,
     tag: str = "wf",
-) -> _InMemoryAudioSource:
+) -> InMemoryRecordSource:
     arr = np.asarray(waveforms, dtype=np.float32)
     records = []
     for idx in range(arr.shape[0]):
@@ -94,7 +96,11 @@ def _waveform_source(
         if sample_rates is not None:
             rec[SAMPLE_RATE] = np.int32(sample_rates[idx])
         records.append(rec)
-    return _InMemoryAudioSource(records, tag=tag)
+    return InMemoryRecordSource(
+        records=tuple(records),
+        name=tag,
+        digest=f"in_memory_audio:{tag}:{len(records)}",
+    )
 
 
 def _coord_fields() -> dict[str, ArraySpec]:
@@ -135,19 +141,27 @@ class _IdentityAudioSpec(PipelineSpec):
         )
 
 
-_FRONTEND_CALLS: dict[str, int] = {"count": 0}
-
-
 @dataclass(frozen=True)
 class _CountingScaleFrontendOp:
     scale: float = 2.0
+    calls: list[int] = field(
+        default_factory=list, compare=False, hash=False, repr=False
+    )
     scope: Literal["per_sample", "per_batch"] = "per_batch"
     is_stochastic: bool = False
     cutpoint: str | None = "device_frontend"
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scale": self.scale,
+            "scope": self.scope,
+            "is_stochastic": self.is_stochastic,
+            "cutpoint": self.cutpoint,
+        }
+
     def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
         del key
-        _FRONTEND_CALLS["count"] += 1
+        self.calls.append(1)
         out = dict(batch)
         out[FEATURES] = jnp.asarray(batch[WAVEFORM], dtype=jnp.float32) * jnp.float32(
             self.scale
@@ -160,6 +174,16 @@ class _CountingFrontendSpec(PipelineSpec):
     scale: float = 2.0
     time_dim: int | None = None
     feature_shape: tuple[int | None, ...] | None = None
+    calls: list[int] = field(
+        default_factory=list, compare=False, hash=False, repr=False
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scale": self.scale,
+            "time_dim": self.time_dim,
+            "feature_shape": self.feature_shape,
+        }
 
     def compile(
         self,
@@ -189,7 +213,9 @@ class _CountingFrontendSpec(PipelineSpec):
         )
         return PipelinePlan(
             host=HostStage(),
-            device=DeviceStage((_CountingScaleFrontendOp(scale=self.scale),)),
+            device=DeviceStage(
+                (_CountingScaleFrontendOp(scale=self.scale, calls=self.calls),)
+            ),
             host_schema=host_schema,
             device_schema=device_schema,
             supported_cutpoints=("host_preprocessed", "host_ready", "device_frontend"),
@@ -365,11 +391,11 @@ def test_audio_corruption_sidecar_keeps_distinct_views_of_same_source(tmp_path):
 
 
 def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
-    _FRONTEND_CALLS["count"] = 0
+    spec = _CountingFrontendSpec(scale=2.0, time_dim=32)
     bundles = create_audio_corruption_datasets(
         _base_source(2),
         "validation",
-        _CountingFrontendSpec(scale=2.0, time_dim=32),
+        spec,
         corruption_types=["identity", "clipping"],
         severity=1,
         loader_options=_eval_opts(batch_size=2),
@@ -378,7 +404,7 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
     )
 
     assert len(bundles) == 2
-    assert _FRONTEND_CALLS["count"] == 1
+    assert len(spec.calls) == 1
     assert len(bundles[0].device_transform.ops) == 0
     assert len(bundles[1].device_transform.ops) == 0
 
@@ -388,7 +414,7 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
         b1 = next(it1)
     np.testing.assert_allclose(np.asarray(b0[FEATURES]), 2.0)
     np.testing.assert_allclose(np.asarray(b1[FEATURES]), 0.95)
-    assert _FRONTEND_CALLS["count"] == 1
+    assert len(spec.calls) == 1
 
 
 def test_spectrogram_corruption_spec_rejects_unsupported_start_cutpoints(tmp_path):
@@ -434,7 +460,6 @@ def test_spectrogram_corruptions_reject_explicit_cache_cutpoint(tmp_path, cutpoi
 def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_frontend(
     tmp_path, feature_shape
 ):
-    _FRONTEND_CALLS["count"] = 0
     spec = _CountingFrontendSpec(scale=2.0, feature_shape=feature_shape)
     example_rank = len(feature_shape) - 1
 
@@ -451,7 +476,7 @@ def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_fronte
             corruption_domain="spectrogram",
             cache_dir=tmp_path,
         )
-    assert _FRONTEND_CALLS["count"] == 0
+    assert len(spec.calls) == 0
     assert not (tmp_path / "spectrogram_base").exists()
 
     wrapped = CorruptedSpectrogramSpec(
@@ -468,7 +493,6 @@ def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_fronte
 
 
 def test_spectrogram_corruption_requires_output_key_in_device_schema(tmp_path):
-    _FRONTEND_CALLS["count"] = 0
     with pytest.raises(ValueError, match="'features'"):
         create_audio_corruption_datasets(
             _base_source(2),
@@ -555,7 +579,9 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
         )
 
 
-def test_waveform_corruption_uses_each_samples_rate_without_mutating_config():
+def test_waveform_corruption_uses_each_samples_rate_without_mutating_config(
+    echo_sample_rate_corruption,
+):
     config = {"custom_option": "kept"}
     source = _waveform_source(
         np.ones((2, 8, 1)),
@@ -567,10 +593,10 @@ def test_waveform_corruption_uses_each_samples_rate_without_mutating_config():
         source,
         None,
         _IdentityAudioSpec(time_dim=8),
-        corruption_types=_ECHO_SAMPLE_RATE,
+        corruption_types=echo_sample_rate_corruption,
         severity=1,
         loader_options=_eval_opts(batch_size=2),
-        corruption_configs={_ECHO_SAMPLE_RATE: config},
+        corruption_configs={echo_sample_rate_corruption: config},
     )
 
     with corrupted.iter_ready() as it:
@@ -579,7 +605,9 @@ def test_waveform_corruption_uses_each_samples_rate_without_mutating_config():
     assert config == {"custom_option": "kept"}
 
 
-def test_waveform_corruption_preserves_explicit_sample_rate_override():
+def test_waveform_corruption_preserves_explicit_sample_rate_override(
+    echo_sample_rate_corruption,
+):
     config = {"sample_rate": 8000}
     source = _waveform_source(
         np.ones((1, 8, 1)), sample_rates=[16000], tag="sr_override"
@@ -589,10 +617,10 @@ def test_waveform_corruption_preserves_explicit_sample_rate_override():
         source,
         None,
         _IdentityAudioSpec(time_dim=8),
-        corruption_types=_ECHO_SAMPLE_RATE,
+        corruption_types=echo_sample_rate_corruption,
         severity=1,
         loader_options=_eval_opts(batch_size=1),
-        corruption_configs={_ECHO_SAMPLE_RATE: config},
+        corruption_configs={echo_sample_rate_corruption: config},
     )
 
     with corrupted.iter_ready() as it:
@@ -664,7 +692,9 @@ def test_dataset_packet_gap_uses_44100_hz_duration():
     assert int(np.sum(output == 0.0)) == 441
 
 
-def test_spectrogram_corruption_does_not_receive_waveform_sample_rate(tmp_path):
+def test_spectrogram_corruption_does_not_receive_waveform_sample_rate(
+    tmp_path, echo_sample_rate_corruption
+):
     source = _waveform_source(
         np.ones((1, 8, 1)), sample_rates=[16000], tag="spec_no_sr"
     )
@@ -672,7 +702,7 @@ def test_spectrogram_corruption_does_not_receive_waveform_sample_rate(tmp_path):
         source,
         None,
         _CountingFrontendSpec(scale=1.0, time_dim=8),
-        corruption_types=_ECHO_SAMPLE_RATE,
+        corruption_types=echo_sample_rate_corruption,
         severity=1,
         loader_options=_eval_opts(batch_size=1),
         corruption_domain="spectrogram",
@@ -697,84 +727,87 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         del severity, seed, config
         return np.full_like(audio_or_features, 2.0, dtype=np.float32)
 
-    source = _base_source(2)
-    spec = _IdentityAudioSpec(time_dim=32)
+    try:
+        source = _base_source(2)
+        spec = _IdentityAudioSpec(time_dim=32)
 
-    sidecar_path = tmp_path / "versioned_views.jsonl"
-    sidecar = MetadataSidecar(path=sidecar_path)
-    default_bundle = create_audio_corruption_datasets(
-        source,
-        "validation",
-        spec,
-        corruption_types=name,
-        severity=1,
-        loader_options=_eval_opts(batch_size=2),
-        sidecar=sidecar,
-    )
-    v1_bundle = create_corruption_datasets(
-        "acoustic",
-        source,
-        "validation",
-        spec,
-        corruption_types=name,
-        severity=1,
-        loader_options=_eval_opts(batch_size=2),
-        corruption_versions={name: "1.0.0"},
-        sidecar=sidecar,
-    )
-
-    assert default_bundle.spec.preset_hash() != v1_bundle.spec.preset_hash()
-
-    with default_bundle.iter_host(metadata_mode="numeric_only") as it_default:
-        batch_default = next(it_default)
-    with v1_bundle.iter_host(metadata_mode="numeric_only") as it_v1:
-        batch_v1 = next(it_v1)
-
-    np.testing.assert_allclose(np.asarray(batch_default[WAVEFORM]), 2.0)
-    np.testing.assert_allclose(np.asarray(batch_v1[WAVEFORM]), 1.0)
-
-    view_default = int(batch_default[METADATA]["view_id"][0])
-    view_v1 = int(batch_v1[METADATA]["view_id"][0])
-    assert view_default != view_v1
-
-    reloaded = MetadataSidecar.read_jsonl(str(sidecar_path))
-    assert reloaded.view_records[(0, view_default)]["version"] == "2.0.0"
-    assert reloaded.view_records[(0, view_v1)]["version"] == "1.0.0"
-
-    # Spectrogram domain honors corruption_versions too.
-    spec_v1 = create_audio_corruption_datasets(
-        source,
-        "validation",
-        _CountingFrontendSpec(scale=3.0, time_dim=32),
-        corruption_types=name,
-        severity=1,
-        loader_options=_eval_opts(batch_size=2),
-        corruption_domain="spectrogram",
-        corruption_versions={name: "1.0.0"},
-        cache_dir=tmp_path / "spec_cache",
-    )
-    with spec_v1.iter_ready() as it_spec:
-        spec_batch = next(it_spec)
-    np.testing.assert_allclose(np.asarray(spec_batch[FEATURES]), 1.0)
-
-    with pytest.raises(ValueError, match=f"{name}@9.9.9"):
-        create_audio_corruption_datasets(
+        sidecar_path = tmp_path / "versioned_views.jsonl"
+        sidecar = MetadataSidecar(path=sidecar_path)
+        default_bundle = create_audio_corruption_datasets(
             source,
             "validation",
             spec,
             corruption_types=name,
             severity=1,
             loader_options=_eval_opts(batch_size=2),
-            corruption_versions={name: "9.9.9"},
+            sidecar=sidecar,
         )
-
-    with pytest.raises(TypeError, match="corruption_versions"):
-        create_audio_corruption_datasets(
+        v1_bundle = create_corruption_datasets(
+            "acoustic",
             source,
             "validation",
             spec,
             corruption_types=name,
             severity=1,
             loader_options=_eval_opts(batch_size=2),
-            corruption_versions=["2.0.0"],  # type: ignore[arg-type]
+            corruption_versions={name: "1.0.0"},
+            sidecar=sidecar,
         )
+
+        assert default_bundle.spec.preset_hash() != v1_bundle.spec.preset_hash()
+
+        with default_bundle.iter_host(metadata_mode="numeric_only") as it_default:
+            batch_default = next(it_default)
+        with v1_bundle.iter_host(metadata_mode="numeric_only") as it_v1:
+            batch_v1 = next(it_v1)
+
+        np.testing.assert_allclose(np.asarray(batch_default[WAVEFORM]), 2.0)
+        np.testing.assert_allclose(np.asarray(batch_v1[WAVEFORM]), 1.0)
+
+        view_default = int(batch_default[METADATA]["view_id"][0])
+        view_v1 = int(batch_v1[METADATA]["view_id"][0])
+        assert view_default != view_v1
+
+        reloaded = MetadataSidecar.read_jsonl(str(sidecar_path))
+        assert reloaded.view_records[(0, view_default)]["version"] == "2.0.0"
+        assert reloaded.view_records[(0, view_v1)]["version"] == "1.0.0"
+
+        # Spectrogram domain honors corruption_versions too.
+        spec_v1 = create_audio_corruption_datasets(
+            source,
+            "validation",
+            _CountingFrontendSpec(scale=3.0, time_dim=32),
+            corruption_types=name,
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            corruption_versions={name: "1.0.0"},
+            cache_dir=tmp_path / "spec_cache",
+        )
+        with spec_v1.iter_ready() as it_spec:
+            spec_batch = next(it_spec)
+        np.testing.assert_allclose(np.asarray(spec_batch[FEATURES]), 1.0)
+
+        with pytest.raises(ValueError, match=f"{name}@9.9.9"):
+            create_audio_corruption_datasets(
+                source,
+                "validation",
+                spec,
+                corruption_types=name,
+                severity=1,
+                loader_options=_eval_opts(batch_size=2),
+                corruption_versions={name: "9.9.9"},
+            )
+
+        with pytest.raises(TypeError, match="corruption_versions"):
+            create_audio_corruption_datasets(
+                source,
+                "validation",
+                spec,
+                corruption_types=name,
+                severity=1,
+                loader_options=_eval_opts(batch_size=2),
+                corruption_versions=["2.0.0"],  # type: ignore[arg-type]
+            )
+    finally:
+        _unregister_audio_corruption(name)

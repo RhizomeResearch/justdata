@@ -8,6 +8,33 @@ from typing import Any
 import numpy as np
 
 
+def _validate_heatmap_inputs(
+    image: Any,
+    bboxes: Any,
+    labels: Any,
+    num_classes: int,
+) -> tuple[int, int, np.ndarray, np.ndarray, int, np.ndarray]:
+    img = np.asarray(image)
+    if img.ndim < 2:
+        raise ValueError(f"image must have rank >= 2; got shape {img.shape}.")
+    height, width = int(img.shape[0]), int(img.shape[1])
+    boxes = np.asarray(bboxes, dtype=np.float32)
+    lbls = np.asarray(labels, dtype=np.int32)
+    n_classes = int(num_classes)
+    if n_classes <= 0:
+        raise ValueError(f"num_classes must be positive; got {n_classes}.")
+    heatmaps = np.zeros((height, width, n_classes), dtype=np.float32)
+    if boxes.size == 0:
+        return height, width, boxes, lbls, n_classes, heatmaps
+    if boxes.ndim != 2 or boxes.shape[1] != 4:
+        raise ValueError(f"bboxes must have shape (N, 4); got {boxes.shape}.")
+    if lbls.ndim != 1 or lbls.shape[0] != boxes.shape[0]:
+        raise ValueError(
+            f"labels shape {lbls.shape} must match bboxes count {boxes.shape[0]}."
+        )
+    return height, width, boxes, lbls, n_classes, heatmaps
+
+
 def bboxes_to_heatmaps(
     image: Any,
     bboxes: Any,
@@ -25,25 +52,11 @@ def bboxes_to_heatmaps(
     Returns:
         Float32 heatmap array of shape ``(H, W, num_classes)`` in ``[0, 1]``.
     """
-    img = np.asarray(image)
-    if img.ndim < 2:
-        raise ValueError(f"image must have rank >= 2; got shape {img.shape}.")
-    height, width = int(img.shape[0]), int(img.shape[1])
-    boxes = np.asarray(bboxes, dtype=np.float32)
-    lbls = np.asarray(labels, dtype=np.int32)
-    n_classes = int(num_classes)
-    if n_classes <= 0:
-        raise ValueError(f"num_classes must be positive; got {n_classes}.")
-
-    heatmaps = np.zeros((height, width, n_classes), dtype=np.float32)
+    height, width, boxes, lbls, n_classes, heatmaps = _validate_heatmap_inputs(
+        image, bboxes, labels, num_classes
+    )
     if boxes.size == 0:
         return heatmaps
-    if boxes.ndim != 2 or boxes.shape[1] != 4:
-        raise ValueError(f"bboxes must have shape (N, 4); got {boxes.shape}.")
-    if lbls.ndim != 1 or lbls.shape[0] != boxes.shape[0]:
-        raise ValueError(
-            f"labels shape {lbls.shape} must match bboxes count {boxes.shape[0]}."
-        )
 
     for idx in range(boxes.shape[0]):
         bbox = boxes[idx]
@@ -77,25 +90,11 @@ def bboxes_to_gaussian_heatmaps(
     Returns:
         Float32 Gaussian heatmap array of shape ``(H, W, num_classes)``.
     """
-    img = np.asarray(image)
-    if img.ndim < 2:
-        raise ValueError(f"image must have rank >= 2; got shape {img.shape}.")
-    height, width = int(img.shape[0]), int(img.shape[1])
-    boxes = np.asarray(bboxes, dtype=np.float32)
-    lbls = np.asarray(labels, dtype=np.int32)
-    n_classes = int(num_classes)
-    if n_classes <= 0:
-        raise ValueError(f"num_classes must be positive; got {n_classes}.")
-
-    heatmaps = np.zeros((height, width, n_classes), dtype=np.float32)
+    height, width, boxes, lbls, n_classes, heatmaps = _validate_heatmap_inputs(
+        image, bboxes, labels, num_classes
+    )
     if boxes.size == 0:
         return heatmaps
-    if boxes.ndim != 2 or boxes.shape[1] != 4:
-        raise ValueError(f"bboxes must have shape (N, 4); got {boxes.shape}.")
-    if lbls.ndim != 1 or lbls.shape[0] != boxes.shape[0]:
-        raise ValueError(
-            f"labels shape {lbls.shape} must match bboxes count {boxes.shape[0]}."
-        )
 
     y_grid, x_grid = np.meshgrid(
         np.arange(height, dtype=np.float32),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import gc
 import json
@@ -22,13 +23,8 @@ import pytest
 
 from justdata.core.cache import CacheError, CachePolicy
 from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import (
-    InventoryRecord,
-    InventorySource,
-    admit_inventory,
-)
+from justdata.core.inventory import admit_inventory
 from justdata.core.metadata import MetadataSidecar
-from justdata.core.protocols import ArraySpec, BatchSchema
 from justdata.core.replay import ReplayError, count_real_examples
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax import (
@@ -52,10 +48,41 @@ from justdata.jax import (
 )
 from justdata.jax.etl import materialize_device_cache
 from justdata.jax.topology import make_single_device_sharding
-from loader_harness import SyntheticV2Spec, make_synthetic_record_source
+from loader_harness import (
+    CountingRecordSource,
+    SyntheticV2Spec,
+    make_synthetic_inventory_source,
+    make_synthetic_record_source,
+)
 from sharding_harness import assert_zero_collectives, require_4_devices
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _InfiniteHostIter:
+    """Endless synthetic host batch iterator for prefetcher cancellation/finalizer tests."""
+
+    def __init__(
+        self,
+        *,
+        include_epoch: bool = False,
+        on_close: Callable[[], None] | None = None,
+    ) -> None:
+        self._include_epoch = include_epoch
+        self._on_close = on_close
+
+    def __iter__(self) -> _InfiniteHostIter:
+        return self
+
+    def __next__(self) -> dict[str, Any]:
+        batch: dict[str, Any] = {"features": np.ones((4, 2), dtype=np.float32)}
+        if self._include_epoch:
+            batch["epoch"] = np.int32(0)
+        return batch
+
+    def close(self) -> None:
+        if self._on_close is not None:
+            self._on_close()
 
 
 def _key_bits(k: jax.Array) -> np.ndarray:
@@ -514,22 +541,12 @@ def test_device_prefetcher_exception_and_early_close_teardown() -> None:
     # Early close with a full prefetch queue must exit promptly without deadlocking
     early_closed = {"closed": False}
 
-    class _InfiniteHostIter:
-        def __iter__(self) -> _InfiniteHostIter:
-            return self
-
-        def __next__(self) -> dict[str, Any]:
-            return {
-                "features": np.ones((4, 2), dtype=np.float32),
-                "epoch": np.int32(0),
-            }
-
-        def close(self) -> None:
-            early_closed["closed"] = True
+    def _mark_early_closed() -> None:
+        early_closed["closed"] = True
 
     start = time.monotonic()
     with DevicePrefetcher(
-        _InfiniteHostIter(),
+        _InfiniteHostIter(include_epoch=True, on_close=_mark_early_closed),
         topology=topo,
         global_batch_size=4,
         prefetch=2,
@@ -582,16 +599,6 @@ def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
 
     monkeypatch.setattr(prefetch_mod, "_put_batch_to_device", _counting_put)
 
-    class _InfiniteHostIter:
-        def __iter__(self) -> _InfiniteHostIter:
-            return self
-
-        def __next__(self) -> dict[str, Any]:
-            return {"features": np.ones((4, 2), dtype=np.float32)}
-
-        def close(self) -> None:
-            pass
-
     def _settled_transfers() -> int:
         # The producer blocks once it is at its bound; give it time to overshoot.
         time.sleep(0.5)
@@ -619,18 +626,8 @@ def test_abandoned_device_prefetcher_is_finalized(prefetch: int, wrapping: str) 
     closed = threading.Event()
     clean_closes: list[None] = []
 
-    class _InfiniteHostIter:
-        def __iter__(self) -> _InfiniteHostIter:
-            return self
-
-        def __next__(self) -> dict[str, Any]:
-            return {"features": np.ones((4, 2), dtype=np.float32)}
-
-        def close(self) -> None:
-            closed.set()
-
     pref = DevicePrefetcher(
-        _InfiniteHostIter(),
+        _InfiniteHostIter(on_close=closed.set),
         topology=TopologySpec(),
         global_batch_size=4,
         prefetch=prefetch,
@@ -915,10 +912,10 @@ finally:
     assert sorted(seen_records) == list(range(10))
 
 
-def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
+def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
     tmp_path: Path,
 ) -> None:
-    """Exercise load, device_frontend cache, load_inventory, sidecar tracking, and load_replay_epoch."""
+    """device_frontend CachePolicy builds an Arrow IPC v2 cache and survives downstream spec changes."""
     source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
     spec = SyntheticV2Spec(
         feature_shape=(3, 4),
@@ -926,8 +923,6 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
         layout="btf",
     )
     topo = TopologySpec()
-
-    # 1. device_frontend CachePolicy builds Arrow IPC v2 cache and survives downstream spec changes
     cache_dir = tmp_path / "frontend_cache"
     policy = CachePolicy(
         cache_dir,
@@ -956,11 +951,21 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
     for a, b in zip(batches1, batches2):
         np.testing.assert_allclose(np.asarray(a["features"]), np.asarray(b["features"]))
 
-    # 2. metadata_mode="full" allowed on iter_host, rejected on iter_device/iter_ready
+
+def test_load_metadata_mode_full_rejected_on_device_and_ready_iterators() -> None:
+    """metadata_mode='full' is allowed on iter_host and rejected on iter_device/iter_ready."""
+    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        include_frontend_cutpoint=True,
+        layout="btf",
+    )
     full_opts = LoaderOptions(
         global_batch_size=4, mode="eval", num_workers=0, metadata_mode="full"
     )
-    full_bundle = load(source, None, spec, loader_options=full_opts, topology=topo)
+    full_bundle = load(
+        source, None, spec, loader_options=full_opts, topology=TopologySpec()
+    )
     with full_bundle.iter_host() as host_it:
         host_batch = next(host_it)
         assert "metadata" in host_batch
@@ -969,7 +974,10 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
     with pytest.raises(ValueError, match="metadata_mode='full'"):
         full_bundle.iter_ready(prefetch=0)
 
-    # 3. Stochastic freeze cache binds to epoch=0 and rejects epoch != 0
+
+def test_load_stochastic_freeze_cache_binds_to_epoch_zero(tmp_path: Path) -> None:
+    """Stochastic freeze cache binds to epoch=0 and rejects epoch != 0."""
+    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
     stoch_spec = SyntheticV2Spec(feature_shape=(3, 4), stochastic_host=True)
     freeze_policy = CachePolicy(
         tmp_path / "freeze_cache",
@@ -986,7 +994,7 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
         None,
         stoch_spec,
         loader_options=train_opts,
-        topology=topo,
+        topology=TopologySpec(),
         cache=freeze_policy,
     )
     with frozen_bundle.iter_ready(epoch=0, prefetch=0) as it0:
@@ -994,62 +1002,90 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
     with pytest.raises(ValueError, match="epoch 0"):
         frozen_bundle.iter_ready(epoch=1, prefetch=0)
 
-    # 4. AdmittedInventory rejects pre_filter in load and loads cleanly via load_inventory
-    inv_records = [
-        InventoryRecord(
-            record_id=f"rec-{i}",
-            metadata={"example_id": f"rec-{i}", "device": "a" if i % 2 == 0 else "b"},
-        )
-        for i in range(6)
-    ]
 
-    def _reader(
-        _payloads: dict[str, bytes], metadata: dict[str, Any]
-    ) -> dict[str, Any]:
-        idx = int(str(metadata["example_id"]).split("-")[1])
-        return {
-            "features": np.full((3, 4), float(idx + 1), dtype=np.float32),
-            "label": np.int32(idx % 5),
-            "metadata": dict(metadata),
-        }
-
+def test_load_rejects_prefilter_on_admitted_inventory_and_load_inventory_succeeds(
+    tmp_path: Path,
+) -> None:
+    """AdmittedInventory rejects pre_filter in load and loads cleanly via load_inventory."""
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        include_frontend_cutpoint=True,
+        layout="btf",
+    )
+    opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
+    topo = TopologySpec()
+    inv_source, output_signature = make_synthetic_inventory_source(
+        num_records=6, prefix="rec", feature_shape=(3, 4)
+    )
     admitted = admit_inventory(
-        {"src": InventorySource(splits={"train": inv_records}, reader=_reader)},
+        {"src": inv_source},
         {"src": ["train"]},
         inventory_id="inv-v2-test",
         snapshot_dir=tmp_path / "inv_snapshot",
-        output_signature=BatchSchema(
-            {
-                "features": ArraySpec((3, 4), "float32"),
-                "label": ArraySpec((), "int32"),
-                "metadata": BatchSchema({"device": ArraySpec((), "string")}),
-            }
-        ),
+        output_signature=output_signature,
     )
-    with pytest.raises(ValueError, match="pre_filter"):
-        load(
-            admitted,
-            None,
-            spec,
-            loader_options=opts,
-            topology=topo,
-            pre_filter=filter_by_metadata(device="a"),
-        )
-    inv_bundle = load_inventory(admitted, spec, loader_options=opts, topology=topo)
-    assert inv_bundle.cardinality == 2
+    try:
+        with pytest.raises(ValueError, match="pre_filter"):
+            load(
+                admitted,
+                None,
+                spec,
+                loader_options=opts,
+                topology=topo,
+                pre_filter=filter_by_metadata(device="a"),
+            )
+        inv_bundle = load_inventory(admitted, spec, loader_options=opts, topology=topo)
+        assert inv_bundle.cardinality == 2
+    finally:
+        admitted.close()
 
-    # 5. Mutable sidecar updates via iter_device without D2H stall
+
+def test_load_mutable_sidecar_updates_on_iter_device(tmp_path: Path) -> None:
+    """Mutable sidecar updates via iter_device without D2H stall and flushes on clean exit."""
+    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        include_frontend_cutpoint=True,
+        layout="btf",
+    )
+    opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
     sidecar_path = tmp_path / "sidecar.jsonl"
     sidecar = MetadataSidecar(path=sidecar_path, policy="create")
     sc_bundle = load(
-        source, None, spec, loader_options=opts, topology=topo, sidecar=sidecar
+        source,
+        None,
+        spec,
+        loader_options=opts,
+        topology=TopologySpec(),
+        sidecar=sidecar,
     )
     with sc_bundle.iter_device(prefetch=1) as dev_it:
         _ = list(dev_it)
     assert len(sidecar.records) == 10
     assert sidecar_path.is_file()
 
-    # 6. load_replay_epoch: cursor resume, remaining_examples, and error rejections
+
+def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) -> None:
+    """load_replay_epoch supports cursor resume and rejects stochastic freeze and streaming sidecars."""
+    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
+    spec = SyntheticV2Spec(
+        feature_shape=(3, 4),
+        include_frontend_cutpoint=True,
+        layout="btf",
+    )
+    stoch_spec = SyntheticV2Spec(feature_shape=(3, 4), stochastic_host=True)
+    freeze_policy = CachePolicy(
+        tmp_path / "freeze_cache",
+        cutpoint="host_ready",
+        max_bytes=16 * 1024 * 1024,
+        max_examples=100,
+        allow_stochastic_freeze=True,
+    )
+    train_opts = LoaderOptions(
+        global_batch_size=4, mode="train", seed=11, num_workers=0, drop_remainder=False
+    )
+    topo = TopologySpec()
+
     with pytest.raises(ReplayError) as exc_freeze:
         load_replay_epoch(
             source,
@@ -1124,8 +1160,10 @@ def test_load_cache_device_frontend_inventory_sidecar_and_replay_epoch(
         )
 
 
+@pytest.mark.parametrize("iter_name", ["iter_device", "iter_ready"])
 def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     tmp_path: Path,
+    iter_name: str,
 ) -> None:
     """Verify view_descriptors populate view_records and immutable sidecars validate on device/ready."""
     source = make_synthetic_record_source(num_examples=6, feature_shape=(3, 4))
@@ -1138,90 +1176,64 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
     topo = TopologySpec()
 
-    # (a) Mutable sidecar with non-empty view_descriptors populates view_records on iter_device & iter_ready
-    dev_sc_path = tmp_path / "dev_views.jsonl"
-    dev_sidecar = MetadataSidecar(path=dev_sc_path, policy="create")
-    dev_bundle = load(
-        source, None, view_spec, loader_options=opts, topology=topo, sidecar=dev_sidecar
+    # (a) Mutable sidecar with non-empty view_descriptors populates view_records
+    sc_path = tmp_path / f"{iter_name}_views.jsonl"
+    sidecar = MetadataSidecar(path=sc_path, policy="create")
+    bundle = load(
+        source, None, view_spec, loader_options=opts, topology=topo, sidecar=sidecar
     )
-    with dev_bundle.iter_device(prefetch=1) as dev_it:
-        _ = list(dev_it)
-    assert len(dev_sidecar.records) == 6
-    assert len(dev_sidecar.view_records) == 6
+    with getattr(bundle, iter_name)(prefetch=1) as it:
+        _ = list(it)
+    assert len(sidecar.records) == 6
+    assert len(sidecar.view_records) == 6
     expected_view = {
         "corruption": "gaussian_noise",
         "severity": 2,
         "domain": "waveform",
     }
-    assert all(v == expected_view for v in dev_sidecar.view_records.values())
-    assert dev_sc_path.is_file()
+    assert all(v == expected_view for v in sidecar.view_records.values())
+    assert sc_path.is_file()
 
-    ready_sidecar = MetadataSidecar()
-    ready_bundle = load(
-        source,
-        None,
-        view_spec,
-        loader_options=opts,
-        topology=topo,
-        sidecar=ready_sidecar,
-    )
-    with ready_bundle.iter_ready(prefetch=1) as ready_it:
-        _ = list(ready_it)
-    assert len(ready_sidecar.records) == 6
-    assert len(ready_sidecar.view_records) == 6
-    assert all(v == expected_view for v in ready_sidecar.view_records.values())
-
-    # (b) Immutable sidecar validates missing and conflicting records on iter_device & iter_ready
+    # (b) Immutable sidecar validates valid, missing, and conflicting records
     plain_spec = SyntheticV2Spec(feature_shape=(3, 4))
     all_meta = [source.get_record_metadata(i) for i in range(len(source))]
 
-    valid_immutable = MetadataSidecar.from_metadata(all_meta)
     valid_bundle = load(
         source,
         None,
         plain_spec,
         loader_options=opts,
         topology=topo,
-        sidecar=valid_immutable,
+        sidecar=MetadataSidecar.from_metadata(all_meta),
     )
-    with valid_bundle.iter_device(prefetch=1) as it_ok:
+    with getattr(valid_bundle, iter_name)(prefetch=1) as it_ok:
         assert len(list(it_ok)) == 2
-    with valid_bundle.iter_ready(prefetch=1) as it_ok_ready:
-        assert len(list(it_ok_ready)) == 2
 
-    missing_immutable = MetadataSidecar.from_metadata(all_meta[:-1])
     missing_bundle = load(
         source,
         None,
         plain_spec,
         loader_options=opts,
         topology=topo,
-        sidecar=missing_immutable,
+        sidecar=MetadataSidecar.from_metadata(all_meta[:-1]),
     )
     with pytest.raises(ValueError, match="Unknown sidecar ID"):
-        with missing_bundle.iter_device(prefetch=1) as it_missing:
+        with getattr(missing_bundle, iter_name)(prefetch=1) as it_missing:
             _ = list(it_missing)
-    with pytest.raises(ValueError, match="Unknown sidecar ID"):
-        with missing_bundle.iter_ready(prefetch=1) as it_missing_ready:
-            _ = list(it_missing_ready)
 
     conflicting_meta = [dict(m) for m in all_meta]
     conflicting_meta[0]["device"] = "wrong-device"
-    conflicting_immutable = MetadataSidecar.from_metadata(conflicting_meta)
     conflicting_bundle = load(
         source,
         None,
         plain_spec,
         loader_options=opts,
         topology=topo,
-        sidecar=conflicting_immutable,
+        sidecar=MetadataSidecar.from_metadata(conflicting_meta),
     )
     with pytest.raises(ValueError, match="Conflicting metadata"):
-        with conflicting_bundle.iter_device(prefetch=1) as it_conflict:
+        with getattr(conflicting_bundle, iter_name)(prefetch=1) as it_conflict:
             _ = list(it_conflict)
-    with pytest.raises(ValueError, match="Conflicting metadata"):
-        with conflicting_bundle.iter_ready(prefetch=1) as it_conflict_ready:
-            _ = list(it_conflict_ready)
 
 
 def test_resolve_device_sharding_requires_named_sharding_on_multihost() -> None:
@@ -1355,21 +1367,6 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
     assert lock_err.value.code == "concurrent_multihost_build"
 
     # 4. Post-lock cache-hit re-check returns existing store without reading source.
-    class _FailOnReadSource:
-        def __len__(self) -> int:
-            return len(source)
-
-        def __getitem__(self, index: int) -> dict[str, Any]:
-            raise AssertionError(
-                f"source[{index}] must not be read on post-lock cache hit"
-            )
-
-        def source_digest(self) -> str:
-            return source.source_digest()
-
-        def get_record_metadata(self, index: int) -> Any:
-            return source.get_record_metadata(index)
-
     real_open = etl_mod.open_cached_store
     calls = {"n": 0}
 
@@ -1381,7 +1378,7 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
 
     monkeypatch.setattr(etl_mod, "open_cached_store", _miss_then_hit)
     with materialize_device_cache(
-        _FailOnReadSource(),
+        CountingRecordSource(source, fail_on_read=True),
         plan,
         full_policy,
         resolved_cutpoint=None,
@@ -1400,36 +1397,15 @@ def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappe
     """pre_filter must be rejected when an AdmittedInventory is wrapped in Concat/IndexedRecordSource."""
     from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
 
-    inv_records = [
-        InventoryRecord(
-            record_id=f"wrap-{i}",
-            metadata={"example_id": f"wrap-{i}", "device": "a" if i % 2 == 0 else "b"},
-        )
-        for i in range(4)
-    ]
-
-    def _reader(
-        _payloads: dict[str, bytes], metadata: dict[str, Any]
-    ) -> dict[str, Any]:
-        idx = int(str(metadata["example_id"]).split("-")[1])
-        return {
-            "features": np.full((3, 4), float(idx + 1), dtype=np.float32),
-            "label": np.int32(idx % 5),
-            "metadata": dict(metadata),
-        }
-
+    inv_source, output_signature = make_synthetic_inventory_source(
+        num_records=4, prefix="wrap", feature_shape=(3, 4)
+    )
     admitted = admit_inventory(
-        {"src": InventorySource(splits={"train": inv_records}, reader=_reader)},
+        {"src": inv_source},
         {"src": ["train"]},
         inventory_id="wrapped-inv-test",
         snapshot_dir=tmp_path / "wrapped_inv",
-        output_signature=BatchSchema(
-            {
-                "features": ArraySpec((3, 4), "float32"),
-                "label": ArraySpec((), "int32"),
-                "metadata": BatchSchema({"device": ArraySpec((), "string")}),
-            }
-        ),
+        output_signature=output_signature,
     )
     plain = make_synthetic_record_source(num_examples=4, feature_shape=(3, 4))
     spec = SyntheticV2Spec(feature_shape=(3, 4))

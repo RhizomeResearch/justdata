@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from justdata.acoustic.host._signal import _mulaw_roundtrip
 from justdata.acoustic.host.corruptions.registry import (
     SeedLike,
     _as_tc,
@@ -27,27 +28,6 @@ RESAMPLING_INTERMEDIATE_HZ_32K: dict[int, int] = {
     4: 8000,
     5: 4000,
 }
-
-
-def _quantize_unit(x: np.ndarray, levels: int) -> np.ndarray:
-    lv = np.float32(max(int(levels), 2))
-    clipped = np.clip(x, np.float32(-1.0), np.float32(1.0))
-    return (
-        np.rint((clipped + np.float32(1.0)) * np.float32(0.5) * (lv - np.float32(1.0)))
-        / (lv - np.float32(1.0))
-        * np.float32(2.0)
-        - np.float32(1.0)
-    ).astype(np.float32, copy=False)
-
-
-def _mulaw_roundtrip(x: np.ndarray, levels: int) -> np.ndarray:
-    mu = np.float32(max(int(levels) - 1, 1))
-    log_mu = np.log1p(mu)
-    encoded = np.sign(x) * np.log1p(mu * np.abs(x)) / log_mu
-    encoded = _quantize_unit(encoded, levels)
-    return (np.sign(encoded) * np.expm1(np.abs(encoded) * log_mu) / mu).astype(
-        np.float32, copy=False
-    )
 
 
 @register_audio_corruption(

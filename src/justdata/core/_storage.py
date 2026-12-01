@@ -29,7 +29,6 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
-import operator
 import os
 from pathlib import Path
 import re
@@ -42,6 +41,8 @@ from filelock import BaseFileLock, FileLock, Timeout
 import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
+
+from justdata.core.sources import normalize_record_index
 
 MANIFEST_FILE = "manifest.json"
 METADATA_FILE = "metadata.arrow"
@@ -124,22 +125,17 @@ def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer, got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for store of size {length}."
-        )
-    return idx
+def _remove_path(target: Path, *, ignore_errors: bool = False) -> None:
+    """Remove a directory tree or file/symlink safely."""
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target, ignore_errors=ignore_errors)
+    elif ignore_errors:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    else:
+        target.unlink()
 
 
 def _normalize_path_segments(
@@ -1153,57 +1149,35 @@ def _validate_arrow_files(
                         "records.arrow first RecordBatch is empty.",
                         path=records_path,
                     )
-                if num_batches == 1:
-                    if first_rows != manifest.count:
-                        raise StorageError(
-                            "corrupt_artifact",
-                            f"records.arrow row count {first_rows} != manifest count "
-                            f"{manifest.count}.",
-                            path=records_path,
-                        )
-                elif full_batch_check:
-                    total_rows = first_rows
-                    for batch_idx in range(1, num_batches):
+                if full_batch_check:
+                    for batch_idx in range(1, num_batches - 1):
                         rows = rec_reader.get_batch(batch_idx).num_rows
-                        if batch_idx < num_batches - 1:
-                            if rows != first_rows:
-                                raise StorageError(
-                                    "corrupt_artifact",
-                                    f"records.arrow non-final batch {batch_idx} has {rows} "
-                                    f"rows, expected {first_rows}.",
-                                    path=records_path,
-                                )
-                        elif rows <= 0 or rows > first_rows:
+                        if rows != first_rows:
                             raise StorageError(
                                 "corrupt_artifact",
-                                f"records.arrow final batch has invalid row count {rows}.",
+                                f"records.arrow non-final batch {batch_idx} has {rows} "
+                                f"rows, expected {first_rows}.",
                                 path=records_path,
                             )
-                        total_rows += rows
-                    if total_rows != manifest.count:
-                        raise StorageError(
-                            "corrupt_artifact",
-                            f"records.arrow total row count {total_rows} != manifest count "
-                            f"{manifest.count}.",
-                            path=records_path,
-                        )
-                else:
-                    # O(1) validation checks only first and last batches.
-                    last_rows = rec_reader.get_batch(num_batches - 1).num_rows
-                    if last_rows <= 0 or last_rows > first_rows:
-                        raise StorageError(
-                            "corrupt_artifact",
-                            f"records.arrow final batch has invalid row count {last_rows}.",
-                            path=records_path,
-                        )
-                    inferred_total = (num_batches - 1) * first_rows + last_rows
-                    if inferred_total != manifest.count:
-                        raise StorageError(
-                            "corrupt_artifact",
-                            f"records.arrow inferred row count {inferred_total} != "
-                            f"manifest count {manifest.count}.",
-                            path=records_path,
-                        )
+                last_rows = (
+                    first_rows
+                    if num_batches == 1
+                    else rec_reader.get_batch(num_batches - 1).num_rows
+                )
+                if last_rows <= 0 or last_rows > first_rows:
+                    raise StorageError(
+                        "corrupt_artifact",
+                        f"records.arrow final batch has invalid row count {last_rows}.",
+                        path=records_path,
+                    )
+                total_rows = (num_batches - 1) * first_rows + last_rows
+                if total_rows != manifest.count:
+                    raise StorageError(
+                        "corrupt_artifact",
+                        f"records.arrow row count {total_rows} != manifest count "
+                        f"{manifest.count}.",
+                        path=records_path,
+                    )
     except StorageError:
         raise
     except (pa.ArrowException, OSError, ValueError) as exc:
@@ -1535,10 +1509,7 @@ class ArrowRecordWriter:
                 )
             staging_dir = self._path.with_name(f".{self._path.name}.tmp.{os.getpid()}")
             if staging_dir.exists() or staging_dir.is_symlink():
-                if staging_dir.is_dir() and not staging_dir.is_symlink():
-                    shutil.rmtree(staging_dir)
-                else:
-                    staging_dir.unlink()
+                _remove_path(staging_dir, ignore_errors=False)
             staging_dir.mkdir(parents=False, exist_ok=False)
             self._staging_dir = staging_dir
             self._opened = True
@@ -1639,50 +1610,32 @@ class ArrowRecordWriter:
         self._flushed_records_bytes = int(self._records_sink.tell())
         self._check_quotas()
 
-    def write(self, sample: Mapping[str, Any]) -> None:
-        """Append one sample dict, enforcing ``max_examples`` and ``max_bytes`` incrementally."""
-        self._require_writable()
-        if not isinstance(sample, Mapping):
-            raise StorageError(
-                "invalid_schema",
-                f"Each sample must be a mapping, got {type(sample).__name__}.",
-            )
-        self._check_quotas(pending_rows=1)
-
-        raw_metadata = sample.get("metadata")
-        if raw_metadata is not None and not isinstance(raw_metadata, Mapping):
-            raise StorageError(
-                "invalid_schema",
-                f"Sample 'metadata' must be a mapping or None, got {type(raw_metadata).__name__}.",
-            )
-
-        record_leaves: dict[tuple[str, ...], np.ndarray] = {}
-        _flatten_record_leaves(sample, (), record_leaves)
-
-        # Initialize inferred columns on the very first sample if no schema was given.
-        if self._columns is None:
-            sorted_paths = sorted(record_leaves)
-            _validate_leaf_paths(sorted_paths)
-            inferred_cols: list[ColumnSpec] = []
-            inferred_shapes: list[list[int | None]] = []
-            for idx, leaf_path in enumerate(sorted_paths):
-                arr = record_leaves[leaf_path]
-                dtype_name = arr.dtype.newbyteorder("=").name
-                shape = tuple(int(dim) for dim in arr.shape)
-                inferred_cols.append(
-                    ColumnSpec(
-                        id=f"col_{idx}", path=leaf_path, dtype=dtype_name, shape=shape
-                    )
+    def _infer_initial_columns(
+        self, record_leaves: dict[tuple[str, ...], np.ndarray]
+    ) -> None:
+        sorted_paths = sorted(record_leaves)
+        _validate_leaf_paths(sorted_paths)
+        inferred_cols: list[ColumnSpec] = []
+        inferred_shapes: list[list[int | None]] = []
+        for idx, leaf_path in enumerate(sorted_paths):
+            arr = record_leaves[leaf_path]
+            dtype_name = arr.dtype.newbyteorder("=").name
+            shape = tuple(int(dim) for dim in arr.shape)
+            inferred_cols.append(
+                ColumnSpec(
+                    id=f"col_{idx}", path=leaf_path, dtype=dtype_name, shape=shape
                 )
-                inferred_shapes.append([int(dim) for dim in arr.shape])
-            self._columns = inferred_cols
-            self._inferred_shapes = inferred_shapes
-            self._col_path_to_idx = {
-                col.path: idx for idx, col in enumerate(inferred_cols)
-            }
-            self._init_records_ipc(inferred_cols)
+            )
+            inferred_shapes.append([int(dim) for dim in arr.shape])
+        self._columns = inferred_cols
+        self._inferred_shapes = inferred_shapes
+        self._col_path_to_idx = {col.path: idx for idx, col in enumerate(inferred_cols)}
+        self._init_records_ipc(inferred_cols)
 
-        assert self._col_path_to_idx is not None
+    def _encode_record_row(
+        self, record_leaves: dict[tuple[str, ...], np.ndarray]
+    ) -> tuple[list[tuple[bytes, list[int]]], int]:
+        assert self._columns is not None and self._col_path_to_idx is not None
         if set(record_leaves.keys()) != set(self._col_path_to_idx.keys()):
             expected_paths = sorted(self._col_path_to_idx)
             actual_paths = sorted(record_leaves)
@@ -1702,7 +1655,6 @@ class ArrowRecordWriter:
                     f"got {arr.ndim}.",
                 )
             if self._inferred_shapes is None:
-                # Strict validation against declared static dimensions.
                 for axis, (actual_dim, expected_dim) in enumerate(
                     zip(arr.shape, col.shape, strict=True)
                 ):
@@ -1721,14 +1673,12 @@ class ArrowRecordWriter:
             encoded_cols.append((raw_bytes, shape))
             # Raw payload + int64 shape elements + 8-byte large_binary offset + 4-byte list offset.
             row_record_bytes += len(raw_bytes) + 8 * len(shape) + 12
+        return encoded_cols, row_record_bytes
 
-        # Flatten and validate metadata leaves.
-        meta_leaves: dict[tuple[str, ...], tuple[str | None, Any]] = {}
-        if raw_metadata is not None:
-            _flatten_metadata_leaves(raw_metadata, (), meta_leaves)
-
+    def _validate_metadata_row(
+        self, meta_leaves: dict[tuple[str, ...], tuple[str | None, Any]]
+    ) -> tuple[list[Any] | None, int]:
         row_meta_bytes = 0
-        validated_fixed_meta: list[Any] | None = None
         if self._meta_fixed:
             unexpected = set(meta_leaves.keys()) - set(self._meta_path_to_idx.keys())
             if unexpected:
@@ -1736,7 +1686,7 @@ class ArrowRecordWriter:
                     "invalid_schema",
                     f"Unexpected metadata keys not declared in schema: {sorted(unexpected)}.",
                 )
-            validated_fixed_meta = []
+            validated_fixed_meta: list[Any] = []
             for col in self._meta_columns:
                 inferred, val = meta_leaves.get(col.path, (None, None))
                 checked = _validate_metadata_value_for_dtype(
@@ -1744,29 +1694,57 @@ class ArrowRecordWriter:
                 )
                 validated_fixed_meta.append(checked)
                 row_meta_bytes += _estimate_metadata_value_bytes(checked)
-        else:
-            # Check prefix collisions if new metadata paths appeared.
-            new_paths = [p for p in meta_leaves if p not in self._inferred_meta_values]
-            if new_paths:
-                _validate_leaf_paths([*self._inferred_meta_values.keys(), *new_paths])
-            for path, (inferred, val) in meta_leaves.items():
-                existing_dtype = self._inferred_meta_dtypes.get(path)
-                if (
-                    existing_dtype is not None
-                    and inferred is not None
-                    and inferred != existing_dtype
-                ):
-                    raise StorageError(
-                        "invalid_schema",
-                        f"Metadata leaf {path!r} changed type from {existing_dtype!r} "
-                        f"to {inferred!r}.",
-                    )
-                row_meta_bytes += _estimate_metadata_value_bytes(val)
-            # Account for nulls on previously known keys absent in this row.
-            missing_known = len(self._inferred_meta_values) - (
-                len(meta_leaves) - len(new_paths)
+            return validated_fixed_meta, row_meta_bytes
+
+        new_paths = [p for p in meta_leaves if p not in self._inferred_meta_values]
+        if new_paths:
+            _validate_leaf_paths([*self._inferred_meta_values.keys(), *new_paths])
+        for path, (inferred, val) in meta_leaves.items():
+            existing_dtype = self._inferred_meta_dtypes.get(path)
+            if (
+                existing_dtype is not None
+                and inferred is not None
+                and inferred != existing_dtype
+            ):
+                raise StorageError(
+                    "invalid_schema",
+                    f"Metadata leaf {path!r} changed type from {existing_dtype!r} "
+                    f"to {inferred!r}.",
+                )
+            row_meta_bytes += _estimate_metadata_value_bytes(val)
+        missing_known = len(self._inferred_meta_values) - (
+            len(meta_leaves) - len(new_paths)
+        )
+        row_meta_bytes += max(0, missing_known)
+        return None, row_meta_bytes
+
+    def write(self, sample: Mapping[str, Any]) -> None:
+        """Append one sample dict, enforcing ``max_examples`` and ``max_bytes`` incrementally."""
+        self._require_writable()
+        if not isinstance(sample, Mapping):
+            raise StorageError(
+                "invalid_schema",
+                f"Each sample must be a mapping, got {type(sample).__name__}.",
             )
-            row_meta_bytes += max(0, missing_known)
+        self._check_quotas(pending_rows=1)
+
+        raw_metadata = sample.get("metadata")
+        if raw_metadata is not None and not isinstance(raw_metadata, Mapping):
+            raise StorageError(
+                "invalid_schema",
+                f"Sample 'metadata' must be a mapping or None, got {type(raw_metadata).__name__}.",
+            )
+
+        record_leaves: dict[tuple[str, ...], np.ndarray] = {}
+        _flatten_record_leaves(sample, (), record_leaves)
+        if self._columns is None:
+            self._infer_initial_columns(record_leaves)
+        encoded_cols, row_record_bytes = self._encode_record_row(record_leaves)
+
+        meta_leaves: dict[tuple[str, ...], tuple[str | None, Any]] = {}
+        if raw_metadata is not None:
+            _flatten_metadata_leaves(raw_metadata, (), meta_leaves)
+        validated_fixed_meta, row_meta_bytes = self._validate_metadata_row(meta_leaves)
 
         # Enforce quota BEFORE mutating buffers so failed writes leave consistent state.
         self._check_quotas(
@@ -1990,13 +1968,7 @@ class ArrowRecordWriter:
                 except OSError:
                     pass
                 raise
-            if backup.is_dir() and not backup.is_symlink():
-                shutil.rmtree(backup, ignore_errors=True)
-            else:
-                try:
-                    backup.unlink()
-                except OSError:
-                    pass
+            _remove_path(backup, ignore_errors=True)
 
         self._committed = True
         return manifest
@@ -2009,13 +1981,7 @@ class ArrowRecordWriter:
             and self._staging_dir is not None
             and (self._staging_dir.exists() or self._staging_dir.is_symlink())
         ):
-            if self._staging_dir.is_dir() and not self._staging_dir.is_symlink():
-                shutil.rmtree(self._staging_dir, ignore_errors=True)
-            else:
-                try:
-                    self._staging_dir.unlink()
-                except OSError:
-                    pass
+            _remove_path(self._staging_dir, ignore_errors=True)
         self._release_lock()
         self._closed = True
 
@@ -2366,7 +2332,7 @@ class ArrowRecordStore:
 
     def get_record_metadata(self, index: int) -> dict[str, Any]:
         """Return the scalar metadata dict for record ``index`` without opening ``records.arrow``."""
-        norm_idx = _normalize_index(index, self._manifest.count)
+        norm_idx = normalize_record_index(index, self._manifest.count, label="store")
         with self._lock:
             if self._closed:
                 raise RuntimeError("ArrowRecordStore is closed.")
@@ -2374,7 +2340,7 @@ class ArrowRecordStore:
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         """Decode and return record ``index`` as a nested dict of NumPy arrays and metadata."""
-        norm_idx = _normalize_index(index, self._manifest.count)
+        norm_idx = normalize_record_index(index, self._manifest.count, label="store")
         sample: dict[str, Any] = {}
         with self._lock:
             if self._closed:

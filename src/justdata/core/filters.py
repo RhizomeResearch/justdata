@@ -12,7 +12,10 @@ from typing import Any
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import (
+    canonical_config_json,
+    canonical_config_sha256,
+)
 from justdata.core.metadata import python_value
 from justdata.core.protocols import RecordSource
 
@@ -292,7 +295,7 @@ def _normalize_criteria_value(criterion: str, value: Any) -> Any:
     return python_value(value)
 
 
-def _lookup_metadata_key(metadata: Mapping[str, Any], key: str) -> tuple[bool, Any]:
+def lookup_metadata_key(metadata: Mapping[str, Any], key: str) -> tuple[bool, Any]:
     if key in metadata:
         return True, metadata[key]
     nested = metadata.get("metadata")
@@ -426,7 +429,7 @@ class MetadataFilter:
         if self.criteria is not None:
             for criterion, expected in self.criteria.items():
                 key, membership = _criterion_parts(criterion)
-                found, raw_val = _lookup_metadata_key(metadata, key)
+                found, raw_val = lookup_metadata_key(metadata, key)
                 if not found:
                     return False
                 actual = python_value(raw_val)
@@ -483,13 +486,12 @@ class MetadataFilter:
             "<i8", copy=False
         )
         selected_indices_sha256 = hashlib.sha256(arr.tobytes()).hexdigest()
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "filter": self.to_dict(),
                 "selected_indices_sha256": selected_indices_sha256,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def select_with_digest(self, source: RecordSource) -> tuple[np.ndarray, str]:
         """Compute selected ``int64`` indices and their deterministic filter digest together."""
@@ -522,7 +524,7 @@ def filter_by_metadata(**criteria: Any) -> MetadataFilter:
     )
 
 
-def _normalize_group_keys(keys: str | Sequence[str]) -> tuple[str, ...]:
+def normalize_group_keys(keys: str | Sequence[str]) -> tuple[str, ...]:
     if isinstance(keys, str):
         if not keys:
             raise ValueError("Group key must be a non-empty string.")
@@ -535,9 +537,11 @@ def _normalize_group_keys(keys: str | Sequence[str]) -> tuple[str, ...]:
     return normalized
 
 
-def _hashable_value(value: Any) -> Any:
+def hashable_metadata_value(value: Any) -> Any:
     if isinstance(value, list):
-        return tuple(_hashable_value(item) for item in value)
+        return tuple(hashable_metadata_value(item) for item in value)
+    if isinstance(value, Mapping):
+        return tuple(sorted((k, hashable_metadata_value(v)) for k, v in value.items()))
     return value
 
 
@@ -550,7 +554,7 @@ def groupby_metadata(
     keys: str | Sequence[str],
 ) -> dict[Any, MetadataFilter]:
     """Partition ``source`` metadata into per-group ``MetadataFilter`` instances."""
-    normalized_keys = _normalize_group_keys(keys)
+    normalized_keys = normalize_group_keys(keys)
     if not isinstance(source, RecordSource):
         raise TypeError(
             f"groupby_metadata expects a RecordSource; got {type(source).__name__}."
@@ -569,11 +573,11 @@ def groupby_metadata(
         metadata = source.get_record_metadata(index)
         raw_values: list[Any] = []
         for key in normalized_keys:
-            found, raw_val = _lookup_metadata_key(metadata, key)
+            found, raw_val = lookup_metadata_key(metadata, key)
             if not found:
                 # A missing key never matches, so the record belongs to no group.
                 break
-            value = _hashable_value(python_value(raw_val))
+            value = hashable_metadata_value(python_value(raw_val))
             if _is_nan(value):
                 # NaN equals nothing, so no filter could select the record.
                 break
@@ -605,5 +609,8 @@ __all__ = [
     "MetadataFilter",
     "filter_by_metadata",
     "groupby_metadata",
+    "hashable_metadata_value",
+    "lookup_metadata_key",
+    "normalize_group_keys",
     "validate_metadata_filter",
 ]

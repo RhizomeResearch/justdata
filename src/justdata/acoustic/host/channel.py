@@ -7,6 +7,7 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
+from justdata.acoustic.host._signal import _as_tc as _signal_as_tc
 from justdata.acoustic.host.adapters import WAVEFORM
 
 ChannelStrategy = Literal[
@@ -22,14 +23,13 @@ VALID_CHANNEL_STRATEGIES: frozenset[str] = frozenset(get_args(ChannelStrategy))
 
 
 def _as_tc(audio: Any) -> np.ndarray:
-    arr = np.asarray(audio, dtype=np.float32)
-    if arr.ndim == 1:
-        return arr[:, np.newaxis]
-    if arr.ndim != 2:
-        raise ValueError(
-            f"Channel selection expects rank-1 [T] or rank-2 [T, C] audio; "
-            f"got shape {tuple(arr.shape)}."
-        )
+    arr, _rank = _signal_as_tc(
+        audio,
+        error_message=(
+            "Channel selection expects rank-1 [T] or rank-2 [T, C] audio; "
+            f"got shape {tuple(np.asarray(audio).shape)}."
+        ),
+    )
     if arr.shape[1] <= 0:
         raise ValueError("Audio channel dimension must be positive.")
     return arr

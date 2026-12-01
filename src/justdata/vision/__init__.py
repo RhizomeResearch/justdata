@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+
+from justdata._lazy import bind_lazy_exports
 
 # Eagerly import JAX-free registration and spec modules.
 from justdata.vision import datasets, presets, specs
@@ -34,20 +35,6 @@ if TYPE_CHECKING:
     )
     from justdata.vision.eval_buckets import load_bucketed_eval
 
-_LAZY_SUBMODULES: frozenset[str] = frozenset(
-    {
-        "device",
-        "eval_buckets",
-        "host",
-        "minic",
-        "pipelines",
-    }
-)
-
-_LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "load_bucketed_eval": ("justdata.vision.eval_buckets", "load_bucketed_eval"),
-}
-
 __all__ = [
     "ColorJitterConfig",
     "DenseGeometryConfig",
@@ -74,21 +61,9 @@ __all__ = [
     "specs",
 ]
 
-
-def __getattr__(name: str) -> Any:
-    if name in _LAZY_SUBMODULES:
-        module = importlib.import_module(f"justdata.vision.{name}")
-        globals()[name] = module
-        return module
-    target = _LAZY_ATTRS.get(name)
-    if target is not None:
-        module_name, attr_name = target
-        module = importlib.import_module(module_name)
-        value = getattr(module, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = bind_lazy_exports(
+    __name__,
+    globals(),
+    submodules=("device", "eval_buckets", "host", "minic", "pipelines"),
+    submodule_exports={"eval_buckets": ("load_bucketed_eval",)},
+)

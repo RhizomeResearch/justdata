@@ -9,7 +9,9 @@ from justdata.acoustic.configs import (
     _ast_config_dict,
     _extract_device_aug_specs,
     _resolve_ast_target_length,
+    _resolve_static_segment_views,
     _unwrap_spec_kwargs,
+    _validate_acoustic_compile_args,
 )
 from justdata.acoustic.device.augment.batch import (
     AudioCutMix,
@@ -53,11 +55,11 @@ from justdata.acoustic.device.layouts import (
 )
 from justdata.acoustic.device.normalization import FeatureNormalizationOp
 from justdata.acoustic.presets import AST_RECIPE_CONFIGS
-from justdata.core.protocols import DeviceOp, PipelineMode, ResolvedCutpoint
+from justdata.core.protocols import DeviceOp, PipelineMode
+from justdata.core.specs import get_config_field as _get_field
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 
-_VALID_CUTPOINTS: frozenset[str | None] = frozenset((*get_args(ResolvedCutpoint), None))
 _BATCH_TO_SAMPLE_LAYOUT: dict[str, SpectrogramLayout] = {
     "btf": "tf",
     "bft": "ft",
@@ -66,35 +68,37 @@ _BATCH_TO_SAMPLE_LAYOUT: dict[str, SpectrogramLayout] = {
 }
 
 
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _has_multi_crop_eval_views(preset: Any, mode: PipelineMode) -> bool:
-    segment = _get_field(preset, "segment", None)
-    if segment is None:
-        return False
-    duration_policy = _get_field(segment, "duration_policy", "none")
-    eval_mode = _get_field(segment, "eval_mode", None)
-    train_mode = _get_field(segment, "train_mode", None)
-    segment_mode = eval_mode if mode == "eval" else train_mode
-    # Same effective-sliding rule as AudioPreset.compile, for duck-typed presets.
-    if duration_policy == "sliding_windows" or (
-        duration_policy in (None, "none") and segment_mode == "sliding"
-    ):
-        raise ValueError(
-            "sliding segmentation has a data-dependent number of views and "
-            "is rejected in static batched pipelines"
-        )
-    return (
-        mode == "eval"
-        and duration_policy in (None, "none")
-        and eval_mode == "multi_crop"
+def _resolve_label_mixer_common(
+    kwargs: Mapping[str, Any],
+    *,
+    default_alpha: float,
+    resolved_label_mode: str,
+    num_classes: int | None,
+    remaining_smoothing: float,
+    mixing_scope: MixingScope,
+    data_shards: int,
+) -> dict[str, Any] | None:
+    prob = float(kwargs.get("prob", 1.0))
+    # An inert mixer must not take over label preparation or smoothing.
+    if prob <= 0.0:
+        return None
+    spec_label_mode: LabelMixMode = kwargs.get(
+        "label_mode",
+        resolved_label_mode
+        if resolved_label_mode in get_args(LabelMixMode)
+        else "single_label",
     )
+    return {
+        "alpha": float(kwargs.get("alpha", default_alpha)),
+        "prob": prob,
+        "label_mode": spec_label_mode,
+        "num_classes": kwargs.get("num_classes", num_classes),
+        "label_smoothing": float(kwargs.get("label_smoothing", remaining_smoothing)),
+        "bce_target": bool(kwargs.get("bce_target", False)),
+        "keep_max_lambda": bool(kwargs.get("keep_max_lambda", True)),
+        "mixing_scope": mixing_scope,
+        "data_shards": data_shards,
+    }
 
 
 def _build_spectrogram_op(
@@ -307,25 +311,7 @@ def build_acoustic_device_stage(
     before the frontend with ``is_stochastic=True`` so ``CachePolicy(cutpoint="auto")``
     rejects ``"device_frontend"`` caching automatically when pre-STFT mixing is active.
     """
-    if mode not in get_args(PipelineMode):
-        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
-    if start_cutpoint not in _VALID_CUTPOINTS:
-        raise ValueError(
-            f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
-            f"Expected one of {sorted(str(c) for c in _VALID_CUTPOINTS if c is not None)} or None."
-        )
-    if mixing_scope not in get_args(MixingScope):
-        raise ValueError(
-            f"Unsupported `mixing_scope`: {mixing_scope!r}. Expected 'per_device' or 'global'."
-        )
-    if (
-        isinstance(data_shards, bool)
-        or not isinstance(data_shards, int)
-        or data_shards < 1
-    ):
-        raise ValueError(
-            f"`data_shards` must be a positive integer, got {data_shards!r}."
-        )
+    _validate_acoustic_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
     frontend = _get_field(preset, "frontend", None)
     if frontend is None:
@@ -350,7 +336,10 @@ def build_acoustic_device_stage(
             f"{frontend_name!r}."
         )
 
-    has_view_axis = _has_multi_crop_eval_views(preset, mode)
+    has_view_axis = (
+        _resolve_static_segment_views(_get_field(preset, "segment", None), mode=mode)
+        is not None
+    )
     augment_eval = bool(_get_field(preset, "augment_eval", False))
     apply_aug = (mode == "train") or augment_eval
 
@@ -399,31 +388,19 @@ def build_acoustic_device_stage(
     if apply_aug and not has_view_axis and lt_mode != "text":
         for spec in pre_stft_wavmix_specs:
             kwargs = _unwrap_spec_kwargs(spec)
-            prob = float(kwargs.get("prob", 1.0))
-            # An inert mixer must not take over label preparation or smoothing.
-            if prob <= 0.0:
-                continue
-            spec_label_mode: LabelMixMode = kwargs.get(
-                "label_mode",
-                resolved_label_mode
-                if resolved_label_mode in get_args(LabelMixMode)
-                else "single_label",
+            common = _resolve_label_mixer_common(
+                kwargs,
+                default_alpha=0.8,
+                resolved_label_mode=resolved_label_mode,
+                num_classes=num_classes,
+                remaining_smoothing=remaining_smoothing,
+                mixing_scope=mixing_scope,
+                data_shards=data_shards,
             )
+            if common is None:
+                continue
             ops.append(
-                WavMix(
-                    alpha=float(kwargs.get("alpha", 0.8)),
-                    prob=prob,
-                    label_mode=spec_label_mode,
-                    num_classes=kwargs.get("num_classes", num_classes),
-                    label_smoothing=float(
-                        kwargs.get("label_smoothing", remaining_smoothing)
-                    ),
-                    bce_target=bool(kwargs.get("bce_target", False)),
-                    keep_max_lambda=bool(kwargs.get("keep_max_lambda", True)),
-                    mixing_scope=mixing_scope,
-                    data_shards=data_shards,
-                    input_key=str(kwargs.get("input_key", "waveform")),
-                )
+                WavMix(**common, input_key=str(kwargs.get("input_key", "waveform")))
             )
             mixed_labels_handled = True
             remaining_smoothing = 0.0
@@ -500,50 +477,25 @@ def build_acoustic_device_stage(
                     continue
                 if name == "cutmix_spec" and output_kind != "features":
                     raise ValueError("CutMixSpec only supports spectrogram inputs.")
-                prob = float(kwargs.get("prob", 1.0))
-                # An inert mixer must not take over label preparation or smoothing.
-                if prob <= 0.0:
-                    continue
-                spec_label_mode = kwargs.get(
-                    "label_mode",
-                    resolved_label_mode
-                    if resolved_label_mode in get_args(LabelMixMode)
-                    else "single_label",
+                common = _resolve_label_mixer_common(
+                    kwargs,
+                    default_alpha=0.8 if name == "mixup" else 1.0,
+                    resolved_label_mode=resolved_label_mode,
+                    num_classes=num_classes,
+                    remaining_smoothing=remaining_smoothing,
+                    mixing_scope=mixing_scope,
+                    data_shards=data_shards,
                 )
-                spec_num_classes = kwargs.get("num_classes", num_classes)
+                if common is None:
+                    continue
                 if name == "mixup":
-                    ops.append(
-                        AudioMixup(
-                            alpha=float(kwargs.get("alpha", 0.8)),
-                            prob=prob,
-                            label_mode=spec_label_mode,
-                            num_classes=spec_num_classes,
-                            label_smoothing=float(
-                                kwargs.get("label_smoothing", remaining_smoothing)
-                            ),
-                            bce_target=bool(kwargs.get("bce_target", False)),
-                            keep_max_lambda=bool(kwargs.get("keep_max_lambda", True)),
-                            mixing_scope=mixing_scope,
-                            data_shards=data_shards,
-                            input_key=target_key,
-                        )
-                    )
+                    ops.append(AudioMixup(**common, input_key=target_key))
                 else:
                     ops.append(
                         AudioCutMix(
-                            alpha=float(kwargs.get("alpha", 1.0)),
-                            prob=prob,
+                            **common,
                             axes=kwargs.get("axes", "time_frequency"),
-                            label_mode=spec_label_mode,
-                            num_classes=spec_num_classes,
-                            label_smoothing=float(
-                                kwargs.get("label_smoothing", remaining_smoothing)
-                            ),
-                            bce_target=bool(kwargs.get("bce_target", False)),
-                            keep_max_lambda=bool(kwargs.get("keep_max_lambda", True)),
                             layout=kwargs.get("layout", layout),
-                            mixing_scope=mixing_scope,
-                            data_shards=data_shards,
                             input_key=target_key,
                         )
                     )

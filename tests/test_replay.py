@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import pickle
 from types import MappingProxyType
-from typing import Any
 
 import numpy as np
 import pytest
@@ -32,7 +31,11 @@ from justdata.core.replay import (
     count_real_examples,
 )
 from justdata.core.specs import LoaderOptions, TopologySpec
-from loader_harness import SyntheticV2Spec, make_synthetic_record_source
+from loader_harness import (
+    CountingRecordSource,
+    SyntheticV2Spec,
+    make_synthetic_record_source,
+)
 
 
 def _sample_state(**overrides) -> ReplayState:
@@ -268,27 +271,6 @@ def test_collect_backend_versions_rejects_extra_shadowing_core_key(
         collect_backend_versions({core_key: "0"})
 
 
-class _CountingSource:
-    """Wrapper tracking ``__getitem__`` calls to prove O(1) replay cursor seeking."""
-
-    def __init__(self, inner: Any) -> None:
-        self._inner = inner
-        self.read_indices: list[int] = []
-
-    def __len__(self) -> int:
-        return len(self._inner)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        self.read_indices.append(index)
-        return self._inner[index]
-
-    def source_digest(self) -> str:
-        return self._inner.source_digest()
-
-    def get_record_metadata(self, index: int) -> Any:
-        return self._inner.get_record_metadata(index)
-
-
 def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     base_source = make_synthetic_record_source(num_examples=10, name="replay")
     spec = SyntheticV2Spec(
@@ -306,7 +288,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     )
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
 
-    counting = _CountingSource(base_source)
+    counting = CountingRecordSource(base_source)
     full = justdata.load_replay_epoch(
         counting,
         None,

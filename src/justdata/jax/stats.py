@@ -7,6 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from justdata.core.filters import (
+    hashable_metadata_value,
+    lookup_metadata_key,
+    normalize_group_keys,
+)
 from justdata.core.metadata import python_value
 from justdata.core.stats import WelfordAccumulator
 from justdata.jax.etl import iter_valid_device_batches
@@ -26,35 +31,11 @@ def _normalize_axes(axes: Sequence[str | int]) -> tuple[str | int, ...]:
     return normalized
 
 
-def _normalize_groupby(groupby: str | Sequence[str] | None) -> tuple[str, ...] | None:
-    if groupby is None:
-        return None
-    if isinstance(groupby, str):
-        if not groupby:
-            raise ValueError("`groupby` key must be a non-empty string.")
-        return (groupby,)
-    if isinstance(groupby, bytes) or not isinstance(groupby, Iterable):
-        raise TypeError("`groupby` must be a string, a sequence of strings, or None.")
-    normalized = tuple(groupby)
-    if not normalized or any(not isinstance(k, str) or not k for k in normalized):
-        raise ValueError("`groupby` must contain non-empty strings.")
-    return normalized
-
-
-def _lookup_metadata_value(metadata: Mapping[str, Any], key: str) -> Any:
-    if key in metadata:
-        return metadata[key]
-    nested = metadata.get("metadata")
-    if isinstance(nested, Mapping) and key in nested:
-        return nested[key]
-    raise KeyError(f"Groupby metadata key {key!r} not found in record metadata.")
-
-
-def _hashable_group_value(value: Any) -> Any:
-    val = python_value(value)
-    if isinstance(val, list):
-        return tuple(_hashable_group_value(item) for item in val)
-    return val
+def _lookup_groupby_value(metadata: Mapping[str, Any], key: str) -> Any:
+    found, raw_val = lookup_metadata_key(metadata, key)
+    if not found:
+        raise KeyError(f"Groupby metadata key {key!r} not found in record metadata.")
+    return hashable_metadata_value(python_value(raw_val))
 
 
 def compute_feature_stats(
@@ -88,7 +69,7 @@ def compute_feature_stats(
         raise ValueError("`feature_key` must be a non-empty string.")
 
     norm_axes = _normalize_axes(axes)
-    group_keys = _normalize_groupby(groupby)
+    group_keys = None if groupby is None else normalize_group_keys(groupby)
     plan = bundle._plan
     source = bundle._source
     loader_options = bundle._loader_options
@@ -138,10 +119,7 @@ def compute_feature_stats(
         rows_by_group: dict[Any, list[int]] = {}
         for row_pos, raw_idx in enumerate(valid_indices):
             metadata = source.get_record_metadata(int(raw_idx))
-            values = tuple(
-                _hashable_group_value(_lookup_metadata_value(metadata, key))
-                for key in group_keys
-            )
+            values = tuple(_lookup_groupby_value(metadata, key) for key in group_keys)
             group_val = values[0] if len(values) == 1 else values
             rows_by_group.setdefault(group_val, []).append(row_pos)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, cast, get_args
+from typing import Any, Self, cast, get_args
 
 import numpy as np
 
@@ -14,15 +14,22 @@ from justdata.acoustic.configs import (
     NoiseKind,
     ShiftMode,
     WaveformAugmentName,
+    _normalize_aug_specs,
 )
 from justdata.acoustic.host._signal import (
     _EPS,
+    SeedLike,
     _add_at_snr,
+    _as_tc,
+    _colored_noise_from_rng,
+    _compress_drc_db,
     _convolve_channels,
     _fit_length,
-    _normalize_noise,
-    _pink_noise,
+    _mulaw_roundtrip,
+    _quantize_unit,
     _resize_time,
+    _resolve_rng,
+    _restore_rank as _signal_restore_rank,
 )
 from justdata.acoustic.host.adapters import (
     DURATION,
@@ -32,15 +39,6 @@ from justdata.acoustic.host.adapters import (
     infer_duration,
 )
 from justdata.core.protocols import HostTransform
-
-SeedLike = (
-    int
-    | np.integer[Any]
-    | Sequence[int]
-    | np.ndarray
-    | np.random.SeedSequence
-    | np.random.Generator
-)
 
 
 def _ensure_probability(name: str, value: float) -> float:
@@ -55,32 +53,6 @@ def _ensure_order(
 ) -> None:
     if float(min_value) > float(max_value):
         raise ValueError(f"{name_min} must be <= {name_max}")
-
-
-def _resolve_rng(
-    rng: np.random.Generator | None = None,
-    seed: SeedLike | None = None,
-    *,
-    required_for: str,
-) -> np.random.Generator:
-    if rng is not None:
-        return rng
-    if isinstance(seed, np.random.Generator):
-        return seed
-    if isinstance(seed, np.random.SeedSequence):
-        return np.random.Generator(np.random.PCG64(seed))
-    if seed is not None:
-        if isinstance(seed, (bool, np.bool_)):
-            raise TypeError("seed must be an integer, integer sequence, or Generator.")
-        if isinstance(seed, (int, np.integer)):
-            return np.random.Generator(np.random.PCG64(int(seed)))
-        arr = np.asarray(seed)
-        if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
-            raise TypeError("seed array must have an integer dtype.")
-        entropy = [int(v) & 0xFFFFFFFF for v in arr.reshape(-1).tolist()]
-        return np.random.Generator(np.random.PCG64(np.random.SeedSequence(entropy)))
-    # A fixed fallback seed would silently repeat the same draw on every call.
-    raise ValueError(f"{required_for} is stochastic and requires rng or seed.")
 
 
 def _config_data(
@@ -120,18 +92,15 @@ def _config_data(
 
 
 def _as_waveform_tc(waveform: Any) -> tuple[np.ndarray, int]:
-    arr = np.asarray(waveform)
-    if arr.ndim == 1:
-        return arr[:, np.newaxis], 1
-    if arr.ndim != 2:
-        raise ValueError("Waveform augment input must have shape [T] or [T, C]")
-    return arr, 2
+    return _as_tc(
+        waveform,
+        dtype=None,
+        error_message="Waveform augment input must have shape [T] or [T, C]",
+    )
 
 
 def _restore_rank(waveform: np.ndarray, rank: int) -> np.ndarray:
-    if rank == 1:
-        return np.ascontiguousarray(waveform[:, 0])
-    return np.ascontiguousarray(waveform)
+    return _signal_restore_rank(waveform, rank, dtype=None)
 
 
 def _enabled(is_training: bool, augment_eval: bool) -> bool:
@@ -142,6 +111,21 @@ def _should_apply(prob: float, gen: np.random.Generator) -> bool:
     if prob >= 1.0:
         return True
     return float(gen.random()) < prob
+
+
+def _maybe_draw_rng(
+    prob: float,
+    rng: np.random.Generator | None,
+    seed: SeedLike | None,
+    *,
+    required_for: str,
+) -> np.random.Generator | None:
+    if prob <= 0.0:
+        return None
+    gen = _resolve_rng(rng, seed, required_for=required_for)
+    if not _should_apply(prob, gen):
+        return None
+    return gen
 
 
 def _uniform_float(gen: np.random.Generator, low: float, high: float) -> float:
@@ -167,18 +151,7 @@ def make_colored_noise(
 ) -> np.ndarray:
     """Create unit-RMS white, pink, or brown noise using pure NumPy ``PCG64``."""
     gen = _resolve_rng(rng, seed, required_for="make_colored_noise")
-    resolved_shape = tuple(int(dim) for dim in shape)
-    noise = gen.standard_normal(size=resolved_shape, dtype=np.float32)
-    if kind == "white":
-        return _normalize_noise(noise)
-
-    audio, rank = _as_waveform_tc(noise)
-    if kind == "brown":
-        brown = np.cumsum(audio.astype(np.float64), axis=0).astype(np.float32)
-        return _restore_rank(_normalize_noise(brown), rank)
-    if kind != "pink":
-        raise ValueError("noise kind must be one of 'white', 'pink', or 'brown'")
-    return _restore_rank(_pink_noise(audio), rank)
+    return _colored_noise_from_rng(shape, gen, kind)
 
 
 def random_gain(
@@ -209,10 +182,8 @@ def random_gain(
     lo_db, hi_db = float(params["min_db"]), float(params["max_db"])
     _ensure_order("min_db", lo_db, "max_db", hi_db)
 
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="random_gain")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="random_gain")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     gain_db = _uniform_float(gen, lo_db, hi_db)
@@ -271,10 +242,8 @@ def time_shift(
         raise ValueError(f"Unknown time shift mode: {shift_mode!r}")
 
     audio, rank = _as_waveform_tc(arr)
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="time_shift")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="time_shift")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     if shift_samples is not None:
@@ -319,10 +288,8 @@ def random_crop(
         raise ValueError("random_crop requires target_length or crop_duration")
 
     audio, rank = _as_waveform_tc(arr)
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="random_crop")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="random_crop")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     time = int(audio.shape[0])
@@ -374,10 +341,8 @@ def additive_noise(
     if kind not in get_args(NoiseKind):
         raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
 
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="additive_noise")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="additive_noise")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     audio = arr.astype(np.float32, copy=False)
@@ -433,10 +398,7 @@ def polarity_inversion(
     if not _enabled(is_training, augment_eval):
         return np.ascontiguousarray(arr)
     p = _ensure_probability("prob", prob)
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="polarity_inversion")
-    if not _should_apply(p, gen):
+    if _maybe_draw_rng(p, rng, seed, required_for="polarity_inversion") is None:
         return np.ascontiguousarray(arr)
     return np.ascontiguousarray(-arr)
 
@@ -475,10 +437,8 @@ def random_clipping(
         raise ValueError("clipping thresholds must be positive")
     _ensure_order("min_threshold", lo_thr, "max_threshold", hi_thr)
 
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="random_clipping")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="random_clipping")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     threshold = np.asarray(_uniform_float(gen, lo_thr, hi_thr), dtype=arr.dtype)
@@ -535,21 +495,16 @@ def dynamic_range_compression(
         raise ValueError("compression ratios must be >= 1")
     _ensure_order("ratio_min", ratio_lo, "ratio_max", ratio_hi)
 
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="dynamic_range_compression")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="dynamic_range_compression")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
-    threshold_db = np.float32(_uniform_float(gen, thr_lo, thr_hi))
-    ratio = np.float32(_uniform_float(gen, ratio_lo, ratio_hi))
-    audio = arr.astype(np.float32, copy=False)
-    magnitude = np.abs(audio)
-    level_db = np.float32(20.0) * np.log10(magnitude + np.float32(eps))
-    over = level_db - threshold_db
-    gain_db = np.where(over > 0.0, over / ratio - over, np.float32(0.0))
-    gain = np.power(np.float32(10.0), gain_db / np.float32(20.0))
-    compressed = np.sign(audio) * magnitude * gain
+    compressed = _compress_drc_db(
+        arr,
+        _uniform_float(gen, thr_lo, thr_hi),
+        _uniform_float(gen, ratio_lo, ratio_hi),
+        eps=eps,
+    )
     return np.ascontiguousarray(compressed.astype(arr.dtype, copy=False))
 
 
@@ -615,10 +570,8 @@ def rir_convolution(
         )
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="rir_convolution")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="rir_convolution")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     ir = _prepare_rir(rir, gen, bool(params["normalize_ir"]))
@@ -657,10 +610,8 @@ def speed_perturb(
         raise ValueError("all speed perturb rates must be positive")
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="speed_perturb")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="speed_perturb")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     if len(rate_tuple) == 1:
@@ -674,27 +625,6 @@ def speed_perturb(
     resized = _resize_time(audio, new_time)
     fitted = _fit_length(resized, time)
     return _restore_rank(fitted.astype(arr.dtype, copy=False), rank)
-
-
-def _quantize_unit(x: np.ndarray, levels: int) -> np.ndarray:
-    levels_f = np.float32(levels - 1)
-    clipped = np.clip(x, np.float32(-1.0), np.float32(1.0))
-    return (
-        np.rint((clipped + np.float32(1.0)) * np.float32(0.5) * levels_f)
-        / levels_f
-        * np.float32(2.0)
-        - np.float32(1.0)
-    ).astype(np.float32, copy=False)
-
-
-def _mulaw_roundtrip(audio: np.ndarray) -> np.ndarray:
-    mu = np.float32(255.0)
-    log_mu = np.log1p(mu)
-    encoded = np.sign(audio) * np.log1p(mu * np.abs(audio)) / log_mu
-    encoded = _quantize_unit(encoded, 256)
-    return (np.sign(encoded) * np.expm1(np.abs(encoded) * log_mu) / mu).astype(
-        np.float32, copy=False
-    )
 
 
 def _alaw_roundtrip(audio: np.ndarray) -> np.ndarray:
@@ -757,10 +687,8 @@ def codec_simulation(
         raise ValueError(f"Unknown codec simulation: {codec_name!r}")
 
     audio, rank = _as_waveform_tc(arr.astype(np.float32, copy=False))
-    if p <= 0.0:
-        return np.ascontiguousarray(arr)
-    gen = _resolve_rng(rng, seed, required_for="codec_simulation")
-    if not _should_apply(p, gen):
+    gen = _maybe_draw_rng(p, rng, seed, required_for="codec_simulation")
+    if gen is None:
         return np.ascontiguousarray(arr)
 
     clipped = np.clip(audio, np.float32(-1.0), np.float32(1.0))
@@ -792,39 +720,66 @@ def _update_sample_waveform(
     return result
 
 
-@dataclass(frozen=True)
-class RandomGain:
-    """Picklable per-sample ``HostTransform`` applying random dB gain scaling."""
+class _WaveformAugmentTransformMixin:
+    """Zero-field shared validation, config loading, and call plumbing for waveform transforms."""
 
-    prob: float = 0.5
-    min_db: float = -12.0
-    max_db: float = 12.0
-    waveform_key: str = WAVEFORM
+    prob: float
+    waveform_key: str
 
-    def __post_init__(self) -> None:
+    def _validate_base(self) -> None:
         _ensure_probability("prob", self.prob)
-        _ensure_order("min_db", self.min_db, "max_db", self.max_db)
         if not isinstance(self.waveform_key, str) or not self.waveform_key:
             raise ValueError("waveform_key must be a non-empty string.")
 
     @classmethod
-    def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> RandomGain:
+    def _from_config_defaults(
+        cls,
+        config: Any,
+        *,
+        waveform_key: str = WAVEFORM,
+        extra_defaults: Mapping[str, Any] | None = None,
+    ) -> Self:
+        defaults: dict[str, Any] = {
+            f.name: f.default
+            for f in dataclasses.fields(cast(Any, cls))
+            if f.name != "waveform_key"
+        }
+        if extra_defaults:
+            defaults.update(extra_defaults)
         params = _config_data(
             config,
             {},
-            defaults={"prob": 0.5, "min_db": -12.0, "max_db": 12.0},
-            strict_owner="RandomGain",
+            defaults=defaults,
+            strict_owner=cls.__name__,
         )
-        return cls(
-            prob=float(params["prob"]),
-            min_db=float(params["min_db"]),
-            max_db=float(params["max_db"]),
-            waveform_key=waveform_key,
-        )
+        coerced: dict[str, Any] = {}
+        for key, value in params.items():
+            default = defaults[key]
+            if isinstance(default, bool):
+                coerced[key] = bool(value)
+            elif isinstance(default, float):
+                coerced[key] = float(value)
+            elif isinstance(default, tuple):
+                coerced[key] = tuple(float(v) for v in value)
+            else:
+                coerced[key] = value
+        return cast(Any, cls)(**coerced, waveform_key=waveform_key)
+
+    @classmethod
+    def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> Self:
+        return cls._from_config_defaults(config, waveform_key=waveform_key)
 
     @property
     def is_stochastic(self) -> bool:
         return self.prob > 0.0
+
+    def _apply_waveform(
+        self,
+        waveform: Any,
+        sample_rate: int | None,
+        gen: np.random.Generator,
+    ) -> np.ndarray:
+        raise NotImplementedError
 
     def __call__(
         self,
@@ -833,20 +788,41 @@ class RandomGain:
     ) -> dict[str, Any]:
         if not self.is_stochastic:
             return dict(sample)
-        gen = _resolve_rng(rng, required_for="RandomGain")
-        out = random_gain(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
-            rng=gen,
-            prob=self.prob,
-            min_db=self.min_db,
-            max_db=self.max_db,
+        gen = _resolve_rng(rng, required_for=type(self).__name__)
+        out = self._apply_waveform(
+            sample[self.waveform_key], sample.get(SAMPLE_RATE), gen
         )
         return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class RandomTimeShift:
+class RandomGain(_WaveformAugmentTransformMixin):
+    """Picklable per-sample ``HostTransform`` applying random dB gain scaling."""
+
+    prob: float = 0.5
+    min_db: float = -12.0
+    max_db: float = 12.0
+    waveform_key: str = WAVEFORM
+
+    def __post_init__(self) -> None:
+        self._validate_base()
+        _ensure_order("min_db", self.min_db, "max_db", self.max_db)
+
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return random_gain(
+            waveform,
+            sample_rate,
+            rng=gen,
+            prob=self.prob,
+            min_db=self.min_db,
+            max_db=self.max_db,
+        )
+
+
+@dataclass(frozen=True)
+class RandomTimeShift(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` shifting waveforms in time."""
 
     prob: float = 0.5
@@ -856,63 +832,28 @@ class RandomTimeShift:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         if self.max_shift_seconds < 0:
             raise ValueError("max_shift_seconds must be non-negative")
         if self.mode not in get_args(ShiftMode):
             raise ValueError("mode must be one of 'roll' or 'zero'")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> RandomTimeShift:
-        params = _config_data(
-            config,
-            {},
-            defaults={
-                "prob": 0.5,
-                "max_shift_seconds": 0.5,
-                "mode": "roll",
-                "shift_samples": None,
-            },
-            strict_owner="RandomTimeShift",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            max_shift_seconds=float(params["max_shift_seconds"]),
-            mode=params["mode"],
-            shift_samples=params.get("shift_samples"),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="RandomTimeShift")
-        out = time_shift(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return time_shift(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             max_shift_seconds=self.max_shift_seconds,
             mode=self.mode,
             shift_samples=self.shift_samples,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class RandomCrop:
+class RandomCrop(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` extracting a random waveform crop."""
 
     target_length: int | None = None
@@ -921,56 +862,29 @@ class RandomCrop:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         if self.target_length is None and self.crop_duration is None:
             raise ValueError("RandomCrop requires target_length or crop_duration")
         if self.target_length is not None and self.target_length <= 0:
             raise ValueError("target_length must be positive")
         if self.crop_duration is not None and self.crop_duration <= 0:
             raise ValueError("crop_duration must be positive")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> RandomCrop:
-        params = _config_data(
-            config,
-            {},
-            defaults={"target_length": None, "crop_duration": None, "prob": 1.0},
-            strict_owner="RandomCrop",
-        )
-        return cls(
-            target_length=params["target_length"],
-            crop_duration=params["crop_duration"],
-            prob=float(params["prob"]),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="RandomCrop")
-        out = random_crop(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return random_crop(
+            waveform,
+            sample_rate,
             rng=gen,
             target_length=self.target_length,
             crop_duration=self.crop_duration,
             prob=self.prob,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class AdditiveNoise:
+class AdditiveNoise(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` mixing white/pink/brown noise at a random SNR."""
 
     prob: float = 0.5
@@ -980,12 +894,10 @@ class AdditiveNoise:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         _ensure_order("snr_db_min", self.snr_db_min, "snr_db_max", self.snr_db_max)
         if self.noise_kind not in get_args(NoiseKind):
             raise ValueError("noise_kind must be one of 'white', 'pink', or 'brown'")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
     @classmethod
     def from_config(
@@ -995,93 +907,44 @@ class AdditiveNoise:
         default_kind: NoiseKind = "white",
         waveform_key: str = WAVEFORM,
     ) -> AdditiveNoise:
-        params = _config_data(
+        return cls._from_config_defaults(
             config,
-            {},
-            defaults={
-                "prob": 0.5,
-                "snr_db_min": 5.0,
-                "snr_db_max": 30.0,
-                "noise_kind": default_kind,
-            },
-            strict_owner="AdditiveNoise",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            snr_db_min=float(params["snr_db_min"]),
-            snr_db_max=float(params["snr_db_max"]),
-            noise_kind=params["noise_kind"],
             waveform_key=waveform_key,
+            extra_defaults={"noise_kind": default_kind},
         )
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="AdditiveNoise")
-        out = additive_noise(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return additive_noise(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             snr_db_min=self.snr_db_min,
             snr_db_max=self.snr_db_max,
             noise_kind=self.noise_kind,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class PolarityInversion:
+class PolarityInversion(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` randomly inverting waveform polarity."""
 
     prob: float = 0.5
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
+        self._validate_base()
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> PolarityInversion:
-        params = _config_data(
-            config, {}, defaults={"prob": 0.5}, strict_owner="PolarityInversion"
-        )
-        return cls(prob=float(params["prob"]), waveform_key=waveform_key)
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="PolarityInversion")
-        out = polarity_inversion(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
-            rng=gen,
-            prob=self.prob,
-        )
-        return _update_sample_waveform(sample, self.waveform_key, out)
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return polarity_inversion(waveform, sample_rate, rng=gen, prob=self.prob)
 
 
 @dataclass(frozen=True)
-class RandomClipping:
+class RandomClipping(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` applying random symmetric hard clipping."""
 
     prob: float = 0.2
@@ -1090,57 +953,28 @@ class RandomClipping:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         if self.min_threshold <= 0 or self.max_threshold <= 0:
             raise ValueError("clipping thresholds must be positive")
         _ensure_order(
             "min_threshold", self.min_threshold, "max_threshold", self.max_threshold
         )
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> RandomClipping:
-        params = _config_data(
-            config,
-            {},
-            defaults={"prob": 0.2, "min_threshold": 0.2, "max_threshold": 1.0},
-            strict_owner="RandomClipping",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            min_threshold=float(params["min_threshold"]),
-            max_threshold=float(params["max_threshold"]),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="RandomClipping")
-        out = random_clipping(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return random_clipping(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             min_threshold=self.min_threshold,
             max_threshold=self.max_threshold,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class DynamicRangeCompression:
+class DynamicRangeCompression(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` applying random dynamic range compression."""
 
     prob: float = 0.3
@@ -1152,7 +986,7 @@ class DynamicRangeCompression:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         _ensure_order(
             "threshold_db_min",
             self.threshold_db_min,
@@ -1164,51 +998,13 @@ class DynamicRangeCompression:
         _ensure_order("ratio_min", self.ratio_min, "ratio_max", self.ratio_max)
         if self.eps <= 0:
             raise ValueError("eps must be positive")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> DynamicRangeCompression:
-        params = _config_data(
-            config,
-            {},
-            defaults={
-                "prob": 0.3,
-                "threshold_db_min": -30.0,
-                "threshold_db_max": -6.0,
-                "ratio_min": 2.0,
-                "ratio_max": 8.0,
-                "eps": 1e-8,
-            },
-            strict_owner="DynamicRangeCompression",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            threshold_db_min=float(params["threshold_db_min"]),
-            threshold_db_max=float(params["threshold_db_max"]),
-            ratio_min=float(params["ratio_min"]),
-            ratio_max=float(params["ratio_max"]),
-            eps=float(params["eps"]),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="DynamicRangeCompression")
-        out = dynamic_range_compression(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return dynamic_range_compression(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             threshold_db_min=self.threshold_db_min,
@@ -1217,11 +1013,10 @@ class DynamicRangeCompression:
             ratio_max=self.ratio_max,
             eps=self.eps,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class RIRConvolution:
+class RIRConvolution(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` applying synthetic or explicit RIR convolution."""
 
     prob: float = 0.3
@@ -1232,56 +1027,20 @@ class RIRConvolution:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         if self.rir_dataset is not None and self.rir is None:
             raise ValueError(
                 "rir_dataset loading is not implemented; pass an explicit rir array"
             )
         if self.rir is not None and not isinstance(self.rir, (tuple, np.ndarray)):
             object.__setattr__(self, "rir", tuple(float(v) for v in self.rir))
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> RIRConvolution:
-        params = _config_data(
-            config,
-            {},
-            defaults={
-                "prob": 0.3,
-                "rir": None,
-                "rir_dataset": None,
-                "normalize_ir": True,
-                "compensate_delay": True,
-            },
-            strict_owner="RIRConvolution",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            rir=params["rir"],
-            rir_dataset=params["rir_dataset"],
-            normalize_ir=bool(params["normalize_ir"]),
-            compensate_delay=bool(params["compensate_delay"]),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="RIRConvolution")
-        out = rir_convolution(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return rir_convolution(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             rir=self.rir,
@@ -1289,11 +1048,10 @@ class RIRConvolution:
             normalize_ir=self.normalize_ir,
             compensate_delay=self.compensate_delay,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class SpeedPerturb:
+class SpeedPerturb(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` applying random speed perturbation."""
 
     prob: float = 0.3
@@ -1301,54 +1059,28 @@ class SpeedPerturb:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         rate_tuple = tuple(float(r) for r in self.rates)
         object.__setattr__(self, "rates", rate_tuple)
         if not rate_tuple:
             raise ValueError("rates must be non-empty")
         if any(rate <= 0.0 for rate in rate_tuple):
             raise ValueError("all speed perturb rates must be positive")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(cls, config: Any, *, waveform_key: str = WAVEFORM) -> SpeedPerturb:
-        params = _config_data(
-            config,
-            {},
-            defaults={"prob": 0.3, "rates": (0.9, 1.0, 1.1)},
-            strict_owner="SpeedPerturb",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            rates=tuple(float(r) for r in params["rates"]),
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="SpeedPerturb")
-        out = speed_perturb(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return speed_perturb(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             rates=self.rates,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 @dataclass(frozen=True)
-class CodecSimulation:
+class CodecSimulation(_WaveformAugmentTransformMixin):
     """Picklable per-sample ``HostTransform`` applying codec roundtrip simulation."""
 
     prob: float = 0.2
@@ -1356,48 +1088,20 @@ class CodecSimulation:
     waveform_key: str = WAVEFORM
 
     def __post_init__(self) -> None:
-        _ensure_probability("prob", self.prob)
+        self._validate_base()
         if self.codec not in get_args(CodecKind):
             raise ValueError("codec must be one of 'mulaw', 'alaw', or 'mp3_proxy'")
-        if not isinstance(self.waveform_key, str) or not self.waveform_key:
-            raise ValueError("waveform_key must be a non-empty string.")
 
-    @classmethod
-    def from_config(
-        cls, config: Any, *, waveform_key: str = WAVEFORM
-    ) -> CodecSimulation:
-        params = _config_data(
-            config,
-            {},
-            defaults={"prob": 0.2, "codec": "mulaw"},
-            strict_owner="CodecSimulation",
-        )
-        return cls(
-            prob=float(params["prob"]),
-            codec=params["codec"],
-            waveform_key=waveform_key,
-        )
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(sample)
-        gen = _resolve_rng(rng, required_for="CodecSimulation")
-        out = codec_simulation(
-            sample[self.waveform_key],
-            sample.get(SAMPLE_RATE),
+    def _apply_waveform(
+        self, waveform: Any, sample_rate: int | None, gen: np.random.Generator
+    ) -> np.ndarray:
+        return codec_simulation(
+            waveform,
+            sample_rate,
             rng=gen,
             prob=self.prob,
             codec=self.codec,
         )
-        return _update_sample_waveform(sample, self.waveform_key, out)
 
 
 _WAVEFORM_AUGMENT_ALIASES: dict[str, str] = {
@@ -1413,32 +1117,11 @@ def normalize_waveform_augment_specs(
     augmentations: Mapping[str, Any] | Sequence[Any] | str | None,
 ) -> list[dict[str, Any]]:
     """Normalize string, mapping, or sequence waveform augmentation specs into flat dicts."""
-    if augmentations is None:
-        return []
-    if isinstance(augmentations, str):
-        return [{"name": _canonical_waveform_augment_name(augmentations)}]
-    if isinstance(augmentations, Mapping):
-        if "name" in augmentations:
-            spec = dict(augmentations)
-            spec["name"] = _canonical_waveform_augment_name(str(spec["name"]))
-            return [spec]
-        specs: list[dict[str, Any]] = []
-        for name, value in augmentations.items():
-            if value is None or value is False:
-                continue
-            key = _canonical_waveform_augment_name(str(name))
-            if value is True:
-                specs.append({"name": key})
-            elif isinstance(value, Mapping):
-                specs.append({"name": key, **dict(value)})
-            else:
-                specs.append({"name": key, "config": value})
-        return specs
-
-    specs = []
-    for item in augmentations:
-        specs.extend(normalize_waveform_augment_specs(item))
-    return specs
+    return _normalize_aug_specs(
+        augmentations,
+        canonical=_WAVEFORM_AUGMENT_ALIASES,
+        expand_dataclasses=False,
+    )
 
 
 _WAVEFORM_AUGMENT_FNS: dict[WaveformAugmentName, Callable[..., np.ndarray]] = {
@@ -1456,6 +1139,36 @@ _WAVEFORM_AUGMENT_FNS: dict[WaveformAugmentName, Callable[..., np.ndarray]] = {
     "codec_simulation": codec_simulation,
 }
 
+_WAVEFORM_TRANSFORM_BUILDERS: dict[
+    str, Callable[[Mapping[str, Any], str], HostTransform]
+] = {
+    "random_gain": lambda cfg, key: RandomGain.from_config(cfg, waveform_key=key),
+    "time_shift": lambda cfg, key: RandomTimeShift.from_config(cfg, waveform_key=key),
+    "random_crop": lambda cfg, key: RandomCrop.from_config(cfg, waveform_key=key),
+    "additive_noise": lambda cfg, key: AdditiveNoise.from_config(
+        cfg, default_kind="white", waveform_key=key
+    ),
+    "colored_noise": lambda cfg, key: AdditiveNoise.from_config(
+        cfg, default_kind="pink", waveform_key=key
+    ),
+    "polarity_inversion": lambda cfg, key: PolarityInversion.from_config(
+        cfg, waveform_key=key
+    ),
+    "random_clipping": lambda cfg, key: RandomClipping.from_config(
+        cfg, waveform_key=key
+    ),
+    "dynamic_range_compression": lambda cfg, key: DynamicRangeCompression.from_config(
+        cfg, waveform_key=key
+    ),
+    "rir_convolution": lambda cfg, key: RIRConvolution.from_config(
+        cfg, waveform_key=key
+    ),
+    "speed_perturb": lambda cfg, key: SpeedPerturb.from_config(cfg, waveform_key=key),
+    "codec_simulation": lambda cfg, key: CodecSimulation.from_config(
+        cfg, waveform_key=key
+    ),
+}
+
 
 def build_waveform_augment_transforms(
     augmentations: Mapping[str, Any] | Sequence[Any] | str | None,
@@ -1470,55 +1183,13 @@ def build_waveform_augment_transforms(
         name = _canonical_waveform_augment_name(kwargs.pop("name"))
         cfg = kwargs.pop("config", None)
         merged = _config_data(cfg, kwargs, defaults={}) if cfg is not None else kwargs
-        if name == "random_gain":
-            transforms.append(RandomGain.from_config(merged, waveform_key=waveform_key))
-        elif name == "time_shift":
-            transforms.append(
-                RandomTimeShift.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "random_crop":
-            transforms.append(RandomCrop.from_config(merged, waveform_key=waveform_key))
-        elif name == "additive_noise":
-            transforms.append(
-                AdditiveNoise.from_config(
-                    merged, default_kind="white", waveform_key=waveform_key
-                )
-            )
-        elif name == "colored_noise":
-            transforms.append(
-                AdditiveNoise.from_config(
-                    merged, default_kind="pink", waveform_key=waveform_key
-                )
-            )
-        elif name == "polarity_inversion":
-            transforms.append(
-                PolarityInversion.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "random_clipping":
-            transforms.append(
-                RandomClipping.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "dynamic_range_compression":
-            transforms.append(
-                DynamicRangeCompression.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "rir_convolution":
-            transforms.append(
-                RIRConvolution.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "speed_perturb":
-            transforms.append(
-                SpeedPerturb.from_config(merged, waveform_key=waveform_key)
-            )
-        elif name == "codec_simulation":
-            transforms.append(
-                CodecSimulation.from_config(merged, waveform_key=waveform_key)
-            )
-        else:
+        builder = _WAVEFORM_TRANSFORM_BUILDERS.get(name)
+        if builder is None:
             available = ", ".join(sorted(_WAVEFORM_AUGMENT_FNS))
             raise ValueError(
                 f"Audio waveform augment '{name}' not found. Available: {available}"
             )
+        transforms.append(builder(merged, waveform_key))
     return tuple(transforms)
 
 

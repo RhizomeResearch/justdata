@@ -121,6 +121,35 @@ class WelfordAccumulator:
     def count(self) -> int:
         return self._count
 
+    def _merge_moments(
+        self,
+        count_b: int,
+        mean_b: np.ndarray | np.float64 | None,
+        m2_b: np.ndarray | np.float64 | None,
+        *,
+        copy_if_empty: bool = False,
+    ) -> None:
+        if count_b == 0:
+            return
+        if self._count == 0:
+            self._count = count_b
+            if copy_if_empty:
+                self._mean = None if mean_b is None else np.array(mean_b, copy=True)
+                self._m2 = None if m2_b is None else np.array(m2_b, copy=True)
+            else:
+                self._mean = mean_b
+                self._m2 = m2_b
+            return
+
+        assert self._mean is not None and self._m2 is not None
+        assert mean_b is not None and m2_b is not None
+        count_a = self._count
+        count = count_a + count_b
+        delta = mean_b - self._mean
+        self._mean = self._mean + delta * count_b / count
+        self._m2 = self._m2 + m2_b + delta * delta * count_a * count_b / count
+        self._count = count
+
     def update(self, batch: np.ndarray) -> None:
         """Merge one rank-preserving ``[N_g, ...]`` valid-row batch without mutating it."""
         arr = np.asarray(batch)
@@ -148,22 +177,7 @@ class WelfordAccumulator:
             moved.reshape((reduce_size, *remaining_shape)), dtype=np.float64
         )
         count_b, mean_b, m2_b = _partial_state(observations)
-        if count_b == 0:
-            return
-        if self._count == 0:
-            self._count = count_b
-            self._mean = mean_b
-            self._m2 = m2_b
-            return
-
-        assert self._mean is not None and self._m2 is not None
-        assert mean_b is not None and m2_b is not None
-        count_a = self._count
-        count = count_a + count_b
-        delta = mean_b - self._mean
-        self._mean = self._mean + delta * count_b / count
-        self._m2 = self._m2 + m2_b + delta * delta * count_a * count_b / count
-        self._count = count
+        self._merge_moments(count_b, mean_b, m2_b)
 
     def merge(self, other: WelfordAccumulator) -> None:
         """Merge another ``WelfordAccumulator`` using Chan's parallel update."""
@@ -181,23 +195,8 @@ class WelfordAccumulator:
                 f"{self._remaining_shape} vs {other._remaining_shape}."
             )
         if self._count == 0:
-            self._count = other._count
-            self._mean = (
-                None if other._mean is None else np.array(other._mean, copy=True)
-            )
-            self._m2 = None if other._m2 is None else np.array(other._m2, copy=True)
             self._remaining_shape = other._remaining_shape
-            return
-
-        assert self._mean is not None and self._m2 is not None
-        assert other._mean is not None and other._m2 is not None
-        count_a = self._count
-        count_b = other._count
-        count = count_a + count_b
-        delta = other._mean - self._mean
-        self._mean = self._mean + delta * count_b / count
-        self._m2 = self._m2 + other._m2 + delta * delta * count_a * count_b / count
-        self._count = count
+        self._merge_moments(other._count, other._mean, other._m2, copy_if_empty=True)
 
     def finalize(self) -> dict[str, Any]:
         """Return ``float32`` population mean/std and metadata dictionary."""

@@ -16,7 +16,9 @@ manifest readers, DCASE metadata parsers, and split-leakage guards.
     (defined in `justdata.acoustic.presets` so `import justdata.acoustic` keeps `justdata.acoustic.host` lazy).
   - `[_manifests.py:_read_manifest]`: Pure-Python CSV, TSV/TAB, and JSONL manifest parser returning string-normalized
     row dicts and column sets; `[_manifests.py:_require_uniform_split_values]` rejects manifests that mix rows with and
-    without a `split` column value (enforced by both `local.py` and `dcase2025.py`).
+    without a `split` column value (enforced by both `local.py` and `dcase2025.py`);
+    `[_manifests.py:_resolve_manifest_audio_path]` and `[_manifests.py:_decode_manifest_audio_record]` share local audio
+    path resolution and lazy decode/window slicing across `local.py` and `dcase2025.py`.
 - **Hugging Face Audio (`hf.py`)**:
   - `[hf.py:HFAudioRecordSource]`: Picklable lazy-mmap Arrow `RecordSource` implementing `__len__`, `__getitem__`,
     `get_record_metadata`, and `source_digest`.

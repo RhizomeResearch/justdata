@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping
 from dataclasses import dataclass
-import gc
 import importlib.util
 import json
 import os
@@ -56,6 +55,15 @@ _BENCH_DIR = str(Path(__file__).resolve().parent)
 if _BENCH_DIR not in sys.path:
     sys.path.insert(0, _BENCH_DIR)
 
+from benchmark_performance import (  # noqa: E402
+    _rss_mib,
+    generate_jpeg_fixtures,
+    open_timed_prefetcher,
+    snapshot_dev_shm,
+    summarize_ms,
+    wait_shm_clean,
+)
+
 SHAPES: dict[str, tuple[int, int]] = {
     "training": (512, 512),
     "square": (1024, 1024),
@@ -74,45 +82,6 @@ _JSON_MARKER = "__JUSTDATA_RESOURCE_JSON__:"
 def _rss_bytes() -> int:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak * 1024 if sys.platform != "darwin" else peak
-
-
-def _snapshot_dev_shm() -> tuple[int, set[str]]:
-    shm_dir = Path("/dev/shm")
-    if not shm_dir.is_dir():
-        return 0, set()
-    total = 0
-    names: set[str] = set()
-    for entry in shm_dir.iterdir():
-        if entry.name.startswith("psm_"):
-            try:
-                total += entry.stat().st_size
-                names.add(entry.name)
-            except FileNotFoundError:
-                pass
-    return total, names
-
-
-def _wait_shm_clean(before_names: set[str], timeout_s: float = 3.0) -> int:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        gc.collect()
-        _, cur = _snapshot_dev_shm()
-        if not (cur - before_names):
-            return 0
-        time.sleep(0.05)
-    _, cur = _snapshot_dev_shm()
-    return len(cur - before_names)
-
-
-def _stats(values_ms: list[float]) -> dict[str, float]:
-    if not values_ms:
-        return {"mean_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0}
-    arr = np.asarray(values_ms, dtype=np.float64)
-    return {
-        "mean_ms": round(float(np.mean(arr)), 4),
-        "p50_ms": round(float(np.percentile(arr, 50)), 4),
-        "p95_ms": round(float(np.percentile(arr, 95)), 4),
-    }
 
 
 def _dev_shm_budget_bytes(
@@ -184,13 +153,13 @@ class _ShmPeakMonitor:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            used, _ = _snapshot_dev_shm()
+            used, _ = snapshot_dev_shm()
             if used > self.peak_bytes:
                 self.peak_bytes = used
             self._stop.wait(self._interval_s)
 
     def __enter__(self) -> _ShmPeakMonitor:
-        used, _ = _snapshot_dev_shm()
+        used, _ = snapshot_dev_shm()
         self.peak_bytes = used
         self._thread.start()
         return self
@@ -303,12 +272,11 @@ def _run_dense_case(
 ) -> dict[str, Any]:
     import jax
 
-    from benchmark_performance import open_timed_prefetcher
     from justdata.jax.loader import load
 
     _ = jax.devices()
     baseline_rss = _rss_bytes()
-    shm_start_bytes, shm_before = _snapshot_dev_shm()
+    shm_start_bytes, shm_before = snapshot_dev_shm()
     source = _DenseFixtureSource(profile, records)
     spec = _DenseResourceSpec(profile=profile)
 
@@ -355,15 +323,15 @@ def _run_dense_case(
                     real_rows += int(
                         np.sum(np.asarray(out_batch["padding_mask"], dtype=np.int32))
                     )
-            host_stats = _stats(pref.producer_host_wait_ms)
-            h2d_put_stats = _stats(pref.h2d_dma_ms)
-            h2d_wait_stats = _stats(pref.exposed_h2d_wait_ms)
+            host_stats = summarize_ms(pref.producer_host_wait_ms)
+            h2d_put_stats = summarize_ms(pref.h2d_dma_ms)
+            h2d_wait_stats = summarize_ms(pref.exposed_h2d_wait_ms)
             peak_shm_bytes = max(shm_mon.peak_bytes, pref.peak_shm_bytes)
         elapsed = max(time.perf_counter() - start, 1e-9)
         cache_status = inspect_cache(cache_dir) if cache else None
         del bundle, jit_dt
 
-    leaked_shm = _wait_shm_clean(shm_before)
+    leaked_shm = wait_shm_clean(shm_before)
     peak_rss = _rss_bytes()
     additional_rss = max(0, peak_rss - baseline_rss)
     result = {
@@ -404,7 +372,7 @@ def _run_quota_probe(num_workers: int) -> dict[str, Any]:
     from justdata.jax.loader import load
 
     _ = jax.devices()
-    _, shm_before = _snapshot_dev_shm()
+    _, shm_before = snapshot_dev_shm()
     source = _DenseFixtureSource("training", 32)
     spec = _DenseResourceSpec(profile="training")
 
@@ -432,7 +400,7 @@ def _run_quota_probe(num_workers: int) -> dict[str, Any]:
         except CacheError as error:
             if error.code != "quota_exceeded":
                 raise
-            leaked_shm = _wait_shm_clean(shm_before)
+            leaked_shm = wait_shm_clean(shm_before)
             status = inspect_cache(cache_dir)
             if leaked_shm != 0 or status["state"] == "complete":
                 raise RuntimeError(
@@ -555,9 +523,11 @@ def _run_multihost_worker(
             if use_distributed and num_processes > 1:
                 multihost_utils.sync_global_devices("multihost_bench_end")
             t_end = time.perf_counter()
-            host_wait = _stats(pref.producer_host_wait_ms[warmup : warmup + steps])
-            h2d_put = _stats(pref.h2d_dma_ms[warmup : warmup + steps])
-            h2d_wait = _stats(pref.exposed_h2d_wait_ms[warmup : warmup + steps])
+            host_wait = summarize_ms(
+                pref.producer_host_wait_ms[warmup : warmup + steps]
+            )
+            h2d_put = summarize_ms(pref.h2d_dma_ms[warmup : warmup + steps])
+            h2d_wait = summarize_ms(pref.exposed_h2d_wait_ms[warmup : warmup + steps])
             peak_shm_mib = round(pref.peak_shm_bytes / (1024 * 1024), 2)
 
         elapsed = max(t_end - t_start, 1e-9)
@@ -577,7 +547,7 @@ def _run_multihost_worker(
             "h2d_wait": h2d_wait,
             "peak_dev_shm_mib": peak_shm_mib,
             "dev_shm_budget_bytes": shm_budget_bytes,
-            "peak_rss_mib": round(_rss_bytes() / (1024 * 1024), 2),
+            "peak_rss_mib": _rss_mib(),
         }
     finally:
         if use_distributed and num_processes > 1:
@@ -611,8 +581,6 @@ def _run_multihost_scaling_suite(
     num_images: int,
     fixture_dir: Path | None,
 ) -> dict[str, Any]:
-    from benchmark_performance import generate_jpeg_fixtures
-
     avail_cpus = _available_cpus()
     phys_groups = _physical_core_groups(avail_cpus)
     max_p = max(process_counts)
@@ -646,7 +614,7 @@ def _run_multihost_scaling_suite(
         baseline_per_host_sps: float | None = None
 
         for p_count in sorted(set(process_counts)):
-            shm_start_bytes, shm_before = _snapshot_dev_shm()
+            shm_start_bytes, shm_before = snapshot_dev_shm()
             port = _find_free_port()
             procs: list[subprocess.Popen[str]] = []
             with _ShmPeakMonitor() as shm_mon:
@@ -709,7 +677,7 @@ def _run_multihost_scaling_suite(
                 if errors:
                     raise RuntimeError("\n".join(errors))
 
-            leaked_shm = _wait_shm_clean(shm_before)
+            leaked_shm = wait_shm_clean(shm_before)
             shm_budget_bytes = shm_start_bytes + sum(
                 int(h["dev_shm_budget_bytes"]) for h in host_results
             )

@@ -113,14 +113,38 @@ def _audioset_label_transform() -> LabelTransformConfig:
     return LabelTransformConfig(mode="multi_hot", num_classes=527)
 
 
-def _segment(duration: float) -> SegmentStrategyConfig:
+def _segment(
+    duration: float,
+    *,
+    duration_policy: DurationPolicy = "none",
+) -> SegmentStrategyConfig:
     return SegmentStrategyConfig(
         clip_duration=duration,
         train_mode="random_crop",
         eval_mode="center_crop",
         pad_mode="zero",
         pad_position="right",
+        duration_policy=duration_policy,
     )
+
+
+def _dcase_10s_segment_and_metadata(
+    base_metadata: dict[str, Any],
+    *,
+    duration_policy: DurationPolicy,
+    pad_mode: SegmentPadMode,
+) -> tuple[SegmentStrategyConfig, dict[str, Any]]:
+    metadata = dict(base_metadata)
+    metadata["model_input_duration"] = 10.0
+    segment = SegmentStrategyConfig(
+        clip_duration=10.0,
+        train_mode="pad_or_crop",
+        eval_mode="center_crop",
+        pad_mode=pad_mode,
+        pad_position="right",
+        duration_policy=duration_policy,
+    )
+    return segment, metadata
 
 
 def _preprocess(sample_rate: int) -> AudioPreprocessConfig:
@@ -251,28 +275,7 @@ def panns_frontend(
 
 
 def passt_frontend() -> FrontendConfig:
-    return FrontendConfig(
-        name="efficientat_logmel",
-        stft=STFTConfig(
-            sample_rate=32000,
-            n_fft=1024,
-            win_length=800,
-            hop_length=320,
-            window_periodic=False,
-            center=True,
-            power=2.0,
-        ),
-        mel=MelConfig(
-            n_mels=128,
-            f_min=0.0,
-            f_max=15000.0,
-            mel_scale="htk",
-            mel_norm="none",
-            filterbank_impl="efficientat_kaldi",
-        ),
-        log=LogCompressionConfig(kind="log", log_offset=1e-5),
-        norm=FeatureNormConfig(kind="affine", scale=0.2, bias=0.9),
-    )
+    return efficientat_frontend()
 
 
 # ---------------------------------------------------------------------------
@@ -417,14 +420,7 @@ def dcase2025_task1_ced_16k_1s() -> AudioPreset:
         name="dcase2025_task1_ced_16k_1s",
         model_size="base",
         input_duration=1.0,
-        segment=SegmentStrategyConfig(
-            clip_duration=1.0,
-            train_mode="random_crop",
-            eval_mode="center_crop",
-            pad_mode="zero",
-            pad_position="right",
-            duration_policy="keep_1s",
-        ),
+        segment=_segment(1.0, duration_policy="keep_1s"),
         label_transform=_dcase_label_transform(),
         metadata=_ced_metadata("base", source_duration=1.0),
     )
@@ -497,14 +493,7 @@ def _efficientat_dcase_keep_1s(name: str, model_family: str) -> AudioPreset:
         name=name,
         model_family=model_family,
         input_duration=1.0,
-        segment=SegmentStrategyConfig(
-            clip_duration=1.0,
-            train_mode="random_crop",
-            eval_mode="center_crop",
-            pad_mode="zero",
-            pad_position="right",
-            duration_policy="keep_1s",
-        ),
+        segment=_segment(1.0, duration_policy="keep_1s"),
         label_transform=_dcase_label_transform(),
         metadata=_efficientat_metadata(model_family, source_duration=1.0),
     )
@@ -527,20 +516,16 @@ def dcase2025_task1_dymn_32k_1s() -> AudioPreset:
 def _efficientat_dcase_10s(
     name: str, *, duration_policy: DurationPolicy, pad_mode: SegmentPadMode
 ) -> AudioPreset:
-    metadata = _efficientat_metadata("efficientat", source_duration=1.0)
-    metadata["model_input_duration"] = 10.0
+    segment, metadata = _dcase_10s_segment_and_metadata(
+        _efficientat_metadata("efficientat", source_duration=1.0),
+        duration_policy=duration_policy,
+        pad_mode=pad_mode,
+    )
     return _efficientat_preset(
         name=name,
         model_family="efficientat",
         input_duration=10.0,
-        segment=SegmentStrategyConfig(
-            clip_duration=10.0,
-            train_mode="pad_or_crop",
-            eval_mode="center_crop",
-            pad_mode=pad_mode,
-            pad_position="right",
-            duration_policy=duration_policy,
-        ),
+        segment=segment,
         label_transform=_dcase_label_transform(),
         metadata=metadata,
     )
@@ -678,14 +663,7 @@ def dcase2025_task1_passt_32k_1s() -> AudioPreset:
     return _passt_preset(
         name="dcase2025_task1_passt_32k_1s",
         input_duration=1.0,
-        segment=SegmentStrategyConfig(
-            clip_duration=1.0,
-            train_mode="random_crop",
-            eval_mode="center_crop",
-            pad_mode="zero",
-            pad_position="right",
-            duration_policy="keep_1s",
-        ),
+        segment=_segment(1.0, duration_policy="keep_1s"),
         label_transform=_dcase_label_transform(),
         train_augment={"patchout": dict(PATCHOUT)},
         metadata=_passt_metadata(source_duration=1.0),
@@ -695,19 +673,15 @@ def dcase2025_task1_passt_32k_1s() -> AudioPreset:
 def _passt_dcase_10s(
     name: str, *, duration_policy: DurationPolicy, pad_mode: SegmentPadMode
 ) -> AudioPreset:
-    metadata = _passt_metadata(source_duration=1.0)
-    metadata["model_input_duration"] = 10.0
+    segment, metadata = _dcase_10s_segment_and_metadata(
+        _passt_metadata(source_duration=1.0),
+        duration_policy=duration_policy,
+        pad_mode=pad_mode,
+    )
     return _passt_preset(
         name=name,
         input_duration=10.0,
-        segment=SegmentStrategyConfig(
-            clip_duration=10.0,
-            train_mode="pad_or_crop",
-            eval_mode="center_crop",
-            pad_mode=pad_mode,
-            pad_position="right",
-            duration_policy=duration_policy,
-        ),
+        segment=segment,
         label_transform=_dcase_label_transform(),
         train_augment={"patchout": dict(PATCHOUT)},
         metadata=metadata,

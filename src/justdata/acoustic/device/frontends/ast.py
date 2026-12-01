@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -15,16 +14,9 @@ from justdata.acoustic.device.frontends.stft import (
     frame_signal,
     precomputed_window,
 )
+from justdata.core.specs import get_config_field as _get_field
 
 _KALDI_EPSILON: float = 1.1920928955078125e-7
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
 
 
 def _next_power_of_two(value: int) -> int:

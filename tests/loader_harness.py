@@ -18,6 +18,7 @@ class InMemoryRecordSource:
 
     records: tuple[dict[str, Any], ...]
     name: str = "synthetic"
+    digest: str | None = None
 
     def __len__(self) -> int:
         return len(self.records)
@@ -35,6 +36,8 @@ class InMemoryRecordSource:
         return out
 
     def source_digest(self) -> str:
+        if self.digest is not None:
+            return self.digest
         payload = {
             "name": self.name,
             "count": len(self.records),
@@ -50,6 +53,85 @@ class InMemoryRecordSource:
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         meta = self.records[index].get("metadata", {})
         return dict(meta) if isinstance(meta, Mapping) else {}
+
+
+class CountingRecordSource:
+    """Wrapper tracking ``__getitem__`` indices or forbidding reads on cache-hit tests."""
+
+    def __init__(self, inner: Any, *, fail_on_read: bool = False) -> None:
+        self._inner = inner
+        self._fail_on_read = fail_on_read
+        self.read_indices: list[int] = []
+
+    def __len__(self) -> int:
+        return len(self._inner)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if self._fail_on_read:
+            raise AssertionError(
+                f"source[{index}] must not be read when fail_on_read=True"
+            )
+        self.read_indices.append(index)
+        return self._inner[index]
+
+    def source_digest(self) -> str:
+        return self._inner.source_digest()
+
+    def get_record_metadata(self, index: int) -> Any:
+        return self._inner.get_record_metadata(index)
+
+
+def make_synthetic_inventory_source(
+    num_records: int = 6,
+    *,
+    prefix: str = "rec",
+    feature_shape: tuple[int, ...] = (3, 4),
+    num_classes: int = 5,
+    split: str = "train",
+) -> tuple[Any, BatchSchema]:
+    """Build a deterministic ``(InventorySource, output_signature)`` pair for inventory tests."""
+    from justdata.core.inventory import InventoryRecord, InventorySource
+
+    records = [
+        InventoryRecord(
+            record_id=f"{prefix}-{i}",
+            metadata={
+                "example_id": f"{prefix}-{i}",
+                "device": "a" if i % 2 == 0 else "b",
+            },
+        )
+        for i in range(num_records)
+    ]
+
+    def _reader(
+        _payloads: dict[str, bytes], metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        idx = int(str(metadata["example_id"]).rsplit("-", 1)[1])
+        return {
+            "features": np.full(feature_shape, float(idx + 1), dtype=np.float32),
+            "label": np.int32(idx % num_classes),
+            "metadata": dict(metadata),
+        }
+
+    schema = BatchSchema(
+        {
+            "features": ArraySpec(feature_shape, "float32"),
+            "label": ArraySpec((), "int32"),
+            "metadata": BatchSchema({"device": ArraySpec((), "string")}),
+        }
+    )
+    return InventorySource(splits={split: records}, reader=_reader), schema
+
+
+def encode_rgb_png_bytes(array: np.ndarray, *, mode: str | None = None) -> bytes:
+    """Encode an image/mask array as PNG bytes (imports Pillow lazily)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(array, mode=mode).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def make_synthetic_record_source(

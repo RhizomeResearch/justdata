@@ -20,14 +20,16 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
-- `[prng.py:fold_sample_keys]`, `[prng.py:fold_batch_key]`, `[prng.py:require_key]`, `[prng.py:IntLike]` —
-  Coordinate-addressed deterministic JAX PRNG key folding with disjoint per-sample/per-batch domain tags and
-  `jax_enable_x64`-invariant `(is_neg, hi, lo)` `uint32` word encoding.
+- `[prng.py:fold_sample_keys]`, `[prng.py:fold_batch_key]`, `[prng.py:make_run_key]`, `[prng.py:require_key]`,
+  `[prng.py:resolve_sample_keys]`, `[prng.py:IntLike]` — Coordinate-addressed deterministic JAX PRNG key folding with
+  disjoint per-sample/per-batch domain tags and `jax_enable_x64`-invariant `(is_neg, hi, lo)` `uint32` word encoding.
 - `[mixing.py:sample_beta]`, `[mixing.py:smooth_labels]`, `[mixing.py:sample_valid_partner_indices]`,
-  `[mixing.py:apply_scoped_batch_mix]` (re-exporting `[../core/protocols.py:MixingScope]` and
+  `[mixing.py:apply_scoped_batch_mix]`, `[mixing.py:validate_num_classes]`, `[mixing.py:is_sparse_int_labels]`,
+  `[mixing.py:broadcast_mix_coefficient]`, `[mixing.py:blend_prepared_labels]`, `[mixing.py:mask_prepared_labels]`,
+  `[mixing.py:record_hard_label_metadata]` (re-exporting `[../core/protocols.py:MixingScope]` and
   `[../core/protocols.py:LabelMixMode]`) — Mesh-agnostic, padding-mask-aware `per_device` (`[D, B_local]` `vmap`) and
-  `global` batch mixing helpers using a fixed 16-step Marsaglia-Tsang log-Gamma `Beta(a, b)` sampler with Ahrens-Dieter
-  small-alpha boosting.
+  `global` batch mixing and shared label-blending helpers using a fixed 16-step Marsaglia-Tsang log-Gamma `Beta(a, b)`
+  sampler with Ahrens-Dieter small-alpha boosting.
 - `[prefetch.py:DevicePrefetcher]`, `[prefetch.py:DeviceBatchIterator]`, `[prefetch.py:ReadyBatchIterator]`,
   `[prefetch.py:resolve_device_sharding]`, `[prefetch.py:build_leaf_shardings]`,
   `[prefetch.py:validate_host_batch_for_device]` — Context-managed async double-buffered H2D transfer thread, per-leaf

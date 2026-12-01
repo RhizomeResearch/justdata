@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import pickle
-from typing import Any, get_type_hints
+from typing import get_type_hints
 
 import numpy as np
 from PIL import Image
@@ -33,6 +33,10 @@ from justdata.vision.host.geometry import (
     sample_dense_geometry,
     train_input_size,
 )
+from loader_harness import (
+    InMemoryRecordSource,
+    encode_rgb_png_bytes as _encode_png,
+)
 
 
 def _sample(height=5, width=9, dtype=np.int32):
@@ -59,33 +63,10 @@ def _geometry(sample, config=None, *, train=False, seed=(5, 13), eval_canvas=Non
     )
 
 
-def _encode_png(array: np.ndarray) -> bytes:
-    buf = io.BytesIO()
-    Image.fromarray(array).save(buf, format="PNG")
-    return buf.getvalue()
-
-
 def _encode_jpeg(array: np.ndarray) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(array).save(buf, format="JPEG")
     return buf.getvalue()
-
-
-class _DictRecordSource:
-    def __init__(self, records: list[dict[str, Any]]) -> None:
-        self._records = records
-
-    def __len__(self) -> int:
-        return len(self._records)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._records[index]
-
-    def source_digest(self) -> str:
-        return "test-dict-source"
-
-    def get_record_metadata(self, index: int) -> dict[str, Any]:
-        return {"example_id": str(index)}
 
 
 @pytest.mark.parametrize("shape", [(721, 1920), (1920, 721), (1, 4096)])
@@ -662,8 +643,8 @@ def test_read_original_mask_supports_materialized_png_bytes_paths_and_panoptic(
     paletted_buf = io.BytesIO()
     Image.fromarray(mask8, mode="L").convert("P").save(paletted_buf, format="PNG")
 
-    source = _DictRecordSource(
-        [
+    source = InMemoryRecordSource(
+        records=(
             {"mask": mask8},
             {"mask": mask16[..., None]},
             {"mask": _encode_png(mask8)},
@@ -673,7 +654,9 @@ def test_read_original_mask_supports_materialized_png_bytes_paths_and_panoptic(
             {"panoptic_mask": _encode_png(mask16)},
             {"mask": paletted_buf.getvalue()},
             {"mask": _encode_png(pan_rgb)},
-        ]
+        ),
+        name="test-dict-source",
+        digest="test-dict-source",
     )
 
     np.testing.assert_array_equal(read_original_mask(source, 0), mask8)

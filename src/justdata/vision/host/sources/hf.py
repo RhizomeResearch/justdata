@@ -8,16 +8,13 @@ requires only ``datasets`` (and zero ``jax``/``jaxlib``/``scipy``/``tensorflow``
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import operator
 import os
 from typing import Any, get_args
 
-import numpy as np
-
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import normalize_record_index, strip_uri_prefix
 from justdata.vision.host.decode import MaskDtype
-from justdata.vision.host.sources import source_cache_dir
+from justdata.vision.host.sources import _normalize_scalar_int_label, source_cache_dir
 
 _HF_PREFIX = "hf:"
 
@@ -33,22 +30,14 @@ def _import_datasets() -> Any:
     return datasets
 
 
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
+def _extract_filename_from_value(raw_img: Any) -> str:
+    if isinstance(raw_img, Mapping):
+        raw_path = raw_img.get("path")
+        return os.path.basename(str(raw_path)) if raw_path else ""
+    if isinstance(raw_img, (str, os.PathLike)):
+        return os.path.basename(os.fspath(raw_img))
+    filename = getattr(raw_img, "filename", "") or ""
+    return os.path.basename(str(filename)) if filename else ""
 
 
 def _force_undecoded_image_columns(
@@ -98,13 +87,8 @@ def _extract_filename_without_decode(ds_hf: Any, image_column: str, idx: int) ->
         try:
             col = table.column(image_column)
             cell = col[idx].as_py()
-            if isinstance(cell, Mapping):
-                raw_path = cell.get("path")
-                if raw_path:
-                    return os.path.basename(str(raw_path))
-                return ""
-            if isinstance(cell, str):
-                return os.path.basename(cell)
+            if isinstance(cell, (Mapping, str)):
+                return _extract_filename_from_value(cell)
         except Exception:
             pass
 
@@ -113,13 +97,7 @@ def _extract_filename_without_decode(ds_hf: Any, image_column: str, idx: int) ->
     except Exception:
         return ""
     raw_img = row.get(image_column) if isinstance(row, Mapping) else None
-    if isinstance(raw_img, Mapping):
-        raw_path = raw_img.get("path")
-        return os.path.basename(str(raw_path)) if raw_path else ""
-    if isinstance(raw_img, (str, os.PathLike)):
-        return os.path.basename(os.fspath(raw_img))
-    filename = getattr(raw_img, "filename", "") or ""
-    return os.path.basename(str(filename)) if filename else ""
+    return _extract_filename_from_value(raw_img)
 
 
 class HFVisionRecordSource:
@@ -201,7 +179,7 @@ class HFVisionRecordSource:
         }
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         filename = _extract_filename_without_decode(
             self._dataset, self._image_column, idx
         )
@@ -216,7 +194,7 @@ class HFVisionRecordSource:
         # Defer Pillow/decode imports until a record is actually decoded.
         from justdata.vision.host.decode import decode_mask_payload, decode_rgb_payload
 
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         row = self._dataset[idx]
         if not isinstance(row, Mapping):
             raise TypeError(
@@ -224,15 +202,7 @@ class HFVisionRecordSource:
             )
 
         raw_image = row[self._image_column]
-        filename = ""
-        if isinstance(raw_image, Mapping) and raw_image.get("path"):
-            filename = os.path.basename(str(raw_image["path"]))
-        elif isinstance(raw_image, (str, os.PathLike)):
-            filename = os.path.basename(os.fspath(raw_image))
-        else:
-            pil_filename = getattr(raw_image, "filename", "") or ""
-            if pil_filename:
-                filename = os.path.basename(str(pil_filename))
+        filename = _extract_filename_from_value(raw_image)
 
         image = decode_rgb_payload(
             raw_image,
@@ -251,12 +221,7 @@ class HFVisionRecordSource:
             },
         }
         if self._label_column in row and row[self._label_column] is not None:
-            raw_label = row[self._label_column]
-            label_arr = np.asarray(raw_label)
-            if label_arr.ndim == 0 and np.issubdtype(label_arr.dtype, np.integer):
-                record["label"] = np.int64(label_arr.item())
-            else:
-                record["label"] = label_arr
+            record["label"] = _normalize_scalar_int_label(row[self._label_column])
 
         for col_name, out_key in self._mask_targets:
             if col_name in row:
@@ -274,7 +239,7 @@ class HFVisionRecordSource:
     def source_digest(self) -> str:
         fingerprint = getattr(self._dataset, "_fingerprint", None)
         col_names = list(getattr(self._dataset, "column_names", ()) or ())
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "hf_vision",
                 "dataset": self._dataset_name,
@@ -288,7 +253,6 @@ class HFVisionRecordSource:
                 "mask_dtype": self._mask_dtype,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_huggingface_vision_splits(
@@ -303,11 +267,7 @@ def load_huggingface_vision_splits(
     require_label: bool = True,
 ) -> list[HFVisionRecordSource]:
     """Load Hugging Face vision splits as lazy-mmap ``HFVisionRecordSource`` instances."""
-    if not dataset_name.startswith(_HF_PREFIX):
-        raise ValueError(
-            f"Expected dataset name to start with {_HF_PREFIX!r}; got {dataset_name!r}."
-        )
-    hf_name = dataset_name[len(_HF_PREFIX) :]
+    hf_name = strip_uri_prefix(dataset_name, _HF_PREFIX, allow_empty=True)
     if not hf_name:
         raise ValueError("Hugging Face dataset name cannot be empty.")
 

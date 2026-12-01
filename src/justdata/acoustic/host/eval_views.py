@@ -8,54 +8,32 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
+from justdata.acoustic.configs import _resolve_static_segment_views
 from justdata.acoustic.host.adapters import (
     AUDIO,
-    DURATION,
     METADATA,
     SAMPLE_RATE,
     WAVEFORM,
     WAVEFORM_LENGTH,
-    infer_duration,
 )
 from justdata.acoustic.host.segment import (
     DurationPolicy,
     SegmentPadMode,
+    _pack_segmented_sample,
     min_reflect_stft_length,
     segment_waveform,
 )
+from justdata.core.specs import get_config_field as _get_field
 
 StaticEvalMode = Literal["center_crop", "full", "multi_crop"]
 StaticPadPosition = Literal["right", "center"]
 
 
-def _get_field(config: Any, name: str, default: Any = None) -> Any:
-    if isinstance(config, Mapping):
-        return config.get(name, default)
-    return getattr(config, name, default)
-
-
 def validate_static_eval_views(config: Any) -> int | None:
     """Reject ``sliding`` for static batched pipelines and return fixed view count ``V`` if multi-crop."""
-    duration_policy = str(_get_field(config, "duration_policy", "none"))
-    if duration_policy == "sliding_windows":
-        raise ValueError(
-            "sliding segmentation has a data-dependent number of views and "
-            "cannot be assigned a fixed shape or batched"
-        )
-    if duration_policy != "none":
-        return None
-    eval_mode = str(_get_field(config, "eval_mode", "center_crop"))
-    if eval_mode == "sliding":
-        raise ValueError(
-            "sliding segmentation has a data-dependent number of views and "
-            "cannot be assigned a fixed shape or batched"
-        )
-    if eval_mode == "multi_crop":
-        num_views = int(_get_field(config, "num_views", 1))
-        if num_views <= 0:
-            raise ValueError(f"num_views must be positive; got {num_views}.")
-        return num_views
-    return None
+    return _resolve_static_segment_views(
+        config, mode="eval", default_eval_mode="center_crop"
+    )
 
 
 def generate_eval_views(
@@ -186,29 +164,13 @@ class AudioEvalViewsTransform:
             min_reflect_n_fft=self.min_reflect_n_fft,
             squeeze_mono=self.squeeze_mono,
         )
-        raw_metadata = sample.get(METADATA)
-        metadata = dict(raw_metadata) if isinstance(raw_metadata, Mapping) else {}
-        if "original_duration" not in metadata and DURATION in sample:
-            metadata["original_duration"] = sample[DURATION]
-        view_meta = views[METADATA]
-
-        out_audio = views[AUDIO]
-        time_axis = 1 if self.emits_multi_view else 0
-        if not self.emits_multi_view:
-            metadata["view_start_time"] = np.float32(view_meta["view_start_time"][0])
-            metadata["view_end_time"] = np.float32(view_meta["view_end_time"][0])
-            metadata["view_index"] = np.int32(view_meta["view_index"][0])
-        duration = infer_duration(int(out_audio.shape[time_axis]), sample_rate)
-        metadata[DURATION] = duration
-
-        result = dict(sample)
-        result[self.audio_key] = out_audio
-        result[WAVEFORM_LENGTH] = views[WAVEFORM_LENGTH]
-        result[DURATION] = duration
-        result[METADATA] = metadata
-        if self.emits_multi_view:
-            result["view_metadata"] = view_meta
-        return result
+        return _pack_segmented_sample(
+            sample,
+            views,
+            audio_key=self.audio_key,
+            sample_rate=sample_rate,
+            is_multi_view=self.emits_multi_view,
+        )
 
 
 EvalViewsTransform = AudioEvalViewsTransform

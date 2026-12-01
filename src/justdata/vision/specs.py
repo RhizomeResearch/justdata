@@ -24,6 +24,7 @@ from justdata.core.specs import (
     PipelinePlan,
     PipelineSpec,
     _SerializableConfig,
+    coordinate_schema_fields,
 )
 from justdata.vision.host.geometry import (
     CropType,
@@ -373,8 +374,44 @@ class TrivialAugmentConfig(_SerializableConfig):
         return self
 
 
+class _PhotometricConfigMixin(_SerializableConfig):
+    """Zero-field mixin sharing 5-field photometric config validation."""
+
+    brightness: float
+    contrast: float
+    saturation: float
+    hue: float
+    probability: float
+
+    def validate(self) -> Self:
+        object.__setattr__(
+            self,
+            "brightness",
+            _require_float("brightness", self.brightness, minimum=0.0),
+        )
+        object.__setattr__(
+            self, "contrast", _require_float("contrast", self.contrast, minimum=0.0)
+        )
+        object.__setattr__(
+            self,
+            "saturation",
+            _require_float("saturation", self.saturation, minimum=0.0),
+        )
+        object.__setattr__(
+            self,
+            "hue",
+            _require_float("hue", self.hue, minimum=0.0, maximum=0.5),
+        )
+        object.__setattr__(
+            self,
+            "probability",
+            _require_float("probability", self.probability, minimum=0.0, maximum=1.0),
+        )
+        return self
+
+
 @dataclass(frozen=True)
-class ColorJitterConfig(_SerializableConfig):
+class ColorJitterConfig(_PhotometricConfigMixin):
     """Frozen HSV/RGB color jitter configuration (executed in DeviceStage)."""
 
     brightness: float = 0.0
@@ -383,35 +420,9 @@ class ColorJitterConfig(_SerializableConfig):
     hue: float = 0.0
     probability: float = 1.0
 
-    def validate(self) -> Self:
-        object.__setattr__(
-            self,
-            "brightness",
-            _require_float("brightness", self.brightness, minimum=0.0),
-        )
-        object.__setattr__(
-            self, "contrast", _require_float("contrast", self.contrast, minimum=0.0)
-        )
-        object.__setattr__(
-            self,
-            "saturation",
-            _require_float("saturation", self.saturation, minimum=0.0),
-        )
-        object.__setattr__(
-            self,
-            "hue",
-            _require_float("hue", self.hue, minimum=0.0, maximum=0.5),
-        )
-        object.__setattr__(
-            self,
-            "probability",
-            _require_float("probability", self.probability, minimum=0.0, maximum=1.0),
-        )
-        return self
-
 
 @dataclass(frozen=True)
-class PhotometricDistortionConfig(_SerializableConfig):
+class PhotometricDistortionConfig(_PhotometricConfigMixin):
     """Frozen dense-vision photometric distortion configuration."""
 
     brightness: float = 32.0 / 255.0
@@ -419,32 +430,6 @@ class PhotometricDistortionConfig(_SerializableConfig):
     saturation: float = 0.5
     hue: float = 0.05
     probability: float = 0.5
-
-    def validate(self) -> Self:
-        object.__setattr__(
-            self,
-            "brightness",
-            _require_float("brightness", self.brightness, minimum=0.0),
-        )
-        object.__setattr__(
-            self, "contrast", _require_float("contrast", self.contrast, minimum=0.0)
-        )
-        object.__setattr__(
-            self,
-            "saturation",
-            _require_float("saturation", self.saturation, minimum=0.0),
-        )
-        object.__setattr__(
-            self,
-            "hue",
-            _require_float("hue", self.hue, minimum=0.0, maximum=0.5),
-        )
-        object.__setattr__(
-            self,
-            "probability",
-            _require_float("probability", self.probability, minimum=0.0, maximum=1.0),
-        )
-        return self
 
 
 @dataclass(frozen=True)
@@ -525,19 +510,187 @@ def _validate_compile_args(
     _require_int("data_shards", data_shards, minimum=1)
 
 
-def _coordinate_schema_fields(
-    *, include_repetition_index: bool
-) -> dict[str, ArraySpec]:
-    fields: dict[str, ArraySpec] = {
-        "padding_mask": ArraySpec((None,), "bool"),
-        "global_record_index": ArraySpec((None,), "int64"),
-        "epoch": ArraySpec((), "int32"),
-        "view": ArraySpec((), "int32"),
-        "batch_index": ArraySpec((), "int64"),
-    }
-    if include_repetition_index:
-        fields["repetition_index"] = ArraySpec((None,), "int32")
-    return fields
+def resolve_eval_resize_size(
+    image_size: int,
+    val_resize_size: int | Literal["auto"] | None,
+) -> int | None:
+    """Resolve ``val_resize_size='auto'`` to ``int(image_size / 0.875)``."""
+    if (
+        isinstance(image_size, bool)
+        or not isinstance(image_size, int)
+        or image_size <= 0
+    ):
+        raise ValueError(f"image_size must be a positive integer; got {image_size!r}.")
+    if val_resize_size is None:
+        return None
+    if val_resize_size == "auto":
+        return int(image_size / 0.875)
+    if (
+        isinstance(val_resize_size, bool)
+        or not isinstance(val_resize_size, int)
+        or val_resize_size <= 0
+    ):
+        raise ValueError(
+            f"val_resize_size must be a positive int, 'auto', or None; got {val_resize_size!r}."
+        )
+    return val_resize_size
+
+
+def _resolve_eval_view_resize_size(
+    image_size: int,
+    resize_size: int | Literal["auto"] | None,
+    mode: EvalViewMode,
+) -> int | None:
+    resolved = resolve_eval_resize_size(image_size, resize_size)
+    if resolved is None and mode == "resize_crop":
+        return int(image_size / 0.875)
+    return resolved
+
+
+def _build_auto_augment_op(
+    augment_type: AugmentType,
+    ra_config: RandAugmentConfig | None,
+    ta_config: TrivialAugmentConfig | None,
+    *,
+    apply_to_mask: bool = False,
+    mask_fill_value: int | None = None,
+) -> HostTransform | None:
+    from justdata.vision.host.auto_augment import RandAugment, TrivialAugment
+
+    if augment_type == "rand_augment":
+        ra = ra_config if ra_config is not None else RandAugmentConfig()
+        return RandAugment(
+            num_layers=ra.num_layers,
+            magnitude=ra.magnitude,
+            magnitude_std=ra.magnitude_std,
+            prob_to_apply=ra.prob_to_apply,
+            cutout_const=ra.cutout_const,
+            translate_const=ra.translate_const,
+            rotate_max=ra.rotate_max,
+            shear_max=ra.shear_max,
+            enhance_max=ra.enhance_max,
+            posterize_max_bits=ra.posterize_max_bits,
+            exclude_ops=ra.exclude_ops,
+            apply_to_mask=apply_to_mask,
+            mask_fill_value=mask_fill_value,
+        )
+    if augment_type in ("trivial_augment", "trivial_augment_wide"):
+        wide = augment_type == "trivial_augment_wide"
+        ta = ta_config if ta_config is not None else TrivialAugmentConfig(wide=wide)
+        return TrivialAugment(
+            wide=wide,
+            cutout_const=ta.cutout_const,
+            translate_const=ta.translate_const,
+            exclude_ops=ta.exclude_ops,
+            apply_to_mask=apply_to_mask,
+            mask_fill_value=mask_fill_value,
+        )
+    return None
+
+
+def _build_recorded_dense_host_stage(
+    *,
+    mode: PipelineMode,
+    start_cutpoint: str | None,
+    validate_op: HostTransform,
+    geometry_op: HostTransform,
+    targets_op: HostTransform | None,
+) -> HostStage:
+    from justdata.vision.host.decode import DecodeVisionImage
+
+    preprocess_ops: list[HostTransform] = []
+    if start_cutpoint is None:
+        preprocess_ops.extend((DecodeVisionImage(), validate_op))
+
+    trailing: tuple[HostTransform, ...] = (
+        (geometry_op, targets_op) if targets_op is not None else (geometry_op,)
+    )
+    if mode == "eval":
+        if start_cutpoint is None:
+            preprocess_ops.extend(trailing)
+        return HostStage(preprocess=tuple(preprocess_ops), augment=())
+    return HostStage(preprocess=tuple(preprocess_ops), augment=trailing)
+
+
+class _VisionSpecMixin(PipelineSpec):
+    """Zero-field mixin sharing layout, schema, backend version, and plan helpers."""
+
+    normalize_image: bool
+    normalization_params: Any
+    permute_image: bool
+
+    def backend_versions(self) -> dict[str, str]:
+        return _collect_vision_backend_versions()
+
+    def _image_layout(self) -> str:
+        return "bchw" if self.permute_image else "bhwc"
+
+    def _rgb_image_specs(
+        self,
+        height: int,
+        width: int,
+        *,
+        leading: tuple[int | None, ...] = (None,),
+    ) -> tuple[ArraySpec, ArraySpec]:
+        host = ArraySpec((*leading, height, width, 3), "uint8")
+        device = ArraySpec(
+            (*leading, 3, height, width)
+            if self.permute_image
+            else (*leading, height, width, 3),
+            "float32",
+        )
+        return host, device
+
+    def _validate_normalization(
+        self,
+        *,
+        allow_none_params: bool = False,
+        normalization_mode: NormalizationMode = "mean_std",
+    ) -> None:
+        _require_bool("normalize_image", self.normalize_image)
+        if allow_none_params:
+            _require_literal(
+                "normalization_mode", normalization_mode, _VALID_NORMALIZATION_MODES
+            )
+            if self.normalization_params is not None:
+                object.__setattr__(
+                    self,
+                    "normalization_params",
+                    _coerce_norm_params(self.normalization_params),
+                )
+            elif self.normalize_image and normalization_mode == "mean_std":
+                raise ValueError(
+                    "normalization_params must be provided when normalize_image=True "
+                    "and normalization_mode='mean_std'."
+                )
+        else:
+            object.__setattr__(
+                self,
+                "normalization_params",
+                _coerce_norm_params(self.normalization_params),
+            )
+        _require_bool("permute_image", self.permute_image)
+
+    def _build_plan(
+        self,
+        *,
+        host: HostStage,
+        device: Any,
+        host_schema: BatchSchema,
+        device_schema: BatchSchema,
+        num_repeats: int = 1,
+        view_descriptors: tuple[Mapping[str, Any], ...] = (),
+    ) -> PipelinePlan:
+        return PipelinePlan(
+            host=host,
+            device=device,
+            host_schema=host_schema,
+            device_schema=device_schema,
+            num_repeats=num_repeats,
+            supported_cutpoints=_SUPPORTED_CUTPOINTS,
+            view_descriptors=view_descriptors,
+            layout=self._image_layout(),
+        )
 
 
 @dataclass(frozen=True)
@@ -600,7 +753,7 @@ class _DropKeysTransform:
 
 
 @dataclass(frozen=True)
-class VisionClassificationSpec(PipelineSpec):
+class VisionClassificationSpec(_VisionSpecMixin):
     """Declarative v2.0 vision classification pipeline specification."""
 
     image_size: int = 224
@@ -763,22 +916,10 @@ class VisionClassificationSpec(PipelineSpec):
                 maximum=1.0,
             ),
         )
-        _require_bool("normalize_image", self.normalize_image)
-        _require_literal(
-            "normalization_mode", self.normalization_mode, _VALID_NORMALIZATION_MODES
+        self._validate_normalization(
+            allow_none_params=True,
+            normalization_mode=self.normalization_mode,
         )
-        if self.normalization_params is not None:
-            object.__setattr__(
-                self,
-                "normalization_params",
-                _coerce_norm_params(self.normalization_params),
-            )
-        elif self.normalize_image and self.normalization_mode == "mean_std":
-            raise ValueError(
-                "normalization_params must be provided when normalize_image=True "
-                "and normalization_mode='mean_std'."
-            )
-        _require_bool("permute_image", self.permute_image)
         _require_bool("augment_eval", self.augment_eval)
         return self
 
@@ -789,18 +930,13 @@ class VisionClassificationSpec(PipelineSpec):
             and self.eval_view_config.resize_size is not None
         ):
             return self.eval_view_config.resize_size
-        if self.val_resize_size == "auto":
-            return int(self.image_size / 0.875)
-        if (
-            self.val_resize_size is None
-            and self.eval_view_config is not None
-            and self.eval_view_config.mode == "resize_crop"
-        ):
-            return int(self.image_size / 0.875)
-        return self.val_resize_size
-
-    def backend_versions(self) -> dict[str, str]:
-        return _collect_vision_backend_versions()
+        if self.eval_view_config is not None:
+            return _resolve_eval_view_resize_size(
+                self.image_size,
+                self.val_resize_size,
+                self.eval_view_config.mode,
+            )
+        return resolve_eval_resize_size(self.image_size, self.val_resize_size)
 
     def _build_eval_view_descriptors(
         self,
@@ -836,25 +972,11 @@ class VisionClassificationSpec(PipelineSpec):
         )
         multi_view = has_eval_views and num_views > 1
 
-        if multi_view:
-            host_image_spec = ArraySpec(
-                (None, num_views, effective_size, effective_size, 3), "uint8"
-            )
-            device_image_shape = (
-                (None, num_views, 3, effective_size, effective_size)
-                if self.permute_image
-                else (None, num_views, effective_size, effective_size, 3)
-            )
-        else:
-            host_image_spec = ArraySpec(
-                (None, effective_size, effective_size, 3), "uint8"
-            )
-            device_image_shape = (
-                (None, 3, effective_size, effective_size)
-                if self.permute_image
-                else (None, effective_size, effective_size, 3)
-            )
-        device_image_spec = ArraySpec(device_image_shape, "float32")
+        host_image_spec, device_image_spec = self._rgb_image_specs(
+            effective_size,
+            effective_size,
+            leading=(None, num_views) if multi_view else (None,),
+        )
 
         mixing_active = use_augment and (
             self.mixup_alpha > 0.0 or self.cutmix_alpha > 0.0
@@ -877,7 +999,7 @@ class VisionClassificationSpec(PipelineSpec):
             else:
                 device_label_spec = ArraySpec((None,), "int64")
 
-        coord_fields = _coordinate_schema_fields(include_repetition_index=include_rep)
+        coord_fields = coordinate_schema_fields(include_repetition_index=include_rep)
         host_fields: dict[str, ArraySpec | BatchSchema] = {
             "image": host_image_spec,
             "label": host_label_spec,
@@ -969,17 +1091,13 @@ class VisionClassificationSpec(PipelineSpec):
             effective_num_repeats=effective_num_repeats,
             eval_cfg=eval_cfg,
         )
-        layout = "bchw" if self.permute_image else "bhwc"
-
-        return PipelinePlan(
+        return self._build_plan(
             host=host_stage,
             device=device_stage,
             host_schema=host_schema,
             device_schema=device_schema,
             num_repeats=effective_num_repeats,
-            supported_cutpoints=_SUPPORTED_CUTPOINTS,
             view_descriptors=view_descriptors,
-            layout=layout,
         )
 
     def _build_host_stage(
@@ -993,7 +1111,6 @@ class VisionClassificationSpec(PipelineSpec):
         if start_cutpoint == "host_ready":
             return HostStage(preprocess=(), augment=())
 
-        from justdata.vision.host.auto_augment import RandAugment, TrivialAugment
         from justdata.vision.host.crops import (
             ClassificationCropTransform,
             EvalCropTransform,
@@ -1048,38 +1165,13 @@ class VisionClassificationSpec(PipelineSpec):
         elif start_cutpoint is None:
             preprocess_ops.append(crop_op)
 
-        if self.augment_type == "rand_augment":
-            ra = self.ra_config if self.ra_config is not None else RandAugmentConfig()
-            augment_ops.append(
-                RandAugment(
-                    num_layers=ra.num_layers,
-                    magnitude=ra.magnitude,
-                    magnitude_std=ra.magnitude_std,
-                    prob_to_apply=ra.prob_to_apply,
-                    cutout_const=ra.cutout_const,
-                    translate_const=ra.translate_const,
-                    rotate_max=ra.rotate_max,
-                    shear_max=ra.shear_max,
-                    enhance_max=ra.enhance_max,
-                    posterize_max_bits=ra.posterize_max_bits,
-                    exclude_ops=ra.exclude_ops,
-                )
-            )
-        elif self.augment_type in ("trivial_augment", "trivial_augment_wide"):
-            wide = self.augment_type == "trivial_augment_wide"
-            ta = (
-                self.ta_config
-                if self.ta_config is not None
-                else TrivialAugmentConfig(wide=wide)
-            )
-            augment_ops.append(
-                TrivialAugment(
-                    wide=wide,
-                    cutout_const=ta.cutout_const,
-                    translate_const=ta.translate_const,
-                    exclude_ops=ta.exclude_ops,
-                )
-            )
+        auto_aug_op = _build_auto_augment_op(
+            self.augment_type,
+            self.ra_config,
+            self.ta_config,
+        )
+        if auto_aug_op is not None:
+            augment_ops.append(auto_aug_op)
 
         return HostStage(
             preprocess=tuple(preprocess_ops),
@@ -1088,7 +1180,7 @@ class VisionClassificationSpec(PipelineSpec):
 
 
 @dataclass(frozen=True)
-class VisionDINOv2Spec(PipelineSpec):
+class VisionDINOv2Spec(_VisionSpecMixin):
     """Declarative v2.0 DINOv2 asymmetric multi-crop SSL pipeline specification."""
 
     global_crop_size: int = 224
@@ -1215,66 +1307,45 @@ class VisionDINOv2Spec(PipelineSpec):
                 strict_min=True,
             ),
         )
-        _require_bool("normalize_image", self.normalize_image)
-        object.__setattr__(
-            self,
-            "normalization_params",
-            _coerce_norm_params(self.normalization_params),
-        )
-        _require_bool("permute_image", self.permute_image)
+        self._validate_normalization()
         return self
-
-    def backend_versions(self) -> dict[str, str]:
-        return _collect_vision_backend_versions()
 
     def _build_schemas(
         self,
         *,
         mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
-        coord_fields = _coordinate_schema_fields(include_repetition_index=False)
+        coord_fields = coordinate_schema_fields(include_repetition_index=False)
         if mode == "eval":
-            size = self.global_crop_size
-            host_fields: dict[str, ArraySpec | BatchSchema] = {
-                "image": ArraySpec((None, size, size, 3), "uint8"),
-                **coord_fields,
-            }
-            device_fields: dict[str, ArraySpec | BatchSchema] = {
-                "image": ArraySpec(
-                    (None, 3, size, size)
-                    if self.permute_image
-                    else (None, size, size, 3),
-                    "float32",
-                ),
-                **coord_fields,
-            }
-            return BatchSchema(host_fields), BatchSchema(device_fields)
+            host_img, dev_img = self._rgb_image_specs(
+                self.global_crop_size, self.global_crop_size
+            )
+            return (
+                BatchSchema({"image": host_img, **coord_fields}),
+                BatchSchema({"image": dev_img, **coord_fields}),
+            )
 
-        gs = self.global_crop_size
-        ls = self.local_crop_size
-        host_fields = {
-            "global_crops": ArraySpec((None, self.n_global_crops, gs, gs, 3), "uint8"),
+        host_global, dev_global = self._rgb_image_specs(
+            self.global_crop_size,
+            self.global_crop_size,
+            leading=(None, self.n_global_crops),
+        )
+        host_fields: dict[str, ArraySpec | BatchSchema] = {
+            "global_crops": host_global,
             **coord_fields,
         }
-        device_fields = {
-            "global_crops": ArraySpec(
-                (None, self.n_global_crops, 3, gs, gs)
-                if self.permute_image
-                else (None, self.n_global_crops, gs, gs, 3),
-                "float32",
-            ),
+        device_fields: dict[str, ArraySpec | BatchSchema] = {
+            "global_crops": dev_global,
             **coord_fields,
         }
         if self.n_local_crops > 0:
-            host_fields["local_crops"] = ArraySpec(
-                (None, self.n_local_crops, ls, ls, 3), "uint8"
+            host_local, dev_local = self._rgb_image_specs(
+                self.local_crop_size,
+                self.local_crop_size,
+                leading=(None, self.n_local_crops),
             )
-            device_fields["local_crops"] = ArraySpec(
-                (None, self.n_local_crops, 3, ls, ls)
-                if self.permute_image
-                else (None, self.n_local_crops, ls, ls, 3),
-                "float32",
-            )
+            host_fields["local_crops"] = host_local
+            device_fields["local_crops"] = dev_local
         return BatchSchema(host_fields), BatchSchema(device_fields)
 
     def compile(
@@ -1294,17 +1365,11 @@ class VisionDINOv2Spec(PipelineSpec):
 
         device_stage = build_dinov2_device_stage(self, mode=mode)
         host_schema, device_schema = self._build_schemas(mode=mode)
-        layout = "bchw" if self.permute_image else "bhwc"
-
-        return PipelinePlan(
+        return self._build_plan(
             host=host_stage,
             device=device_stage,
             host_schema=host_schema,
             device_schema=device_schema,
-            num_repeats=1,
-            supported_cutpoints=_SUPPORTED_CUTPOINTS,
-            view_descriptors=(),
-            layout=layout,
         )
 
     def _build_host_stage(
@@ -1429,7 +1494,7 @@ def _recorded_geometry_schema(
 
 
 @dataclass(frozen=True)
-class VisionSegmentationSpec(PipelineSpec):
+class VisionSegmentationSpec(_VisionSpecMixin):
     """Declarative v2.0 vision semantic segmentation specification.
 
     Supports both recorded-geometry dense views (``recorded_geometry=True``) with
@@ -1504,13 +1569,7 @@ class VisionSegmentationSpec(PipelineSpec):
         object.__setattr__(
             self, "patch_size", _require_int("patch_size", self.patch_size, minimum=1)
         )
-        _require_bool("normalize_image", self.normalize_image)
-        object.__setattr__(
-            self,
-            "normalization_params",
-            _coerce_norm_params(self.normalization_params),
-        )
-        _require_bool("permute_image", self.permute_image)
+        self._validate_normalization()
 
         if self.photometric is not None and self.color_jitter is not None:
             raise ValueError(
@@ -1584,9 +1643,6 @@ class VisionSegmentationSpec(PipelineSpec):
 
         return self
 
-    def backend_versions(self) -> dict[str, str]:
-        return _collect_vision_backend_versions()
-
     def _resolved_spatial_size(
         self,
         *,
@@ -1619,15 +1675,8 @@ class VisionSegmentationSpec(PipelineSpec):
         mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
         height, width = self._resolved_spatial_size(mode=mode)
-        coord_fields = _coordinate_schema_fields(include_repetition_index=False)
-
-        host_image = ArraySpec((None, height, width, 3), "uint8")
-        device_image = ArraySpec(
-            (None, 3, height, width)
-            if self.permute_image
-            else (None, height, width, 3),
-            "float32",
-        )
+        coord_fields = coordinate_schema_fields(include_repetition_index=False)
+        host_image, device_image = self._rgb_image_specs(height, width)
 
         host_fields: dict[str, ArraySpec | BatchSchema] = {
             "image": host_image,
@@ -1645,12 +1694,13 @@ class VisionSegmentationSpec(PipelineSpec):
                 is_panoptic=False, num_semantic_classes=num_classes
             )
             valid_mask_spec = ArraySpec((None, height, width), "bool")
-            host_fields["geometry"] = geom_schema
-            host_fields["source_valid_mask"] = valid_mask_spec
-            host_fields["pixel_valid_mask"] = valid_mask_spec
-            device_fields["geometry"] = geom_schema
-            device_fields["source_valid_mask"] = valid_mask_spec
-            device_fields["pixel_valid_mask"] = valid_mask_spec
+            shared_dense: dict[str, ArraySpec | BatchSchema] = {
+                "geometry": geom_schema,
+                "source_valid_mask": valid_mask_spec,
+                "pixel_valid_mask": valid_mask_spec,
+            }
+            host_fields.update(shared_dense)
+            device_fields.update(shared_dense)
 
             if self.emit_semantic_targets:
                 host_target_fields: dict[str, ArraySpec | BatchSchema] = {
@@ -1679,7 +1729,6 @@ class VisionSegmentationSpec(PipelineSpec):
         if start_cutpoint == "host_ready":
             return HostStage(preprocess=(), augment=())
 
-        from justdata.vision.host.auto_augment import RandAugment, TrivialAugment
         from justdata.vision.host.decode import DecodeVisionImage
         from justdata.vision.host.geometry import (
             DenseGeometryTransform,
@@ -1689,62 +1738,36 @@ class VisionSegmentationSpec(PipelineSpec):
         )
         from justdata.vision.host.semantic_targets import SemanticTargetsTransform
 
-        preprocess_ops: list[HostTransform] = []
-        augment_ops: list[HostTransform] = []
-
         if self.recorded_geometry:
             assert self.geometry is not None
             geom = self.geometry
-            if start_cutpoint is None:
-                preprocess_ops.append(DecodeVisionImage())
-                preprocess_ops.append(
-                    ValidateDenseSample(
-                        class_values=geom.class_values,
-                        ignore_value=geom.ignore_value,
-                        keep_original_mask=self.keep_original_mask,
-                    )
-                )
-
-            if mode == "eval":
-                if start_cutpoint is None:
-                    preprocess_ops.append(
-                        DenseGeometryTransform(
-                            config=geom,
-                            is_training=False,
-                            eval_canvas=self.eval_canvas,
-                            fixed_eval_canvas=True,
-                        )
-                    )
-                    if self.emit_semantic_targets:
-                        preprocess_ops.append(
-                            SemanticTargetsTransform(
-                                class_values=geom.class_values,
-                                ignore_value=geom.ignore_value,
-                            )
-                        )
-                return HostStage(preprocess=tuple(preprocess_ops), augment=())
-
-            augment_ops.append(
-                DenseGeometryTransform(
+            return _build_recorded_dense_host_stage(
+                mode=mode,
+                start_cutpoint=start_cutpoint,
+                validate_op=ValidateDenseSample(
+                    class_values=geom.class_values,
+                    ignore_value=geom.ignore_value,
+                    keep_original_mask=self.keep_original_mask,
+                ),
+                geometry_op=DenseGeometryTransform(
                     config=geom,
-                    is_training=True,
+                    is_training=mode != "eval",
                     eval_canvas=self.eval_canvas,
                     fixed_eval_canvas=True,
-                )
-            )
-            if self.emit_semantic_targets:
-                augment_ops.append(
+                ),
+                targets_op=(
                     SemanticTargetsTransform(
                         class_values=geom.class_values,
                         ignore_value=geom.ignore_value,
                     )
-                )
-            return HostStage(
-                preprocess=tuple(preprocess_ops),
-                augment=tuple(augment_ops),
+                    if self.emit_semantic_targets
+                    else None
+                ),
             )
 
         # Non-recorded segmentation mode (recorded_geometry=False).
+        preprocess_ops: list[HostTransform] = []
+        augment_ops: list[HostTransform] = []
         if start_cutpoint is None:
             preprocess_ops.append(DecodeVisionImage())
 
@@ -1772,42 +1795,15 @@ class VisionSegmentationSpec(PipelineSpec):
         elif start_cutpoint is None:
             preprocess_ops.append(crop_op)
 
-        if self.augment_type == "rand_augment":
-            ra = self.ra_config if self.ra_config is not None else RandAugmentConfig()
-            augment_ops.append(
-                RandAugment(
-                    num_layers=ra.num_layers,
-                    magnitude=ra.magnitude,
-                    magnitude_std=ra.magnitude_std,
-                    prob_to_apply=ra.prob_to_apply,
-                    cutout_const=ra.cutout_const,
-                    translate_const=ra.translate_const,
-                    rotate_max=ra.rotate_max,
-                    shear_max=ra.shear_max,
-                    enhance_max=ra.enhance_max,
-                    posterize_max_bits=ra.posterize_max_bits,
-                    exclude_ops=ra.exclude_ops,
-                    apply_to_mask=True,
-                    mask_fill_value=self.mask_fill_value,
-                )
-            )
-        elif self.augment_type in ("trivial_augment", "trivial_augment_wide"):
-            wide = self.augment_type == "trivial_augment_wide"
-            ta = (
-                self.ta_config
-                if self.ta_config is not None
-                else TrivialAugmentConfig(wide=wide)
-            )
-            augment_ops.append(
-                TrivialAugment(
-                    wide=wide,
-                    cutout_const=ta.cutout_const,
-                    translate_const=ta.translate_const,
-                    exclude_ops=ta.exclude_ops,
-                    apply_to_mask=True,
-                    mask_fill_value=self.mask_fill_value,
-                )
-            )
+        auto_aug_op = _build_auto_augment_op(
+            self.augment_type,
+            self.ra_config,
+            self.ta_config,
+            apply_to_mask=True,
+            mask_fill_value=self.mask_fill_value,
+        )
+        if auto_aug_op is not None:
+            augment_ops.append(auto_aug_op)
 
         return HostStage(
             preprocess=tuple(preprocess_ops),
@@ -1839,22 +1835,16 @@ class VisionSegmentationSpec(PipelineSpec):
 
         device_stage = build_segmentation_device_stage(self, mode=mode)
         host_schema, device_schema = self._build_schemas(mode=mode)
-        layout = "bchw" if self.permute_image else "bhwc"
-
-        return PipelinePlan(
+        return self._build_plan(
             host=host_stage,
             device=device_stage,
             host_schema=host_schema,
             device_schema=device_schema,
-            num_repeats=1,
-            supported_cutpoints=_SUPPORTED_CUTPOINTS,
-            view_descriptors=(),
-            layout=layout,
         )
 
 
 @dataclass(frozen=True)
-class VisionPanopticSpec(PipelineSpec):
+class VisionPanopticSpec(_VisionSpecMixin):
     """Declarative v2.0 vision panoptic segmentation specification."""
 
     geometry: PanopticGeometryConfig
@@ -1955,21 +1945,12 @@ class VisionPanopticSpec(PipelineSpec):
             )
         _require_bool("emit_panoptic_targets", self.emit_panoptic_targets)
         _require_bool("keep_original_annotations", self.keep_original_annotations)
-        _require_bool("normalize_image", self.normalize_image)
-        object.__setattr__(
-            self,
-            "normalization_params",
-            _coerce_norm_params(self.normalization_params),
-        )
-        _require_bool("permute_image", self.permute_image)
+        self._validate_normalization()
         return self
 
     @property
     def effective_max_targets(self) -> int:
         return self.max_targets if self.max_targets is not None else self.max_segments
-
-    def backend_versions(self) -> dict[str, str]:
-        return _collect_vision_backend_versions()
 
     def _build_schemas(
         self,
@@ -1983,7 +1964,8 @@ class VisionPanopticSpec(PipelineSpec):
             if mode == "train"
             else resolve_eval_canvas(self.geometry, self.eval_canvas)
         )
-        coord_fields = _coordinate_schema_fields(include_repetition_index=False)
+        coord_fields = coordinate_schema_fields(include_repetition_index=False)
+        host_image, device_image = self._rgb_image_specs(height, width)
         geom_schema = _recorded_geometry_schema(is_panoptic=True)
         valid_mask_spec = ArraySpec((None, height, width), "bool")
         panoptic_mask_spec = ArraySpec((None, height, width), "int64")
@@ -1997,9 +1979,7 @@ class VisionPanopticSpec(PipelineSpec):
                 "bbox": ArraySpec((None, self.max_segments, 4), "int32"),
             }
         )
-
-        host_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": ArraySpec((None, height, width, 3), "uint8"),
+        shared_fields: dict[str, ArraySpec | BatchSchema] = {
             "panoptic_mask": panoptic_mask_spec,
             "segments": segments_schema,
             "geometry": geom_schema,
@@ -2007,19 +1987,14 @@ class VisionPanopticSpec(PipelineSpec):
             "pixel_valid_mask": valid_mask_spec,
             **coord_fields,
         }
+
+        host_fields: dict[str, ArraySpec | BatchSchema] = {
+            "image": host_image,
+            **shared_fields,
+        }
         device_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": ArraySpec(
-                (None, 3, height, width)
-                if self.permute_image
-                else (None, height, width, 3),
-                "float32",
-            ),
-            "panoptic_mask": panoptic_mask_spec,
-            "segments": segments_schema,
-            "geometry": geom_schema,
-            "source_valid_mask": valid_mask_spec,
-            "pixel_valid_mask": valid_mask_spec,
-            **coord_fields,
+            "image": device_image,
+            **shared_fields,
         }
 
         if self.emit_panoptic_targets:
@@ -2053,80 +2028,43 @@ class VisionPanopticSpec(PipelineSpec):
         if start_cutpoint == "host_ready":
             return HostStage(preprocess=(), augment=())
 
-        from justdata.vision.host.decode import DecodeVisionImage
         from justdata.vision.host.geometry import (
             PanopticGeometryTransform,
             ValidatePanopticSample,
         )
         from justdata.vision.host.panoptic_targets import PanopticTargetsTransform
 
-        preprocess_ops: list[HostTransform] = []
-        augment_ops: list[HostTransform] = []
-        target_cap = self.effective_max_targets
-
-        if start_cutpoint is None:
-            preprocess_ops.append(DecodeVisionImage())
-            preprocess_ops.append(
-                ValidatePanopticSample(
-                    class_values=self.class_values,
-                    thing_class_values=self.thing_class_values,
-                    void_value=self.void_value,
-                    max_segments=self.max_segments,
-                    keep_original_annotations=self.keep_original_annotations,
-                )
-            )
-
-        if mode == "eval":
-            if start_cutpoint is None:
-                preprocess_ops.append(
-                    PanopticGeometryTransform(
-                        config=self.geometry,
-                        class_values=self.class_values,
-                        thing_class_values=self.thing_class_values,
-                        void_value=self.void_value,
-                        max_segments=self.max_segments,
-                        is_training=False,
-                        eval_canvas=self.eval_canvas,
-                        fixed_eval_canvas=True,
-                    )
-                )
-                if self.emit_panoptic_targets:
-                    preprocess_ops.append(
-                        PanopticTargetsTransform(
-                            class_values=self.class_values,
-                            thing_class_values=self.thing_class_values,
-                            void_value=self.void_value,
-                            max_segments=target_cap,
-                            overflow_policy=self.overflow_policy,
-                        )
-                    )
-            return HostStage(preprocess=tuple(preprocess_ops), augment=())
-
-        augment_ops.append(
-            PanopticGeometryTransform(
+        return _build_recorded_dense_host_stage(
+            mode=mode,
+            start_cutpoint=start_cutpoint,
+            validate_op=ValidatePanopticSample(
+                class_values=self.class_values,
+                thing_class_values=self.thing_class_values,
+                void_value=self.void_value,
+                max_segments=self.max_segments,
+                keep_original_annotations=self.keep_original_annotations,
+            ),
+            geometry_op=PanopticGeometryTransform(
                 config=self.geometry,
                 class_values=self.class_values,
                 thing_class_values=self.thing_class_values,
                 void_value=self.void_value,
                 max_segments=self.max_segments,
-                is_training=True,
+                is_training=mode != "eval",
                 eval_canvas=self.eval_canvas,
                 fixed_eval_canvas=True,
-            )
-        )
-        if self.emit_panoptic_targets:
-            augment_ops.append(
+            ),
+            targets_op=(
                 PanopticTargetsTransform(
                     class_values=self.class_values,
                     thing_class_values=self.thing_class_values,
                     void_value=self.void_value,
-                    max_segments=target_cap,
+                    max_segments=self.effective_max_targets,
                     overflow_policy=self.overflow_policy,
                 )
-            )
-        return HostStage(
-            preprocess=tuple(preprocess_ops),
-            augment=tuple(augment_ops),
+                if self.emit_panoptic_targets
+                else None
+            ),
         )
 
     def compile(
@@ -2146,17 +2084,11 @@ class VisionPanopticSpec(PipelineSpec):
 
         device_stage = build_panoptic_device_stage(self, mode=mode)
         host_schema, device_schema = self._build_schemas(mode=mode)
-        layout = "bchw" if self.permute_image else "bhwc"
-
-        return PipelinePlan(
+        return self._build_plan(
             host=host_stage,
             device=device_stage,
             host_schema=host_schema,
             device_schema=device_schema,
-            num_repeats=1,
-            supported_cutpoints=_SUPPORTED_CUTPOINTS,
-            view_descriptors=(),
-            layout=layout,
         )
 
 

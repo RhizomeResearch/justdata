@@ -8,15 +8,14 @@ import os
 from typing import TYPE_CHECKING, Any, get_args
 
 import jax
-import jax.numpy as jnp
 from jax.sharding import Sharding
-import numpy as np
 
 from justdata.core.executed_config import ExecutedConfig
 from justdata.core.filters import MetadataFilter, validate_metadata_filter
 from justdata.core.metadata import (
     MetadataMode,
     MetadataSidecar,
+    combined_view_metadata,
     validate_sidecar_usage,
 )
 from justdata.core.protocols import (
@@ -43,6 +42,7 @@ from justdata.jax.prefetch import (
     ReadyBatchIterator,
     resolve_device_sharding,
 )
+from justdata.jax.prng import make_run_key
 from justdata.jax.stages import DeviceStage
 from justdata.jax.topology import topology_from_jax
 
@@ -191,37 +191,21 @@ def _check_sources_emit_host_keys(
                 )
 
 
-def _has_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
-    device = plan.device
-    if not isinstance(device, DeviceStage):
-        return False
-    if "device_frontend" not in device.cutpoints:
-        return False
-    return device.prefix_through("device_frontend").is_stochastic
-
-
 def _make_sidecar_tracking_handler(
     sidecar: MetadataSidecar,
     source: RecordSource,
     view_descriptors: tuple[Mapping[str, Any], ...],
 ):
-    from justdata.core.engine import _combined_view_metadata
-
-    combined_view_meta = _combined_view_metadata(view_descriptors)
+    combined_view_meta = combined_view_metadata(view_descriptors)
 
     def _on_consume(tracking: Any) -> None:
         global_record_indices, _view_ids, padding_mask = tracking
-        indices_arr = np.asarray(global_record_indices, dtype=np.int64)
-        mask_arr = np.asarray(padding_mask, dtype=np.bool_)
-        for pos in range(indices_arr.shape[0]):
-            if not bool(mask_arr[pos]):
-                continue
-            rec_idx = int(indices_arr[pos])
-            if rec_idx < 0:
-                continue
-            meta = dict(source.get_record_metadata(rec_idx))
-            view_meta = None if combined_view_meta is None else dict(combined_view_meta)
-            sidecar.record_metadata(meta, view_metadata=view_meta)
+        sidecar.record_batch(
+            source,
+            global_record_indices,
+            padding_mask,
+            view_metadata=combined_view_meta,
+        )
 
     return _on_consume
 
@@ -250,32 +234,22 @@ class PipelineBundle:
     _split_name: str = field(default="", repr=False)
 
     def _resolve_epoch(self, epoch: int | None) -> int:
-        if self._bound_epoch is not None:
-            if epoch is None:
-                return self._bound_epoch
-            if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
-                raise ValueError(
-                    f"`epoch` must be a non-negative integer, got {epoch!r}."
+        if epoch is None:
+            return self._bound_epoch if self._bound_epoch is not None else 0
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+            raise ValueError(f"`epoch` must be a non-negative integer, got {epoch!r}.")
+        if self._bound_epoch is not None and epoch != self._bound_epoch:
+            if self._bound_epoch_is_replay:
+                raise ReplayError(
+                    "invalid_replay_cursor",
+                    "epoch_mismatch",
+                    f"Replay bundle is bound to epoch {self._bound_epoch}, got epoch={epoch}.",
                 )
-            if epoch != self._bound_epoch:
-                if self._bound_epoch_is_replay:
-                    raise ReplayError(
-                        "invalid_replay_cursor",
-                        "epoch_mismatch",
-                        f"Replay bundle is bound to epoch {self._bound_epoch}, got epoch={epoch}.",
-                    )
-                raise ValueError(
-                    f"Stochastic-freeze cached bundle is bound to epoch {self._bound_epoch}, "
-                    f"got epoch={epoch}."
-                )
-            return epoch
-
-        resolved = 0 if epoch is None else epoch
-        if isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 0:
             raise ValueError(
-                f"`epoch` must be a non-negative integer, got {resolved!r}."
+                f"Stochastic-freeze cached bundle is bound to epoch {self._bound_epoch}, "
+                f"got epoch={epoch}."
             )
-        return resolved
+        return epoch
 
     def iter_host(
         self,
@@ -463,6 +437,87 @@ class ReplayEpoch:
     remaining_examples: int
 
 
+def _assemble_pipeline_bundle(
+    active_source: RecordSource,
+    spec: PipelineSpec,
+    active_plan: PipelinePlan,
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    source_descriptor: Mapping[str, Any],
+    backend_versions: Mapping[str, str],
+    run_key: jax.Array | None = None,
+    pre_filter: Mapping[str, Any] | None = None,
+    pre_filter_digest: str | None = None,
+    cache_descriptor: Mapping[str, Any] | None = None,
+    sidecar: MetadataSidecar | None = None,
+    bound_epoch: int | None = None,
+    source_name: str = "",
+    split_name: str = "",
+) -> PipelineBundle:
+    """Assemble a specialized ``PipelineBundle`` and ``ExecutedConfig`` snapshot."""
+    from justdata.core.engine import compute_epoch_cardinality
+
+    cardinality = compute_epoch_cardinality(
+        len(active_source),
+        global_batch_size=loader_options.global_batch_size,
+        drop_remainder=loader_options.effective_drop_remainder,
+    )
+    host_batch_size = topology.host_batch_size(loader_options.global_batch_size)
+    host_schema = _specialize_schema(active_plan.host_schema, host_batch_size)
+    device_schema = _specialize_schema(
+        active_plan.device_schema, loader_options.global_batch_size
+    )
+    resolved_run_key = (
+        make_run_key(loader_options.seed, loader_options.view)
+        if run_key is None
+        else run_key
+    )
+    sidecar_descriptor = (
+        None
+        if sidecar is None
+        else {
+            "immutable": sidecar.immutable,
+            "path": None if sidecar.path is None else os.fspath(sidecar.path),
+            "policy": sidecar.policy,
+        }
+    )
+    config = ExecutedConfig.from_v2(
+        spec=spec,
+        source=source_descriptor,
+        loader_options=loader_options,
+        topology=topology,
+        backend_versions=backend_versions,
+        pre_filter=pre_filter,
+        pre_filter_digest=pre_filter_digest,
+        mixing_scope=loader_options.mixing_scope,
+        cache=cache_descriptor,
+        sidecar=sidecar_descriptor,
+        host_schema=host_schema,
+        device_schema=device_schema,
+    )
+    return PipelineBundle(
+        mode=loader_options.mode,
+        spec=spec,
+        topology=topology,
+        config=config,
+        cardinality=cardinality,
+        run_key=resolved_run_key,
+        host_schema=host_schema,
+        device_schema=device_schema,
+        device_transform=active_plan.device,
+        _source=active_source,
+        _plan=active_plan,
+        _loader_options=loader_options,
+        _sidecar=sidecar,
+        _bound_epoch=bound_epoch,
+        _bound_epoch_is_replay=False,
+        _start_batch=0,
+        _source_name=source_name,
+        _split_name=split_name,
+    )
+
+
 def _build_bundle(
     source: str | RecordSource | Sequence[str | RecordSource],
     split: str | Sequence[str] | None,
@@ -475,7 +530,7 @@ def _build_bundle(
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> tuple[PipelineBundle, str, str | None, int, dict[str, str]]:
-    from justdata.core.engine import IndexedRecordSource, compute_epoch_cardinality
+    from justdata.core.engine import IndexedRecordSource
 
     if not isinstance(spec, PipelineSpec):
         raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
@@ -528,10 +583,7 @@ def _build_bundle(
         )
 
     backend_versions = collect_backend_versions(spec.backend_versions())
-    run_key = jax.random.fold_in(
-        jax.random.key(loader_options.seed),
-        jnp.uint32(loader_options.view),
-    )
+    run_key = make_run_key(loader_options.seed, loader_options.view)
 
     active_plan = full_plan
     cache_descriptor: dict[str, Any] | None = None
@@ -543,7 +595,6 @@ def _build_bundle(
             compute_cache_fingerprint,
             describe_upstream_host_plan,
             materialize_host_cache,
-            open_cached_store,
             resolve_cache_cutpoint,
         )
 
@@ -551,13 +602,7 @@ def _build_bundle(
             raise TypeError(
                 f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
             )
-        resolved_cutpoint, froze_stochastic = resolve_cache_cutpoint(
-            full_plan,
-            cache,
-            has_pre_frontend_stochastic_device_op=_has_pre_frontend_stochastic_device_op(
-                full_plan
-            ),
-        )
+        resolved_cutpoint, froze_stochastic = resolve_cache_cutpoint(full_plan, cache)
         device_ops = (
             full_plan.device.prefix_through("device_frontend").ops
             if resolved_cutpoint == "device_frontend"
@@ -582,35 +627,33 @@ def _build_bundle(
             run_seed=loader_options.seed,
             view=loader_options.view,
         )
-        cached_store = open_cached_store(cache, expected_fingerprint=fingerprint)
-        if cached_store is None:
-            if resolved_cutpoint in HOST_CUTPOINTS:
-                cached_store = materialize_host_cache(
-                    active_source,
-                    full_plan,
-                    cache,
-                    resolved_cutpoint=resolved_cutpoint,
-                    fingerprint=fingerprint,
-                    loader_options=loader_options,
-                    topology=resolved_topology,
-                    froze_stochastic=froze_stochastic,
-                )
-            elif resolved_cutpoint == "device_frontend":
-                cached_store = materialize_device_cache(
-                    active_source,
-                    full_plan,
-                    cache,
-                    resolved_cutpoint=resolved_cutpoint,
-                    fingerprint=fingerprint,
-                    loader_options=loader_options,
-                    topology=resolved_topology,
-                    froze_stochastic=froze_stochastic,
-                    run_key=run_key,
-                    source_name=source_name,
-                    split_name=split_name,
-                )
-            else:
-                raise ValueError(f"Unsupported cache cutpoint: {resolved_cutpoint!r}.")
+        if resolved_cutpoint in HOST_CUTPOINTS:
+            cached_store = materialize_host_cache(
+                active_source,
+                full_plan,
+                cache,
+                resolved_cutpoint=resolved_cutpoint,
+                fingerprint=fingerprint,
+                loader_options=loader_options,
+                topology=resolved_topology,
+                froze_stochastic=froze_stochastic,
+            )
+        elif resolved_cutpoint == "device_frontend":
+            cached_store = materialize_device_cache(
+                active_source,
+                full_plan,
+                cache,
+                resolved_cutpoint=resolved_cutpoint,
+                fingerprint=fingerprint,
+                loader_options=loader_options,
+                topology=resolved_topology,
+                froze_stochastic=froze_stochastic,
+                run_key=run_key,
+                source_name=source_name,
+                split_name=split_name,
+            )
+        else:
+            raise ValueError(f"Unsupported cache cutpoint: {resolved_cutpoint!r}.")
 
         active_source = cached_store
         active_plan = spec.compile(
@@ -636,66 +679,30 @@ def _build_bundle(
             "path": os.fspath(cache.path),
         }
 
-    num_examples = len(active_source)
-    cardinality = compute_epoch_cardinality(
-        num_examples,
-        global_batch_size=loader_options.global_batch_size,
-        drop_remainder=loader_options.effective_drop_remainder,
-    )
-    host_batch_size = resolved_topology.host_batch_size(
-        loader_options.global_batch_size
-    )
-    host_schema = _specialize_schema(active_plan.host_schema, host_batch_size)
-    device_schema = _specialize_schema(
-        active_plan.device_schema, loader_options.global_batch_size
-    )
-
-    sidecar_descriptor = (
-        None
-        if sidecar is None
-        else {
-            "immutable": sidecar.immutable,
-            "path": None if sidecar.path is None else os.fspath(sidecar.path),
-            "policy": sidecar.policy,
-        }
-    )
-
-    config = ExecutedConfig.from_v2(
-        spec=spec,
-        source=source_descriptor,
+    bundle = _assemble_pipeline_bundle(
+        active_source,
+        spec,
+        active_plan,
         loader_options=loader_options,
         topology=resolved_topology,
+        source_descriptor=source_descriptor,
         backend_versions=backend_versions,
+        run_key=run_key,
         pre_filter=None if validated_filter is None else validated_filter.to_dict(),
         pre_filter_digest=pre_filter_digest,
-        mixing_scope=loader_options.mixing_scope,
-        cache=cache_descriptor,
-        sidecar=sidecar_descriptor,
-        host_schema=host_schema,
-        device_schema=device_schema,
+        cache_descriptor=cache_descriptor,
+        sidecar=sidecar,
+        bound_epoch=bound_epoch,
+        source_name=source_name,
+        split_name=split_name,
     )
-
-    bundle = PipelineBundle(
-        mode=loader_options.mode,
-        spec=spec,
-        topology=resolved_topology,
-        config=config,
-        cardinality=cardinality,
-        run_key=run_key,
-        host_schema=host_schema,
-        device_schema=device_schema,
-        device_transform=active_plan.device,
-        _source=active_source,
-        _plan=active_plan,
-        _loader_options=loader_options,
-        _sidecar=sidecar,
-        _bound_epoch=bound_epoch,
-        _bound_epoch_is_replay=False,
-        _start_batch=0,
-        _source_name=source_name,
-        _split_name=split_name,
+    return (
+        bundle,
+        raw_source_digest,
+        pre_filter_digest,
+        len(active_source),
+        backend_versions,
     )
-    return bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions
 
 
 def load(

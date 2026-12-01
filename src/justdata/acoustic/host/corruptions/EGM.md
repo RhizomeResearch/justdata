@@ -20,7 +20,7 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     pickling, and `stable_int64_hash(f"{name}@{version}") + salt` per-corruption seed salting), types
     `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]` (re-exported `[../../configs.py:AudioDomain]`),
     `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, baseline
-    `[registry.py:identity_corruption]` (`"identity"`), plus 17 internal DSP/seeding helpers in `registry.py:__all__`;
+    `[registry.py:identity_corruption]` (`"identity"`), plus 15 internal DSP/seeding helpers in `registry.py:__all__`;
     `__init__.py:__all__` also re-exports the 7 corruption submodules (`codec`, `device`, `dynamics`, `filters`,
     `noise`, `reverb`, `timefreq`).
 - **Registered Corruptions (18 entries in `ACOUSTIC_CORRUPTION_REGISTRY`)**:

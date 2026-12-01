@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 from pathlib import Path
@@ -102,54 +101,6 @@ def _vision_spec() -> VisionClassificationSpec:
 
 def _acoustic_spec() -> AudioPreset:
     return AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
-
-
-def _iter_imported_modules(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
-    mods: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                mods.add(alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            mods.add(node.module)
-    return mods
-
-
-def test_acyclic_justdata_jax_to_core_firewall() -> None:
-    """Dependency DAG is strictly acyclic: core never imports jax/modalities; jax never imports modalities."""
-    core_dir = REPO_ROOT / "src" / "justdata" / "core"
-    jax_dir = REPO_ROOT / "src" / "justdata" / "jax"
-
-    for path in sorted(core_dir.rglob("*.py")):
-        mods = _iter_imported_modules(path)
-        forbidden = [
-            m
-            for m in mods
-            if m.startswith(
-                (
-                    "justdata.jax",
-                    "justdata.vision",
-                    "justdata.acoustic",
-                    "jax",
-                    "jaxlib",
-                )
-            )
-        ]
-        assert not forbidden, f"{path} broke core acyclicity: {forbidden}"
-
-    jax_imports_core = False
-    for path in sorted(jax_dir.rglob("*.py")):
-        mods = _iter_imported_modules(path)
-        if any(m == "justdata.core" or m.startswith("justdata.core.") for m in mods):
-            jax_imports_core = True
-        modality_leaks = [
-            m for m in mods if m.startswith(("justdata.vision", "justdata.acoustic"))
-        ]
-        assert not modality_leaks, (
-            f"{path} illegally imports modality: {modality_leaks}"
-        )
-    assert jax_imports_core
 
 
 def test_both_modalities_have_hashable_serializable_presets() -> None:

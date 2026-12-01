@@ -6,14 +6,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import Field, dataclass, fields, is_dataclass, replace
 import hashlib
+import importlib
+import inspect
 import json
 from types import MappingProxyType
-from typing import Any, ClassVar, Self, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Self, get_args
 
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.metadata import MetadataMode
 from justdata.core.protocols import (
     HOST_CUTPOINTS,
+    ArraySpec,
     BatchSchema,
     DeviceTransform,
     HostTransform,
@@ -23,6 +26,32 @@ from justdata.core.protocols import (
 from justdata.core.registry import PRESET_REGISTRY
 
 _PRESET_HASH_PREFIX = "justdata.preset.v2:"
+
+
+def get_config_field(obj: Any, key: str, default: Any = None) -> Any:
+    """Read ``key`` from a mapping or attribute-bearing config object."""
+    if obj is None:
+        return default
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def coordinate_schema_fields(
+    *,
+    include_repetition_index: bool = False,
+) -> dict[str, ArraySpec]:
+    """Return standard v2 batch coordinate schema leaves shared across modalities."""
+    schema_fields: dict[str, ArraySpec] = {
+        "padding_mask": ArraySpec((None,), "bool"),
+        "global_record_index": ArraySpec((None,), "int64"),
+        "epoch": ArraySpec((), "int32"),
+        "view": ArraySpec((), "int32"),
+        "batch_index": ArraySpec((), "int64"),
+    }
+    if include_repetition_index:
+        schema_fields["repetition_index"] = ArraySpec((None,), "int32")
+    return schema_fields
 
 
 def _is_int(value: Any) -> bool:
@@ -277,6 +306,99 @@ class PipelineSpec(_SerializableConfig, ABC):
         """Compile this declarative spec into a host/device ``PipelinePlan``."""
 
 
+def resolve_pipeline_spec_class(qualified_type: str) -> type[PipelineSpec]:
+    """Resolve a concrete ``PipelineSpec`` subclass by module-qualified name."""
+    if not isinstance(qualified_type, str) or "." not in qualified_type:
+        raise ValueError(
+            f"base_spec_type must be a module-qualified PipelineSpec name; got {qualified_type!r}."
+        )
+
+    def _walk_subclasses(base: type[PipelineSpec]) -> dict[str, type[PipelineSpec]]:
+        found: dict[str, type[PipelineSpec]] = {}
+        for sub in base.__subclasses__():
+            if not inspect.isabstract(sub):
+                found[f"{sub.__module__}.{sub.__qualname__}"] = sub
+            found.update(_walk_subclasses(sub))
+        return found
+
+    loaded = _walk_subclasses(PipelineSpec)
+    if qualified_type in loaded:
+        return loaded[qualified_type]
+
+    if not qualified_type.startswith("justdata."):
+        raise ValueError(
+            f"Unknown or disallowed PipelineSpec class {qualified_type!r}."
+        )
+
+    module_name, attr_name = qualified_type.rsplit(".", 1)
+    if "." in attr_name or not module_name or not attr_name:
+        raise ValueError(f"Invalid PipelineSpec class name {qualified_type!r}.")
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        raise ValueError(
+            f"Could not import module {module_name!r} for base_spec_type {qualified_type!r}."
+        ) from exc
+    candidate = getattr(module, attr_name, None)
+    if (
+        not isinstance(candidate, type)
+        or not issubclass(candidate, PipelineSpec)
+        or candidate is PipelineSpec
+        or inspect.isabstract(candidate)
+    ):
+        raise TypeError(
+            f"base_spec_type {qualified_type!r} does not resolve to a PipelineSpec subclass."
+        )
+    return candidate
+
+
+class _WrappedPipelineSpecMixin(PipelineSpec):
+    """Zero-field base for wrapper ``PipelineSpec`` classes serializing ``base_spec``."""
+
+    if TYPE_CHECKING:
+        base_spec: PipelineSpec
+
+    def to_dict(self) -> dict[str, Any]:
+        base_cls = type(self.base_spec)
+        data = super().to_dict()
+        data["base_spec_type"] = f"{base_cls.__module__}.{base_cls.__qualname__}"
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, Mapping):
+            raise TypeError(f"{cls.__name__} requires a mapping or {cls.__name__}.")
+        payload = dict(data)
+        base_type_name = payload.pop("base_spec_type", None)
+        raw_base = payload.get("base_spec")
+        if isinstance(raw_base, PipelineSpec):
+            if base_type_name is not None:
+                expected_cls = resolve_pipeline_spec_class(base_type_name)
+                if not isinstance(raw_base, expected_cls):
+                    raise TypeError(
+                        f"base_spec has type {type(raw_base).__name__}, "
+                        f"expected {expected_cls.__name__}."
+                    )
+        elif isinstance(raw_base, Mapping):
+            if base_type_name is None:
+                raise ValueError(
+                    f"{cls.__name__}.from_dict requires 'base_spec_type' when "
+                    "'base_spec' is serialized as a mapping."
+                )
+            spec_cls = resolve_pipeline_spec_class(base_type_name)
+            payload["base_spec"] = spec_cls.from_dict(raw_base)
+        else:
+            raise TypeError(
+                f"base_spec must be a PipelineSpec or mapping; got {type(raw_base).__name__}."
+            )
+        return cls(**payload)
+
+    def backend_versions(self) -> dict[str, str]:
+        return self.base_spec.backend_versions()
+
+
 @dataclass(frozen=True)
 class TopologySpec(_SerializableConfig):
     """JAX-free host, local-device, and data-parallel shard topology descriptor."""
@@ -307,8 +429,6 @@ class TopologySpec(_SerializableConfig):
         eff_dp_index = self.effective_dp_process_index
         eff_dp_count = self.effective_dp_process_count
 
-        if eff_shards < 1:
-            raise ValueError(f"effective_data_shards must be >= 1; got {eff_shards}.")
         if not (0 <= eff_dp_index < eff_dp_count <= self.process_count):
             raise ValueError(
                 "Topology requires 0 <= effective_dp_process_index < "
@@ -355,11 +475,6 @@ class TopologySpec(_SerializableConfig):
             raise ValueError(
                 f"global_batch_size ({global_batch_size}) must be divisible by "
                 f"effective_data_shards ({self.effective_data_shards})."
-            )
-        if global_batch_size % self.effective_dp_process_count != 0:
-            raise ValueError(
-                f"global_batch_size ({global_batch_size}) must be divisible by "
-                f"effective_dp_process_count ({self.effective_dp_process_count})."
             )
 
     def host_batch_size(self, global_batch_size: int) -> int:
@@ -427,4 +542,8 @@ __all__ = [
     "PipelineSpec",
     "TopologySpec",
     "_SerializableConfig",
+    "_WrappedPipelineSpecMixin",
+    "coordinate_schema_fields",
+    "get_config_field",
+    "resolve_pipeline_spec_class",
 ]

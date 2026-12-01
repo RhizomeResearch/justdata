@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import operator
 import os
 from typing import Any
 
-import numpy as np
-
-from justdata.core.executed_config import canonical_config_json
-from justdata.vision.host.sources import source_cache_dir
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import normalize_record_index
+from justdata.vision.host.sources import _normalize_scalar_int_label, source_cache_dir
 
 _TFDS_PREFIX = "tfds:"
 
@@ -25,24 +22,6 @@ def _import_tfds() -> Any:
             "for tfds: vision source loading. Install justdata with the tfds extra."
         ) from exc
     return tfds
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _strip_tfds_prefix(dataset_name: str) -> str:
@@ -117,7 +96,7 @@ class TFDSRecordSource:
         return self._length
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         return {
             "dataset": self._dataset_name,
             "split": self._split,
@@ -127,7 +106,7 @@ class TFDSRecordSource:
     def __getitem__(self, index: int) -> dict[str, Any]:
         from justdata.vision.host.decode import decode_rgb_payload
 
-        idx = _normalize_index(index, self._length)
+        idx = normalize_record_index(index, self._length)
         raw = self._ensure_open()[idx]
         if not isinstance(raw, Mapping):
             raise TypeError(
@@ -146,11 +125,7 @@ class TFDSRecordSource:
                 max_pixels=self._max_pixels,
             )
         if self._label_key in raw and raw[self._label_key] is not None:
-            label_arr = np.asarray(raw[self._label_key])
-            if label_arr.ndim == 0 and np.issubdtype(label_arr.dtype, np.integer):
-                out["label"] = np.int64(label_arr.item())
-            else:
-                out["label"] = label_arr
+            out["label"] = _normalize_scalar_int_label(raw[self._label_key])
 
         for key, value in raw.items():
             if key in (self._image_key, self._label_key):
@@ -166,7 +141,7 @@ class TFDSRecordSource:
         return out
 
     def source_digest(self) -> str:
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "tfds_array_record",
                 "dataset": self._dataset_name,
@@ -176,7 +151,6 @@ class TFDSRecordSource:
                 "data_dir": self._data_dir,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_tfds_vision_splits(

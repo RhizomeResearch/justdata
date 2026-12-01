@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 from typing import Any, get_args
@@ -15,13 +15,17 @@ from justdata.jax.mixing import (
     LabelMixMode,
     MixingScope,
     apply_scoped_batch_mix,
+    blend_prepared_labels,
+    is_sparse_int_labels,
+    mask_prepared_labels,
+    record_hard_label_metadata,
     sample_beta,
     sample_valid_partner_indices,
     smooth_labels,
+    validate_num_classes,
 )
-from justdata.jax.prng import require_key
+from justdata.jax.prng import require_key, resolve_sample_keys
 from justdata.vision.device.photometric import (
-    _resolve_sample_keys,
     _validate_nonnegative,
     _validate_probability,
 )
@@ -45,33 +49,6 @@ def _validate_positive_range(
     return (lo, hi)
 
 
-def _validate_num_classes(num_classes: int | None) -> int | None:
-    if num_classes is None:
-        return None
-    if (
-        isinstance(num_classes, bool)
-        or not isinstance(num_classes, int)
-        or num_classes < 1
-    ):
-        raise ValueError(
-            f"`num_classes` must be a positive integer or None, got {num_classes!r}."
-        )
-    return num_classes
-
-
-def _is_sparse_int_labels(labels: jax.Array, num_classes: int | None) -> bool:
-    if not (
-        jnp.issubdtype(labels.dtype, jnp.integer)
-        or jnp.issubdtype(labels.dtype, jnp.bool_)
-    ):
-        return False
-    if labels.ndim == 1:
-        return True
-    if labels.ndim == 2 and labels.shape[-1] == 1:
-        return num_classes != 1
-    return False
-
-
 def _prepare_target_labels(
     labels: jax.Array,
     *,
@@ -85,7 +62,7 @@ def _prepare_target_labels(
     """Prepare target labels and report whether sparse->dense conversion occurred."""
     arr = jnp.asarray(labels)
     if label_mode == "single_label":
-        was_sparse = _is_sparse_int_labels(arr, num_classes)
+        was_sparse = is_sparse_int_labels(arr, num_classes)
         needs_dense = (
             force_dense or one_hot_labels or label_smoothing > 0.0 or bce_target
         )
@@ -197,7 +174,7 @@ def random_erasing_batch(
     arr = jnp.asarray(images)
     if arr.ndim != 4:
         raise ValueError(f"Expected 4D image batch, got shape {arr.shape}.")
-    sample_keys = _resolve_sample_keys(key, arr.shape[0], "random_erasing_batch")
+    sample_keys = resolve_sample_keys(key, arr.shape[0], "random_erasing_batch")
     if prob <= 0.0:
         return arr
 
@@ -292,7 +269,7 @@ class PrepareLabelsOp:
     is_stochastic: bool = False
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "num_classes", _validate_num_classes(self.num_classes))
+        object.__setattr__(self, "num_classes", validate_num_classes(self.num_classes))
         if self.label_mode not in _VALID_LABEL_MODES:
             raise ValueError(
                 f"Unsupported `label_mode`: {self.label_mode!r}. "
@@ -324,17 +301,8 @@ class PrepareLabelsOp:
 
         raw = jnp.asarray(batch[self.label_key])
         out = dict(batch)
-
-        if (
-            self.keep_hard_label_in_metadata
-            and self.label_mode == "single_label"
-            and _is_sparse_int_labels(raw, self.num_classes)
-        ):
-            hard = jnp.squeeze(raw, axis=-1) if raw.ndim == 2 else raw
-            existing_meta = batch.get("metadata")
-            meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
-            meta["hard_label"] = hard
-            out["metadata"] = meta
+        if self.keep_hard_label_in_metadata and self.label_mode == "single_label":
+            record_hard_label_metadata(out, raw, num_classes=self.num_classes)
 
         prepared, was_sparse = _prepare_target_labels(
             raw,
@@ -345,11 +313,9 @@ class PrepareLabelsOp:
             one_hot_labels=self.one_hot_labels,
             force_dense=False,
         )
-        if was_sparse and "padding_mask" in batch:
-            mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            broadcast = (mask.shape[0],) + (1,) * (prepared.ndim - 1)
-            prepared = jnp.where(
-                mask.reshape(broadcast), prepared, jnp.zeros_like(prepared)
+        if was_sparse:
+            prepared = mask_prepared_labels(
+                raw, prepared, batch.get("padding_mask"), was_sparse=True
             )
         out[self.label_key] = prepared
         return out
@@ -407,7 +373,7 @@ class MixupCutMixOp:
                 f"Unsupported `label_mode`: {self.label_mode!r}. "
                 f"Expected one of {sorted(_VALID_LABEL_MODES)}."
             )
-        object.__setattr__(self, "num_classes", _validate_num_classes(self.num_classes))
+        object.__setattr__(self, "num_classes", validate_num_classes(self.num_classes))
         if self.label_mode == "single_label" and self.num_classes is None:
             raise ValueError(
                 "`num_classes` must be provided for MixupCutMixOp when `label_mode='single_label'`."
@@ -436,10 +402,9 @@ class MixupCutMixOp:
         partner_labels: jax.Array,
         lam: jax.Array,
     ) -> jax.Array:
-        if self.bce_target:
-            return jnp.maximum(labels, partner_labels)
-        lam_b = lam.reshape((labels.shape[0],) + (1,) * (labels.ndim - 1))
-        return lam_b * labels + (jnp.float32(1.0) - lam_b) * partner_labels
+        return blend_prepared_labels(
+            labels, partner_labels, lam, bce_target=self.bce_target
+        )
 
     def __call__(
         self,
@@ -462,41 +427,20 @@ class MixupCutMixOp:
             one_hot_labels=True,
             force_dense=True,
         )
-
         # Keep padded rows cleanly zeroed when converting sparse indices or smoothing dense rows,
         # while preserving original padded float rows bit-identically when already dense & unsmoothed.
-        if "padding_mask" in batch:
-            mask_global = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            broadcast = (mask_global.shape[0],) + (1,) * (prepared_labels.ndim - 1)
-            if was_sparse:
-                prepared_labels = jnp.where(
-                    mask_global.reshape(broadcast),
-                    prepared_labels,
-                    jnp.zeros_like(prepared_labels),
-                )
-            elif (
-                raw_labels.shape == prepared_labels.shape
-                and raw_labels.dtype == prepared_labels.dtype
-            ):
-                prepared_labels = jnp.where(
-                    mask_global.reshape(broadcast),
-                    prepared_labels,
-                    raw_labels,
-                )
+        prepared_labels = mask_prepared_labels(
+            raw_labels,
+            prepared_labels,
+            batch.get("padding_mask"),
+            was_sparse=was_sparse,
+        )
 
         prepared_batch = dict(batch)
-        if (
-            self.keep_hard_label_in_metadata
-            and self.label_mode == "single_label"
-            and _is_sparse_int_labels(raw_labels, self.num_classes)
-        ):
-            hard = (
-                jnp.squeeze(raw_labels, axis=-1) if raw_labels.ndim == 2 else raw_labels
+        if self.keep_hard_label_in_metadata and self.label_mode == "single_label":
+            record_hard_label_metadata(
+                prepared_batch, raw_labels, num_classes=self.num_classes
             )
-            existing_meta = batch.get("metadata")
-            meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
-            meta["hard_label"] = hard
-            prepared_batch["metadata"] = meta
         prepared_batch[self.label_key] = prepared_labels
 
         if (

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 from typing import Any, cast, get_args
@@ -12,6 +12,7 @@ import jax.numpy as jnp
 
 from justdata.acoustic.configs import FeatureNormKind, OutputKind
 from justdata.core.protocols import OpScope
+from justdata.core.specs import get_config_field as _get_field
 
 _VALID_NORM_KINDS: frozenset[str] = frozenset(get_args(FeatureNormKind))
 
@@ -19,14 +20,6 @@ _AXES_BY_RANK: dict[int, dict[str, int]] = {
     2: {"time": 0, "channel": 1},
     3: {"time": 0, "frequency": 1, "channel": 2},
 }
-
-
-def _get_field(config: Any, name: str, default: Any = None) -> Any:
-    if config is None:
-        return default
-    if isinstance(config, Mapping):
-        return config.get(name, default)
-    return getattr(config, name, default)
 
 
 def _normalize_optional_stat(

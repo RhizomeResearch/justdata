@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 from typing import Any, Literal, get_args
@@ -9,7 +10,14 @@ from typing import Any, Literal, get_args
 import numpy as np
 from PIL import Image
 
-from justdata.vision.specs import CropType, EvalViewMode, InterpolationMode, PadMode
+from justdata.vision.specs import (
+    CropType,
+    EvalViewMode,
+    InterpolationMode,
+    PadMode,
+    _resolve_eval_view_resize_size,
+    resolve_eval_resize_size,
+)
 
 VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
 VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
@@ -56,7 +64,13 @@ def _validate_range(name: str, bounds: tuple[float, float]) -> None:
 
 
 def _validate_prob(name: str, value: float) -> None:
-    if not math.isfinite(value) or value < 0.0 or value > 1.0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0.0
+        or value > 1.0
+    ):
         raise ValueError(f"{name} must be in [0.0, 1.0]; got {value!r}.")
 
 
@@ -66,32 +80,6 @@ def _require_rng(rng: np.random.Generator | None, op_name: str) -> np.random.Gen
             f"{op_name} is stochastic and requires a record-addressed PCG64 rng."
         )
     return rng
-
-
-def resolve_eval_resize_size(
-    image_size: int,
-    val_resize_size: int | Literal["auto"] | None,
-) -> int | None:
-    """Resolve ``val_resize_size='auto'`` to ``int(image_size / 0.875)``."""
-    if (
-        isinstance(image_size, bool)
-        or not isinstance(image_size, int)
-        or image_size <= 0
-    ):
-        raise ValueError(f"image_size must be a positive integer; got {image_size!r}.")
-    if val_resize_size is None:
-        return None
-    if val_resize_size == "auto":
-        return int(image_size / 0.875)
-    if (
-        isinstance(val_resize_size, bool)
-        or not isinstance(val_resize_size, int)
-        or val_resize_size <= 0
-    ):
-        raise ValueError(
-            f"val_resize_size must be a positive int, 'auto', or None; got {val_resize_size!r}."
-        )
-    return val_resize_size
 
 
 def eval_view_count(
@@ -108,17 +96,6 @@ def eval_view_count(
         raise ValueError(f"num_crops must be a positive integer; got {num_crops!r}.")
     base_crops = num_crops if mode == "multi_crop" else 1
     return base_crops * (2 if include_flip else 1)
-
-
-def _resolve_eval_view_resize_size(
-    image_size: int,
-    resize_size: int | Literal["auto"] | None,
-    mode: EvalViewMode,
-) -> int | None:
-    resolved = resolve_eval_resize_size(image_size, resize_size)
-    if resolved is None and mode == "resize_crop":
-        return int(image_size / 0.875)
-    return resolved
 
 
 def eval_view_descriptors(
@@ -310,20 +287,180 @@ def random_crop_with_pad_uint8(
     return np.ascontiguousarray(padded[top : top + target_h, left : left + target_w])
 
 
-def _maybe_hflip(
-    image: np.ndarray, rng: np.random.Generator, prob: float
-) -> np.ndarray:
-    if prob > 0.0 and float(rng.random()) < prob:
-        return np.ascontiguousarray(image[:, ::-1, :])
-    return image
+def validate_crop_params(
+    *,
+    image_size: int | tuple[int, int],
+    crop_type: CropType,
+    crop_scale: tuple[float, float],
+    crop_ratio: tuple[float, float],
+    padding: int,
+    pad_mode: PadMode,
+    interpolation: InterpolationMode,
+    horizontal_flip_probability: float,
+    vertical_flip_probability: float,
+    image_key: str,
+) -> None:
+    """Validate common classification and paired-segmentation crop parameters."""
+    _normalize_size(image_size)
+    if crop_type not in VALID_CROP_TYPES:
+        raise ValueError(
+            f"Unsupported crop_type {crop_type!r}; expected one of "
+            f"{sorted(VALID_CROP_TYPES)}."
+        )
+    _validate_range("crop_scale", crop_scale)
+    _validate_range("crop_ratio", crop_ratio)
+    if isinstance(padding, bool) or not isinstance(padding, int) or padding < 0:
+        raise ValueError(f"padding must be a non-negative integer; got {padding!r}.")
+    if pad_mode not in VALID_PAD_MODES:
+        raise ValueError(
+            f"Unsupported pad_mode {pad_mode!r}; expected one of "
+            f"{sorted(VALID_PAD_MODES)}."
+        )
+    if interpolation not in VALID_INTERPOLATIONS:
+        raise ValueError(
+            f"Unsupported interpolation {interpolation!r}; expected one of "
+            f"{sorted(VALID_INTERPOLATIONS)}."
+        )
+    _validate_prob("horizontal_flip_probability", horizontal_flip_probability)
+    _validate_prob("vertical_flip_probability", vertical_flip_probability)
+    if not isinstance(image_key, str) or not image_key:
+        raise ValueError("image_key must be a non-empty string.")
 
 
-def _maybe_vflip(
-    image: np.ndarray, rng: np.random.Generator, prob: float
-) -> np.ndarray:
-    if prob > 0.0 and float(rng.random()) < prob:
-        return np.ascontiguousarray(image[::-1, :, :])
-    return image
+def apply_paired_crop_uint8(
+    image: np.ndarray,
+    *,
+    size: int | tuple[int, int],
+    crop_type: CropType,
+    rng: np.random.Generator | None,
+    op_name: str,
+    crop_scale: tuple[float, float] = (0.08, 1.0),
+    crop_ratio: tuple[float, float] = (0.75, 4.0 / 3.0),
+    padding: int = 0,
+    pad_mode: PadMode = "CONSTANT",
+    interpolation: InterpolationMode = "bicubic",
+    horizontal_flip_probability: float = 0.5,
+    vertical_flip_probability: float = 0.5,
+    mask: np.ndarray | None = None,
+    mask_resize_fn: Callable[[np.ndarray, tuple[int, int]], np.ndarray] | None = None,
+    mask_pad_fn: Callable[[np.ndarray, int], np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Apply one of the 7 ``CropType`` modes to an RGB image and optional paired mask."""
+    target_h, target_w = _normalize_size(size)
+    target_size = (target_h, target_w)
+    arr = np.ascontiguousarray(image, dtype=np.uint8)
+
+    if crop_type == "none":
+        out_img = resize_rgb_uint8(arr, target_size, interpolation=interpolation)
+        out_mask = (
+            mask_resize_fn(mask, target_size)
+            if mask is not None and mask_resize_fn is not None
+            else None
+        )
+        return out_img, out_mask
+
+    gen = _require_rng(rng, op_name)
+
+    def _maybe_hflip_pair(
+        img: np.ndarray, cur_mask: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        if (
+            horizontal_flip_probability > 0.0
+            and float(gen.random()) < horizontal_flip_probability
+        ):
+            img = np.ascontiguousarray(img[:, ::-1, :])
+            if cur_mask is not None:
+                cur_mask = np.ascontiguousarray(cur_mask[:, ::-1])
+        return img, cur_mask
+
+    def _maybe_vflip_pair(
+        img: np.ndarray, cur_mask: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        if (
+            vertical_flip_probability > 0.0
+            and float(gen.random()) < vertical_flip_probability
+        ):
+            img = np.ascontiguousarray(img[::-1, :, :])
+            if cur_mask is not None:
+                cur_mask = np.ascontiguousarray(cur_mask[::-1, :])
+        return img, cur_mask
+
+    if crop_type in ("random_resized", "random_resized_hvflip"):
+        h, w = int(arr.shape[0]), int(arr.shape[1])
+        top, left, crop_h, crop_w = sample_random_resized_crop_box(
+            h, w, gen, scale=crop_scale, ratio=crop_ratio
+        )
+        box = (float(left), float(top), float(left + crop_w), float(top + crop_h))
+        out_img = resize_rgb_uint8(
+            arr, target_size, interpolation=interpolation, box=box
+        )
+        out_mask = (
+            mask_resize_fn(mask[top : top + crop_h, left : left + crop_w], target_size)
+            if mask is not None and mask_resize_fn is not None
+            else None
+        )
+        out_img, out_mask = _maybe_hflip_pair(out_img, out_mask)
+        if crop_type == "random_resized_hvflip":
+            out_img, out_mask = _maybe_vflip_pair(out_img, out_mask)
+    elif crop_type == "random_pad":
+        work_img, work_mask = arr, mask
+        if (
+            int(work_img.shape[0]) + 2 * padding < target_h
+            or int(work_img.shape[1]) + 2 * padding < target_w
+        ):
+            work_img = resize_rgb_uint8(
+                work_img, target_size, interpolation=interpolation
+            )
+            if work_mask is not None and mask_resize_fn is not None:
+                work_mask = mask_resize_fn(work_mask, target_size)
+        padded_img = _pad_uint8(work_img, padding, pad_mode)
+        padded_mask = (
+            mask_pad_fn(work_mask, padding)
+            if work_mask is not None and mask_pad_fn is not None
+            else None
+        )
+        max_y = max(0, int(padded_img.shape[0]) - target_h)
+        max_x = max(0, int(padded_img.shape[1]) - target_w)
+        top = int(gen.integers(0, max_y + 1))
+        left = int(gen.integers(0, max_x + 1))
+        out_img = np.ascontiguousarray(
+            padded_img[top : top + target_h, left : left + target_w]
+        )
+        out_mask = (
+            np.ascontiguousarray(
+                padded_mask[top : top + target_h, left : left + target_w]
+            )
+            if padded_mask is not None
+            else None
+        )
+        out_img, out_mask = _maybe_hflip_pair(out_img, out_mask)
+    elif crop_type in ("random_hflip", "resize_random_hflip"):
+        out_img = resize_rgb_uint8(arr, target_size, interpolation=interpolation)
+        out_mask = (
+            mask_resize_fn(mask, target_size)
+            if mask is not None and mask_resize_fn is not None
+            else None
+        )
+        out_img, out_mask = _maybe_hflip_pair(out_img, out_mask)
+    elif crop_type == "random_rot90_hflip":
+        k = int(gen.integers(0, 4))
+        rot_img = np.ascontiguousarray(np.rot90(arr, k=k)) if k else arr
+        rot_mask = (
+            np.ascontiguousarray(np.rot90(mask, k=k))
+            if (mask is not None and k)
+            else mask
+        )
+        rot_img, rot_mask = _maybe_hflip_pair(rot_img, rot_mask)
+        out_img = resize_rgb_uint8(rot_img, target_size, interpolation=interpolation)
+        out_mask = (
+            mask_resize_fn(rot_mask, target_size)
+            if rot_mask is not None and mask_resize_fn is not None
+            else None
+        )
+    else:
+        raise ValueError(f"Unsupported crop_type {crop_type!r}.")
+
+    return out_img, out_mask
 
 
 @dataclass(frozen=True)
@@ -342,36 +479,18 @@ class ClassificationCropTransform:
     image_key: str = "image"
 
     def __post_init__(self) -> None:
-        _normalize_size(self.image_size)
-        if self.crop_type not in VALID_CROP_TYPES:
-            raise ValueError(
-                f"Unsupported crop_type {self.crop_type!r}; expected one of "
-                f"{sorted(VALID_CROP_TYPES)}."
-            )
-        _validate_range("crop_scale", self.crop_scale)
-        _validate_range("crop_ratio", self.crop_ratio)
-        if (
-            isinstance(self.padding, bool)
-            or not isinstance(self.padding, int)
-            or self.padding < 0
-        ):
-            raise ValueError(
-                f"padding must be a non-negative integer; got {self.padding!r}."
-            )
-        if self.pad_mode not in VALID_PAD_MODES:
-            raise ValueError(
-                f"Unsupported pad_mode {self.pad_mode!r}; expected one of "
-                f"{sorted(VALID_PAD_MODES)}."
-            )
-        if self.interpolation not in VALID_INTERPOLATIONS:
-            raise ValueError(
-                f"Unsupported interpolation {self.interpolation!r}; expected one of "
-                f"{sorted(VALID_INTERPOLATIONS)}."
-            )
-        _validate_prob("horizontal_flip_probability", self.horizontal_flip_probability)
-        _validate_prob("vertical_flip_probability", self.vertical_flip_probability)
-        if not isinstance(self.image_key, str) or not self.image_key:
-            raise ValueError("image_key must be a non-empty string.")
+        validate_crop_params(
+            image_size=self.image_size,
+            crop_type=self.crop_type,
+            crop_scale=self.crop_scale,
+            crop_ratio=self.crop_ratio,
+            padding=self.padding,
+            pad_mode=self.pad_mode,
+            interpolation=self.interpolation,
+            horizontal_flip_probability=self.horizontal_flip_probability,
+            vertical_flip_probability=self.vertical_flip_probability,
+            image_key=self.image_key,
+        )
 
     @property
     def is_stochastic(self) -> bool:
@@ -382,60 +501,20 @@ class ClassificationCropTransform:
         sample: dict[str, Any],
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
-        image = np.ascontiguousarray(sample[self.image_key], dtype=np.uint8)
-        size = self.image_size
-
-        if self.crop_type == "none":
-            out_img = resize_rgb_uint8(image, size, interpolation=self.interpolation)
-            return sample | {self.image_key: out_img}
-
-        gen = _require_rng(rng, f"ClassificationCropTransform({self.crop_type!r})")
-
-        if self.crop_type == "random_resized":
-            out_img = random_resized_crop_uint8(
-                image,
-                size,
-                gen,
-                scale=self.crop_scale,
-                ratio=self.crop_ratio,
-                interpolation=self.interpolation,
-            )
-            out_img = _maybe_hflip(out_img, gen, self.horizontal_flip_probability)
-        elif self.crop_type == "random_resized_hvflip":
-            out_img = random_resized_crop_uint8(
-                image,
-                size,
-                gen,
-                scale=self.crop_scale,
-                ratio=self.crop_ratio,
-                interpolation=self.interpolation,
-            )
-            out_img = _maybe_hflip(out_img, gen, self.horizontal_flip_probability)
-            out_img = _maybe_vflip(out_img, gen, self.vertical_flip_probability)
-        elif self.crop_type == "random_pad":
-            out_img = random_crop_with_pad_uint8(
-                image,
-                size,
-                gen,
-                padding=self.padding,
-                pad_mode=self.pad_mode,
-                interpolation=self.interpolation,
-            )
-            out_img = _maybe_hflip(out_img, gen, self.horizontal_flip_probability)
-        elif self.crop_type == "random_hflip":
-            out_img = resize_rgb_uint8(image, size, interpolation=self.interpolation)
-            out_img = _maybe_hflip(out_img, gen, self.horizontal_flip_probability)
-        elif self.crop_type == "resize_random_hflip":
-            out_img = resize_rgb_uint8(image, size, interpolation=self.interpolation)
-            out_img = _maybe_hflip(out_img, gen, self.horizontal_flip_probability)
-        elif self.crop_type == "random_rot90_hflip":
-            k = int(gen.integers(0, 4))
-            rotated = np.ascontiguousarray(np.rot90(image, k=k)) if k else image
-            out_img = _maybe_hflip(rotated, gen, self.horizontal_flip_probability)
-            out_img = resize_rgb_uint8(out_img, size, interpolation=self.interpolation)
-        else:
-            raise ValueError(f"Unsupported crop_type {self.crop_type!r}.")
-
+        out_img, _ = apply_paired_crop_uint8(
+            sample[self.image_key],
+            size=self.image_size,
+            crop_type=self.crop_type,
+            rng=rng,
+            op_name=f"ClassificationCropTransform({self.crop_type!r})",
+            crop_scale=self.crop_scale,
+            crop_ratio=self.crop_ratio,
+            padding=self.padding,
+            pad_mode=self.pad_mode,
+            interpolation=self.interpolation,
+            horizontal_flip_probability=self.horizontal_flip_probability,
+            vertical_flip_probability=self.vertical_flip_probability,
+        )
         return sample | {self.image_key: out_img}
 
 

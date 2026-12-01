@@ -86,6 +86,39 @@ def _validate_pad_value(
     )
 
 
+def _restore_constant_pad_border(
+    image: jax.Array,
+    *,
+    source_valid_mask: jax.Array | None,
+    image_pad_mode: PadMode,
+    image_pad_value: tuple[float, ...] | float | None,
+    fallback: jax.Array | None = None,
+) -> jax.Array:
+    if source_valid_mask is None or image_pad_mode != "CONSTANT":
+        return image
+    if image_pad_value is None and fallback is None:
+        return image
+    valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
+    if valid.ndim == image.ndim - 1:
+        valid = valid[..., None]
+    if (
+        valid.ndim != image.ndim
+        or valid.shape[:-1] != image.shape[:-1]
+        or valid.shape[-1] != 1
+    ):
+        raise ValueError(
+            "`source_valid_mask` shape must match image spatial dims "
+            f"(got mask shape {source_valid_mask.shape} for image shape {image.shape})."
+        )
+    fill = (
+        jnp.asarray(image_pad_value, dtype=jnp.float32) / jnp.float32(255.0)
+        if image_pad_value is not None
+        else fallback
+    )
+    assert fill is not None
+    return jnp.where(valid, image, fill)
+
+
 def scale_uint8_to_float32(
     image: jax.Array,
     *,
@@ -105,26 +138,12 @@ def scale_uint8_to_float32(
             "Expected 'CONSTANT', 'REFLECT', or 'SYMMETRIC'."
         )
     scaled = jnp.asarray(image, dtype=jnp.float32) / jnp.float32(255.0)
-    if (
-        image_pad_mode == "CONSTANT"
-        and image_pad_value is not None
-        and source_valid_mask is not None
-    ):
-        valid = jnp.asarray(source_valid_mask, dtype=jnp.bool_)
-        if valid.ndim == scaled.ndim - 1:
-            valid = valid[..., None]
-        if (
-            valid.ndim != scaled.ndim
-            or valid.shape[:-1] != scaled.shape[:-1]
-            or valid.shape[-1] != 1
-        ):
-            raise ValueError(
-                "`source_valid_mask` shape must match image spatial dims "
-                f"(got mask shape {source_valid_mask.shape} for image shape {scaled.shape})."
-            )
-        pad_fill = jnp.asarray(image_pad_value, dtype=jnp.float32) / jnp.float32(255.0)
-        scaled = jnp.where(valid, scaled, pad_fill)
-    return scaled
+    return _restore_constant_pad_border(
+        scaled,
+        source_valid_mask=source_valid_mask,
+        image_pad_mode=image_pad_mode,
+        image_pad_value=image_pad_value,
+    )
 
 
 def _normalize_mean_std_hwc(

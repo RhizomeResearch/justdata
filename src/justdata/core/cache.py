@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, fields, is_dataclass, replace
-import hashlib
-import math
 import os
 from pathlib import Path
 from typing import Any, Literal, get_args
-
-import numpy as np
 
 from justdata.core._storage import (
     CACHE_SCHEMA_V2,
@@ -21,10 +17,13 @@ from justdata.core._storage import (
     detect_v1_artifact,
     verify_store,
 )
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import (
+    canonical_config_json,
+    canonical_config_sha256,
+    normalize_backend_versions,
+)
 from justdata.core.protocols import (
     HOST_CUTPOINTS,
-    BatchSchema,
     DeviceOp,
     HostTransform,
     RecordSource,
@@ -35,8 +34,6 @@ from justdata.core.specs import (
     PipelinePlan,
     TopologySpec,
 )
-
-_SHM_MIN_NBYTES = 65_536
 
 CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
 
@@ -266,7 +263,11 @@ def describe_upstream_host_plan(
     """
     if resolved_cutpoint == "host_preprocessed":
         host_ops: tuple[HostTransform, ...] = plan.host.preprocess
-    elif resolved_cutpoint in {"host_ready", "device_frontend"}:
+    elif resolved_cutpoint in {
+        "host_ready",
+        "device_frontend",
+        "spectrogram_eval_full",
+    }:
         host_ops = (*plan.host.preprocess, *plan.host.augment)
     else:
         raise ValueError(f"Unknown cutpoint: {resolved_cutpoint!r}.")
@@ -280,6 +281,8 @@ def describe_upstream_host_plan(
                 "A 'device_frontend' plan description requires the device ops "
                 "through the frontend cutpoint (`device_ops`)."
             )
+        descriptor["device_ops"] = [_describe_transform(op) for op in device_ops]
+    elif resolved_cutpoint == "spectrogram_eval_full":
         descriptor["device_ops"] = [_describe_transform(op) for op in device_ops]
     elif device_ops:
         raise ValueError(
@@ -320,15 +323,9 @@ def compute_cache_fingerprint(
         raise TypeError(
             "upstream_stage_plan_json must be a non-empty JSON string or mapping."
         )
-    if not isinstance(upstream_backend_versions, Mapping):
-        raise TypeError("upstream_backend_versions must be a mapping.")
-    normalized_versions: dict[str, str] = {}
-    for key, val in sorted(upstream_backend_versions.items()):
-        if not isinstance(key, str) or not key or not isinstance(val, str) or not val:
-            raise ValueError(
-                "upstream_backend_versions must map non-empty strings to non-empty strings."
-            )
-        normalized_versions[key] = val
+    normalized_versions = normalize_backend_versions(
+        upstream_backend_versions, label="upstream_backend_versions"
+    )
 
     payload: dict[str, Any] = {
         "schema": CACHE_SCHEMA_V2,
@@ -351,8 +348,7 @@ def compute_cache_fingerprint(
             "view": view,
         }
 
-    encoded = canonical_config_json(payload).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return canonical_config_sha256(payload)
 
 
 def open_cached_store(
@@ -413,20 +409,84 @@ def open_cached_store(
     return store
 
 
-def _estimate_record_shm_bytes_from_schema(host_schema: BatchSchema) -> int | None:
-    """Estimate single-record SHM bytes from concrete schema shapes, or None if dynamic."""
-    total = 0
-    for _path, spec in host_schema.to_leaves():
-        if len(spec.shape) == 0 or spec.dtype == "string":
-            continue
-        inner = spec.shape[1:]
-        if any(dim is None for dim in inner):
-            return None
-        concrete_inner = tuple(int(dim) for dim in inner if dim is not None)
-        nbytes = math.prod(concrete_inner) * np.dtype(spec.dtype).itemsize
-        if nbytes >= _SHM_MIN_NBYTES:
-            total += nbytes
-    return total
+def translate_cache_storage_error(
+    exc: StorageError,
+    *,
+    path: Path,
+    topology: TopologySpec,
+) -> CacheError:
+    """Map a ``StorageError`` raised during cache materialization into a ``CacheError``."""
+    if exc.code == "unsupported_v1_format":
+        return CacheError("unsupported_v1_format", path, exc.message)
+    if exc.code == "concurrent_build":
+        if topology.process_count > 1:
+            return CacheError(
+                "concurrent_multihost_build",
+                path,
+                f"Multiple hosts missed simultaneously on shared cache path {path}; "
+                "pre-materialize once or use node-local SSD.",
+            )
+        return CacheError(
+            "concurrent_multihost_build",
+            path,
+            f"Another writer currently holds the cache lock for {path}.",
+        )
+    if exc.code == "quota_exceeded":
+        return CacheError("quota_exceeded", path, exc.message)
+    if exc.code == "invalid_path":
+        return CacheError("invalid_path", path, exc.message)
+    return CacheError("corrupt", path, exc.message)
+
+
+def _materialize_cache_store(
+    policy: CachePolicy,
+    *,
+    fingerprint: str,
+    topology: TopologySpec,
+    populate_writer: Callable[[ArrowRecordWriter], None],
+    open_store_fn: Callable[..., ArrowRecordStore | None] = open_cached_store,
+) -> ArrowRecordStore:
+    """Shared double-checked ``ArrowRecordWriter`` lifecycle for host and device caches."""
+    root = Path(policy.path).absolute()
+    existing = open_store_fn(policy, expected_fingerprint=fingerprint)
+    if existing is not None:
+        return existing
+
+    if not root.parent.is_dir():
+        raise CacheError(
+            "invalid_path",
+            root,
+            f"Cache parent directory does not exist: {root.parent}",
+        )
+
+    try:
+        with ArrowRecordWriter(
+            root,
+            schema=CACHE_SCHEMA_V2,
+            fingerprint=fingerprint,
+            max_examples=policy.max_examples,
+            max_bytes=policy.max_bytes,
+            reject_if_exists=False,
+        ) as writer:
+            # Re-check after acquiring the exclusive build lock in case another writer
+            # published an identical cache while we were checking.
+            existing = open_store_fn(policy, expected_fingerprint=fingerprint)
+            if existing is not None:
+                writer.abort()
+                return existing
+            populate_writer(writer)
+            writer.commit()
+    except CacheError:
+        raise
+    except StorageError as exc:
+        raise translate_cache_storage_error(exc, path=root, topology=topology) from exc
+
+    return ArrowRecordStore.open(
+        root,
+        expected_schema=CACHE_SCHEMA_V2,
+        mmap=policy.mmap,
+        verify_sha256=False,
+    )
 
 
 def _stream_canonical_host_records(
@@ -500,80 +560,34 @@ def materialize_host_cache(
             "set allow_stochastic_freeze=True to freeze epoch 0.",
         )
 
-    existing = open_cached_store(policy, expected_fingerprint=fingerprint)
-    if existing is not None:
-        return existing
+    est_shm_record_bytes: int | None = None
+    if resolved_cutpoint == "host_ready":
+        from justdata.core.engine import _has_dynamic_shm_leaf, estimate_shm_batch_bytes
 
-    if not root.parent.is_dir():
-        raise CacheError(
-            "invalid_path",
-            root,
-            f"Cache parent directory does not exist: {root.parent}",
+        if not _has_dynamic_shm_leaf(plan.host_schema):
+            est_shm_record_bytes = estimate_shm_batch_bytes(plan.host_schema, 1)
+
+    def _populate(writer: ArrowRecordWriter) -> None:
+        records = _stream_canonical_host_records(
+            source,
+            transforms,
+            loader_options=loader_options,
+            estimated_shm_record_bytes=est_shm_record_bytes,
         )
+        try:
+            for sample in records:
+                writer.write(sample)
+        finally:
+            close_fn = getattr(records, "close", None)
+            if callable(close_fn):
+                close_fn()
 
-    est_shm_record_bytes: int | None = (
-        _estimate_record_shm_bytes_from_schema(plan.host_schema)
-        if resolved_cutpoint == "host_ready"
-        else None
-    )
-
-    try:
-        with ArrowRecordWriter(
-            root,
-            schema=CACHE_SCHEMA_V2,
-            fingerprint=fingerprint,
-            max_examples=policy.max_examples,
-            max_bytes=policy.max_bytes,
-            reject_if_exists=False,
-        ) as writer:
-            # Re-check after acquiring the exclusive build lock in case another writer
-            # published an identical cache while we were checking.
-            existing = open_cached_store(policy, expected_fingerprint=fingerprint)
-            if existing is not None:
-                writer.abort()
-                return existing
-
-            records = _stream_canonical_host_records(
-                source,
-                transforms,
-                loader_options=loader_options,
-                estimated_shm_record_bytes=est_shm_record_bytes,
-            )
-            try:
-                for sample in records:
-                    writer.write(sample)
-            finally:
-                close_fn = getattr(records, "close", None)
-                if callable(close_fn):
-                    close_fn()
-            writer.commit()
-    except CacheError:
-        raise
-    except StorageError as exc:
-        if exc.code == "concurrent_build":
-            if topology.process_count > 1:
-                raise CacheError(
-                    "concurrent_multihost_build",
-                    root,
-                    f"Multiple hosts missed simultaneously on shared cache path {root}; "
-                    "pre-materialize once or use node-local SSD.",
-                ) from exc
-            raise CacheError(
-                "concurrent_multihost_build",
-                root,
-                f"Another writer currently holds the cache lock for {root}.",
-            ) from exc
-        if exc.code == "quota_exceeded":
-            raise CacheError("quota_exceeded", root, exc.message) from exc
-        if exc.code == "invalid_path":
-            raise CacheError("invalid_path", root, exc.message) from exc
-        raise CacheError("corrupt", root, exc.message) from exc
-
-    return ArrowRecordStore.open(
-        root,
-        expected_schema=CACHE_SCHEMA_V2,
-        mmap=policy.mmap,
-        verify_sha256=False,
+    return _materialize_cache_store(
+        policy,
+        fingerprint=fingerprint,
+        topology=topology,
+        populate_writer=_populate,
+        open_store_fn=open_cached_store,
     )
 
 

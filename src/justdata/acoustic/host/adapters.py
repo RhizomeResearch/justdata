@@ -204,6 +204,13 @@ def _resolve_sample_rate(decoded_sr: int | None, *declared_srs: Any) -> int | No
     return decoded_sr
 
 
+def _resolve_original_sample_rate(sample: Mapping[str, Any], sample_rate: int) -> int:
+    raw_orig_sr = _get(sample, ORIGINAL_SAMPLE_RATE)
+    if raw_orig_sr is None and isinstance(sample.get(METADATA), Mapping):
+        raw_orig_sr = sample[METADATA].get(ORIGINAL_SAMPLE_RATE)
+    return sample_rate if raw_orig_sr is None else int(raw_orig_sr)
+
+
 def _decode_or_get_waveform(
     sample: Mapping[str, Any],
     *,
@@ -219,34 +226,17 @@ def _decode_or_get_waveform(
     """
     payload, payload_sr, detected_layout = _audio_payload(sample, audio_key)
     if payload is not None:
-        if isinstance(payload, (bytes, bytearray, memoryview, str, os.PathLike)):
-            from justdata.acoustic.host.decoding import (
-                MAX_DECODED_AUDIO_SAMPLES,
-                AudioDecoder,
-            )
+        needs_decode = isinstance(
+            payload, (bytes, bytearray, memoryview, str, os.PathLike)
+        ) or (
+            isinstance(payload, Mapping)
+            and (payload.get("bytes") is not None or payload.get("path") is not None)
+        )
+        if needs_decode:
+            from justdata.acoustic.host.decoding import AudioDecoder
 
             decoder = AudioDecoder(
-                max_samples=(
-                    MAX_DECODED_AUDIO_SAMPLES if max_samples is None else max_samples
-                ),
-                allow_ffmpeg=allow_ffmpeg,
-            )
-            waveform, sr = decoder.decode_payload(
-                payload, fallback_sample_rate=payload_sr
-            )
-            return waveform, int(sr), payload_sr, "tc"
-        if isinstance(payload, Mapping) and (
-            payload.get("bytes") is not None or payload.get("path") is not None
-        ):
-            from justdata.acoustic.host.decoding import (
-                MAX_DECODED_AUDIO_SAMPLES,
-                AudioDecoder,
-            )
-
-            decoder = AudioDecoder(
-                max_samples=(
-                    MAX_DECODED_AUDIO_SAMPLES if max_samples is None else max_samples
-                ),
+                max_samples=max_samples,
                 allow_ffmpeg=allow_ffmpeg,
             )
             waveform, sr = decoder.decode_payload(
@@ -261,15 +251,9 @@ def _decode_or_get_waveform(
             f"Acoustic sample must contain '{WAVEFORM}', '{audio_key}', or '{path_key}'."
         )
 
-    from justdata.acoustic.host.decoding import (
-        MAX_DECODED_AUDIO_SAMPLES,
-        AudioDecoder,
-    )
+    from justdata.acoustic.host.decoding import AudioDecoder
 
-    decoder = AudioDecoder(
-        max_samples=MAX_DECODED_AUDIO_SAMPLES if max_samples is None else max_samples,
-        allow_ffmpeg=allow_ffmpeg,
-    )
+    decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
     waveform, decoded_sr = decoder.decode_file(path)
     return waveform, int(decoded_sr), None, "tc"
 
@@ -327,11 +311,8 @@ def adapt_acoustic_sample(
         raise ValueError("Acoustic sample is missing a sample rate.")
 
     sample_rate = np.int32(int(raw_sr))
-    raw_orig_sr = _get(sample, ORIGINAL_SAMPLE_RATE)
-    if raw_orig_sr is None and isinstance(sample.get(METADATA), Mapping):
-        raw_orig_sr = sample[METADATA].get(ORIGINAL_SAMPLE_RATE)
-    original_sample_rate = (
-        sample_rate if raw_orig_sr is None else np.int32(int(raw_orig_sr))
+    original_sample_rate = np.int32(
+        _resolve_original_sample_rate(sample, int(sample_rate))
     )
 
     effective_layout: LayoutHint = (

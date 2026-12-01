@@ -2,11 +2,151 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
+from typing import Any
 
 import numpy as np
 
 _EPS: float = 1e-8
+
+SeedLike = (
+    int
+    | np.integer[Any]
+    | Sequence[int]
+    | np.ndarray
+    | np.random.SeedSequence
+    | np.random.Generator
+)
+
+
+def _resolve_rng(
+    rng: np.random.Generator | None = None,
+    seed: SeedLike | None = None,
+    *,
+    required_for: str,
+) -> np.random.Generator:
+    """Resolve an explicit NumPy ``Generator`` or deterministic ``PCG64`` seed."""
+    if rng is not None:
+        return rng
+    if isinstance(seed, np.random.Generator):
+        return seed
+    if isinstance(seed, np.random.SeedSequence):
+        return np.random.Generator(np.random.PCG64(seed))
+    if seed is not None:
+        if isinstance(seed, (bool, np.bool_)):
+            raise TypeError("seed must be an integer, integer sequence, or Generator.")
+        if isinstance(seed, (int, np.integer)):
+            return np.random.Generator(np.random.PCG64(int(seed)))
+        arr = np.asarray(seed)
+        if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
+            raise TypeError("seed array must have an integer dtype.")
+        entropy = [int(v) & 0xFFFFFFFF for v in arr.reshape(-1).tolist()]
+        return np.random.Generator(np.random.PCG64(np.random.SeedSequence(entropy)))
+    # A fixed fallback seed would silently repeat the same draw on every call.
+    raise ValueError(f"{required_for} is stochastic and requires rng or seed.")
+
+
+def _as_tc(
+    audio: Any,
+    *,
+    dtype: Any = np.float32,
+    error_message: str = "Audio input must have shape [T] or [T, C].",
+) -> tuple[np.ndarray, int]:
+    """Normalize a rank-1 ``[T]`` or rank-2 ``[T, C]`` waveform to ``[T, C]`` plus original rank."""
+    arr = np.asarray(audio) if dtype is None else np.asarray(audio, dtype=dtype)
+    if arr.ndim == 1:
+        return arr[:, np.newaxis], 1
+    if arr.ndim == 2:
+        return arr, 2
+    raise ValueError(error_message)
+
+
+def _restore_rank(
+    audio: np.ndarray,
+    rank: int,
+    *,
+    dtype: Any = np.float32,
+    squeeze_mono: bool = False,
+) -> np.ndarray:
+    """Restore ``[T, C]`` (or ``[V, T, C]``) back to original rank with optional mono squeezing."""
+    out = (
+        audio[..., 0]
+        if (rank == 1 or (squeeze_mono and audio.shape[-1] == 1))
+        else audio
+    )
+    return (
+        np.ascontiguousarray(out)
+        if dtype is None
+        else np.ascontiguousarray(out, dtype=dtype)
+    )
+
+
+def _quantize_unit(x: np.ndarray, levels: int) -> np.ndarray:
+    """Uniformly quantize ``[-1, 1]`` float32 samples into ``levels`` discrete steps."""
+    lv = np.float32(max(int(levels), 2))
+    steps = lv - np.float32(1.0)
+    clipped = np.clip(x, np.float32(-1.0), np.float32(1.0))
+    return (
+        np.rint((clipped + np.float32(1.0)) * np.float32(0.5) * steps)
+        / steps
+        * np.float32(2.0)
+        - np.float32(1.0)
+    ).astype(np.float32, copy=False)
+
+
+def _mulaw_roundtrip(audio: np.ndarray, levels: int = 256) -> np.ndarray:
+    """Apply mu-law companding, uniform quantization to ``levels``, and expansion."""
+    mu = np.float32(max(int(levels) - 1, 1))
+    log_mu = np.log1p(mu)
+    encoded = np.sign(audio) * np.log1p(mu * np.abs(audio)) / log_mu
+    encoded = _quantize_unit(encoded, levels)
+    return (np.sign(encoded) * np.expm1(np.abs(encoded) * log_mu) / mu).astype(
+        np.float32, copy=False
+    )
+
+
+def _compress_drc_db(
+    audio: np.ndarray,
+    threshold_db: float | np.floating,
+    ratio: float | np.floating,
+    *,
+    eps: float = _EPS,
+) -> np.ndarray:
+    """Apply memoryless dB dynamic range compression above ``threshold_db``."""
+    x = np.asarray(audio, dtype=np.float32)
+    thr = np.float32(threshold_db)
+    rat = np.float32(ratio)
+    magnitude = np.abs(x)
+    level_db = np.float32(20.0) * np.log10(magnitude + np.float32(eps))
+    over = level_db - thr
+    gain_db = np.where(over > 0.0, over / rat - over, np.float32(0.0))
+    gain = np.power(np.float32(10.0), gain_db / np.float32(20.0))
+    return np.ascontiguousarray(np.sign(x) * magnitude * gain, dtype=np.float32)
+
+
+def _colored_noise_from_rng(
+    shape: Sequence[int],
+    gen: np.random.Generator,
+    kind: str,
+) -> np.ndarray:
+    """Generate unit-RMS white, pink, or brown float32 noise from ``gen``."""
+    resolved_shape = tuple(int(dim) for dim in shape)
+    noise = gen.standard_normal(size=resolved_shape, dtype=np.float32)
+    if kind == "white":
+        return _normalize_noise(noise)
+
+    audio, rank = _as_tc(
+        noise,
+        dtype=None,
+        error_message="Colored noise shape must be [T] or [T, C].",
+    )
+    if kind == "brown":
+        brown = np.cumsum(audio.astype(np.float64), axis=0).astype(np.float32)
+        return _restore_rank(_normalize_noise(brown), rank)
+    if kind != "pink":
+        raise ValueError("noise kind must be one of 'white', 'pink', or 'brown'")
+    return _restore_rank(_pink_noise(audio), rank)
 
 
 def _fit_length(audio: np.ndarray, target_length: int) -> np.ndarray:
@@ -166,11 +306,19 @@ def _resize_time(audio: np.ndarray, target_length: int) -> np.ndarray:
 
 
 __all__ = [
+    "SeedLike",
     "_EPS",
     "_add_at_snr",
+    "_as_tc",
+    "_colored_noise_from_rng",
+    "_compress_drc_db",
     "_convolve_channels",
     "_fit_length",
+    "_mulaw_roundtrip",
     "_normalize_noise",
     "_pink_noise",
+    "_quantize_unit",
     "_resize_time",
+    "_resolve_rng",
+    "_restore_rank",
 ]

@@ -12,7 +12,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 import math
 import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import numpy as np
@@ -31,6 +30,8 @@ from justdata.vision.host.semantic_targets import (
     _assert_declared_labels,
     _categorical_mask,
     _class_contract,
+    _validate_annotation_valid_mask,
+    _validate_rgb_image_hwc,
 )
 
 if TYPE_CHECKING:
@@ -253,6 +254,29 @@ def train_input_size(
     return (side, side)
 
 
+def eval_resized_size(
+    height: int,
+    width: int,
+    *,
+    eval_long_side: int,
+    eval_upscale: bool,
+    canvas: tuple[int, int] | None = None,
+) -> tuple[int, int]:
+    """Compute half-up rounded evaluation resized ``(H, W)`` within ``eval_long_side`` and optional ``canvas``."""
+    orig_h, orig_w = float(height), float(width)
+    scale = float(eval_long_side) / max(orig_h, orig_w)
+    if canvas is not None:
+        scale = min(scale, float(canvas[0]) / orig_h, float(canvas[1]) / orig_w)
+    if not eval_upscale:
+        scale = min(scale, 1.0)
+    resized_h = max(1, int(math.floor(orig_h * scale + 0.5)))
+    resized_w = max(1, int(math.floor(orig_w * scale + 0.5)))
+    if canvas is not None:
+        resized_h = min(resized_h, int(canvas[0]))
+        resized_w = min(resized_w, int(canvas[1]))
+    return resized_h, resized_w
+
+
 def resolve_eval_canvas(
     config: DenseGeometryConfig | PanopticGeometryConfig,
     eval_canvas: tuple[int, int] | None = None,
@@ -395,21 +419,16 @@ def sample_dense_geometry(
             if eval_canvas is not None
             else config.eval_canvas
         )
-        scale = float(config.eval_long_side) / float(np.max(orig_f64))
-        if canvas is not None:
-            scale = min(
-                scale,
-                float(canvas[0]) / float(orig_f64[0]),
-                float(canvas[1]) / float(orig_f64[1]),
-            )
-        if not config.eval_upscale:
-            scale = min(scale, 1.0)
-        resized = np.maximum(
-            1, np.floor(orig_f64 * scale + 0.5).astype(np.int32)
-        ).astype(np.int32)
-        if canvas is not None:
-            canvas_arr = np.array(canvas, dtype=np.int32)
-            resized = np.minimum(resized, canvas_arr)
+        resized = np.array(
+            eval_resized_size(
+                int(original[0]),
+                int(original[1]),
+                eval_long_side=config.eval_long_side,
+                eval_upscale=config.eval_upscale,
+                canvas=canvas,
+            ),
+            dtype=np.int32,
+        )
         before = np.zeros((2,), dtype=np.int32)
         top, left = 0, 0
         cropped = resized
@@ -565,32 +584,22 @@ def validate_dense_sample(
     ignore_value: int | np.integer[Any],
 ) -> dict[str, Any]:
     """Check HWC RGB and integer HW/HW1 masks before any resampling or crop."""
-    image = np.asarray(sample["image"])
-    if image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError(f"image must have shape [H, W, 3]; got {image.shape}")
-    if image.shape[0] <= 0 or image.shape[1] <= 0:
-        raise ValueError("image spatial dimensions must be positive")
+    image = _validate_rgb_image_hwc(sample["image"])
+    expected_hw = (int(image.shape[0]), int(image.shape[1]))
     result = dict(sample) | {"image": image}
     if "mask" in sample and sample["mask"] is not None:
         mask = _categorical_mask(sample["mask"])
-        if mask.shape != image.shape[:2]:
-            raise ValueError(
-                f"image/mask size mismatch: {image.shape[:2]} vs {mask.shape}"
-            )
+        if mask.shape != expected_hw:
+            raise ValueError(f"image/mask size mismatch: {expected_hw} vs {mask.shape}")
         _assert_declared_labels(mask, class_values, ignore_value)
         result["mask"] = mask
     if (
         "annotation_valid_mask" in sample
         and sample["annotation_valid_mask"] is not None
     ):
-        valid = np.asarray(sample["annotation_valid_mask"])
-        if valid.dtype != np.bool_:
-            raise TypeError("annotation_valid_mask must be boolean")
-        if valid.shape != image.shape[:2]:
-            raise ValueError(
-                f"annotation validity size mismatch: {valid.shape} vs {image.shape[:2]}"
-            )
-        result["annotation_valid_mask"] = np.ascontiguousarray(valid, dtype=np.bool_)
+        result["annotation_valid_mask"] = _validate_annotation_valid_mask(
+            sample["annotation_valid_mask"], expected_hw
+        )
     return result
 
 
@@ -798,7 +807,10 @@ def _resample_rgb_uint8(
 def _replay_spatial(
     sample: Mapping[str, Any],
     record: dict[str, np.ndarray],
-) -> tuple[dict[str, Any], Any]:
+    *,
+    categorical_fields: Mapping[str, int | bool] | None = None,
+) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+    extra_fields = _categorical_fields(sample, categorical_fields)
     image_arr = np.asarray(sample["image"])
     if not np.array_equal(image_arr.shape[:2], record["original_size"]):
         raise ValueError("replay requires original sample dimensions")
@@ -845,7 +857,16 @@ def _replay_spatial(
         "geometry": record,
         "source_valid_mask": support,
     }
-    return result, categorical
+    for name, (field, fill) in extra_fields.items():
+        result[name] = categorical(field, fill)
+    annotation: np.ndarray | None = None
+    if (
+        "annotation_valid_mask" in sample
+        and sample["annotation_valid_mask"] is not None
+    ):
+        annotation = categorical(sample["annotation_valid_mask"], False)
+        result["annotation_valid_mask"] = annotation
+    return result, categorical, annotation
 
 
 def replay_dense_geometry(
@@ -868,10 +889,9 @@ def replay_dense_geometry(
         checked_record["class_values"],
         int(checked_record["mask_fill_value"]),
     )
-    extra_fields = _categorical_fields(validated_sample, categorical_fields)
-    result, categorical = _replay_spatial(validated_sample, checked_record)
-    for name, (field, fill) in extra_fields.items():
-        result[name] = categorical(field, fill)
+    result, categorical, annotation = _replay_spatial(
+        validated_sample, checked_record, categorical_fields=categorical_fields
+    )
     support = result["source_valid_mask"]
     if "mask" in validated_sample and validated_sample["mask"] is not None:
         fill_val = int(checked_record["mask_fill_value"])
@@ -880,12 +900,7 @@ def replay_dense_geometry(
         valid = support & (mask != np.asarray(fill_val, dtype=mask.dtype))
     else:
         valid = np.zeros_like(support, dtype=np.bool_)
-    if (
-        "annotation_valid_mask" in validated_sample
-        and validated_sample["annotation_valid_mask"] is not None
-    ):
-        annotation = categorical(validated_sample["annotation_valid_mask"], False)
-        result["annotation_valid_mask"] = annotation
+    if annotation is not None:
         valid = valid & annotation
     return result | {"pixel_valid_mask": np.ascontiguousarray(valid, dtype=np.bool_)}
 
@@ -970,20 +985,14 @@ def replay_panoptic_geometry(
         void_value=void_value,
         max_segments=max_segments,
     )
-    extra_fields = _categorical_fields(validated_sample, categorical_fields)
-    result, categorical = _replay_spatial(validated_sample, checked_record)
-    for name, (field, fill) in extra_fields.items():
-        result[name] = categorical(field, fill)
+    result, categorical, annotation = _replay_spatial(
+        validated_sample, checked_record, categorical_fields=categorical_fields
+    )
     mask = categorical(validated_sample["panoptic_mask"], int(void_value))
     segments = _visible_segments(mask, validated_sample["segments"], max_segments)
     support = result["source_valid_mask"]
     valid = support & (mask != int(void_value))
-    if (
-        "annotation_valid_mask" in validated_sample
-        and validated_sample["annotation_valid_mask"] is not None
-    ):
-        annotation = categorical(validated_sample["annotation_valid_mask"], False)
-        result["annotation_valid_mask"] = annotation
+    if annotation is not None:
         valid = valid & annotation
     _, crowd = _lookup(mask, *_valid_sorted_segments(segments))
     valid = valid & ~crowd
@@ -1091,17 +1100,17 @@ def restore_dense_predictions(
 
 
 def _read_png_bytes(payload: Any) -> bytes:
-    from justdata.vision.host.decode import MAX_IMAGE_BYTES
+    from justdata.vision.host.decode import (
+        MAX_IMAGE_BYTES,
+        _read_bounded_file_bytes,
+    )
 
     if isinstance(payload, (bytes, bytearray, memoryview)):
         raw = bytes(payload)
     elif isinstance(payload, (str, os.PathLike)):
-        file_path = Path(payload)
-        if file_path.stat().st_size > MAX_IMAGE_BYTES:
-            raise ValueError(
-                f"Mask {file_path} exceeds the encoded-file limit of {MAX_IMAGE_BYTES} bytes."
-            )
-        raw = file_path.read_bytes()
+        return _read_bounded_file_bytes(
+            payload, max_bytes=MAX_IMAGE_BYTES, source_prefix="Mask"
+        )
     elif isinstance(payload, Mapping):
         raw_bytes = payload.get("bytes")
         raw_path = payload.get("path")
@@ -1122,6 +1131,29 @@ def _read_png_bytes(payload: Any) -> bytes:
             f"Mask exceeds the encoded-file limit of {MAX_IMAGE_BYTES} bytes."
         )
     return raw
+
+
+def _coerce_mask_array(
+    arr: np.ndarray,
+    *,
+    key: str,
+    materialized: bool,
+) -> np.ndarray:
+    if (
+        key == "panoptic_mask"
+        and arr.ndim == 3
+        and arr.shape[2] == 3
+        and arr.dtype == np.uint8
+    ):
+        return decode_panoptic_rgb(arr)
+    prefix = f"Materialized {key!r}" if materialized else f"{key!r}"
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
+        raise TypeError(f"{prefix} must have integer dtype; got {arr.dtype}.")
+    if arr.ndim == 2:
+        return np.ascontiguousarray(arr)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        return np.ascontiguousarray(arr[:, :, 0])
+    raise ValueError(f"{prefix} must have shape [H, W] or [H, W, 1]; got {arr.shape}.")
 
 
 def read_original_mask(
@@ -1148,24 +1180,7 @@ def read_original_mask(
 
     # Materialized array path (including FilePairRecordSource [H, W, 1] and AdmittedInventory [H, W]).
     if isinstance(value, np.ndarray):
-        if (
-            key == "panoptic_mask"
-            and value.ndim == 3
-            and value.shape[2] == 3
-            and value.dtype == np.uint8
-        ):
-            return decode_panoptic_rgb(value)
-        if value.dtype == np.bool_ or not np.issubdtype(value.dtype, np.integer):
-            raise TypeError(
-                f"Materialized {key!r} must have integer dtype; got {value.dtype}."
-            )
-        if value.ndim == 2:
-            return np.ascontiguousarray(value)
-        if value.ndim == 3 and value.shape[2] == 1:
-            return np.ascontiguousarray(value[:, :, 0])
-        raise ValueError(
-            f"Materialized {key!r} must have shape [H, W] or [H, W, 1]; got {value.shape}."
-        )
+        return _coerce_mask_array(value, key=key, materialized=True)
 
     # PIL Image fallback (for custom in-memory RecordSources).
     if hasattr(value, "size") and hasattr(value, "mode"):
@@ -1215,21 +1230,7 @@ def read_original_mask(
         raise ValueError("masks must be 8-bit or 16-bit grayscale PNG")
 
     # Generic array-like fallback (e.g., nested Python lists of ints).
-    arr = np.asarray(value)
-    if (
-        key == "panoptic_mask"
-        and arr.ndim == 3
-        and arr.shape[2] == 3
-        and arr.dtype == np.uint8
-    ):
-        return decode_panoptic_rgb(arr)
-    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
-        raise TypeError(f"{key!r} must have integer dtype; got {arr.dtype}.")
-    if arr.ndim == 2:
-        return np.ascontiguousarray(arr)
-    if arr.ndim == 3 and arr.shape[2] == 1:
-        return np.ascontiguousarray(arr[:, :, 0])
-    raise ValueError(f"{key!r} must have shape [H, W] or [H, W, 1]; got {arr.shape}.")
+    return _coerce_mask_array(np.asarray(value), key=key, materialized=False)
 
 
 @dataclass(frozen=True)
@@ -1264,24 +1265,16 @@ class ValidateDenseSample:
         return validated
 
 
-@dataclass(frozen=True)
-class DenseGeometryTransform:
-    """Picklable ``HostTransform`` applying recorded semantic dense geometry."""
+class _RecordedGeometryTransformMixin:
+    """Zero-field mixin sharing canvas and common init checks for dense geometry transforms."""
 
-    config: DenseGeometryConfig
-    is_training: bool = True
-    eval_canvas: tuple[int, int] | None = None
-    fixed_eval_canvas: bool = True
-    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
-    record_seeds: tuple[tuple[int, ...], ...] | None = None
+    config: DenseGeometryConfig | PanopticGeometryConfig
+    is_training: bool
+    eval_canvas: tuple[int, int] | None
+    fixed_eval_canvas: bool
+    categorical_fields: tuple[tuple[str, int | bool], ...]
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.config, DenseGeometryConfig):
-            raise TypeError("config must be a DenseGeometryConfig")
-        if not self.config.class_values:
-            raise ValueError(
-                "DenseGeometryTransform requires non-empty config.class_values"
-            )
+    def _validate_common_geometry_fields(self) -> None:
         if not isinstance(self.is_training, bool):
             raise TypeError("is_training must be a bool")
         if not isinstance(self.fixed_eval_canvas, bool):
@@ -1293,13 +1286,6 @@ class DenseGeometryTransform:
             "categorical_fields",
             tuple((str(k), v) for k, v in self.categorical_fields),
         )
-        if self.record_seeds is not None:
-            normalized = tuple(_normalize_seed_pair(s) for s in self.record_seeds)
-            object.__setattr__(self, "record_seeds", normalized)
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.is_training and self.record_seeds is None
 
     @property
     def resolved_eval_canvas(self) -> tuple[int, int] | None:
@@ -1316,6 +1302,34 @@ class DenseGeometryTransform:
         if self.is_training:
             return train_input_size(self.config)
         return self.resolved_eval_canvas
+
+
+@dataclass(frozen=True)
+class DenseGeometryTransform(_RecordedGeometryTransformMixin):
+    """Picklable ``HostTransform`` applying recorded semantic dense geometry."""
+
+    config: DenseGeometryConfig
+    is_training: bool = True
+    eval_canvas: tuple[int, int] | None = None
+    fixed_eval_canvas: bool = True
+    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
+    record_seeds: tuple[tuple[int, ...], ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.config, DenseGeometryConfig):
+            raise TypeError("config must be a DenseGeometryConfig")
+        if not self.config.class_values:
+            raise ValueError(
+                "DenseGeometryTransform requires non-empty config.class_values"
+            )
+        self._validate_common_geometry_fields()
+        if self.record_seeds is not None:
+            normalized = tuple(_normalize_seed_pair(s) for s in self.record_seeds)
+            object.__setattr__(self, "record_seeds", normalized)
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.is_training and self.record_seeds is None
 
     def __call__(
         self,
@@ -1405,7 +1419,7 @@ class ValidatePanopticSample:
 
 
 @dataclass(frozen=True)
-class PanopticGeometryTransform:
+class PanopticGeometryTransform(_RecordedGeometryTransformMixin):
     """Picklable ``HostTransform`` applying recorded panoptic geometry."""
 
     config: PanopticGeometryConfig
@@ -1421,39 +1435,13 @@ class PanopticGeometryTransform:
     def __post_init__(self) -> None:
         if not isinstance(self.config, PanopticGeometryConfig):
             raise TypeError("config must be a PanopticGeometryConfig")
-        if not isinstance(self.is_training, bool):
-            raise TypeError("is_training must be a bool")
-        if not isinstance(self.fixed_eval_canvas, bool):
-            raise TypeError("fixed_eval_canvas must be a bool")
-        canvas = _validate_canvas(self.eval_canvas, self.config.patch_size)
-        object.__setattr__(self, "eval_canvas", canvas)
+        self._validate_common_geometry_fields()
         object.__setattr__(self, "class_values", tuple(self.class_values))
         object.__setattr__(self, "thing_class_values", tuple(self.thing_class_values))
-        object.__setattr__(
-            self,
-            "categorical_fields",
-            tuple((str(k), v) for k, v in self.categorical_fields),
-        )
 
     @property
     def is_stochastic(self) -> bool:
         return self.is_training
-
-    @property
-    def resolved_eval_canvas(self) -> tuple[int, int] | None:
-        if self.fixed_eval_canvas:
-            return resolve_eval_canvas(self.config, self.eval_canvas)
-        return (
-            self.eval_canvas
-            if self.eval_canvas is not None
-            else self.config.eval_canvas
-        )
-
-    @property
-    def output_size(self) -> tuple[int, int] | None:
-        if self.is_training:
-            return train_input_size(self.config)
-        return self.resolved_eval_canvas
 
     def __call__(
         self,
@@ -1561,43 +1549,6 @@ def _resize_mask_nearest(mask: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     return np.ascontiguousarray(resized)
 
 
-def _pad_image_symmetric_or_const(
-    image: np.ndarray,
-    padding: int,
-    pad_mode: PadMode,
-) -> np.ndarray:
-    if padding <= 0:
-        return image
-    pad_width = ((padding, padding), (padding, padding), (0, 0))
-    if pad_mode == "CONSTANT":
-        return np.pad(image, pad_width, mode="constant", constant_values=0)
-    if pad_mode == "REFLECT":
-        return np.pad(image, pad_width, mode="reflect")
-    if pad_mode == "SYMMETRIC":
-        return np.pad(image, pad_width, mode="symmetric")
-    raise ValueError(f"Unsupported pad_mode {pad_mode!r}.")
-
-
-def _pad_mask_const(
-    mask: np.ndarray,
-    pad_top: int,
-    pad_bottom: int,
-    pad_left: int,
-    pad_right: int,
-    fill_value: int,
-) -> np.ndarray:
-    if pad_top == 0 and pad_bottom == 0 and pad_left == 0 and pad_right == 0:
-        return mask
-    pad_width = (
-        ((pad_top, pad_bottom), (pad_left, pad_right), (0, 0))
-        if mask.ndim == 3
-        else ((pad_top, pad_bottom), (pad_left, pad_right))
-    )
-    return np.ascontiguousarray(
-        np.pad(mask, pad_width, mode="constant", constant_values=fill_value)
-    )
-
-
 @dataclass(frozen=True)
 class PairedSegmentationCropTransform:
     """Picklable ``HostTransform`` applying paired non-recorded image+mask crops."""
@@ -1616,26 +1567,20 @@ class PairedSegmentationCropTransform:
     mask_key: str = "mask"
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.image_size, bool)
-            or not isinstance(self.image_size, int)
-            or self.image_size <= 0
-        ):
-            raise ValueError(
-                f"image_size must be positive int; got {self.image_size!r}."
-            )
-        if self.crop_type not in _VALID_CROP_TYPES:
-            raise ValueError(f"Unsupported crop_type {self.crop_type!r}.")
-        if self.pad_mode not in _VALID_PAD_MODES:
-            raise ValueError(f"Unsupported pad_mode {self.pad_mode!r}.")
-        if self.interpolation not in _VALID_INTERPOLATIONS:
-            raise ValueError(f"Unsupported interpolation {self.interpolation!r}.")
-        if (
-            isinstance(self.padding, bool)
-            or not isinstance(self.padding, int)
-            or self.padding < 0
-        ):
-            raise ValueError(f"padding must be >= 0; got {self.padding!r}.")
+        from justdata.vision.host.crops import validate_crop_params
+
+        validate_crop_params(
+            image_size=self.image_size,
+            crop_type=self.crop_type,
+            crop_scale=self.crop_scale,
+            crop_ratio=self.crop_ratio,
+            padding=self.padding,
+            pad_mode=self.pad_mode,
+            interpolation=self.interpolation,
+            horizontal_flip_probability=self.horizontal_flip_probability,
+            vertical_flip_probability=self.vertical_flip_probability,
+            image_key=self.image_key,
+        )
         if isinstance(self.mask_fill_value, bool) or not isinstance(
             self.mask_fill_value, int
         ):
@@ -1652,145 +1597,31 @@ class PairedSegmentationCropTransform:
         sample: dict[str, Any],
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
-        from justdata.vision.host.crops import (
-            resize_rgb_uint8,
-            sample_random_resized_crop_box,
-        )
+        from justdata.vision.host.crops import apply_paired_crop_uint8
 
-        image = np.ascontiguousarray(sample[self.image_key], dtype=np.uint8)
         has_mask = self.mask_key in sample and sample[self.mask_key] is not None
         mask: np.ndarray | None = (
             np.ascontiguousarray(sample[self.mask_key]) if has_mask else None
         )
-        size = (self.image_size, self.image_size)
-
-        if self.crop_type == "none":
-            out_img = resize_rgb_uint8(image, size, interpolation=self.interpolation)
-            if mask is not None:
-                return sample | {
-                    self.image_key: out_img,
-                    self.mask_key: _resize_mask_nearest(mask, size),
-                }
-            return sample | {self.image_key: out_img}
-
-        if rng is None:
-            raise ValueError(
-                f"PairedSegmentationCropTransform({self.crop_type!r}) requires a PCG64 rng."
-            )
-
-        h, w = int(image.shape[0]), int(image.shape[1])
-        if self.crop_type in ("random_resized", "random_resized_hvflip"):
-            top, left, crop_h, crop_w = sample_random_resized_crop_box(
-                h, w, rng, scale=self.crop_scale, ratio=self.crop_ratio
-            )
-            box = (float(left), float(top), float(left + crop_w), float(top + crop_h))
-            out_img = resize_rgb_uint8(
-                image, size, interpolation=self.interpolation, box=box
-            )
-            out_mask = (
-                _resize_mask_nearest(
-                    mask[top : top + crop_h, left : left + crop_w], size
-                )
-                if mask is not None
-                else None
-            )
-            if (
-                self.horizontal_flip_probability > 0.0
-                and float(rng.random()) < self.horizontal_flip_probability
-            ):
-                out_img = np.ascontiguousarray(out_img[:, ::-1, :])
-                if out_mask is not None:
-                    out_mask = np.ascontiguousarray(out_mask[:, ::-1])
-            if (
-                self.crop_type == "random_resized_hvflip"
-                and self.vertical_flip_probability > 0.0
-                and float(rng.random()) < self.vertical_flip_probability
-            ):
-                out_img = np.ascontiguousarray(out_img[::-1, :, :])
-                if out_mask is not None:
-                    out_mask = np.ascontiguousarray(out_mask[::-1, :])
-        elif self.crop_type == "random_pad":
-            work_img = image
-            work_mask = mask
-            if (
-                h + 2 * self.padding < self.image_size
-                or w + 2 * self.padding < self.image_size
-            ):
-                work_img = resize_rgb_uint8(
-                    work_img, size, interpolation=self.interpolation
-                )
-                if work_mask is not None:
-                    work_mask = _resize_mask_nearest(work_mask, size)
-            padded_img = _pad_image_symmetric_or_const(
-                work_img, self.padding, self.pad_mode
-            )
-            padded_mask = (
-                _pad_mask_const(
-                    work_mask,
-                    self.padding,
-                    self.padding,
-                    self.padding,
-                    self.padding,
-                    self.mask_fill_value,
-                )
-                if work_mask is not None
-                else None
-            )
-            max_y = max(0, int(padded_img.shape[0]) - self.image_size)
-            max_x = max(0, int(padded_img.shape[1]) - self.image_size)
-            top = int(rng.integers(0, max_y + 1))
-            left = int(rng.integers(0, max_x + 1))
-            out_img = np.ascontiguousarray(
-                padded_img[top : top + self.image_size, left : left + self.image_size]
-            )
-            out_mask = (
-                np.ascontiguousarray(
-                    padded_mask[
-                        top : top + self.image_size, left : left + self.image_size
-                    ]
-                )
-                if padded_mask is not None
-                else None
-            )
-            if (
-                self.horizontal_flip_probability > 0.0
-                and float(rng.random()) < self.horizontal_flip_probability
-            ):
-                out_img = np.ascontiguousarray(out_img[:, ::-1, :])
-                if out_mask is not None:
-                    out_mask = np.ascontiguousarray(out_mask[:, ::-1])
-        elif self.crop_type in ("random_hflip", "resize_random_hflip"):
-            out_img = resize_rgb_uint8(image, size, interpolation=self.interpolation)
-            out_mask = _resize_mask_nearest(mask, size) if mask is not None else None
-            if (
-                self.horizontal_flip_probability > 0.0
-                and float(rng.random()) < self.horizontal_flip_probability
-            ):
-                out_img = np.ascontiguousarray(out_img[:, ::-1, :])
-                if out_mask is not None:
-                    out_mask = np.ascontiguousarray(out_mask[:, ::-1])
-        elif self.crop_type == "random_rot90_hflip":
-            k = int(rng.integers(0, 4))
-            rot_img = np.ascontiguousarray(np.rot90(image, k=k)) if k else image
-            rot_mask = (
-                np.ascontiguousarray(np.rot90(mask, k=k))
-                if (mask is not None and k)
-                else mask
-            )
-            if (
-                self.horizontal_flip_probability > 0.0
-                and float(rng.random()) < self.horizontal_flip_probability
-            ):
-                rot_img = np.ascontiguousarray(rot_img[:, ::-1, :])
-                if rot_mask is not None:
-                    rot_mask = np.ascontiguousarray(rot_mask[:, ::-1])
-            out_img = resize_rgb_uint8(rot_img, size, interpolation=self.interpolation)
-            out_mask = (
-                _resize_mask_nearest(rot_mask, size) if rot_mask is not None else None
-            )
-        else:
-            raise ValueError(f"Unsupported crop_type {self.crop_type!r}.")
-
+        out_img, out_mask = apply_paired_crop_uint8(
+            sample[self.image_key],
+            size=(self.image_size, self.image_size),
+            crop_type=self.crop_type,
+            rng=rng,
+            op_name=f"PairedSegmentationCropTransform({self.crop_type!r})",
+            crop_scale=self.crop_scale,
+            crop_ratio=self.crop_ratio,
+            padding=self.padding,
+            pad_mode=self.pad_mode,
+            interpolation=self.interpolation,
+            horizontal_flip_probability=self.horizontal_flip_probability,
+            vertical_flip_probability=self.vertical_flip_probability,
+            mask=mask,
+            mask_resize_fn=_resize_mask_nearest,
+            mask_pad_fn=lambda m, pad: _constant_pad(
+                m, np.array([pad, pad, pad, pad], dtype=np.int32), self.mask_fill_value
+            ),
+        )
         if out_mask is not None:
             return sample | {self.image_key: out_img, self.mask_key: out_mask}
         return sample | {self.image_key: out_img}
@@ -1885,20 +1716,11 @@ class PairedSegmentationEvalTransform:
                 rh = max(1, min(th, int(round(rh * scale))))
                 rw = max(1, min(tw, int(round(rw * scale))))
                 resized_img = resize_rgb_uint8(image, (rh, rw), interpolation=interp)
-            pad_b, pad_r = th - rh, tw - rw
-            out_img = np.ascontiguousarray(
-                np.pad(
-                    resized_img,
-                    ((0, pad_b), (0, pad_r), (0, 0)),
-                    mode="constant",
-                    constant_values=0,
-                )
-            )
+            pad_widths = np.array([0, th - rh, 0, tw - rw], dtype=np.int32)
+            out_img = _constant_pad(resized_img, pad_widths, 0)
             if mask is not None:
                 resized_mask = _resize_mask_nearest(mask, (rh, rw))
-                out_mask = _pad_mask_const(
-                    resized_mask, 0, pad_b, 0, pad_r, self.mask_fill_value
-                )
+                out_mask = _constant_pad(resized_mask, pad_widths, self.mask_fill_value)
                 return sample | {self.image_key: out_img, self.mask_key: out_mask}
             return sample | {self.image_key: out_img}
 
@@ -1934,6 +1756,7 @@ __all__ = [
     "center_dense_crop",
     "decode_mask_png",
     "dense_views_from_files",
+    "eval_resized_size",
     "read_original_mask",
     "replay_dense_geometry",
     "replay_panoptic_geometry",

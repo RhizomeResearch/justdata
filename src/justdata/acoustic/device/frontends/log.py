@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 import jax
@@ -10,14 +9,7 @@ import jax.numpy as jnp
 
 from justdata.acoustic.device.frontends.mel import mel_spectrogram
 from justdata.acoustic.device.normalization import apply_feature_normalization
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+from justdata.core.specs import get_config_field as _get_field
 
 
 def _example_axes(x: jax.Array) -> tuple[int, ...]:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from justdata._lazy import bind_lazy_exports
 from justdata.core.executed_config import ExecutedConfig, canonical_config_json
 from justdata.core.filters import (
     MetadataFilter,
@@ -72,18 +72,18 @@ if TYPE_CHECKING:
     )
 
 # Keep Arrow-backed storage modules lazy on top-level `justdata.core` import.
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "AdmittedInventory": ("justdata.core.inventory", "AdmittedInventory"),
-    "CacheError": ("justdata.core.cache", "CacheError"),
-    "CachePolicy": ("justdata.core.cache", "CachePolicy"),
-    "InventoryAsset": ("justdata.core.inventory", "InventoryAsset"),
-    "InventoryFilter": ("justdata.core.inventory", "InventoryFilter"),
-    "InventoryLoadError": ("justdata.core.inventory", "InventoryLoadError"),
-    "InventoryRecord": ("justdata.core.inventory", "InventoryRecord"),
-    "InventorySource": ("justdata.core.inventory", "InventorySource"),
-    "admit_inventory": ("justdata.core.inventory", "admit_inventory"),
-    "inspect_cache": ("justdata.core.cache", "inspect_cache"),
-    "open_inventory": ("justdata.core.inventory", "open_inventory"),
+_LAZY_SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
+    "cache": ("CacheError", "CachePolicy", "inspect_cache"),
+    "inventory": (
+        "AdmittedInventory",
+        "InventoryAsset",
+        "InventoryFilter",
+        "InventoryLoadError",
+        "InventoryRecord",
+        "InventorySource",
+        "admit_inventory",
+        "open_inventory",
+    ),
 }
 
 __all__ = [
@@ -137,17 +137,8 @@ __all__ = [
     "stable_int64_hash",
 ]
 
-
-def __getattr__(name: str) -> Any:
-    target = _LAZY_EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module_name, attr_name = target
-    module = importlib.import_module(module_name)
-    value = getattr(module, attr_name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = bind_lazy_exports(
+    __name__,
+    globals(),
+    submodule_exports=_LAZY_SUBMODULE_EXPORTS,
+)

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import operator
 import os
 from pathlib import Path
 from typing import Any
@@ -14,28 +12,28 @@ import numpy as np
 from justdata.acoustic.host.adapters import (
     CLIP_ID,
     DATASET,
-    DURATION,
     END_TIME,
     EXAMPLE_ID,
     FILENAME,
     LABEL,
-    METADATA,
-    ORIGINAL_SAMPLE_RATE,
     PATH,
-    SAMPLE_RATE,
     SOURCE_ID,
     SPLIT,
     START_TIME,
-    WAVEFORM,
-    infer_duration,
-    slice_waveform_window,
 )
 from justdata.acoustic.host.sources._manifests import (
     _SPLIT_COLUMNS,
+    _decode_manifest_audio_record,
     _read_manifest,
     _require_uniform_split_values,
+    _resolve_manifest_audio_path,
 )
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import (
+    file_stat_entry,
+    normalize_record_index,
+    strip_uri_prefix,
+)
 
 _LOCAL_PREFIX = "local_audio:"
 _LOCAL_REQUIRED_COLUMNS: frozenset[str] = frozenset(
@@ -51,37 +49,11 @@ _LOCAL_REQUIRED_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
-
-
-def _strip_prefix(dataset_name: str, prefix: str) -> str:
-    if not dataset_name.startswith(prefix):
-        raise ValueError(
-            f"Expected dataset name to start with {prefix!r}; got {dataset_name!r}."
-        )
-    return dataset_name[len(prefix) :]
-
-
 def _resolve_manifest_path(
     dataset_name: str,
     data_dir: str | os.PathLike[str] | None,
 ) -> Path:
-    spec = _strip_prefix(dataset_name, _LOCAL_PREFIX)
+    spec = strip_uri_prefix(dataset_name, _LOCAL_PREFIX, allow_empty=True)
     if not spec:
         if data_dir is None:
             raise ValueError(f"{_LOCAL_PREFIX} requires a manifest path or data_dir.")
@@ -123,23 +95,6 @@ def _float_value(value: str, default: float = 0.0) -> float:
     return float(value)
 
 
-def _resolve_audio_path(
-    value: str,
-    manifest_path: Path,
-    data_dir: str | os.PathLike[str] | None,
-) -> str:
-    path = Path(value).expanduser()
-    if path.is_absolute():
-        return os.fspath(path)
-
-    manifest_relative = manifest_path.parent / path
-    if manifest_relative.exists() or data_dir is None:
-        return os.fspath(manifest_relative)
-
-    data_relative = Path(data_dir).expanduser() / path
-    return os.fspath(data_relative)
-
-
 def _looks_int(value: str) -> bool:
     try:
         int(value)
@@ -172,7 +127,9 @@ def _manifest_records(
         if split != requested_split:
             continue
 
-        audio_path = _resolve_audio_path(audio_path_value, manifest_path, data_dir)
+        audio_path = _resolve_manifest_audio_path(
+            audio_path_value, manifest_path, data_dir
+        )
         filename = _coalesce(row, FILENAME, "filename", default=Path(audio_path).name)
         clip_id = _coalesce(row, CLIP_ID, "segment_id", default=Path(filename).stem)
         label: int | str = int(label_value) if _looks_int(label_value) else label_value
@@ -192,19 +149,6 @@ def _manifest_records(
             }
         )
     return records
-
-
-def _file_stat_entry(path_str: str) -> dict[str, Any]:
-    path = Path(path_str)
-    try:
-        st = path.stat()
-    except OSError:
-        return {"path": path_str, "exists": False}
-    return {
-        "path": path_str,
-        "size": int(st.st_size),
-        "mtime_ns": int(st.st_mtime_ns),
-    }
 
 
 class LocalAudioRecordSource:
@@ -256,7 +200,7 @@ class LocalAudioRecordSource:
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         """Return manifest metadata without opening or decoding the audio file on disk."""
-        idx = _normalize_index(index, len(self._records))
+        idx = normalize_record_index(index, len(self._records))
         rec = self._records[idx]
         return {
             DATASET: rec.get(DATASET, self._dataset_name),
@@ -271,7 +215,7 @@ class LocalAudioRecordSource:
         }
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, len(self._records))
+        idx = normalize_record_index(index, len(self._records))
         rec = self._records[idx]
         meta = dict(self.get_record_metadata(idx))
 
@@ -283,34 +227,14 @@ class LocalAudioRecordSource:
                 )
             return out
 
-        from justdata.acoustic.host.decoding import (
-            MAX_DECODED_AUDIO_SAMPLES,
-            AudioDecoder,
-        )
-
-        decoder = AudioDecoder(
-            max_samples=self._max_samples
-            if self._max_samples is not None
-            else MAX_DECODED_AUDIO_SAMPLES,
+        record = _decode_manifest_audio_record(
+            rec[PATH],
+            start_time=rec[START_TIME],
+            end_time=rec[END_TIME],
+            meta=meta,
+            max_samples=self._max_samples,
             allow_ffmpeg=self._allow_ffmpeg,
         )
-        waveform, sample_rate = decoder.decode_file(rec[PATH])
-        waveform = slice_waveform_window(
-            waveform,
-            int(sample_rate),
-            rec[START_TIME],
-            rec[END_TIME],
-        )
-        duration = infer_duration(int(waveform.shape[0]), int(sample_rate))
-        meta[ORIGINAL_SAMPLE_RATE] = sample_rate
-        meta[DURATION] = duration
-
-        record: dict[str, Any] = {
-            WAVEFORM: waveform,
-            SAMPLE_RATE: sample_rate,
-            DURATION: duration,
-            METADATA: meta,
-        }
         if LABEL in rec:
             record[LABEL] = (
                 np.int64(rec[LABEL]) if self._all_int_labels else str(rec[LABEL])
@@ -322,7 +246,7 @@ class LocalAudioRecordSource:
         for rec in self._records:
             entries.append(
                 {
-                    "audio": _file_stat_entry(rec[PATH]),
+                    "audio": file_stat_entry(rec[PATH]),
                     "label": rec.get(LABEL),
                     "clip_id": rec.get(CLIP_ID, ""),
                     "source_id": rec.get(SOURCE_ID, ""),
@@ -331,7 +255,7 @@ class LocalAudioRecordSource:
                     "example_id": rec.get(EXAMPLE_ID, ""),
                 }
             )
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "local_audio",
                 "dataset": self._dataset_name,
@@ -340,7 +264,6 @@ class LocalAudioRecordSource:
                 "records": entries,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_local_audio_manifest_splits(

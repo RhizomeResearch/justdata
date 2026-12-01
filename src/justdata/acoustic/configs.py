@@ -23,6 +23,8 @@ from justdata.core.specs import (
     PipelinePlan,
     PipelineSpec,
     _SerializableConfig,
+    coordinate_schema_fields,
+    get_config_field as _get_field,
 )
 
 AudioLayout = Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
@@ -157,16 +159,17 @@ def _tuple_value(value: Any) -> Any:
     return value
 
 
-def _tuple_or_scalar_value(value: Any) -> Any:
-    if isinstance(value, list):
-        return tuple(value)
-    return value
-
-
-def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+def _to_plain_dict(obj: Any) -> dict[str, Any]:
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return asdict(obj)
     if isinstance(obj, Mapping):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+        return {
+            str(k): _to_plain_dict(v)
+            if (isinstance(v, Mapping) or (is_dataclass(v) and not isinstance(v, type)))
+            else v
+            for k, v in obj.items()
+        }
+    raise TypeError(f"Expected a FrontendConfig or mapping, got {type(obj).__name__}.")
 
 
 _SPECTROGRAM_AUG_NAMES: frozenset[str] = frozenset(
@@ -214,6 +217,7 @@ def _normalize_aug_specs(
     raw: Any,
     *,
     canonical: Mapping[str, str] | None = None,
+    expand_dataclasses: bool = True,
 ) -> list[dict[str, Any]]:
     if raw is None or raw is False:
         return []
@@ -235,7 +239,7 @@ def _normalize_aug_specs(
                 specs.append({"name": name})
             elif isinstance(val, Mapping):
                 specs.append({"name": name, **dict(val)})
-            elif is_dataclass(val) and not isinstance(val, type):
+            elif expand_dataclasses and is_dataclass(val) and not isinstance(val, type):
                 specs.append({"name": name, **asdict(val)})
             else:
                 specs.append({"name": name, "config": val})
@@ -243,7 +247,13 @@ def _normalize_aug_specs(
     if isinstance(raw, Sequence):
         specs = []
         for item in raw:
-            specs.extend(_normalize_aug_specs(item, canonical=alias))
+            specs.extend(
+                _normalize_aug_specs(
+                    item,
+                    canonical=alias,
+                    expand_dataclasses=expand_dataclasses,
+                )
+            )
         return specs
     raise TypeError(
         f"Unsupported augmentation specification type: {type(raw).__name__}"
@@ -326,20 +336,65 @@ def _collect_acoustic_backend_versions() -> dict[str, str]:
     return dict(sorted(versions.items()))
 
 
-def _coordinate_schema_fields(
+def _validate_acoustic_compile_args(
+    mode: PipelineMode,
+    start_cutpoint: str | None,
+    mixing_scope: MixingScope,
+    data_shards: int,
+) -> None:
+    if mode not in get_args(PipelineMode):
+        raise ValueError(f"`mode` must be 'train' or 'eval'; got {mode!r}.")
+    if start_cutpoint not in _VALID_START_CUTPOINTS:
+        raise ValueError(
+            f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
+            f"Expected one of {sorted(str(c) for c in _VALID_START_CUTPOINTS if c is not None)} or None."
+        )
+    if mixing_scope not in get_args(MixingScope):
+        raise ValueError(
+            f"Unsupported `mixing_scope`: {mixing_scope!r}; expected 'per_device' or 'global'."
+        )
+    if (
+        isinstance(data_shards, bool)
+        or not isinstance(data_shards, int)
+        or data_shards < 1
+    ):
+        raise ValueError(
+            f"`data_shards` must be a positive integer; got {data_shards!r}."
+        )
+
+
+def _resolve_static_segment_views(
+    segment: Any,
     *,
-    include_repetition_index: bool = False,
-) -> dict[str, ArraySpec]:
-    fields: dict[str, ArraySpec] = {
-        "padding_mask": ArraySpec((None,), "bool"),
-        "global_record_index": ArraySpec((None,), "int64"),
-        "epoch": ArraySpec((), "int32"),
-        "view": ArraySpec((), "int32"),
-        "batch_index": ArraySpec((), "int64"),
-    }
-    if include_repetition_index:
-        fields["repetition_index"] = ArraySpec((None,), "int32")
-    return fields
+    mode: PipelineMode = "eval",
+    default_eval_mode: str | None = None,
+) -> int | None:
+    """Reject sliding segmentation for static pipelines and return multi-crop view count."""
+    if segment is None:
+        return None
+    duration_policy = _get_field(segment, "duration_policy", "none")
+    if duration_policy == "sliding_windows":
+        raise ValueError(
+            "sliding segmentation has a data-dependent number of views and "
+            "cannot be assigned a fixed shape or batched; use generate_eval_views directly."
+        )
+    if duration_policy not in (None, "none"):
+        return None
+    eval_mode = _get_field(segment, "eval_mode", default_eval_mode)
+    active_mode = (
+        eval_mode if mode == "eval" else _get_field(segment, "train_mode", None)
+    )
+    if active_mode == "sliding":
+        raise ValueError(
+            "sliding segmentation has a data-dependent number of views and "
+            "cannot be assigned a fixed shape or batched; use generate_eval_views directly."
+        )
+    if mode == "eval" and eval_mode == "multi_crop":
+        num_views = int(_get_field(segment, "num_views", 1))
+        if num_views <= 0:
+            raise ValueError(f"num_views must be positive; got {num_views}.")
+        return num_views
+    return None
 
 
 def compute_num_frames(
@@ -765,8 +820,8 @@ class FeatureNormConfig(_SerializableConfig):
     def __post_init__(self) -> None:
         object.__setattr__(self, "mean", _tuple_value(self.mean))
         object.__setattr__(self, "std", _tuple_value(self.std))
-        object.__setattr__(self, "scale", _tuple_or_scalar_value(self.scale))
-        object.__setattr__(self, "bias", _tuple_or_scalar_value(self.bias))
+        object.__setattr__(self, "scale", _tuple_value(self.scale))
+        object.__setattr__(self, "bias", _tuple_value(self.bias))
         object.__setattr__(self, "axes", _tuple_value(self.axes))
         self.validate()
 
@@ -937,26 +992,7 @@ def _frontend_time_frequency(
 
 
 def _fixed_eval_view_count(preset: AudioPreset | Mapping[str, Any]) -> int | None:
-    segment = _get_field(preset, "segment")
-    if segment is None:
-        return None
-    duration_policy = _get_field(segment, "duration_policy", "none")
-    if duration_policy == "sliding_windows":
-        raise ValueError(
-            "sliding segmentation has a data-dependent number of views and "
-            "cannot be assigned a fixed shape or batched"
-        )
-    if duration_policy != "none":
-        return None
-    eval_mode = _get_field(segment, "eval_mode")
-    if eval_mode == "sliding":
-        raise ValueError(
-            "sliding segmentation has a data-dependent number of views and "
-            "cannot be assigned a fixed shape or batched"
-        )
-    if eval_mode == "multi_crop":
-        return int(_get_field(segment, "num_views"))
-    return None
+    return _resolve_static_segment_views(_get_field(preset, "segment"), mode="eval")
 
 
 def expected_audio_static_shape(
@@ -1168,7 +1204,7 @@ class AudioPreset(PipelineSpec):
         host_time_samples: int | None,
         ast_target_length: int | None,
     ) -> tuple[BatchSchema, BatchSchema]:
-        coord_fields = _coordinate_schema_fields(include_repetition_index=False)
+        coord_fields = coordinate_schema_fields(include_repetition_index=False)
         channels: int | None = None if self.preprocess.channel_strategy == "keep" else 1
         num_views = self.segment.num_views if has_view_axis else None
         output_kind = frontend_output_kind(self.frontend)
@@ -1281,25 +1317,7 @@ class AudioPreset(PipelineSpec):
         data_shards: int = 1,
     ) -> PipelinePlan:
         """Compile this ``AudioPreset`` into a host/device ``PipelinePlan``."""
-        if mode not in get_args(PipelineMode):
-            raise ValueError(f"`mode` must be 'train' or 'eval'; got {mode!r}.")
-        if start_cutpoint not in _VALID_START_CUTPOINTS:
-            raise ValueError(
-                f"Unsupported `start_cutpoint`: {start_cutpoint!r}. "
-                f"Expected one of {sorted(str(c) for c in _VALID_START_CUTPOINTS if c is not None)} or None."
-            )
-        if mixing_scope not in get_args(MixingScope):
-            raise ValueError(
-                f"Unsupported `mixing_scope`: {mixing_scope!r}; expected 'per_device' or 'global'."
-            )
-        if (
-            isinstance(data_shards, bool)
-            or not isinstance(data_shards, int)
-            or data_shards < 1
-        ):
-            raise ValueError(
-                f"`data_shards` must be a positive integer; got {data_shards!r}."
-            )
+        _validate_acoustic_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
         from justdata.acoustic.host.preprocessing import PreprocessWaveformTransform
         from justdata.acoustic.host.segment import (
@@ -1315,22 +1333,8 @@ class AudioPreset(PipelineSpec):
         apply_aug = is_training or self.augment_eval
 
         # Validate sliding rejection unconditionally for static batched pipelines.
-        if self.segment.duration_policy == "sliding_windows" or (
-            self.segment.duration_policy == "none"
-            and (
-                (is_training and self.segment.train_mode == "sliding")
-                or (not is_training and self.segment.eval_mode == "sliding")
-            )
-        ):
-            raise ValueError(
-                "sliding segmentation has a data-dependent number of views and "
-                "cannot be assigned a fixed shape or batched; use generate_eval_views directly."
-            )
-
         has_view_axis = (
-            not is_training
-            and self.segment.duration_policy == "none"
-            and self.segment.eval_mode == "multi_crop"
+            _resolve_static_segment_views(self.segment, mode=mode) is not None
         )
 
         ast_target_length: int | None = None

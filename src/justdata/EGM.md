@@ -55,6 +55,8 @@ flowchart TD
   - `[corruptions.py:create_corruption_datasets]`: Modality dispatcher (`"vision"` ->
     `justdata.vision.minic.create_minic_datasets`, `"acoustic"` ->
     `justdata.acoustic.corruptions.create_audio_corruption_datasets`) returning `PipelineBundle | list[PipelineBundle]`.
+  - `[_lazy.py:bind_lazy_exports]`: Shared internal PEP 562 `__getattr__`/`__dir__` helper backing lazy package facades
+    across `justdata`, `justdata.core`, `justdata.vision`, and `justdata.acoustic`.
   - `py.typed`: PEP 561 type-checker marker.
 - **Local Invariants**:
   - Top-level `import justdata` stays strictly lazy and must never import `jax`, `jaxlib`, `scipy`, `grain`,

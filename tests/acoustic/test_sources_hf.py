@@ -1,8 +1,6 @@
-from io import BytesIO
 import os
 import subprocess
 import sys
-import wave
 
 import numpy as np
 import pytest
@@ -72,17 +70,6 @@ def test_waveform_numpy_conversion_keeps_values_and_ownership(dtype):
     assert original[0, 0] == 0
 
 
-def _wav_bytes(samples, sample_rate=8000):
-    output = BytesIO()
-    pcm = (np.asarray(samples) * 32767).astype("<i2")
-    with wave.open(output, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(sample_rate)
-        wav.writeframes(pcm.tobytes())
-    return output.getvalue()
-
-
 def test_hf_audio_loader_uses_audio_column(monkeypatch, tmp_path):
     datasets = pytest.importorskip("datasets")
     calls = []
@@ -141,10 +128,10 @@ def test_hf_audio_loader_accepts_decoder_object(monkeypatch):
 
 @pytest.mark.parametrize("source", ["path", "bytes"])
 def test_hf_audio_loader_forces_decode_false_without_torchcodec(
-    monkeypatch, tmp_path, source
+    monkeypatch, tmp_path, source, make_wav_bytes
 ):
     datasets = pytest.importorskip("datasets")
-    contents = _wav_bytes([0.0, 0.5, -0.5])
+    contents = make_wav_bytes([0.0, 0.5, -0.5], sample_rate=8000)
     path = tmp_path / "sample.wav"
     path.write_bytes(contents)
     audio = {

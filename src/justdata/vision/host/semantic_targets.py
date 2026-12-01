@@ -81,6 +81,29 @@ def _assert_declared_labels(
         raise ValueError("mask contains undeclared class/ignore values")
 
 
+def _validate_rgb_image_hwc(image: Any) -> np.ndarray:
+    arr = np.asarray(image)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"image must have shape [H, W, 3]; got {arr.shape}")
+    if arr.shape[0] <= 0 or arr.shape[1] <= 0:
+        raise ValueError("image spatial dimensions must be positive")
+    return arr
+
+
+def _validate_annotation_valid_mask(
+    value: Any,
+    expected_shape: tuple[int, int],
+) -> np.ndarray:
+    valid = np.asarray(value)
+    if valid.dtype != np.bool_:
+        raise TypeError("annotation_valid_mask must be boolean")
+    if valid.shape != expected_shape:
+        raise ValueError(
+            f"annotation validity size mismatch: {valid.shape} vs {expected_shape}"
+        )
+    return np.ascontiguousarray(valid, dtype=np.bool_)
+
+
 def _validate_bool_scalar(value: Any, name: str) -> bool:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)

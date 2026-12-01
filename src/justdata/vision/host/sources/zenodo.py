@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
-import operator
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -23,7 +22,8 @@ import zipfile
 from loguru import logger
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import normalize_record_index, strip_uri_prefix
 from justdata.vision.host import decode as _decode
 from justdata.vision.host.sources import source_cache_dir
 
@@ -36,9 +36,6 @@ _ZENODO_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 _ZENODO_MAX_ARCHIVE_BYTES = 20 * 1024**3
 _ZENODO_MAX_EXTRACTED_BYTES = 100 * 1024**3
 _ZENODO_MAX_ARCHIVE_MEMBERS = 100_000
-_ZENODO_MAX_IMAGE_FILE_BYTES = _decode._MAX_IMAGE_BYTES
-_ZENODO_MAX_IMAGE_DIMENSION = _decode._MAX_IMAGE_DIM
-_ZENODO_MAX_IMAGE_PIXELS = _decode._MAX_IMAGE_PIXELS
 _IMAGE_EXTENSIONS = {
     ".bmp",
     ".gif",
@@ -53,32 +50,6 @@ _IMAGE_EXTENSIONS = {
 class _ZenodoImageFolderSpec:
     record_id: str
     filename: str
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
-
-
-def _strip_prefix(dataset_name: str, prefix: str) -> str:
-    if not dataset_name.startswith(prefix):
-        raise ValueError(
-            f"Expected dataset name to start with {prefix!r}; got {dataset_name!r}."
-        )
-    return dataset_name[len(prefix) :]
 
 
 def _validate_zenodo_filename(filename: str) -> None:
@@ -102,7 +73,7 @@ def _validate_zenodo_filename(filename: str) -> None:
 
 
 def _parse_zenodo_spec(dataset_name: str) -> _ZenodoImageFolderSpec:
-    raw = _strip_prefix(dataset_name, _ZENODO_PREFIX)
+    raw = strip_uri_prefix(dataset_name, _ZENODO_PREFIX, allow_empty=True)
     record_id, sep, query = raw.partition("?")
     if not re.fullmatch(r"[1-9][0-9]*", record_id):
         raise ValueError("Zenodo record id must be a positive integer.")
@@ -528,21 +499,9 @@ def _is_image_file(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() in _IMAGE_EXTENSIONS
 
 
-def _effective_image_limits() -> tuple[int, int, int]:
-    return (
-        min(_ZENODO_MAX_IMAGE_FILE_BYTES, _decode._MAX_IMAGE_BYTES),
-        min(_ZENODO_MAX_IMAGE_DIMENSION, _decode._MAX_IMAGE_DIM),
-        min(_ZENODO_MAX_IMAGE_PIXELS, _decode._MAX_IMAGE_PIXELS),
-    )
-
-
 def _validate_image_file(path: Path) -> tuple[int, int]:
-    max_bytes, max_dim, max_pixels = _effective_image_limits()
     return _decode.validate_image_file(
         path,
-        max_bytes=max_bytes,
-        max_dim=max_dim,
-        max_pixels=max_pixels,
         label=f"Zenodo image {path}",
     )
 
@@ -662,17 +621,13 @@ class ZenodoImageFolderRecordSource:
         return len(self._paths)
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = _normalize_index(index, len(self._paths))
+        idx = normalize_record_index(index, len(self._paths))
         return dict(self._metadata[idx])
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, len(self._paths))
-        max_bytes, max_dim, max_pixels = _effective_image_limits()
+        idx = normalize_record_index(index, len(self._paths))
         image = _decode.decode_rgb_file(
             self._paths[idx],
-            max_bytes=max_bytes,
-            max_dim=max_dim,
-            max_pixels=max_pixels,
             label=f"Zenodo image {self._paths[idx]}",
         )
         return {
@@ -682,7 +637,7 @@ class ZenodoImageFolderRecordSource:
         }
 
     def source_digest(self) -> str:
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "zenodo_imagefolder",
                 "dataset": self._dataset_name,
@@ -696,7 +651,6 @@ class ZenodoImageFolderRecordSource:
                 ],
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_zenodo_imagefolder_splits(

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-import hashlib
-import operator
 import os
 from pathlib import Path
 import re
@@ -17,30 +15,28 @@ import numpy as np
 from justdata.acoustic.host.adapters import (
     CLIP_ID,
     DATASET,
-    DURATION,
     END_TIME,
     EXAMPLE_ID,
     FILENAME,
     LABEL,
     METADATA,
-    ORIGINAL_SAMPLE_RATE,
     PATH,
-    SAMPLE_RATE,
     SOURCE_ID,
     SPLIT,
     START_TIME,
     WAVEFORM,
     adapt_acoustic_sample,
-    infer_duration,
-    slice_waveform_window,
 )
 from justdata.acoustic.host.sources._dcase import DCASE_CLASSES
 from justdata.acoustic.host.sources._manifests import (
     _SPLIT_COLUMNS,
+    _decode_manifest_audio_record,
     _read_manifest,
     _require_uniform_split_values,
+    _resolve_manifest_audio_path,
 )
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
+from justdata.core.sources import file_stat_entry, normalize_record_index
 
 
 class SplitLeakageError(ValueError):
@@ -72,25 +68,19 @@ _DEVICE_RE = re.compile(
     r"(?:^|[._\-/])(?P<device>unknown|s10|s[1-9]|[abcd])(?:$|[._\-/])",
     re.IGNORECASE,
 )
+_SCENE_SEP = r"[._\-/]"
+_SCENE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        name,
+        re.compile(
+            r"(?:^|[._\-/])"
+            + re.escape(name).replace("_", _SCENE_SEP)
+            + r"(?:$|[._\-/])"
+        ),
+    )
+    for name in DCASE_CLASSES
+)
 _MISSING_VALUES: frozenset[str] = frozenset({"", "none", "null", "nan", "n/a", "na"})
-
-
-def _normalize_index(index: Any, length: int) -> int:
-    if isinstance(index, (bool, np.bool_)):
-        raise TypeError("Record index must be an integer, not bool.")
-    try:
-        idx = operator.index(index)
-    except TypeError as exc:
-        raise TypeError(
-            f"Record index must be an integer; got {type(index).__name__}."
-        ) from exc
-    if idx < 0:
-        idx += length
-    if idx < 0 or idx >= length:
-        raise IndexError(
-            f"Record index {index} out of range for source of length {length}."
-        )
-    return idx
 
 
 def _text(value: Any) -> str | None:
@@ -154,9 +144,7 @@ def _scene_from_filename(row: Mapping[str, Any]) -> str | None:
     if filename is None:
         return None
     stem = Path(filename).stem.lower()
-    for name in DCASE_CLASSES:
-        name_pattern = re.escape(name).replace("_", r"[._\-/]")
-        pattern = re.compile(rf"(?:^|[._\-/]){name_pattern}(?:$|[._\-/])")
+    for name, pattern in _SCENE_PATTERNS:
         if pattern.search(stem):
             return name
     return None
@@ -491,13 +479,7 @@ def _resolve_audio_path(
         raise ValueError(
             "DCASE manifest rows must contain a path, audio_path, or filename."
         )
-    path = Path(value).expanduser()
-    if path.is_absolute():
-        return os.fspath(path)
-    manifest_relative = manifest_path.parent / path
-    if manifest_relative.exists() or data_dir is None:
-        return os.fspath(manifest_relative)
-    return os.fspath(Path(data_dir).expanduser() / path)
+    return _resolve_manifest_audio_path(value, manifest_path, data_dir)
 
 
 def _float_value(value: str | None) -> float:
@@ -545,19 +527,6 @@ def _record(
     return record
 
 
-def _file_stat_entry(path_str: str) -> dict[str, Any]:
-    path = Path(path_str)
-    try:
-        st = path.stat()
-    except OSError:
-        return {"path": path_str, "exists": False}
-    return {
-        "path": path_str,
-        "size": int(st.st_size),
-        "mtime_ns": int(st.st_mtime_ns),
-    }
-
-
 class DCASE2025RecordSource:
     """Picklable JAX-free ``RecordSource`` over a DCASE 2025 Task 1 manifest split.
 
@@ -603,7 +572,7 @@ class DCASE2025RecordSource:
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         """Return full DCASE manifest metadata without decoding the audio file."""
-        idx = _normalize_index(index, len(self._records))
+        idx = normalize_record_index(index, len(self._records))
         rec = self._records[idx]
         return {
             PATH: rec[PATH],
@@ -628,7 +597,7 @@ class DCASE2025RecordSource:
         }
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = _normalize_index(index, len(self._records))
+        idx = normalize_record_index(index, len(self._records))
         rec = self._records[idx]
         meta = dict(self.get_record_metadata(idx))
 
@@ -638,34 +607,14 @@ class DCASE2025RecordSource:
                 out[LABEL] = np.int64(rec.get(LABEL, -1))
             return out
 
-        from justdata.acoustic.host.decoding import (
-            MAX_DECODED_AUDIO_SAMPLES,
-            AudioDecoder,
-        )
-
-        decoder = AudioDecoder(
-            max_samples=self._max_samples
-            if self._max_samples is not None
-            else MAX_DECODED_AUDIO_SAMPLES,
+        sample = _decode_manifest_audio_record(
+            rec[PATH],
+            start_time=float(rec[START_TIME]),
+            end_time=float(rec[END_TIME]),
+            meta=meta,
+            max_samples=self._max_samples,
             allow_ffmpeg=self._allow_ffmpeg,
         )
-        waveform, sample_rate = decoder.decode_file(rec[PATH])
-        waveform = slice_waveform_window(
-            waveform,
-            int(sample_rate),
-            float(rec[START_TIME]),
-            float(rec[END_TIME]),
-        )
-        duration = infer_duration(int(waveform.shape[0]), int(sample_rate))
-        meta[ORIGINAL_SAMPLE_RATE] = sample_rate
-        meta[DURATION] = duration
-
-        sample: dict[str, Any] = {
-            WAVEFORM: waveform,
-            SAMPLE_RATE: sample_rate,
-            DURATION: duration,
-            METADATA: meta,
-        }
         if self._has_label:
             sample[LABEL] = np.int64(rec.get(LABEL, -1))
         return sample
@@ -675,7 +624,7 @@ class DCASE2025RecordSource:
         for rec in self._records:
             entries.append(
                 {
-                    "audio": _file_stat_entry(rec[PATH]),
+                    "audio": file_stat_entry(rec[PATH]),
                     "example_id": rec[EXAMPLE_ID],
                     "clip_id": rec[CLIP_ID],
                     "scene_id": int(rec["scene_id"]),
@@ -684,7 +633,7 @@ class DCASE2025RecordSource:
                     "end_time": float(rec[END_TIME]),
                 }
             )
-        payload = canonical_config_json(
+        return canonical_config_sha256(
             {
                 "kind": "dcase2025_task1",
                 "dataset": self._dataset_name,
@@ -693,7 +642,6 @@ class DCASE2025RecordSource:
                 "records": entries,
             }
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_dcase2025_task1_splits(

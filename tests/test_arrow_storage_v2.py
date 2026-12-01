@@ -47,6 +47,7 @@ from justdata.core.inventory import (
 from justdata.core.metadata import MetadataSidecar, stable_int64_hash
 from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
 from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+from loader_harness import InMemoryRecordSource
 
 
 def _spawn_read_record(pickled_source: bytes, index: int) -> tuple[int, str]:
@@ -105,31 +106,25 @@ class _DummyDeviceStage:
         return batch
 
 
-class _InMemorySource:
-    def __init__(self, values: list[int], *, digest: str | None = None) -> None:
-        self._values = list(values)
-        self._digest = (
-            digest
-            or hashlib.sha256(json.dumps(self._values).encode("utf-8")).hexdigest()
-        )
-
-    def __len__(self) -> int:
-        return len(self._values)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        return {
-            "x": np.asarray(self._values[index], dtype=np.int32),
+def _InMemorySource(
+    values: list[int], *, digest: str | None = None
+) -> InMemoryRecordSource:
+    records = tuple(
+        {
+            "x": np.asarray(val, dtype=np.int32),
             "metadata": {
                 "example_id": f"rec-{index}",
                 "group": "A" if index % 2 == 0 else "B",
             },
         }
-
-    def source_digest(self) -> str:
-        return self._digest
-
-    def get_record_metadata(self, index: int) -> dict[str, Any]:
-        return {"example_id": f"rec-{index}", "group": "A" if index % 2 == 0 else "B"}
+        for index, val in enumerate(values)
+    )
+    resolved_digest = (
+        digest or hashlib.sha256(json.dumps(list(values)).encode("utf-8")).hexdigest()
+    )
+    return InMemoryRecordSource(
+        records=records, name="storage-mem", digest=resolved_digest
+    )
 
 
 def _make_plan(
@@ -740,23 +735,11 @@ def test_metadata_filter_rejects_children_combined_with_predicate_or_criteria(
         )
 
 
-class _MetadataParitySource:
+def _metadata_parity_source(samples: list[dict[str, Any]]) -> InMemoryRecordSource:
     """Plain in-memory RecordSource mirroring an Arrow store for exact filter/groupby parity."""
-
-    def __init__(self, samples: list[dict[str, Any]]) -> None:
-        self._samples = samples
-
-    def __len__(self) -> int:
-        return len(self._samples)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        return dict(self._samples[index])
-
-    def get_record_metadata(self, index: int) -> dict[str, Any]:
-        return dict(self._samples[index].get("metadata", {}))
-
-    def source_digest(self) -> str:
-        return "parity-src"
+    return InMemoryRecordSource(
+        records=tuple(samples), name="parity-src", digest="parity-src"
+    )
 
 
 @pytest.mark.parametrize(
@@ -770,7 +753,7 @@ def test_groupby_metadata_leaves_records_missing_a_key_out_of_every_group(
     records: list[dict[str, Any]], expected: dict[Any, list[int]]
 ) -> None:
     """A missing key forms no group; an explicit null forms the ``None`` group."""
-    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    source = _metadata_parity_source([{"metadata": meta} for meta in records])
     groups = groupby_metadata(source, "a")
     assert list(groups.keys()) == list(expected.keys())
     for key, indices in expected.items():
@@ -800,7 +783,7 @@ def test_groupby_metadata_returns_filters_selecting_exactly_their_group(
     records: list[dict[str, Any]], keys: str | list[str], expected: dict[Any, list[int]]
 ) -> None:
     """``NaN`` matches nothing so forms no group; booleans group apart from numbers."""
-    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    source = _metadata_parity_source([{"metadata": meta} for meta in records])
     groups = groupby_metadata(source, keys)
     assert list(groups.keys()) == list(expected.keys())
     for key, indices in expected.items():
@@ -821,7 +804,7 @@ def test_groupby_metadata_rejects_boolean_and_equal_number_under_one_key(
     records: list[dict[str, Any]], keys: str | list[str]
 ) -> None:
     """``True``/``1`` are distinct groups that one result dict key cannot hold."""
-    source = _MetadataParitySource([{"metadata": meta} for meta in records])
+    source = _metadata_parity_source([{"metadata": meta} for meta in records])
     with pytest.raises(ValueError, match="both a boolean and an equal number"):
         groupby_metadata(source, keys)
 
@@ -841,7 +824,7 @@ def test_arrow_groupby_metadata_forms_no_group_for_nan(tmp_path: Path) -> None:
     ]
     store_dir = tmp_path / "nan_group_store"
     write_arrow_store(store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="f" * 64)
-    plain = _MetadataParitySource(samples)
+    plain = _metadata_parity_source(samples)
     with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
         for keys, expected in (
             ("score", {1.0: [0, 2], 2.0: [4]}),
@@ -887,7 +870,7 @@ def test_arrow_vectorized_metadata_filter_and_groupby_parity_without_opening_rec
             {"x": samples[i]["x"], "metadata": ref_store.get_record_metadata(i)}
             for i in range(len(ref_store))
         ]
-    plain = _MetadataParitySource(ref_samples)
+    plain = _metadata_parity_source(ref_samples)
 
     filters: list[MetadataFilter] = [
         filter_by_metadata(device="A"),

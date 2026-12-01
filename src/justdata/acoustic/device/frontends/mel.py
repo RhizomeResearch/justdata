@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -12,14 +11,7 @@ import numpy as np
 
 from justdata.acoustic.device.frontends.stft import stft_power_spectrogram
 from justdata.acoustic.device.normalization import apply_feature_normalization
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+from justdata.core.specs import get_config_field as _get_field
 
 
 def _resolve_f_max(f_max_raw: float | None, sample_rate: int) -> float:

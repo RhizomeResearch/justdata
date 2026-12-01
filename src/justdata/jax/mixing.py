@@ -99,6 +99,97 @@ def sample_beta(
     return jax.nn.sigmoid(log_g1 - log_g2).astype(dtype)
 
 
+def validate_num_classes(num_classes: int | None) -> int | None:
+    """Validate optional ``num_classes`` is ``None`` or a positive integer."""
+    if num_classes is None:
+        return None
+    if (
+        isinstance(num_classes, bool)
+        or not isinstance(num_classes, int)
+        or num_classes < 1
+    ):
+        raise ValueError(
+            f"`num_classes` must be a positive integer or None, got {num_classes!r}."
+        )
+    return num_classes
+
+
+def is_sparse_int_labels(labels: jax.Array, num_classes: int | None) -> bool:
+    """Return True when ``labels`` encodes sparse class indices ``[B]`` or ``[B, 1]``."""
+    if not (
+        jnp.issubdtype(labels.dtype, jnp.integer)
+        or jnp.issubdtype(labels.dtype, jnp.bool_)
+    ):
+        return False
+    if labels.ndim == 1:
+        return True
+    if labels.ndim == 2 and labels.shape[-1] == 1:
+        return num_classes != 1
+    return False
+
+
+def broadcast_mix_coefficient(
+    coefficient: jax.Array | float,
+    target: jax.Array,
+) -> jax.Array:
+    """Broadcast a scalar or leading-batch mix coefficient to match ``target`` rank."""
+    coeff = jnp.asarray(coefficient, dtype=jnp.float32)
+    if coeff.ndim == 0 or coeff.ndim >= target.ndim:
+        return coeff
+    return coeff.reshape(coeff.shape + (1,) * (target.ndim - coeff.ndim))
+
+
+def blend_prepared_labels(
+    labels: jax.Array,
+    partner_labels: jax.Array,
+    coefficient: jax.Array | float,
+    *,
+    bce_target: bool = False,
+) -> jax.Array:
+    """Linearly interpolate dense labels or compute elementwise union for ``bce_target``."""
+    lhs = jnp.asarray(labels, dtype=jnp.float32)
+    rhs = jnp.asarray(partner_labels, dtype=jnp.float32)
+    if bce_target:
+        return jnp.maximum(lhs, rhs)
+    coeff = broadcast_mix_coefficient(coefficient, lhs)
+    return coeff * lhs + (jnp.float32(1.0) - coeff) * rhs
+
+
+def mask_prepared_labels(
+    raw_labels: jax.Array,
+    prepared: jax.Array,
+    padding_mask: jax.Array | None,
+    *,
+    was_sparse: bool,
+) -> jax.Array:
+    """Keep padded rows zeroed (for sparse->dense) or preserved when ``padding_mask`` is set."""
+    if padding_mask is None:
+        return prepared
+    mask = jnp.asarray(padding_mask, dtype=jnp.bool_)
+    broadcast = (mask.shape[0],) + (1,) * (prepared.ndim - 1)
+    if was_sparse:
+        return jnp.where(mask.reshape(broadcast), prepared, jnp.zeros_like(prepared))
+    if raw_labels.shape == prepared.shape and raw_labels.dtype == prepared.dtype:
+        return jnp.where(mask.reshape(broadcast), prepared, raw_labels)
+    return prepared
+
+
+def record_hard_label_metadata(
+    batch: dict[str, Any],
+    raw_labels: jax.Array,
+    *,
+    num_classes: int | None,
+) -> None:
+    """Attach sparse integer ``hard_label`` to ``batch['metadata']`` when applicable."""
+    if not is_sparse_int_labels(raw_labels, num_classes):
+        return
+    hard = jnp.squeeze(raw_labels, axis=-1) if raw_labels.ndim == 2 else raw_labels
+    existing_meta = batch.get("metadata")
+    meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
+    meta["hard_label"] = hard
+    batch["metadata"] = meta
+
+
 def smooth_labels(
     labels: jax.Array,
     *,
@@ -389,7 +480,13 @@ __all__ = [
     "LabelMixMode",
     "MixingScope",
     "apply_scoped_batch_mix",
+    "blend_prepared_labels",
+    "broadcast_mix_coefficient",
+    "is_sparse_int_labels",
+    "mask_prepared_labels",
+    "record_hard_label_metadata",
     "sample_beta",
     "sample_valid_partner_indices",
     "smooth_labels",
+    "validate_num_classes",
 ]

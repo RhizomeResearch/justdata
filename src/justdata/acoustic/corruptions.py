@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import importlib
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, get_args, overload
@@ -41,7 +40,7 @@ from justdata.core.specs import (
     PipelinePlan,
     PipelineSpec,
     TopologySpec,
-    _SerializableConfig,
+    _WrappedPipelineSpecMixin,
 )
 
 if TYPE_CHECKING:
@@ -52,49 +51,6 @@ if TYPE_CHECKING:
 
 _DEFAULT_SPEC_CACHE_MAX_BYTES = 32 * 1024**3
 _DEFAULT_SPEC_CACHE_MAX_EXAMPLES = 1_000_000
-
-
-def _resolve_pipeline_spec_class(qualified_type: str) -> type[PipelineSpec]:
-    if not isinstance(qualified_type, str) or "." not in qualified_type:
-        raise ValueError(
-            f"base_spec_type must be a module-qualified PipelineSpec name; got {qualified_type!r}."
-        )
-
-    def _walk_subclasses(base: type[PipelineSpec]) -> dict[str, type[PipelineSpec]]:
-        found: dict[str, type[PipelineSpec]] = {}
-        for sub in base.__subclasses__():
-            found[f"{sub.__module__}.{sub.__qualname__}"] = sub
-            found.update(_walk_subclasses(sub))
-        return found
-
-    loaded = _walk_subclasses(PipelineSpec)
-    if qualified_type in loaded:
-        return loaded[qualified_type]
-
-    if not qualified_type.startswith("justdata."):
-        raise ValueError(
-            f"Unknown or disallowed PipelineSpec class {qualified_type!r}."
-        )
-
-    module_name, attr_name = qualified_type.rsplit(".", 1)
-    if "." in attr_name or not module_name or not attr_name:
-        raise ValueError(f"Invalid PipelineSpec class name {qualified_type!r}.")
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        raise ValueError(
-            f"Could not import module {module_name!r} for base_spec_type {qualified_type!r}."
-        ) from exc
-    candidate = getattr(module, attr_name, None)
-    if (
-        not isinstance(candidate, type)
-        or not issubclass(candidate, PipelineSpec)
-        or candidate is PipelineSpec
-    ):
-        raise TypeError(
-            f"base_spec_type {qualified_type!r} does not resolve to a PipelineSpec subclass."
-        )
-    return candidate
 
 
 def _freeze_config_mapping(
@@ -117,16 +73,25 @@ def _thaw_config_mapping(
     return {str(k): v for k, v in frozen}
 
 
-@dataclass(frozen=True)
-class CorruptedAudioSpec(PipelineSpec):
-    """Frozen, serializable ``PipelineSpec`` wrapping an audio spec with one waveform corruption."""
+def _merge_view_descriptors(
+    base_plan: PipelinePlan,
+    view_desc: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], ...]:
+    if base_plan.view_descriptors:
+        return tuple(
+            dict(existing) | dict(view_desc) for existing in base_plan.view_descriptors
+        )
+    return (view_desc,)
+
+
+class _CorruptedAudioSpecBase(_WrappedPipelineSpecMixin):
+    """Zero-field shared validation and serialization for audio corruption spec wrappers."""
 
     base_spec: PipelineSpec
     corruption_name: str
     severity: int
-    corruption_domain: AudioDomain = "waveform"
-    corruption_config: tuple[tuple[str, Any], ...] | None = None
-    corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
+    corruption_config: tuple[tuple[str, Any], ...] | None
+    corruption_version: str
 
     def __post_init__(self) -> None:
         if isinstance(self.corruption_config, Mapping):
@@ -143,7 +108,7 @@ class CorruptedAudioSpec(PipelineSpec):
             )
         self.validate()
 
-    def validate(self) -> Self:
+    def _validate_common(self) -> None:
         if not isinstance(self.base_spec, PipelineSpec):
             raise TypeError(
                 f"base_spec must be a PipelineSpec; got {type(self.base_spec).__name__}."
@@ -155,6 +120,26 @@ class CorruptedAudioSpec(PipelineSpec):
         get_audio_corruption(self.corruption_name, version=self.corruption_version)
         validated = _validate_severity(self.severity)
         object.__setattr__(self, "severity", validated)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        data["corruption_config"] = _thaw_config_mapping(self.corruption_config)
+        return data
+
+
+@dataclass(frozen=True)
+class CorruptedAudioSpec(_CorruptedAudioSpecBase, PipelineSpec):
+    """Frozen, serializable ``PipelineSpec`` wrapping an audio spec with one waveform corruption."""
+
+    base_spec: PipelineSpec
+    corruption_name: str
+    severity: int
+    corruption_domain: AudioDomain = "waveform"
+    corruption_config: tuple[tuple[str, Any], ...] | None = None
+    corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
+
+    def validate(self) -> Self:
+        self._validate_common()
         if self.corruption_domain not in get_args(AudioDomain):
             raise ValueError("corruption_domain must be 'waveform' or 'spectrogram'.")
         if self.corruption_domain == "spectrogram":
@@ -165,47 +150,6 @@ class CorruptedAudioSpec(PipelineSpec):
                 "which corrupts the materialized frontend output via CorruptedSpectrogramSpec."
             )
         return self
-
-    def to_dict(self) -> dict[str, Any]:
-        base_cls = type(self.base_spec)
-        data = super().to_dict()
-        data["base_spec_type"] = f"{base_cls.__module__}.{base_cls.__qualname__}"
-        data["corruption_config"] = _thaw_config_mapping(self.corruption_config)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
-        if isinstance(data, cls):
-            return data
-        if not isinstance(data, Mapping):
-            raise TypeError(f"{cls.__name__} requires a mapping or {cls.__name__}.")
-        payload = dict(data)
-        base_type_name = payload.pop("base_spec_type", None)
-        raw_base = payload.get("base_spec")
-        if isinstance(raw_base, PipelineSpec):
-            if base_type_name is not None:
-                expected_cls = _resolve_pipeline_spec_class(base_type_name)
-                if not isinstance(raw_base, expected_cls):
-                    raise TypeError(
-                        f"base_spec has type {type(raw_base).__name__}, "
-                        f"expected {expected_cls.__name__}."
-                    )
-        elif isinstance(raw_base, Mapping):
-            if base_type_name is None:
-                raise ValueError(
-                    f"{cls.__name__}.from_dict requires 'base_spec_type' when "
-                    "'base_spec' is serialized as a mapping."
-                )
-            spec_cls = _resolve_pipeline_spec_class(base_type_name)
-            payload["base_spec"] = spec_cls.from_dict(raw_base)
-        else:
-            raise TypeError(
-                f"base_spec must be a PipelineSpec or mapping; got {type(raw_base).__name__}."
-            )
-        return cls(**payload)
-
-    def backend_versions(self) -> dict[str, str]:
-        return self.base_spec.backend_versions()
 
     def compile(
         self,
@@ -228,13 +172,9 @@ class CorruptedAudioSpec(PipelineSpec):
             mixing_scope=mixing_scope,
             data_shards=data_shards,
         )
-        view_desc = transform.view_descriptor()
-        if base_plan.view_descriptors:
-            view_descriptors: tuple[Mapping[str, Any], ...] = tuple(
-                dict(existing) | view_desc for existing in base_plan.view_descriptors
-            )
-        else:
-            view_descriptors = (view_desc,)
+        view_descriptors = _merge_view_descriptors(
+            base_plan, transform.view_descriptor()
+        )
 
         if start_cutpoint in ("host_ready", "device_frontend"):
             host = base_plan.host
@@ -256,7 +196,7 @@ class CorruptedAudioSpec(PipelineSpec):
 
 
 @dataclass(frozen=True)
-class CorruptedSpectrogramSpec(PipelineSpec):
+class CorruptedSpectrogramSpec(_CorruptedAudioSpecBase, PipelineSpec):
     """Frozen ``PipelineSpec`` reading materialized spectrograms and corrupting them on host."""
 
     base_spec: PipelineSpec
@@ -266,77 +206,11 @@ class CorruptedSpectrogramSpec(PipelineSpec):
     corruption_config: tuple[tuple[str, Any], ...] | None = None
     corruption_version: str = DEFAULT_AUDIO_CORRUPTION_VERSION
 
-    def __post_init__(self) -> None:
-        if isinstance(self.corruption_config, Mapping):
-            object.__setattr__(
-                self,
-                "corruption_config",
-                _freeze_config_mapping(self.corruption_config),
-            )
-        elif isinstance(self.corruption_config, list):
-            object.__setattr__(
-                self,
-                "corruption_config",
-                tuple((str(k), v) for k, v in self.corruption_config),
-            )
-        self.validate()
-
     def validate(self) -> Self:
-        if not isinstance(self.base_spec, PipelineSpec):
-            raise TypeError(
-                f"base_spec must be a PipelineSpec; got {type(self.base_spec).__name__}."
-            )
-        if not isinstance(self.corruption_name, str) or not self.corruption_name:
-            raise ValueError("corruption_name must be a non-empty string.")
-        if not isinstance(self.corruption_version, str) or not self.corruption_version:
-            raise ValueError("corruption_version must be a non-empty string.")
-        get_audio_corruption(self.corruption_name, version=self.corruption_version)
-        validated = _validate_severity(self.severity)
-        object.__setattr__(self, "severity", validated)
+        self._validate_common()
         if not isinstance(self.input_key, str) or not self.input_key:
             raise ValueError("input_key must be a non-empty string.")
         return self
-
-    def to_dict(self) -> dict[str, Any]:
-        base_cls = type(self.base_spec)
-        data = super().to_dict()
-        data["base_spec_type"] = f"{base_cls.__module__}.{base_cls.__qualname__}"
-        data["corruption_config"] = _thaw_config_mapping(self.corruption_config)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
-        if isinstance(data, cls):
-            return data
-        if not isinstance(data, Mapping):
-            raise TypeError(f"{cls.__name__} requires a mapping or {cls.__name__}.")
-        payload = dict(data)
-        base_type_name = payload.pop("base_spec_type", None)
-        raw_base = payload.get("base_spec")
-        if isinstance(raw_base, PipelineSpec):
-            if base_type_name is not None:
-                expected_cls = _resolve_pipeline_spec_class(base_type_name)
-                if not isinstance(raw_base, expected_cls):
-                    raise TypeError(
-                        f"base_spec has type {type(raw_base).__name__}, "
-                        f"expected {expected_cls.__name__}."
-                    )
-        elif isinstance(raw_base, Mapping):
-            if base_type_name is None:
-                raise ValueError(
-                    f"{cls.__name__}.from_dict requires 'base_spec_type' when "
-                    "'base_spec' is serialized as a mapping."
-                )
-            spec_cls = _resolve_pipeline_spec_class(base_type_name)
-            payload["base_spec"] = spec_cls.from_dict(raw_base)
-        else:
-            raise TypeError(
-                f"base_spec must be a PipelineSpec or mapping; got {type(raw_base).__name__}."
-            )
-        return cls(**payload)
-
-    def backend_versions(self) -> dict[str, str]:
-        return self.base_spec.backend_versions()
 
     def compile(
         self,
@@ -376,13 +250,9 @@ class CorruptedSpectrogramSpec(PipelineSpec):
             config=_thaw_config_mapping(self.corruption_config),
             version=self.corruption_version,
         )
-        view_desc = transform.view_descriptor()
-        if base_plan.view_descriptors:
-            view_descriptors: tuple[Mapping[str, Any], ...] = tuple(
-                dict(existing) | view_desc for existing in base_plan.view_descriptors
-            )
-        else:
-            view_descriptors = (view_desc,)
+        view_descriptors = _merge_view_descriptors(
+            base_plan, transform.view_descriptor()
+        )
 
         # Build float32 schema matching materialized spectrogram + coordinate leaves.
         schema_leaves: list[tuple[tuple[str, ...], ArraySpec]] = []
@@ -447,8 +317,8 @@ def _materialize_spectrogram_base(
     pre_filter: MetadataFilter | None,
 ) -> Any:
     from justdata.core.cache import (
-        _describe_transform,
         compute_cache_fingerprint,
+        describe_upstream_host_plan,
         open_cached_store,
     )
     from justdata.core.engine import IndexedRecordSource
@@ -492,14 +362,9 @@ def _materialize_spectrogram_base(
         )
 
     device_ops = getattr(base_plan.device, "ops", ())
-    plan_desc = {
-        "cutpoint": "spectrogram_eval_full",
-        "host_ops": [
-            _describe_transform(op)
-            for op in (*base_plan.host.preprocess, *base_plan.host.augment)
-        ],
-        "device_ops": [_describe_transform(op) for op in device_ops],
-    }
+    plan_desc = describe_upstream_host_plan(
+        base_plan, "spectrogram_eval_full", device_ops=device_ops
+    )
     backend_versions = collect_backend_versions(spec.backend_versions())
     fingerprint = compute_cache_fingerprint(
         source_digest=raw_source_digest,

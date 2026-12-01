@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-import hashlib
 import math
 import re
 from typing import Any, cast
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_json, canonical_config_sha256
 from justdata.core.metadata import stable_int64_hash
 from justdata.core.registry import VISION_CORRUPTION_REGISTRY, qualified_name
 
@@ -361,7 +360,7 @@ class CorruptionDescriptor:
 
     @property
     def identity(self) -> str:
-        digest = hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()
+        digest = canonical_config_sha256(self.to_dict())
         return f"{self.name}@{self.version}:sha256:{digest}"
 
 
@@ -751,24 +750,25 @@ def _validate_seed(
     )
 
 
+def _coerce_int_severity(severity: Any, *, label: str) -> int:
+    if isinstance(severity, (bool, np.bool_)):
+        raise TypeError(f"{label} must be an integer, not bool.")
+    if isinstance(severity, np.ndarray):
+        if severity.ndim != 0:
+            raise ValueError(f"{label} must be a scalar.")
+        if severity.dtype == np.bool_ or not np.issubdtype(severity.dtype, np.integer):
+            raise TypeError(f"{label} must be an integer.")
+        return int(severity.item())
+    if isinstance(severity, (int, np.integer)):
+        return int(severity)
+    raise TypeError(f"{label} must be an integer; got {type(severity).__name__}.")
+
+
 def _validate_descriptor_severity(
     severity: Any,
     descriptor: CorruptionDescriptor,
 ) -> int:
-    if isinstance(severity, (bool, np.bool_)):
-        raise TypeError("Corruption severity must be an integer, not bool.")
-    if isinstance(severity, np.ndarray):
-        if severity.ndim != 0:
-            raise ValueError("Corruption severity must be a scalar.")
-        if severity.dtype == np.bool_ or not np.issubdtype(severity.dtype, np.integer):
-            raise TypeError("Corruption severity must be an integer.")
-        value = int(severity.item())
-    elif isinstance(severity, (int, np.integer)):
-        value = int(severity)
-    else:
-        raise TypeError(
-            f"Corruption severity must be an integer; got {type(severity).__name__}."
-        )
+    value = _coerce_int_severity(severity, label="Corruption severity")
     if value not in descriptor.severity_values:
         raise ValueError(
             f"Corruption '{descriptor.name}@{descriptor.version}' severity "
@@ -804,20 +804,7 @@ def _get_severity_index(severity: int) -> int:
 
 
 def _validate_severity(severity: Any) -> int:
-    if isinstance(severity, (bool, np.bool_)):
-        raise TypeError("Mini-C corruption severity must be an integer, not bool.")
-    if isinstance(severity, np.ndarray):
-        if severity.ndim != 0:
-            raise ValueError("Mini-C corruption severity must be a scalar.")
-        if severity.dtype == np.bool_ or not np.issubdtype(severity.dtype, np.integer):
-            raise TypeError("Mini-C corruption severity must be an integer.")
-        value = int(severity.item())
-    elif isinstance(severity, (int, np.integer)):
-        value = int(severity)
-    else:
-        raise TypeError(
-            f"Mini-C corruption severity must be an integer; got {type(severity).__name__}."
-        )
+    value = _coerce_int_severity(severity, label="Mini-C corruption severity")
     if value < 1 or value > 5:
         raise ValueError("Mini-C corruption severity must be in the range 1..5.")
     return value

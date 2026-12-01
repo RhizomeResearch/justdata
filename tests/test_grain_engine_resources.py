@@ -257,38 +257,7 @@ def _list_psm_entries_of_size(nbytes: int) -> set[str]:
 
 
 def test_engine_lazy_grain_import_firewall() -> None:
-    """engine.py must keep grain lazy and contain zero jax/jaxlib/scipy/tensorflow imports."""
-    import ast
-
-    source_text = Path("src/justdata/core/engine.py").read_text(encoding="utf-8")
-    tree = ast.parse(source_text)
-
-    # 1. Zero jax/jaxlib/scipy/tensorflow imports anywhere in engine.py;
-    #    zero module-level grain imports (grain must stay strictly lazy inside functions).
-    top_level_roots: set[str] = set()
-    all_roots: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                top_level_roots.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            top_level_roots.add(node.module.split(".")[0])
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                all_roots.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            all_roots.add(node.module.split(".")[0])
-
-    assert "grain" not in top_level_roots, (
-        f"grain must not be imported at top-level of engine.py: {sorted(top_level_roots)}"
-    )
-    banned_anywhere = all_roots & {"jax", "jaxlib", "scipy", "tensorflow"}
-    assert not banned_anywhere, (
-        f"Banned imports in engine.py: {sorted(banned_anywhere)}"
-    )
-
-    # 2. Subprocess import check: importing justdata.core.engine keeps grain/jax/jaxlib/scipy/tf absent.
+    """Importing justdata.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
     code = (
         "import sys; "
         "import justdata.core.engine as eng; "

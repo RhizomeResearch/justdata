@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 import hashlib
 import json
 from numbers import Integral
@@ -97,26 +97,16 @@ def stable_int64_hash(value: Any) -> int:
     return int.from_bytes(digest[:8], "big", signed=False) & ((1 << 63) - 1)
 
 
-def _assign_nested(target: dict, path: tuple[str, ...], value: Any) -> None:
-    current = target
-    for key in path[:-1]:
-        current = current.setdefault(key, {})
-    current[path[-1]] = value
-
-
-def _sidecar_example_id(values_by_path: dict[tuple[str, ...], Any]) -> int:
-    by_name = {
-        path[0]: value for path, value in values_by_path.items() if len(path) == 1
-    }
+def _sidecar_example_id(metadata: Mapping[str, Any]) -> int:
     composite_values = [
-        python_value(by_name.get(key)) for key in ("dataset", "split", "clip_id")
+        python_value(metadata.get(key)) for key in ("dataset", "split", "clip_id")
     ]
     if all(value is not None for value in composite_values):
         return stable_int64_hash(
             f"{composite_values[0]}::{composite_values[1]}::{composite_values[2]}"
         )
 
-    value = python_value(by_name.get("example_id"))
+    value = python_value(metadata.get("example_id"))
     if isinstance(value, int) and not isinstance(value, bool):
         if not 0 <= value < 2**63:
             raise ValueError("Sidecar example_id must fit in a non-negative int64.")
@@ -127,6 +117,45 @@ def _sidecar_example_id(values_by_path: dict[tuple[str, ...], Any]) -> int:
         "Sidecar metadata requires either non-null 'dataset', 'split', and "
         "'clip_id' fields or an integer/string 'example_id'."
     )
+
+
+def derive_row_id(
+    raw_metadata: Mapping[str, Any] | None,
+    global_record_index: int,
+) -> int:
+    """Derive a stable int64 row ID from record metadata, falling back to ``global_record_index``."""
+    if isinstance(raw_metadata, Mapping):
+        existing = raw_metadata.get("row_id")
+        if isinstance(existing, Integral) and not isinstance(existing, bool):
+            return int(existing)
+        if all(
+            raw_metadata.get(k) is not None for k in ("dataset", "split", "clip_id")
+        ):
+            composite = (
+                f"{raw_metadata['dataset']}::{raw_metadata['split']}::"
+                f"{raw_metadata['clip_id']}"
+            )
+            return stable_int64_hash(composite)
+        example_id = raw_metadata.get("example_id")
+        if example_id is not None:
+            if isinstance(example_id, Integral) and not isinstance(example_id, bool):
+                iv = int(example_id)
+                if 0 <= iv < (1 << 63):
+                    return iv
+            return stable_int64_hash(example_id)
+    return int(global_record_index)
+
+
+def combined_view_metadata(
+    view_descriptors: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Collapse ``PipelinePlan.view_descriptors`` into one canonical sidecar view dict."""
+    if not view_descriptors:
+        return None
+    if len(view_descriptors) == 1:
+        single = dict(view_descriptors[0])
+        return single or None
+    return {"views": [dict(desc) for desc in view_descriptors]}
 
 
 def _identity(metadata: Mapping[str, Any]) -> dict:
@@ -149,55 +178,6 @@ def _path_lock(path: Path) -> threading.Lock:
 
 
 _TRANSPORT_FIELDS = {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
-
-
-def _read_inventory_metadata_rows(admitted: Any) -> list[dict[str, Any]]:
-    """Read scalar metadata rows directly from ``metadata.arrow`` without opening ``records.arrow``."""
-    import pyarrow as pa
-    import pyarrow.ipc as pa_ipc
-
-    root = Path(admitted.path)
-    meta_path = root / "metadata.arrow"
-    if not meta_path.is_file():
-        raise ValueError(f"Admitted inventory is missing metadata.arrow: {meta_path}")
-    with pa.OSFile(os.fspath(meta_path), "r") as source:
-        table = pa_ipc.open_file(source).read_all()
-
-    manifest = getattr(admitted, "manifest", None)
-    if manifest is None and (root / "manifest.json").is_file():
-        manifest = json.loads((root / "manifest.json").read_bytes())
-    metadata_columns = (
-        manifest.get("metadata_columns")
-        if isinstance(manifest, Mapping)
-        else getattr(manifest, "metadata_columns", None)
-    )
-    num_rows = table.num_rows
-    if num_rows == 0:
-        return []
-
-    column_data = {name: table.column(name).to_pylist() for name in table.column_names}
-    col_specs: list[tuple[str, tuple[str, ...]]] = []
-    if isinstance(metadata_columns, (list, tuple)) and metadata_columns:
-        for entry in metadata_columns:
-            if isinstance(entry, Mapping) and "id" in entry and "path" in entry:
-                col_specs.append((str(entry["id"]), tuple(entry["path"])))
-            elif hasattr(entry, "id") and hasattr(entry, "path"):
-                col_specs.append((str(entry.id), tuple(entry.path)))
-
-    if col_specs:
-        rows: list[dict[str, Any]] = []
-        for idx in range(num_rows):
-            row: dict[str, Any] = {}
-            for col_id, path in col_specs:
-                if col_id in column_data:
-                    _assign_nested(row, path, column_data[col_id][idx])
-            rows.append(row)
-        return rows
-
-    return [
-        {name: column_data[name][idx] for name in table.column_names}
-        for idx in range(num_rows)
-    ]
 
 
 class MetadataSidecar:
@@ -333,7 +313,7 @@ class MetadataSidecar:
             raise TypeError("Sidecar metadata must be a mapping.")
         if _TRANSPORT_FIELDS & clean.keys():
             raise ValueError("Sidecar transport field names are reserved.")
-        row_id = _sidecar_example_id({(name,): value for name, value in clean.items()})
+        row_id = _sidecar_example_id(clean)
         identity = _identity(clean)
 
         if self.immutable:
@@ -367,6 +347,30 @@ class MetadataSidecar:
                     self.add_view(row_id, view_id, clean_view)
         return row_id, view_id
 
+    def record_batch(
+        self,
+        source: Any,
+        global_record_indices: Sequence[Any] | Any,
+        padding_mask: Sequence[Any] | Any,
+        *,
+        view_metadata: Mapping[str, Any] | None = None,
+    ) -> tuple[list[int], list[int]]:
+        """Record valid rows of one batch in main-process order and return ``(row_ids, view_ids)``."""
+        batch_size = len(global_record_indices)
+        row_ids = [0] * batch_size
+        view_ids = [0] * batch_size
+        for i in range(batch_size):
+            if bool(padding_mask[i]):
+                rec_idx = int(global_record_indices[i])
+                if rec_idx >= 0:
+                    meta = source.get_record_metadata(rec_idx)
+                    row_id, view_id = self.record_metadata(
+                        meta, view_metadata=view_metadata
+                    )
+                    row_ids[i] = row_id
+                    view_ids[i] = view_id
+        return row_ids, view_ids
+
     def flush(self) -> None:
         """Atomically persist buffered updates to ``self.path`` if file-backed."""
         if self.path is None:
@@ -390,13 +394,7 @@ class MetadataSidecar:
         """Build a complete immutable source mapping before an iterator is consumed."""
         sidecar = cls(immutable=False)
         for record in records:
-            metadata = json_value(record)
-            if _TRANSPORT_FIELDS & metadata.keys():
-                raise ValueError("Sidecar transport field names are reserved.")
-            key = _sidecar_example_id(
-                {(name,): value for name, value in metadata.items()}
-            )
-            sidecar.add(key, metadata, identity=_identity(metadata))
+            sidecar.record_metadata(record)
         sidecar._dirty = False
         sidecar.immutable = True
         return sidecar
@@ -404,11 +402,29 @@ class MetadataSidecar:
     @classmethod
     def from_inventory(cls, admitted: Any) -> MetadataSidecar:
         """Bind admitted source records to complete IDs and verified assets."""
+        from justdata.core._storage import (
+            METADATA_FILE,
+            ArrowRecordStore,
+            StoreManifest,
+        )
         from justdata.core.inventory import AdmittedInventory
 
         if not isinstance(admitted, AdmittedInventory):
             raise TypeError("admitted must be an AdmittedInventory.")
-        rows = [json_value(row) for row in _read_inventory_metadata_rows(admitted)]
+        root = Path(admitted.path)
+        meta_path = root / METADATA_FILE
+        if not meta_path.is_file():
+            raise ValueError(
+                f"Admitted inventory is missing metadata.arrow: {meta_path}"
+            )
+        parsed_manifest = StoreManifest.from_dict(admitted.manifest, path=root)
+        store = ArrowRecordStore(root, parsed_manifest, mmap=False)
+        try:
+            rows = [
+                json_value(store.get_record_metadata(idx)) for idx in range(len(store))
+            ]
+        finally:
+            store.close()
 
         report = {
             record["record_id"]: record
@@ -423,9 +439,7 @@ class MetadataSidecar:
                 raise ValueError("source_record is reserved for inventory provenance.")
             record_id = metadata["example_id"]
             record = report[record_id]
-            key = _sidecar_example_id(
-                {(name,): value for name, value in metadata.items()}
-            )
+            key = _sidecar_example_id(metadata)
             sidecar.add(
                 key,
                 metadata
@@ -598,6 +612,8 @@ __all__ = [
     "MetadataSidecar",
     "SidecarPolicy",
     "apply_metadata_mode",
+    "combined_view_metadata",
+    "derive_row_id",
     "get_metadata_value",
     "json_value",
     "numeric_metadata",

@@ -12,10 +12,11 @@ from typing import Any
 import numpy as np
 
 from justdata.core.engine import IndexedRecordSource
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
 from justdata.core.protocols import RecordSource
 from justdata.core.specs import LoaderOptions, PipelineSpec, TopologySpec
 from justdata.jax.loader import PipelineBundle, _resolve_sources, load
+from justdata.vision.host.geometry import eval_resized_size
 from justdata.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
 
 MAX_EVAL_BUCKETS: int = 6
@@ -108,21 +109,6 @@ def _extract_record_hw(meta: Mapping[str, Any], index: int) -> tuple[int, int]:
     )
 
 
-def _eval_resized_hw(
-    height: int,
-    width: int,
-    *,
-    eval_long_side: int,
-    eval_upscale: bool,
-) -> tuple[int, int]:
-    scale = float(eval_long_side) / float(max(height, width))
-    if not eval_upscale:
-        scale = min(scale, 1.0)
-    resized_h = max(1, int(math.floor(float(height) * scale + 0.5)))
-    resized_w = max(1, int(math.floor(float(width) * scale + 0.5)))
-    return resized_h, resized_w
-
-
 def _assign_bucket(
     height: int,
     width: int,
@@ -132,7 +118,7 @@ def _assign_bucket(
     eval_upscale: bool,
 ) -> int:
     """Deterministically map a record ``(H, W)`` to its best-fitting canvas bucket index."""
-    resized_h, resized_w = _eval_resized_hw(
+    resized_h, resized_w = eval_resized_size(
         height,
         width,
         eval_long_side=eval_long_side,
@@ -235,16 +221,14 @@ def load_bucketed_eval(
             continue
         idx_arr = np.asarray(indices, dtype=np.int64)
         indices_sha = hashlib.sha256(idx_arr.tobytes()).hexdigest()
-        bucket_digest = hashlib.sha256(
-            canonical_config_json(
-                {
-                    "kind": "eval_bucket",
-                    "canvas": list(canvas),
-                    "buckets": [list(b) for b in normalized_buckets],
-                    "indices_sha256": indices_sha,
-                }
-            ).encode("utf-8")
-        ).hexdigest()
+        bucket_digest = canonical_config_sha256(
+            {
+                "kind": "eval_bucket",
+                "canvas": list(canvas),
+                "buckets": [list(b) for b in normalized_buckets],
+                "indices_sha256": indices_sha,
+            }
+        )
         bucket_source = IndexedRecordSource(
             raw_source,
             idx_arr,

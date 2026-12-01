@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, get_args
 
 from justdata.core.protocols import DeviceOp, PipelineMode
+from justdata.core.specs import get_config_field as _get_subattr
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 from justdata.vision.device.mixing import (
@@ -40,14 +40,6 @@ def _resolve_field(spec: Any, override: Any, attr: str, default: Any) -> Any:
     return default
 
 
-def _get_subattr(obj: Any, name: str, default: Any) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
 def _has_active_color_jitter(cj: Any) -> bool:
     if cj is None:
         return False
@@ -58,6 +50,81 @@ def _has_active_color_jitter(cj: Any) -> bool:
         float(_get_subattr(cj, attr, 0.0)) > 0.0
         for attr in ("brightness", "contrast", "saturation", "hue")
     )
+
+
+def _append_photometric_or_jitter(
+    ops: list[DeviceOp],
+    *,
+    photometric: Any = None,
+    color_jitter: Any = None,
+    allow_color_jitter: bool = True,
+    image_pad_mode: PadMode = "CONSTANT",
+    image_pad_value: tuple[float, ...] | float | None = None,
+) -> None:
+    if photometric is not None:
+        photo_prob = float(_get_subattr(photometric, "probability", 0.5))
+        if photo_prob > 0.0:
+            ops.append(
+                PhotometricDistortionOp(
+                    brightness=float(
+                        _get_subattr(photometric, "brightness", 32.0 / 255.0)
+                    ),
+                    contrast=float(_get_subattr(photometric, "contrast", 0.5)),
+                    saturation=float(_get_subattr(photometric, "saturation", 0.5)),
+                    hue=float(_get_subattr(photometric, "hue", 0.05)),
+                    probability=photo_prob,
+                    image_pad_mode=image_pad_mode,
+                    image_pad_value=image_pad_value,
+                )
+            )
+    if allow_color_jitter and _has_active_color_jitter(color_jitter):
+        ops.append(
+            ColorJitterOp(
+                brightness=float(_get_subattr(color_jitter, "brightness", 0.0)),
+                contrast=float(_get_subattr(color_jitter, "contrast", 0.0)),
+                saturation=float(_get_subattr(color_jitter, "saturation", 0.0)),
+                hue=float(_get_subattr(color_jitter, "hue", 0.0)),
+                probability=float(_get_subattr(color_jitter, "probability", 1.0)),
+            )
+        )
+
+
+def _append_normalize_and_permute(
+    ops: list[DeviceOp],
+    *,
+    normalize_image: bool,
+    normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None,
+    permute_image: bool,
+    keys: tuple[str, ...] = ("image",),
+    normalization_mode: NormalizationMode = "mean_std",
+) -> None:
+    if normalize_image:
+        if normalization_mode == "per_image":
+            ops.append(
+                NormalizeImage(
+                    normalization_mode="per_image",
+                    mean=None,
+                    std=None,
+                    keys=keys,
+                )
+            )
+        else:
+            if normalization_params is None:
+                raise ValueError(
+                    "`normalization_params` must be provided when "
+                    "`normalize_image=True` and `normalization_mode='mean_std'`."
+                )
+            mean, std = normalization_params
+            ops.append(
+                NormalizeImage(
+                    normalization_mode="mean_std",
+                    mean=tuple(mean),
+                    std=tuple(std),
+                    keys=keys,
+                )
+            )
+    if permute_image:
+        ops.append(PermuteNHWCToNCHW(keys=keys))
 
 
 def build_classification_device_stage(
@@ -151,66 +218,24 @@ def build_classification_device_stage(
         )
     ]
 
-    if apply_aug and eff_photometric is not None:
-        photo_prob = float(_get_subattr(eff_photometric, "probability", 0.5))
-        if photo_prob > 0.0:
-            ops.append(
-                PhotometricDistortionOp(
-                    brightness=float(
-                        _get_subattr(eff_photometric, "brightness", 32.0 / 255.0)
-                    ),
-                    contrast=float(_get_subattr(eff_photometric, "contrast", 0.5)),
-                    saturation=float(_get_subattr(eff_photometric, "saturation", 0.5)),
-                    hue=float(_get_subattr(eff_photometric, "hue", 0.05)),
-                    probability=photo_prob,
-                    image_pad_mode=eff_pad_mode,
-                    image_pad_value=eff_pad_value,
-                )
-            )
-
-    if (
-        apply_aug
-        and eff_augment_type == "color_jitter"
-        and _has_active_color_jitter(eff_color_jitter)
-    ):
-        ops.append(
-            ColorJitterOp(
-                brightness=float(_get_subattr(eff_color_jitter, "brightness", 0.0)),
-                contrast=float(_get_subattr(eff_color_jitter, "contrast", 0.0)),
-                saturation=float(_get_subattr(eff_color_jitter, "saturation", 0.0)),
-                hue=float(_get_subattr(eff_color_jitter, "hue", 0.0)),
-                probability=float(_get_subattr(eff_color_jitter, "probability", 1.0)),
-            )
+    if apply_aug:
+        _append_photometric_or_jitter(
+            ops,
+            photometric=eff_photometric,
+            color_jitter=eff_color_jitter,
+            allow_color_jitter=(eff_augment_type == "color_jitter"),
+            image_pad_mode=eff_pad_mode,
+            image_pad_value=eff_pad_value,
         )
 
-    if eff_normalize:
-        if eff_norm_mode == "per_image":
-            ops.append(
-                NormalizeImage(
-                    normalization_mode="per_image",
-                    mean=None,
-                    std=None,
-                    keys=("image",),
-                )
-            )
-        else:
-            if eff_norm_params is None:
-                raise ValueError(
-                    "`normalization_params` must be provided when "
-                    "`normalize_image=True` and `normalization_mode='mean_std'`."
-                )
-            mean, std = eff_norm_params
-            ops.append(
-                NormalizeImage(
-                    normalization_mode="mean_std",
-                    mean=tuple(mean),
-                    std=tuple(std),
-                    keys=("image",),
-                )
-            )
-
-    if eff_permute:
-        ops.append(PermuteNHWCToNCHW(keys=("image",)))
+    _append_normalize_and_permute(
+        ops,
+        normalize_image=eff_normalize,
+        normalization_params=eff_norm_params,
+        permute_image=eff_permute,
+        keys=("image",),
+        normalization_mode=eff_norm_mode,
+    )
 
     if apply_aug and eff_re_prob > 0.0:
         ops.append(
@@ -351,97 +376,99 @@ def build_dinov2_device_stage(
             )
         )
 
-    if eff_normalize:
-        if eff_norm_params is None:
-            raise ValueError(
-                "`normalization_params` must be provided when `normalize_image=True`."
-            )
-        mean, std = eff_norm_params
-        ops.append(
-            NormalizeImage(
-                normalization_mode="mean_std",
-                mean=tuple(mean),
-                std=tuple(std),
-                keys=image_keys,
-            )
-        )
-
-    if eff_permute:
-        ops.append(PermuteNHWCToNCHW(keys=image_keys))
+    _append_normalize_and_permute(
+        ops,
+        normalize_image=eff_normalize,
+        normalization_params=eff_norm_params,
+        permute_image=eff_permute,
+        keys=image_keys,
+    )
 
     return DeviceStage(tuple(ops))
 
 
-def _append_dense_rgb_ops(
-    ops: list[DeviceOp],
+def _build_dense_device_stage_common(
+    spec: Any,
     *,
     mode: PipelineMode,
+    recorded_geometry: bool,
+    geometry: Any,
     photometric: Any,
     color_jitter: Any,
-    image_pad_mode: PadMode,
-    image_pad_value: tuple[float, ...] | float | None,
     normalize_image: bool,
     normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None,
     permute_image: bool,
-) -> None:
-    if photometric is not None and color_jitter is not None:
+    image_pad_mode: PadMode,
+    image_pad_value: tuple[float, ...] | float | None,
+) -> tuple[list[DeviceOp], Any]:
+    if mode not in get_args(PipelineMode):
+        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
+
+    eff_geometry = _resolve_field(spec, geometry, "geometry", None)
+    eff_photometric = _resolve_field(spec, photometric, "photometric", None)
+    eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    if not recorded_geometry:
+        if eff_photometric is not None:
+            raise ValueError(
+                "build_segmentation_device_stage(recorded_geometry=False) forbids "
+                "photometric."
+            )
+        if eff_color_jitter is not None:
+            raise ValueError(
+                "build_segmentation_device_stage(recorded_geometry=False) forbids "
+                "color_jitter."
+            )
+    if eff_photometric is not None and eff_color_jitter is not None:
         raise ValueError(
             "`photometric` and `color_jitter` are mutually exclusive in dense vision pipelines."
         )
 
-    ops.append(
-        ScaleUint8ToFloat32(
-            keys=("image",),
-            image_pad_value=image_pad_value,
-            image_pad_mode=image_pad_mode,
-        )
+    eff_normalize = bool(_resolve_field(spec, normalize_image, "normalize_image", True))
+    eff_norm_params = _resolve_field(
+        spec, normalization_params, "normalization_params", IMAGENET_NORM
+    )
+    eff_permute = bool(_resolve_field(spec, permute_image, "permute_image", True))
+
+    use_geom = recorded_geometry and eff_geometry is not None
+    default_pad_mode: PadMode = (
+        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
+        if use_geom
+        else "CONSTANT"
+    )
+    default_pad_value = (
+        _get_subattr(eff_geometry, "image_pad_value", None) if use_geom else None
+    )
+    eff_pad_mode: PadMode = (
+        image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
+    )
+    eff_pad_value = (
+        image_pad_value if image_pad_value is not _UNSET else default_pad_value
     )
 
-    if mode == "train":
-        if photometric is not None:
-            photo_prob = float(_get_subattr(photometric, "probability", 0.5))
-            if photo_prob > 0.0:
-                ops.append(
-                    PhotometricDistortionOp(
-                        brightness=float(
-                            _get_subattr(photometric, "brightness", 32.0 / 255.0)
-                        ),
-                        contrast=float(_get_subattr(photometric, "contrast", 0.5)),
-                        saturation=float(_get_subattr(photometric, "saturation", 0.5)),
-                        hue=float(_get_subattr(photometric, "hue", 0.05)),
-                        probability=photo_prob,
-                        image_pad_mode=image_pad_mode,
-                        image_pad_value=image_pad_value,
-                    )
-                )
-        elif _has_active_color_jitter(color_jitter):
-            ops.append(
-                ColorJitterOp(
-                    brightness=float(_get_subattr(color_jitter, "brightness", 0.0)),
-                    contrast=float(_get_subattr(color_jitter, "contrast", 0.0)),
-                    saturation=float(_get_subattr(color_jitter, "saturation", 0.0)),
-                    hue=float(_get_subattr(color_jitter, "hue", 0.0)),
-                    probability=float(_get_subattr(color_jitter, "probability", 1.0)),
-                )
-            )
-
-    if normalize_image:
-        if normalization_params is None:
-            raise ValueError(
-                "`normalization_params` must be provided when `normalize_image=True`."
-            )
-        mean, std = normalization_params
-        ops.append(
-            NormalizeImage(
-                normalization_mode="mean_std",
-                mean=tuple(mean),
-                std=tuple(std),
-                keys=("image",),
-            )
+    ops: list[DeviceOp] = [
+        ScaleUint8ToFloat32(
+            keys=("image",),
+            image_pad_value=eff_pad_value,
+            image_pad_mode=eff_pad_mode,
         )
-
-    if permute_image:
-        ops.append(PermuteNHWCToNCHW(keys=("image",)))
+    ]
+    if mode == "train":
+        _append_photometric_or_jitter(
+            ops,
+            photometric=eff_photometric,
+            color_jitter=eff_color_jitter,
+            allow_color_jitter=(eff_photometric is None),
+            image_pad_mode=eff_pad_mode,
+            image_pad_value=eff_pad_value,
+        )
+    _append_normalize_and_permute(
+        ops,
+        normalize_image=eff_normalize,
+        normalization_params=eff_norm_params,
+        permute_image=eff_permute,
+        keys=("image",),
+    )
+    return ops, eff_geometry
 
 
 def build_segmentation_device_stage(
@@ -466,26 +493,22 @@ def build_segmentation_device_stage(
     ``ExpandTargetIndexMapOp`` as the final op so 4D boolean target masks never inflate
     intermediate HBM.
     """
-    if mode not in get_args(PipelineMode):
-        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
-
     eff_recorded = bool(
         _resolve_field(spec, recorded_geometry, "recorded_geometry", True)
     )
-    eff_geometry = _resolve_field(spec, geometry, "geometry", None)
-    eff_photometric = _resolve_field(spec, photometric, "photometric", None)
-    eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
-    if not eff_recorded:
-        if eff_photometric is not None:
-            raise ValueError(
-                "build_segmentation_device_stage(recorded_geometry=False) forbids "
-                "photometric."
-            )
-        if eff_color_jitter is not None:
-            raise ValueError(
-                "build_segmentation_device_stage(recorded_geometry=False) forbids "
-                "color_jitter."
-            )
+    ops, eff_geometry = _build_dense_device_stage_common(
+        spec,
+        mode=mode,
+        recorded_geometry=eff_recorded,
+        geometry=geometry,
+        photometric=photometric,
+        color_jitter=color_jitter,
+        normalize_image=normalize_image,
+        normalization_params=normalization_params,
+        permute_image=permute_image,
+        image_pad_mode=image_pad_mode,
+        image_pad_value=image_pad_value,
+    )
     eff_emit_targets = bool(
         _resolve_field(
             spec,
@@ -493,41 +516,6 @@ def build_segmentation_device_stage(
             "emit_semantic_targets",
             eff_recorded,
         )
-    )
-    eff_normalize = bool(_resolve_field(spec, normalize_image, "normalize_image", True))
-    eff_norm_params = _resolve_field(
-        spec, normalization_params, "normalization_params", IMAGENET_NORM
-    )
-    eff_permute = bool(_resolve_field(spec, permute_image, "permute_image", True))
-
-    default_pad_mode: PadMode = (
-        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
-        if eff_recorded and eff_geometry is not None
-        else "CONSTANT"
-    )
-    default_pad_value = (
-        _get_subattr(eff_geometry, "image_pad_value", None)
-        if eff_recorded and eff_geometry is not None
-        else None
-    )
-    eff_pad_mode: PadMode = (
-        image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
-    )
-    eff_pad_value = (
-        image_pad_value if image_pad_value is not _UNSET else default_pad_value
-    )
-
-    ops: list[DeviceOp] = []
-    _append_dense_rgb_ops(
-        ops,
-        mode=mode,
-        photometric=eff_photometric,
-        color_jitter=eff_color_jitter,
-        image_pad_mode=eff_pad_mode,
-        image_pad_value=eff_pad_value,
-        normalize_image=eff_normalize,
-        normalization_params=eff_norm_params,
-        permute_image=eff_permute,
     )
 
     if eff_recorded and eff_emit_targets:
@@ -567,49 +555,21 @@ def build_panoptic_device_stage(
     When ``emit_panoptic_targets=True``, appends ``ExpandTargetIndexMapOp`` as the final
     op to expand ``target_index_map: int16[B, H, W]`` into ``targets['masks']``.
     """
-    if mode not in get_args(PipelineMode):
-        raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
-
-    eff_geometry = _resolve_field(spec, geometry, "geometry", None)
-    eff_photometric = _resolve_field(spec, photometric, "photometric", None)
-    eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    ops, _ = _build_dense_device_stage_common(
+        spec,
+        mode=mode,
+        recorded_geometry=True,
+        geometry=geometry,
+        photometric=photometric,
+        color_jitter=color_jitter,
+        normalize_image=normalize_image,
+        normalization_params=normalization_params,
+        permute_image=permute_image,
+        image_pad_mode=image_pad_mode,
+        image_pad_value=image_pad_value,
+    )
     eff_emit_targets = bool(
         _resolve_field(spec, emit_panoptic_targets, "emit_panoptic_targets", True)
-    )
-    eff_normalize = bool(_resolve_field(spec, normalize_image, "normalize_image", True))
-    eff_norm_params = _resolve_field(
-        spec, normalization_params, "normalization_params", IMAGENET_NORM
-    )
-    eff_permute = bool(_resolve_field(spec, permute_image, "permute_image", True))
-
-    default_pad_mode: PadMode = (
-        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
-        if eff_geometry is not None
-        else "CONSTANT"
-    )
-    default_pad_value = (
-        _get_subattr(eff_geometry, "image_pad_value", None)
-        if eff_geometry is not None
-        else None
-    )
-    eff_pad_mode: PadMode = (
-        image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
-    )
-    eff_pad_value = (
-        image_pad_value if image_pad_value is not _UNSET else default_pad_value
-    )
-
-    ops: list[DeviceOp] = []
-    _append_dense_rgb_ops(
-        ops,
-        mode=mode,
-        photometric=eff_photometric,
-        color_jitter=eff_color_jitter,
-        image_pad_mode=eff_pad_mode,
-        image_pad_value=eff_pad_value,
-        normalize_image=eff_normalize,
-        normalization_params=eff_norm_params,
-        permute_image=eff_permute,
     )
 
     if eff_emit_targets:

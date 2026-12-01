@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-import hashlib
 import math
 from numbers import Real
 from typing import Any
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import canonical_config_sha256
 from justdata.vision.host.corruptions.registry import (
     CorruptionDescriptor,
     CorruptionFn,
@@ -102,13 +101,13 @@ class CorruptionStackResult:
 
 def corruption_stack_identity(steps: Sequence[tuple[str, float]]) -> str:
     """Digest of ordered ``(descriptor identity, strength)`` pairs."""
-    payload = canonical_config_json(
+    digest = canonical_config_sha256(
         [
             {"identity": identity, "strength": float(strength)}
             for identity, strength in steps
         ]
     )
-    return f"stack:sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+    return f"stack:sha256:{digest}"
 
 
 def resolve_parameters(name: str, version: str, strength: float) -> dict[str, float]:
@@ -355,18 +354,7 @@ class VisionCorruptionStackTransform:
 
 
 def _horizon_config(horizon: Horizon | None) -> dict[str, float | None] | None:
-    if horizon is None:
-        return None
-    return {
-        "left_row": float(horizon.left_row),
-        "right_row": float(horizon.right_row),
-        "camera_height_m": (
-            None if horizon.camera_height_m is None else float(horizon.camera_height_m)
-        ),
-        "focal_length_px": (
-            None if horizon.focal_length_px is None else float(horizon.focal_length_px)
-        ),
-    }
+    return None if horizon is None else horizon.to_dict()
 
 
 def _strength_descriptor(name: str, version: str) -> CorruptionDescriptor:

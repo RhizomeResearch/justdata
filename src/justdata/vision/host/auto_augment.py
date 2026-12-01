@@ -147,6 +147,43 @@ def _pil_to_mask_array(
     return np.ascontiguousarray(arr)
 
 
+def _apply_spatial_pil_op(
+    img: Image.Image,
+    op_name: str,
+    frac: float,
+    sign: float,
+    *,
+    translate_const: float,
+    rotate_max: float,
+    shear_max: float,
+    resample: Image.Resampling,
+    fillcolor: int | tuple[int, int, int],
+) -> Image.Image:
+    if op_name == "Rotate":
+        return img.rotate(
+            frac * rotate_max * sign,
+            resample=resample,
+            fillcolor=fillcolor,
+        )
+    if op_name == "ShearX":
+        matrix = (1.0, frac * shear_max * sign, 0.0, 0.0, 1.0, 0.0)
+    elif op_name == "ShearY":
+        matrix = (1.0, 0.0, 0.0, frac * shear_max * sign, 1.0, 0.0)
+    elif op_name == "TranslateX":
+        matrix = (1.0, 0.0, frac * translate_const * sign, 0.0, 1.0, 0.0)
+    elif op_name == "TranslateY":
+        matrix = (1.0, 0.0, 0.0, 0.0, 1.0, frac * translate_const * sign)
+    else:
+        return img
+    return img.transform(
+        img.size,
+        Image.Transform.AFFINE,
+        matrix,
+        resample=resample,
+        fillcolor=fillcolor,
+    )
+
+
 def _apply_mask_spatial_op(
     pil_mask: Image.Image,
     op_name: str,
@@ -158,51 +195,17 @@ def _apply_mask_spatial_op(
     shear_max: float,
     mask_fill_value: int,
 ) -> Image.Image:
-    frac = level / _B
-    if op_name == "Rotate":
-        deg = frac * rotate_max * sign
-        return pil_mask.rotate(
-            deg,
-            resample=Image.Resampling.NEAREST,
-            fillcolor=mask_fill_value,
-        )
-    if op_name == "ShearX":
-        shear = frac * shear_max * sign
-        return pil_mask.transform(
-            pil_mask.size,
-            Image.Transform.AFFINE,
-            (1.0, shear, 0.0, 0.0, 1.0, 0.0),
-            resample=Image.Resampling.NEAREST,
-            fillcolor=mask_fill_value,
-        )
-    if op_name == "ShearY":
-        shear = frac * shear_max * sign
-        return pil_mask.transform(
-            pil_mask.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, 0.0, shear, 1.0, 0.0),
-            resample=Image.Resampling.NEAREST,
-            fillcolor=mask_fill_value,
-        )
-    if op_name == "TranslateX":
-        tx = frac * translate_const * sign
-        return pil_mask.transform(
-            pil_mask.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, tx, 0.0, 1.0, 0.0),
-            resample=Image.Resampling.NEAREST,
-            fillcolor=mask_fill_value,
-        )
-    if op_name == "TranslateY":
-        ty = frac * translate_const * sign
-        return pil_mask.transform(
-            pil_mask.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, 0.0, 0.0, 1.0, ty),
-            resample=Image.Resampling.NEAREST,
-            fillcolor=mask_fill_value,
-        )
-    return pil_mask
+    return _apply_spatial_pil_op(
+        pil_mask,
+        op_name,
+        level / _B,
+        sign,
+        translate_const=translate_const,
+        rotate_max=rotate_max,
+        shear_max=shear_max,
+        resample=Image.Resampling.NEAREST,
+        fillcolor=mask_fill_value,
+    )
 
 
 def apply_pil_op(
@@ -226,9 +229,18 @@ def apply_pil_op(
         return ImageOps.autocontrast(img)
     if op_name == "Equalize":
         return ImageOps.equalize(img)
-    if op_name == "Rotate":
-        deg = frac * rotate_max * sign
-        return img.rotate(deg, resample=Image.Resampling.BILINEAR, fillcolor=fill_color)
+    if op_name in RAND_AUGMENT_SPATIAL_OPS:
+        return _apply_spatial_pil_op(
+            img,
+            op_name,
+            frac,
+            sign,
+            translate_const=translate_const,
+            rotate_max=rotate_max,
+            shear_max=shear_max,
+            resample=Image.Resampling.BILINEAR,
+            fillcolor=fill_color,
+        )
     if op_name == "Posterize":
         bits = 8 - int(round(frac * float(posterize_max_bits)))
         bits = max(1, min(8, bits))
@@ -244,42 +256,6 @@ def apply_pil_op(
         return ImageEnhance.Brightness(img).enhance(1.0 + frac * enhance_max * sign)
     if op_name == "Sharpness":
         return ImageEnhance.Sharpness(img).enhance(1.0 + frac * enhance_max * sign)
-    if op_name == "ShearX":
-        shear = frac * shear_max * sign
-        return img.transform(
-            img.size,
-            Image.Transform.AFFINE,
-            (1.0, shear, 0.0, 0.0, 1.0, 0.0),
-            resample=Image.Resampling.BILINEAR,
-            fillcolor=fill_color,
-        )
-    if op_name == "ShearY":
-        shear = frac * shear_max * sign
-        return img.transform(
-            img.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, 0.0, shear, 1.0, 0.0),
-            resample=Image.Resampling.BILINEAR,
-            fillcolor=fill_color,
-        )
-    if op_name == "TranslateX":
-        tx = frac * translate_const * sign
-        return img.transform(
-            img.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, tx, 0.0, 1.0, 0.0),
-            resample=Image.Resampling.BILINEAR,
-            fillcolor=fill_color,
-        )
-    if op_name == "TranslateY":
-        ty = frac * translate_const * sign
-        return img.transform(
-            img.size,
-            Image.Transform.AFFINE,
-            (1.0, 0.0, 0.0, 0.0, 1.0, ty),
-            resample=Image.Resampling.BILINEAR,
-            fillcolor=fill_color,
-        )
     raise ValueError(f"Unknown RA/TA op: {op_name!r}.")
 
 
@@ -416,8 +392,55 @@ def apply_trivial_augment(
     )
 
 
+class _AutoAugmentTransformMixin:
+    """Zero-field mixin sharing host-transform validation and mask-synced invocation."""
+
+    exclude_ops: tuple[str, ...]
+    image_key: str
+    apply_to_mask: bool
+    mask_key: str
+    mask_fill_value: int | None
+
+    def _validate_common_fields(self) -> None:
+        normalized_exclude = tuple(self.exclude_ops)
+        object.__setattr__(self, "exclude_ops", normalized_exclude)
+        _resolve_available_ops(normalized_exclude)
+        if not isinstance(self.image_key, str) or not self.image_key:
+            raise ValueError("image_key must be a non-empty string.")
+        if not isinstance(self.mask_key, str) or not self.mask_key:
+            raise ValueError("mask_key must be a non-empty string.")
+        if self.mask_fill_value is not None and (
+            isinstance(self.mask_fill_value, bool)
+            or not isinstance(self.mask_fill_value, int)
+        ):
+            raise ValueError(
+                f"mask_fill_value must be an integer or None; got {self.mask_fill_value!r}."
+            )
+
+    def _invoke(
+        self,
+        sample: dict[str, Any],
+        rng: np.random.Generator | None,
+        apply_fn: Any,
+    ) -> dict[str, Any]:
+        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
+        gen = _require_rng(rng, type(self).__name__)
+        image = sample[self.image_key]
+        sync_mask = self.apply_to_mask and self.mask_key in sample
+        mask = sample[self.mask_key] if sync_mask else None
+        fill_val = 255 if self.mask_fill_value is None else self.mask_fill_value
+
+        result = apply_fn(image, gen, mask=mask, mask_fill_value=fill_val)
+        if sync_mask:
+            assert isinstance(result, tuple)
+            out_img, out_mask = result
+            return sample | {self.image_key: out_img, self.mask_key: out_mask}
+        assert isinstance(result, np.ndarray)
+        return sample | {self.image_key: result}
+
+
 @dataclass(frozen=True)
-class RandAugment:
+class RandAugment(_AutoAugmentTransformMixin):
     """Picklable HostTransform applying sequential 31-bin Pillow RandAugment."""
 
     num_layers: int = 2
@@ -482,20 +505,7 @@ class RandAugment:
             raise ValueError(
                 f"posterize_max_bits must be an int in [0, 7]; got {self.posterize_max_bits!r}."
             )
-        normalized_exclude = tuple(self.exclude_ops)
-        object.__setattr__(self, "exclude_ops", normalized_exclude)
-        _resolve_available_ops(normalized_exclude)
-        if not isinstance(self.image_key, str) or not self.image_key:
-            raise ValueError("image_key must be a non-empty string.")
-        if not isinstance(self.mask_key, str) or not self.mask_key:
-            raise ValueError("mask_key must be a non-empty string.")
-        if self.mask_fill_value is not None and (
-            isinstance(self.mask_fill_value, bool)
-            or not isinstance(self.mask_fill_value, int)
-        ):
-            raise ValueError(
-                f"mask_fill_value must be an integer or None; got {self.mask_fill_value!r}."
-            )
+        self._validate_common_fields()
 
     @property
     def is_stochastic(self) -> bool:
@@ -508,40 +518,31 @@ class RandAugment:
     ) -> dict[str, Any]:
         if self.num_layers == 0:
             return dict(sample)
-        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
-        gen = _require_rng(rng, "RandAugment")
-        image = sample[self.image_key]
-        sync_mask = self.apply_to_mask and self.mask_key in sample
-        mask = sample[self.mask_key] if sync_mask else None
-        fill_val = 255 if self.mask_fill_value is None else self.mask_fill_value
-
-        result = apply_rand_augment(
-            image,
-            gen,
-            num_layers=self.num_layers,
-            magnitude=self.magnitude,
-            magnitude_std=self.magnitude_std,
-            prob_to_apply=self.prob_to_apply,
-            cutout_const=self.cutout_const,
-            translate_const=self.translate_const,
-            rotate_max=self.rotate_max,
-            shear_max=self.shear_max,
-            enhance_max=self.enhance_max,
-            posterize_max_bits=self.posterize_max_bits,
-            exclude_ops=self.exclude_ops,
-            mask=mask,
-            mask_fill_value=fill_val,
+        return self._invoke(
+            sample,
+            rng,
+            lambda image, gen, *, mask, mask_fill_value: apply_rand_augment(
+                image,
+                gen,
+                num_layers=self.num_layers,
+                magnitude=self.magnitude,
+                magnitude_std=self.magnitude_std,
+                prob_to_apply=self.prob_to_apply,
+                cutout_const=self.cutout_const,
+                translate_const=self.translate_const,
+                rotate_max=self.rotate_max,
+                shear_max=self.shear_max,
+                enhance_max=self.enhance_max,
+                posterize_max_bits=self.posterize_max_bits,
+                exclude_ops=self.exclude_ops,
+                mask=mask,
+                mask_fill_value=mask_fill_value,
+            ),
         )
-        if sync_mask:
-            assert isinstance(result, tuple)
-            out_img, out_mask = result
-            return sample | {self.image_key: out_img, self.mask_key: out_mask}
-        assert isinstance(result, np.ndarray)
-        return sample | {self.image_key: result}
 
 
 @dataclass(frozen=True)
-class TrivialAugment:
+class TrivialAugment(_AutoAugmentTransformMixin):
     """Picklable HostTransform applying one 31-bin TrivialAugment (or Wide) layer."""
 
     wide: bool = False
@@ -562,20 +563,7 @@ class TrivialAugment:
             raise ValueError(
                 f"translate_const must be >= 0.0 or None; got {self.translate_const!r}."
             )
-        normalized_exclude = tuple(self.exclude_ops)
-        object.__setattr__(self, "exclude_ops", normalized_exclude)
-        _resolve_available_ops(normalized_exclude)
-        if not isinstance(self.image_key, str) or not self.image_key:
-            raise ValueError("image_key must be a non-empty string.")
-        if not isinstance(self.mask_key, str) or not self.mask_key:
-            raise ValueError("mask_key must be a non-empty string.")
-        if self.mask_fill_value is not None and (
-            isinstance(self.mask_fill_value, bool)
-            or not isinstance(self.mask_fill_value, int)
-        ):
-            raise ValueError(
-                f"mask_fill_value must be an integer or None; got {self.mask_fill_value!r}."
-            )
+        self._validate_common_fields()
 
     @property
     def is_stochastic(self) -> bool:
@@ -586,29 +574,20 @@ class TrivialAugment:
         sample: dict[str, Any],
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
-        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
-        gen = _require_rng(rng, type(self).__name__)
-        image = sample[self.image_key]
-        sync_mask = self.apply_to_mask and self.mask_key in sample
-        mask = sample[self.mask_key] if sync_mask else None
-        fill_val = 255 if self.mask_fill_value is None else self.mask_fill_value
-
-        result = apply_trivial_augment(
-            image,
-            gen,
-            wide=self.wide,
-            cutout_const=self.cutout_const,
-            translate_const=self.translate_const,
-            exclude_ops=self.exclude_ops,
-            mask=mask,
-            mask_fill_value=fill_val,
+        return self._invoke(
+            sample,
+            rng,
+            lambda image, gen, *, mask, mask_fill_value: apply_trivial_augment(
+                image,
+                gen,
+                wide=self.wide,
+                cutout_const=self.cutout_const,
+                translate_const=self.translate_const,
+                exclude_ops=self.exclude_ops,
+                mask=mask,
+                mask_fill_value=mask_fill_value,
+            ),
         )
-        if sync_mask:
-            assert isinstance(result, tuple)
-            out_img, out_mask = result
-            return sample | {self.image_key: out_img, self.mask_key: out_mask}
-        assert isinstance(result, np.ndarray)
-        return sample | {self.image_key: result}
 
 
 @dataclass(frozen=True)

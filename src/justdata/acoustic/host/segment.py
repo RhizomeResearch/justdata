@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, get_args
 
@@ -15,6 +15,12 @@ from justdata.acoustic.configs import (
     SegmentPadMode,
     TrainSegmentMode,
 )
+from justdata.acoustic.host._signal import (
+    SeedLike,
+    _as_tc as _signal_as_tc,
+    _resolve_rng,
+    _restore_rank,
+)
 from justdata.acoustic.host.adapters import (
     AUDIO,
     DURATION,
@@ -24,15 +30,7 @@ from justdata.acoustic.host.adapters import (
     WAVEFORM_LENGTH,
     infer_duration,
 )
-
-SeedLike = (
-    int
-    | np.integer[Any]
-    | Sequence[int]
-    | np.ndarray
-    | np.random.SeedSequence
-    | np.random.Generator
-)
+from justdata.core.specs import get_config_field as _get_field
 
 VALID_PAD_MODES: frozenset[str] = frozenset(get_args(SegmentPadMode))
 VALID_PAD_POSITIONS: frozenset[str] = frozenset(get_args(PadPosition))
@@ -41,56 +39,14 @@ VALID_EVAL_MODES: frozenset[str] = frozenset(get_args(EvalSegmentMode))
 VALID_DURATION_POLICIES: frozenset[str] = frozenset(get_args(DurationPolicy))
 
 
-def _resolve_rng(
-    rng: np.random.Generator | None,
-    seed: SeedLike | None,
-    *,
-    required_for: str,
-) -> np.random.Generator:
-    if rng is not None:
-        return rng
-    if isinstance(seed, np.random.Generator):
-        return seed
-    if isinstance(seed, np.random.SeedSequence):
-        return np.random.Generator(np.random.PCG64(seed))
-    if seed is not None:
-        if isinstance(seed, (bool, np.bool_)):
-            raise TypeError("seed must be an integer, integer sequence, or Generator.")
-        if isinstance(seed, (int, np.integer)):
-            return np.random.Generator(np.random.PCG64(int(seed)))
-        arr = np.asarray(seed)
-        if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
-            raise TypeError("seed array must have an integer dtype.")
-        entropy = [int(v) & 0xFFFFFFFF for v in arr.reshape(-1).tolist()]
-        return np.random.Generator(np.random.PCG64(np.random.SeedSequence(entropy)))
-    # A fixed fallback seed would silently repeat the same draw on every call.
-    raise ValueError(f"{required_for} is stochastic and requires rng or seed.")
-
-
-def _get_field(config: Any, name: str, default: Any = None) -> Any:
-    if isinstance(config, Mapping):
-        return config.get(name, default)
-    return getattr(config, name, default)
-
-
 def _as_tc(audio: Any) -> tuple[np.ndarray, int]:
-    arr = np.asarray(audio, dtype=np.float32)
-    if arr.ndim == 1:
-        return arr[:, np.newaxis], 1
-    if arr.ndim == 2:
-        return arr, 2
-    raise ValueError(
-        f"Waveform segmentation expects rank-1 [T] or rank-2 [T, C] audio; "
-        f"got shape {tuple(arr.shape)}."
+    return _signal_as_tc(
+        audio,
+        error_message=(
+            "Waveform segmentation expects rank-1 [T] or rank-2 [T, C] audio; "
+            f"got shape {tuple(np.asarray(audio).shape)}."
+        ),
     )
-
-
-def _restore_rank(
-    audio: np.ndarray, rank: int, *, squeeze_mono: bool = False
-) -> np.ndarray:
-    if rank == 1 or (squeeze_mono and audio.shape[-1] == 1):
-        return np.ascontiguousarray(audio[..., 0], dtype=np.float32)
-    return np.ascontiguousarray(audio, dtype=np.float32)
 
 
 def min_reflect_stft_length(n_fft: int) -> int:
@@ -563,6 +519,40 @@ def segment_waveform(
     raise ValueError(f"Unknown segment mode: {mode!r}")
 
 
+def _pack_segmented_sample(
+    sample: Mapping[str, Any],
+    segmented: Mapping[str, Any],
+    *,
+    audio_key: str,
+    sample_rate: int,
+    is_multi_view: bool,
+) -> dict[str, Any]:
+    raw_metadata = sample.get(METADATA)
+    metadata = dict(raw_metadata) if isinstance(raw_metadata, Mapping) else {}
+    if "original_duration" not in metadata and DURATION in sample:
+        metadata["original_duration"] = sample[DURATION]
+    view_meta = segmented[METADATA]
+
+    out_audio = segmented[AUDIO]
+    time_axis = 1 if is_multi_view else 0
+    if not is_multi_view:
+        # Keep sample["metadata"] strictly scalar for ArrowRecordWriter compatibility.
+        metadata["view_start_time"] = np.float32(view_meta["view_start_time"][0])
+        metadata["view_end_time"] = np.float32(view_meta["view_end_time"][0])
+        metadata["view_index"] = np.int32(view_meta["view_index"][0])
+    duration = infer_duration(int(out_audio.shape[time_axis]), sample_rate)
+    metadata[DURATION] = duration
+
+    result = dict(sample)
+    result[audio_key] = out_audio
+    result[WAVEFORM_LENGTH] = segmented[WAVEFORM_LENGTH]
+    result[DURATION] = duration
+    result[METADATA] = metadata
+    if is_multi_view:
+        result["view_metadata"] = view_meta
+    return result
+
+
 @dataclass(frozen=True)
 class SegmentWaveformTransform:
     """Picklable ``HostTransform`` segmenting/padding waveforms and emitting ``waveform_length``."""
@@ -709,33 +699,13 @@ class SegmentWaveformTransform:
             squeeze_mono=self.squeeze_mono,
         )
 
-        raw_metadata = sample.get(METADATA)
-        metadata = dict(raw_metadata) if isinstance(raw_metadata, Mapping) else {}
-        if "original_duration" not in metadata and DURATION in sample:
-            metadata["original_duration"] = sample[DURATION]
-        view_meta = segmented[METADATA]
-
-        out_audio = segmented[AUDIO]
-        is_multi_view = self.effective_mode in {"multi_crop", "sliding"}
-        if is_multi_view:
-            time_axis = 1
-        else:
-            time_axis = 0
-            # Keep sample["metadata"] strictly scalar for ArrowRecordWriter compatibility.
-            metadata["view_start_time"] = np.float32(view_meta["view_start_time"][0])
-            metadata["view_end_time"] = np.float32(view_meta["view_end_time"][0])
-            metadata["view_index"] = np.int32(view_meta["view_index"][0])
-        duration = infer_duration(int(out_audio.shape[time_axis]), sample_rate)
-        metadata[DURATION] = duration
-
-        result = dict(sample)
-        result[self.audio_key] = out_audio
-        result[WAVEFORM_LENGTH] = segmented[WAVEFORM_LENGTH]
-        result[DURATION] = duration
-        result[METADATA] = metadata
-        if is_multi_view:
-            result["view_metadata"] = view_meta
-        return result
+        return _pack_segmented_sample(
+            sample,
+            segmented,
+            audio_key=self.audio_key,
+            sample_rate=sample_rate,
+            is_multi_view=self.effective_mode in {"multi_crop", "sliding"},
+        )
 
 
 __all__ = [

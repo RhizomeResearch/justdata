@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -51,17 +50,14 @@ def load_dense_from_files(
     All JAX / device imports stay strictly lazy inside this function so importing
     ``justdata.vision.pipelines`` preserves host firewall isolation.
     """
-    import jax
-    import jax.numpy as jnp
     import numpy as np
 
-    from justdata.core.engine import compute_epoch_cardinality
-    from justdata.core.executed_config import ExecutedConfig, canonical_config_json
+    from justdata.core.executed_config import canonical_config_sha256
     from justdata.core.metadata import validate_sidecar_usage
     from justdata.core.protocols import HostTransform
     from justdata.core.replay import collect_backend_versions
     from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-    from justdata.jax.loader import PipelineBundle, _specialize_schema, load
+    from justdata.jax.loader import _assemble_pipeline_bundle, load
     from justdata.jax.topology import topology_from_jax
     from justdata.vision.host.geometry import (
         DenseGeometryConfig,
@@ -120,13 +116,13 @@ def load_dense_from_files(
         eval_canvas=spec.eval_canvas,
         fixed_eval_canvas=True,
     )
+    resolved_options = (
+        LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)
+        if loader_options is None
+        else loader_options
+    )
 
     if seeds is None:
-        resolved_options = (
-            LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)
-            if loader_options is None
-            else loader_options
-        )
         return load(
             source,
             None,
@@ -139,11 +135,6 @@ def load_dense_from_files(
 
     # Explicit per-file seeds replay deterministic training geometry in input order
     # (or under caller-supplied LoaderOptions).
-    resolved_options = (
-        LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)
-        if loader_options is None
-        else loader_options
-    )
     if not isinstance(resolved_options, LoaderOptions):
         raise TypeError(
             f"loader_options must be LoaderOptions or None; got {type(resolved_options).__name__}."
@@ -210,77 +201,25 @@ def load_dense_from_files(
         view_descriptors=(),
         layout=train_plan.layout,
     )
-
-    cardinality = compute_epoch_cardinality(
-        len(source),
-        global_batch_size=resolved_options.global_batch_size,
-        drop_remainder=resolved_options.effective_drop_remainder,
-    )
-    host_batch_size = resolved_topology.host_batch_size(
-        resolved_options.global_batch_size
-    )
-    host_schema = _specialize_schema(seeded_plan.host_schema, host_batch_size)
-    device_schema = _specialize_schema(
-        seeded_plan.device_schema, resolved_options.global_batch_size
-    )
-    backend_versions = collect_backend_versions(spec.backend_versions())
-    run_key = jax.random.fold_in(
-        jax.random.key(resolved_options.seed),
-        jnp.uint32(resolved_options.view),
-    )
-
     source_descriptor = {
         "sources": [type(source).__name__],
         "splits": [],
         "source_digest": source.source_digest(),
         "num_examples": len(source),
         "is_admitted_inventory": False,
-        "record_seeds_sha256": hashlib.sha256(
-            canonical_config_json(view_transform.record_seeds).encode("utf-8")
-        ).hexdigest(),
+        "record_seeds_sha256": canonical_config_sha256(view_transform.record_seeds),
     }
-    sidecar_descriptor = (
-        None
-        if sidecar is None
-        else {
-            "immutable": sidecar.immutable,
-            "path": None if sidecar.path is None else str(sidecar.path),
-            "policy": sidecar.policy,
-        }
-    )
-    executed_config = ExecutedConfig.from_v2(
-        spec=spec,
-        source=source_descriptor,
+    return _assemble_pipeline_bundle(
+        source,
+        spec,
+        seeded_plan,
         loader_options=resolved_options,
         topology=resolved_topology,
-        backend_versions=backend_versions,
-        pre_filter=None,
-        pre_filter_digest=None,
-        mixing_scope=resolved_options.mixing_scope,
-        cache=None,
-        sidecar=sidecar_descriptor,
-        host_schema=host_schema,
-        device_schema=device_schema,
-    )
-    return PipelineBundle(
-        mode=resolved_options.mode,
-        spec=spec,
-        topology=resolved_topology,
-        config=executed_config,
-        cardinality=cardinality,
-        run_key=run_key,
-        host_schema=host_schema,
-        device_schema=device_schema,
-        device_transform=seeded_plan.device,
-        _source=source,
-        _plan=seeded_plan,
-        _loader_options=resolved_options,
-        _sidecar=sidecar,
-        _bound_epoch=None,
-        _bound_epoch_is_replay=False,
-        _start_batch=0,
-        _source_name=type(source).__name__,
-        _split_name="",
+        source_descriptor=source_descriptor,
+        backend_versions=collect_backend_versions(spec.backend_versions()),
+        sidecar=sidecar,
+        source_name=type(source).__name__,
+        split_name="",
     )
 
 

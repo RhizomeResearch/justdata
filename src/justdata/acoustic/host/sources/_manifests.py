@@ -2,14 +2,72 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import csv
 import json
+import os
 from pathlib import Path
+from typing import Any
 
-from justdata.acoustic.host.adapters import SPLIT
+from justdata.acoustic.host.adapters import (
+    DURATION,
+    METADATA,
+    ORIGINAL_SAMPLE_RATE,
+    SAMPLE_RATE,
+    SPLIT,
+    WAVEFORM,
+    infer_duration,
+    slice_waveform_window,
+)
 
 _SPLIT_COLUMNS: tuple[str, ...] = (SPLIT, "subset", "partition")
+
+
+def _resolve_manifest_audio_path(
+    value: str,
+    manifest_path: Path,
+    data_dir: str | os.PathLike[str] | None,
+) -> str:
+    """Resolve an audio file path relative to the manifest directory or ``data_dir``."""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return os.fspath(path)
+    manifest_relative = manifest_path.parent / path
+    if manifest_relative.exists() or data_dir is None:
+        return os.fspath(manifest_relative)
+    return os.fspath(Path(data_dir).expanduser() / path)
+
+
+def _decode_manifest_audio_record(
+    path: str,
+    *,
+    start_time: float,
+    end_time: float,
+    meta: Mapping[str, Any],
+    max_samples: int | None,
+    allow_ffmpeg: bool,
+) -> dict[str, Any]:
+    """Decode and window a manifest audio file into a canonical record dict."""
+    from justdata.acoustic.host.decoding import AudioDecoder
+
+    decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
+    waveform, sample_rate = decoder.decode_file(path)
+    waveform = slice_waveform_window(
+        waveform,
+        int(sample_rate),
+        start_time,
+        end_time,
+    )
+    duration = infer_duration(int(waveform.shape[0]), int(sample_rate))
+    record_meta = dict(meta)
+    record_meta[ORIGINAL_SAMPLE_RATE] = sample_rate
+    record_meta[DURATION] = duration
+    return {
+        WAVEFORM: waveform,
+        SAMPLE_RATE: sample_rate,
+        DURATION: duration,
+        METADATA: record_meta,
+    }
 
 
 def _read_manifest(path: Path) -> tuple[list[dict[str, str]], set[str]]:
@@ -58,4 +116,9 @@ def _require_uniform_split_values(
         )
 
 
-__all__ = ["_read_manifest", "_require_uniform_split_values"]
+__all__ = [
+    "_decode_manifest_audio_record",
+    "_read_manifest",
+    "_require_uniform_split_values",
+    "_resolve_manifest_audio_path",
+]

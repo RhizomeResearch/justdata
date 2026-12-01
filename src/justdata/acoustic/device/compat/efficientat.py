@@ -2,47 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
 import jax
-import jax.numpy as jnp
 
+from justdata.acoustic.configs import _to_plain_dict
 from justdata.acoustic.device.frontends.log import compress_log
 from justdata.acoustic.device.frontends.mel import (
     apply_mel_filterbank,
     mel_weight_matrix,
 )
-from justdata.acoustic.device.frontends.stft import stft_power_spectrogram
+from justdata.acoustic.device.frontends.stft import (
+    _vmap_waveform_frontend,
+    stft_power_spectrogram,
+)
 from justdata.acoustic.device.normalization import apply_feature_normalization
 from justdata.core.executed_config import canonical_config_json
 from justdata.core.protocols import OpScope
-
-
-def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _to_plain_dict(obj: Any) -> dict[str, Any]:
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    if isinstance(obj, Mapping):
-        return {
-            str(k): _to_plain_dict(v)
-            if (
-                isinstance(v, Mapping)
-                or (dataclasses.is_dataclass(v) and not isinstance(v, type))
-            )
-            else v
-            for k, v in obj.items()
-        }
-    raise TypeError(f"Expected a FrontendConfig or mapping, got {type(obj).__name__}.")
+from justdata.core.specs import get_config_field as _get_field
 
 
 def efficientat_logmel(
@@ -120,37 +98,16 @@ class EfficientATLogMelOp:
         key: Any = None,
     ) -> dict[str, Any]:
         del key
-        if self.waveform_key not in batch:
-            raise KeyError(
-                f"EfficientATLogMelOp waveform key {self.waveform_key!r} not "
-                f"found in device batch; available keys: {sorted(batch)}."
-            )
-
-        wf = jnp.asarray(batch[self.waveform_key], dtype=jnp.float32)
         cfg = self.frontend
         apply_norm = self.apply_norm
-
-        def _single(x: jax.Array) -> jax.Array:
-            return efficientat_logmel(x, cfg, apply_norm=apply_norm)
-
-        if self.has_view_axis or wf.ndim == 4:
-            if wf.ndim not in (3, 4):
-                raise ValueError(
-                    "Multi-view EfficientATLogMelOp expects waveform shape "
-                    f"[B, V, T] or [B, V, T, C], got {wf.shape}."
-                )
-            features = jax.vmap(jax.vmap(_single))(wf)
-        elif wf.ndim in (2, 3):
-            features = jax.vmap(_single)(wf)
-        else:
-            raise ValueError(
-                "EfficientATLogMelOp expects waveform shape [B, T], [B, T, C], "
-                f"[B, V, T], or [B, V, T, C], got {wf.shape}."
-            )
-
-        out = dict(batch)
-        out[self.output_key] = features
-        return out
+        return _vmap_waveform_frontend(
+            batch,
+            op_name=type(self).__name__,
+            waveform_key=self.waveform_key,
+            output_key=self.output_key,
+            has_view_axis=self.has_view_axis,
+            fn=lambda x: efficientat_logmel(x, cfg, apply_norm=apply_norm),
+        )
 
 
 __all__ = [

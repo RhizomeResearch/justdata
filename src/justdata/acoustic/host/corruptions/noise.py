@@ -8,11 +8,9 @@ from typing import Any
 
 import numpy as np
 
-from justdata.acoustic.host._signal import _add_at_snr, _normalize_noise, _pink_noise
+from justdata.acoustic.host._signal import _add_at_snr, _colored_noise_from_rng
 from justdata.acoustic.host.corruptions.registry import (
     SeedLike,
-    _as_tc,
-    _restore_rank,
     _rng_from_seed,
     _severity_value,
     _split_seed,
@@ -26,18 +24,7 @@ BACKGROUND_NOISE_SNR_DB: dict[int, int] = {1: 25, 2: 18, 3: 12, 4: 6, 5: 0}
 
 
 def _colored_noise(shape: tuple[int, ...], seed: SeedLike, kind: str) -> np.ndarray:
-    gen = _rng_from_seed(seed)
-    noise = gen.standard_normal(size=shape, dtype=np.float32)
-    if kind == "white":
-        return _normalize_noise(noise)
-
-    audio, rank = _as_tc(noise)
-    if kind == "brown":
-        brown = np.cumsum(audio.astype(np.float64), axis=0).astype(np.float32)
-        return _restore_rank(_normalize_noise(brown), rank)
-    if kind != "pink":
-        raise ValueError("noise kind must be one of 'white', 'pink', or 'brown'.")
-    return _restore_rank(_pink_noise(audio), rank)
+    return _colored_noise_from_rng(shape, _rng_from_seed(seed), kind)
 
 
 def _add_colored_noise(

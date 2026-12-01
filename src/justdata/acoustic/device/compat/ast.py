@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import dataclasses
 from dataclasses import dataclass
 import math
 from typing import Any, get_args
@@ -11,13 +9,20 @@ from typing import Any, get_args
 import jax
 import jax.numpy as jnp
 
+from justdata.acoustic.configs import _to_plain_dict
+from justdata.acoustic.device.augment.spectrogram import (
+    _apply_per_sample_masked,
+    _apply_span_mask_1d,
+)
 from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
+from justdata.acoustic.device.frontends.stft import _vmap_waveform_frontend
 from justdata.acoustic.device.labels import (
     LabelMixMode,
     blend_prepared_labels,
-    is_sparse_int_labels,
+    prepare_batch_labels_for_mixing,
     prepare_labels_for_mixing,
 )
+from justdata.acoustic.device.layouts import pad_or_crop_time
 from justdata.acoustic.host.segment import ast_waveform_buffer_length
 from justdata.acoustic.presets import (
     AST_MIX_LABEL,
@@ -36,59 +41,9 @@ from justdata.jax.mixing import (
 from justdata.jax.prng import require_key
 
 
-def _to_plain_dict(obj: Any) -> dict[str, Any]:
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    if isinstance(obj, Mapping):
-        return {
-            str(k): _to_plain_dict(v)
-            if (
-                isinstance(v, Mapping)
-                or (dataclasses.is_dataclass(v) and not isinstance(v, type))
-            )
-            else v
-            for k, v in obj.items()
-        }
-    raise TypeError(f"Expected a FrontendConfig or mapping, got {type(obj).__name__}.")
-
-
-def _resolve_sample_keys(
-    key: jax.Array | None,
-    batch_size: int,
-    op_name: str,
-) -> jax.Array:
-    """Accept either ``Key[B]`` from ``DeviceStage`` or a single scalar PRNG key."""
-    resolved = require_key(key, op_name)
-    if jax.dtypes.issubdtype(resolved.dtype, jax.dtypes.prng_key):
-        if resolved.ndim == 0:
-            return jax.random.split(resolved, batch_size)
-        if resolved.ndim == 1 and resolved.shape[0] == batch_size:
-            return resolved
-        raise ValueError(
-            f"{op_name} expected a scalar PRNG key or Key[{batch_size}], "
-            f"got shape {resolved.shape}."
-        )
-    if resolved.ndim == 1 and resolved.shape == (2,):
-        return jax.random.split(resolved, batch_size)
-    if resolved.ndim == 2 and resolved.shape == (batch_size, 2):
-        return resolved
-    raise ValueError(
-        f"{op_name} expected a PRNG key of shape (2,) or ({batch_size}, 2), "
-        f"got shape {resolved.shape}."
-    )
-
-
 def ast_pad_or_crop_fbank(fbank: jax.Array, target_length: int) -> jax.Array:
     """Right-pad with zeros or front-crop ``[T, F, C]`` AST fbank to ``target_length``."""
-    arr = jnp.asarray(fbank)
-    current = arr.shape[0]
-    if current >= target_length:
-        return arr[:target_length]
-    return jnp.pad(
-        arr,
-        ((0, target_length - current), (0, 0), (0, 0)),
-        mode="constant",
-    )
+    return pad_or_crop_time(fbank, target_length, time_axis=0)
 
 
 def ast_normalize_fbank(fbank: jax.Array, mean: float, std: float) -> jax.Array:
@@ -118,6 +73,36 @@ def _sample_mask_span(
     return start, width
 
 
+def _ast_span_mask(
+    fbank: jax.Array,
+    *,
+    axis: int,
+    max_width: int,
+    key: jax.Array | None,
+    start: int | jax.Array | None,
+    width: int | jax.Array | None,
+) -> jax.Array:
+    arr = jnp.asarray(fbank)
+    if max_width <= 0:
+        return arr
+    if start is None or width is None:
+        if key is None:
+            raise ValueError("key is required when start/width are not specified")
+        sampled_start, sampled_width = _sample_mask_span(
+            arr.shape[axis], max_width, key
+        )
+    else:
+        sampled_start = jnp.asarray(start, dtype=jnp.int32)
+        sampled_width = jnp.asarray(width, dtype=jnp.int32)
+    return _apply_span_mask_1d(
+        arr,
+        axis=axis,
+        start=sampled_start,
+        width=sampled_width,
+        fill=jnp.zeros((), dtype=arr.dtype),
+    )
+
+
 def ast_frequency_mask(
     fbank: jax.Array,
     *,
@@ -127,20 +112,9 @@ def ast_frequency_mask(
     width: int | jax.Array | None = None,
 ) -> jax.Array:
     """Zero-mask a contiguous frequency span on ``[T, F, C]`` AST fbank."""
-    arr = jnp.asarray(fbank)
-    if max_width <= 0:
-        return arr
-    freq = arr.shape[1]
-    if start is None or width is None:
-        if key is None:
-            raise ValueError("key is required when start/width are not specified")
-        sampled_start, sampled_width = _sample_mask_span(freq, max_width, key)
-    else:
-        sampled_start = jnp.asarray(start, dtype=jnp.int32)
-        sampled_width = jnp.asarray(width, dtype=jnp.int32)
-    positions = jnp.arange(freq, dtype=jnp.int32)
-    mask = (positions >= sampled_start) & (positions < sampled_start + sampled_width)
-    return jnp.where(mask[None, :, None], jnp.zeros((), dtype=arr.dtype), arr)
+    return _ast_span_mask(
+        fbank, axis=1, max_width=max_width, key=key, start=start, width=width
+    )
 
 
 def ast_time_mask(
@@ -152,20 +126,9 @@ def ast_time_mask(
     width: int | jax.Array | None = None,
 ) -> jax.Array:
     """Zero-mask a contiguous time span on ``[T, F, C]`` AST fbank."""
-    arr = jnp.asarray(fbank)
-    if max_width <= 0:
-        return arr
-    time = arr.shape[0]
-    if start is None or width is None:
-        if key is None:
-            raise ValueError("key is required when start/width are not specified")
-        sampled_start, sampled_width = _sample_mask_span(time, max_width, key)
-    else:
-        sampled_start = jnp.asarray(start, dtype=jnp.int32)
-        sampled_width = jnp.asarray(width, dtype=jnp.int32)
-    positions = jnp.arange(time, dtype=jnp.int32)
-    mask = (positions >= sampled_start) & (positions < sampled_start + sampled_width)
-    return jnp.where(mask[:, None, None], jnp.zeros((), dtype=arr.dtype), arr)
+    return _ast_span_mask(
+        fbank, axis=0, max_width=max_width, key=key, start=start, width=width
+    )
 
 
 def ast_specaugment(
@@ -350,34 +313,14 @@ class ASTMixWaveformsOp:
         object.__setattr__(self, "alpha", float(self.alpha))
 
     def _prepare_batch_labels(self, batch: dict[str, Any]) -> dict[str, Any]:
-        if self.label_key not in batch:
-            return dict(batch)
-        raw_labels = jnp.asarray(batch[self.label_key])
-        was_sparse = is_sparse_int_labels(raw_labels, self.num_classes)
-        prepared = prepare_labels_for_mixing(
-            raw_labels,
+        return prepare_batch_labels_for_mixing(
+            batch,
+            label_key=self.label_key,
             label_mode=self.label_mode,
             num_classes=self.num_classes,
-            label_smoothing=self.label_smoothing
-            if self.label_mode == "single_label"
-            else 0.0,
+            label_smoothing=self.label_smoothing,
             bce_target=self.bce_target,
         )
-        if "padding_mask" in batch:
-            mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            broadcast = (mask.shape[0],) + (1,) * (prepared.ndim - 1)
-            if was_sparse:
-                prepared = jnp.where(
-                    mask.reshape(broadcast), prepared, jnp.zeros_like(prepared)
-                )
-            elif (
-                raw_labels.shape == prepared.shape
-                and raw_labels.dtype == prepared.dtype
-            ):
-                prepared = jnp.where(mask.reshape(broadcast), prepared, raw_labels)
-        out = dict(batch)
-        out[self.label_key] = prepared
-        return out
 
     def __call__(
         self,
@@ -572,59 +515,16 @@ class ASTKaldiFbankOp:
         key: Any = None,
     ) -> dict[str, Any]:
         del key
-        if self.waveform_key not in batch:
-            raise KeyError(
-                f"ASTKaldiFbankOp waveform key {self.waveform_key!r} not "
-                f"found in device batch; available keys: {sorted(batch)}."
-            )
-
-        wf = jnp.asarray(batch[self.waveform_key], dtype=jnp.float32)
-        wf_len = batch.get(self.waveform_length_key)
         cfg = self.frontend
-
-        if self.has_view_axis or wf.ndim == 4:
-            if wf.ndim not in (3, 4):
-                raise ValueError(
-                    "Multi-view ASTKaldiFbankOp expects waveform shape "
-                    f"[B, V, T] or [B, V, T, C], got {wf.shape}."
-                )
-            if wf_len is None:
-                features = jax.vmap(jax.vmap(lambda x: ast_kaldi_fbank(x, cfg)))(wf)
-            else:
-                len_arr = jnp.asarray(wf_len, dtype=jnp.int32)
-                if len_arr.ndim == 2:
-                    features = jax.vmap(
-                        jax.vmap(
-                            lambda x, ln: ast_kaldi_fbank(x, cfg, waveform_length=ln)
-                        )
-                    )(wf, len_arr)
-                elif len_arr.ndim == 1:
-                    features = jax.vmap(
-                        lambda views, ln: jax.vmap(
-                            lambda x: ast_kaldi_fbank(x, cfg, waveform_length=ln)
-                        )(views)
-                    )(wf, len_arr)
-                else:
-                    raise ValueError(
-                        f"Unsupported waveform_length shape {len_arr.shape} for multi-view AST."
-                    )
-        elif wf.ndim in (2, 3):
-            if wf_len is None:
-                features = jax.vmap(lambda x: ast_kaldi_fbank(x, cfg))(wf)
-            else:
-                len_arr = jnp.asarray(wf_len, dtype=jnp.int32)
-                features = jax.vmap(
-                    lambda x, ln: ast_kaldi_fbank(x, cfg, waveform_length=ln)
-                )(wf, len_arr)
-        else:
-            raise ValueError(
-                "ASTKaldiFbankOp expects waveform shape [B, T], [B, T, C], "
-                f"[B, V, T], or [B, V, T, C], got {wf.shape}."
-            )
-
-        out = dict(batch)
-        out[self.output_key] = features
-        return out
+        return _vmap_waveform_frontend(
+            batch,
+            op_name="ASTKaldiFbankOp",
+            waveform_key=self.waveform_key,
+            waveform_length_key=self.waveform_length_key,
+            output_key=self.output_key,
+            has_view_axis=self.has_view_axis,
+            fn=lambda x, ln=None: ast_kaldi_fbank(x, cfg, waveform_length=ln),
+        )
 
 
 @dataclass(frozen=True)
@@ -696,24 +596,17 @@ class ASTSpecAugmentOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if self.feature_key not in batch:
-            return dict(batch)
-        arr = jnp.asarray(batch[self.feature_key])
         if self.freqm == 0 and self.timem == 0:
             return dict(batch)
-        sample_keys = _resolve_sample_keys(key, arr.shape[0], type(self).__name__)
         freqm = self.freqm
         timem = self.timem
-        augmented = jax.vmap(
-            lambda x, k: ast_specaugment(x, freqm=freqm, timem=timem, key=k)
-        )(arr, sample_keys)
-        if "padding_mask" in batch:
-            mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            bcast = (mask.shape[0],) + (1,) * (arr.ndim - 1)
-            augmented = jnp.where(mask.reshape(bcast), augmented, arr)
-        out = dict(batch)
-        out[self.feature_key] = augmented
-        return out
+        return _apply_per_sample_masked(
+            batch,
+            self.feature_key,
+            key,
+            type(self).__name__,
+            lambda x, k: ast_specaugment(x, freqm=freqm, timem=timem, key=k),
+        )
 
 
 @dataclass(frozen=True)
@@ -774,20 +667,13 @@ class ASTAddNoiseAndRollOp:
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if self.feature_key not in batch:
-            return dict(batch)
-        arr = jnp.asarray(batch[self.feature_key])
-        sample_keys = _resolve_sample_keys(key, arr.shape[0], type(self).__name__)
-        augmented = jax.vmap(lambda x, k: ast_add_noise_and_roll(x, key=k))(
-            arr, sample_keys
+        return _apply_per_sample_masked(
+            batch,
+            self.feature_key,
+            key,
+            type(self).__name__,
+            lambda x, k: ast_add_noise_and_roll(x, key=k),
         )
-        if "padding_mask" in batch:
-            mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
-            bcast = (mask.shape[0],) + (1,) * (arr.ndim - 1)
-            augmented = jnp.where(mask.reshape(bcast), augmented, arr)
-        out = dict(batch)
-        out[self.feature_key] = augmented
-        return out
 
 
 __all__ = [

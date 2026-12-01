@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 
 from justdata.core.protocols import OpScope
-from justdata.jax.prng import require_key
+from justdata.jax.prng import require_key, resolve_sample_keys
 
 SpectrogramLayout = Literal["tf", "ft", "tfc", "cft"]
 BatchSpectrogramLayout = Literal["tf", "ft", "tfc", "cft", "btf", "bft", "btfc", "bcft"]
@@ -38,32 +38,6 @@ def _validate_nonneg_int(value: int | None, *, name: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"`{name}` must be a non-negative int or None, got {value!r}.")
     return value
-
-
-def _resolve_sample_keys(
-    key: jax.Array | None,
-    batch_size: int,
-    op_name: str,
-) -> jax.Array:
-    """Accept either ``Key[B]`` from ``DeviceStage`` or a single scalar PRNG key."""
-    resolved = require_key(key, op_name)
-    if jax.dtypes.issubdtype(resolved.dtype, jax.dtypes.prng_key):
-        if resolved.ndim == 0:
-            return jax.random.split(resolved, batch_size)
-        if resolved.ndim == 1 and resolved.shape[0] == batch_size:
-            return resolved
-        raise ValueError(
-            f"{op_name} expected a scalar PRNG key or Key[{batch_size}], "
-            f"got shape {resolved.shape}."
-        )
-    if resolved.ndim == 1 and resolved.shape == (2,):
-        return jax.random.split(resolved, batch_size)
-    if resolved.ndim == 2 and resolved.shape == (batch_size, 2):
-        return resolved
-    raise ValueError(
-        f"{op_name} expected a PRNG key of shape (2,) or ({batch_size}, 2), "
-        f"got shape {resolved.shape}."
-    )
 
 
 def _uniform_int_inclusive(
@@ -234,6 +208,21 @@ def _sample_span(
     return start, width
 
 
+def _apply_span_mask_1d(
+    x: jax.Array,
+    *,
+    axis: int,
+    start: jax.Array,
+    width: jax.Array,
+    fill: jax.Array,
+) -> jax.Array:
+    positions = jnp.arange(x.shape[axis], dtype=jnp.int32)
+    mask = (positions >= start) & (positions < start + width)
+    bcast = [1] * x.ndim
+    bcast[axis] = x.shape[axis]
+    return jnp.where(mask.reshape(bcast), fill, x)
+
+
 def _apply_prob(
     orig: jax.Array,
     candidate: jax.Array,
@@ -270,11 +259,8 @@ def frequency_mask(
         require_key(key, "frequency_mask"), 3
     )
     fill = _fill_scalar(x, fill_value)
-    freq = x.shape[1]
-    start, width = _sample_span(freq, max_width, width_key, start_key)
-    positions = jnp.arange(freq, dtype=jnp.int32)
-    mask = (positions >= start) & (positions < start + width)
-    masked = jnp.where(mask[None, :, None], fill, x)
+    start, width = _sample_span(x.shape[1], max_width, width_key, start_key)
+    masked = _apply_span_mask_1d(x, axis=1, start=start, width=width, fill=fill)
     return _restore_from_tfc(_apply_prob(x, masked, prob, gate_key), resolved_layout)
 
 
@@ -296,11 +282,8 @@ def time_mask(
 
     gate_key, width_key, start_key = jax.random.split(require_key(key, "time_mask"), 3)
     fill = _fill_scalar(x, fill_value)
-    time = x.shape[0]
-    start, width = _sample_span(time, max_width, width_key, start_key)
-    positions = jnp.arange(time, dtype=jnp.int32)
-    mask = (positions >= start) & (positions < start + width)
-    masked = jnp.where(mask[:, None, None], fill, x)
+    start, width = _sample_span(x.shape[0], max_width, width_key, start_key)
+    masked = _apply_span_mask_1d(x, axis=0, start=start, width=width, fill=fill)
     return _restore_from_tfc(_apply_prob(x, masked, prob, gate_key), resolved_layout)
 
 
@@ -336,22 +319,16 @@ def spec_augment(
     cur = x
 
     if freq_mask_max_width > 0 and num_freq_masks > 0:
-        freq = cur.shape[1]
-        freq_positions = jnp.arange(freq, dtype=jnp.int32)
         for fk in jax.random.split(freq_root, num_freq_masks):
             wk, sk = jax.random.split(fk, 2)
-            start, width = _sample_span(freq, freq_mask_max_width, wk, sk)
-            mask = (freq_positions >= start) & (freq_positions < start + width)
-            cur = jnp.where(mask[None, :, None], fill, cur)
+            start, width = _sample_span(cur.shape[1], freq_mask_max_width, wk, sk)
+            cur = _apply_span_mask_1d(cur, axis=1, start=start, width=width, fill=fill)
 
     if time_mask_max_width > 0 and num_time_masks > 0:
-        time = cur.shape[0]
-        time_positions = jnp.arange(time, dtype=jnp.int32)
         for tk in jax.random.split(time_root, num_time_masks):
             wk, sk = jax.random.split(tk, 2)
-            start, width = _sample_span(time, time_mask_max_width, wk, sk)
-            mask = (time_positions >= start) & (time_positions < start + width)
-            cur = jnp.where(mask[:, None, None], fill, cur)
+            start, width = _sample_span(cur.shape[0], time_mask_max_width, wk, sk)
+            cur = _apply_span_mask_1d(cur, axis=0, start=start, width=width, fill=fill)
 
     return _restore_from_tfc(_apply_prob(x, cur, prob, gate_key), resolved_layout)
 
@@ -532,7 +509,7 @@ def _apply_per_sample_masked(
     if feature_key not in batch:
         return dict(batch)
     arr = jnp.asarray(batch[feature_key])
-    sample_keys = _resolve_sample_keys(key, arr.shape[0], op_name)
+    sample_keys = resolve_sample_keys(key, arr.shape[0], op_name)
     augmented = jax.vmap(fn)(arr, sample_keys)
     if "padding_mask" in batch:
         mask = jnp.asarray(batch["padding_mask"], dtype=jnp.bool_)
@@ -543,8 +520,49 @@ def _apply_per_sample_masked(
     return out
 
 
+class _PerSampleSpectrogramOpMixin:
+    """Shared lifecycle helpers for per-sample spectrogram ``DeviceOp`` dataclasses."""
+
+    prob: float
+    feature_key: str
+    layout: SpectrogramLayout | None
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.prob > 0.0
+
+    def _validate_common(self, *, check_fill_value: bool = False) -> None:
+        if check_fill_value:
+            fill_value = getattr(self, "fill_value")
+            if fill_value not in _VALID_FILL_VALUES:
+                raise ValueError(
+                    f"fill_value must be one of {sorted(_VALID_FILL_VALUES)}, got {fill_value!r}"
+                )
+        if self.layout is not None and self.layout not in _VALID_SAMPLE_LAYOUTS:
+            raise ValueError(
+                f"layout must be one of {sorted(_VALID_SAMPLE_LAYOUTS)}, got {self.layout!r}"
+            )
+        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+
+    def _apply_batch(
+        self,
+        batch: dict[str, Any],
+        key: Any,
+        fn: Any,
+    ) -> dict[str, Any]:
+        if not self.is_stochastic:
+            return dict(batch)
+        return _apply_per_sample_masked(
+            batch,
+            self.feature_key,
+            key,
+            type(self).__name__,
+            fn,
+        )
+
+
 @dataclass(frozen=True)
-class SpecAugment:
+class SpecAugment(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX SpecAugment ``DeviceOp`` (frequency + time masking)."""
 
     freq_mask_max_width: int = 0
@@ -559,37 +577,21 @@ class SpecAugment:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.freq_mask_max_width, name="freq_mask_max_width")
         _validate_nonneg_int(self.time_mask_max_width, name="time_mask_max_width")
         _validate_nonneg_int(self.num_freq_masks, name="num_freq_masks")
         _validate_nonneg_int(self.num_time_masks, name="num_time_masks")
-        if self.fill_value not in _VALID_FILL_VALUES:
-            raise ValueError(
-                f"fill_value must be one of {sorted(_VALID_FILL_VALUES)}, got {self.fill_value!r}"
-            )
-        if self.layout is not None and self.layout not in _VALID_SAMPLE_LAYOUTS:
-            raise ValueError(
-                f"layout must be one of {sorted(_VALID_SAMPLE_LAYOUTS)}, got {self.layout!r}"
-            )
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common(check_fill_value=True)
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: spec_augment(
                 x,
                 key=k,
@@ -608,7 +610,7 @@ SpecAugmentOp = SpecAugment
 
 
 @dataclass(frozen=True)
-class FrequencyMaskOp:
+class FrequencyMaskOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX frequency masking ``DeviceOp``."""
 
     max_width: int = 0
@@ -620,28 +622,18 @@ class FrequencyMaskOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_width, name="max_width")
-        if self.fill_value not in _VALID_FILL_VALUES:
-            raise ValueError(f"Unsupported fill_value: {self.fill_value!r}")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common(check_fill_value=True)
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: frequency_mask(
                 x,
                 key=k,
@@ -654,7 +646,7 @@ class FrequencyMaskOp:
 
 
 @dataclass(frozen=True)
-class TimeMaskOp:
+class TimeMaskOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX time masking ``DeviceOp``."""
 
     max_width: int = 0
@@ -666,28 +658,18 @@ class TimeMaskOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_width, name="max_width")
-        if self.fill_value not in _VALID_FILL_VALUES:
-            raise ValueError(f"Unsupported fill_value: {self.fill_value!r}")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common(check_fill_value=True)
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: time_mask(
                 x,
                 key=k,
@@ -700,7 +682,7 @@ class TimeMaskOp:
 
 
 @dataclass(frozen=True)
-class SpectrogramTimeRollOp:
+class SpectrogramTimeRollOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX circular spectrogram time roll ``DeviceOp``."""
 
     max_shift: int = 0
@@ -712,26 +694,18 @@ class SpectrogramTimeRollOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_shift, name="max_shift")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common()
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: spectrogram_time_roll(
                 x,
                 key=k,
@@ -744,7 +718,7 @@ class SpectrogramTimeRollOp:
 
 
 @dataclass(frozen=True)
-class MelBinShiftOp:
+class MelBinShiftOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX mel-bin shift ``DeviceOp``."""
 
     max_bins: int = 0
@@ -757,26 +731,18 @@ class MelBinShiftOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_bins, name="max_bins")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common()
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: mel_bin_shift(
                 x,
                 key=k,
@@ -790,7 +756,7 @@ class MelBinShiftOp:
 
 
 @dataclass(frozen=True)
-class TimeFrequencyErasingOp:
+class TimeFrequencyErasingOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX rectangular time-frequency erasing ``DeviceOp``."""
 
     max_time_width: int | None = None
@@ -803,29 +769,19 @@ class TimeFrequencyErasingOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         _validate_nonneg_int(self.max_time_width, name="max_time_width")
         _validate_nonneg_int(self.max_freq_width, name="max_freq_width")
-        if self.fill_value not in _VALID_FILL_VALUES:
-            raise ValueError(f"Unsupported fill_value: {self.fill_value!r}")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common(check_fill_value=True)
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: time_frequency_erasing(
                 x,
                 key=k,
@@ -839,7 +795,7 @@ class TimeFrequencyErasingOp:
 
 
 @dataclass(frozen=True)
-class RandomEQOp:
+class RandomEQOp(_PerSampleSpectrogramOpMixin):
     """Per-sample pure-JAX random frequency-band equalization ``DeviceOp``."""
 
     num_bands: int = 1
@@ -854,10 +810,6 @@ class RandomEQOp:
 
     scope: OpScope = "per_sample"
 
-    @property
-    def is_stochastic(self) -> bool:
-        return self.prob > 0.0
-
     def __post_init__(self) -> None:
         if isinstance(self.num_bands, bool) or self.num_bands < 0:
             raise ValueError("num_bands must be non-negative")
@@ -866,20 +818,16 @@ class RandomEQOp:
         if self.min_db > self.max_db:
             raise ValueError("min_db must be <= max_db")
         _validate_nonneg_int(self.max_band_width, name="max_band_width")
-        object.__setattr__(self, "prob", _validate_probability(self.prob, name="prob"))
+        self._validate_common()
 
     def __call__(
         self,
         batch: dict[str, Any],
         key: Any = None,
     ) -> dict[str, Any]:
-        if not self.is_stochastic:
-            return dict(batch)
-        return _apply_per_sample_masked(
+        return self._apply_batch(
             batch,
-            self.feature_key,
             key,
-            type(self).__name__,
             lambda x, k: random_eq(
                 x,
                 key=k,

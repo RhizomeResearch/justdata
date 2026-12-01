@@ -3064,10 +3064,10 @@ and the `EGM.md` blueprints of deleted directories: 12 under `core/`, 45 under `
      `justdata.jax.__all__` exports 25 public symbols including `MixingScope`, `apply_scoped_batch_mix`, `sample_beta`,
      `sample_valid_partner_indices`, `build_leaf_shardings`, `resolve_device_sharding`,
      `validate_host_batch_for_device`, `batch_axis_shard_count`, and `validate_sharding_for_topology`;
-     `make_single_device_sharding`, `is_single_device_sharding`, `LabelMixMode`, `iter_valid_device_batches`, and
-     `materialize_device_cache` stay out of the package `__all__` and are imported from
-     [`topology.py`](../../src/justdata/jax/topology.py), [`mixing.py`](../../src/justdata/jax/mixing.py), and the
-     exported `etl` submodule).
+     `make_single_device_sharding`, `is_single_device_sharding`, `LabelMixMode`, `IntLike`, `iter_valid_device_batches`,
+     and `materialize_device_cache` stay out of the package `__all__` and are imported from
+     [`topology.py`](../../src/justdata/jax/topology.py), [`mixing.py`](../../src/justdata/jax/mixing.py),
+     [`prng.py`](../../src/justdata/jax/prng.py), and the exported `etl` submodule).
    - **Proposed Changes:**
      - [`justdata.jax.stages`](../../src/justdata/jax/stages.py): Implement
        `DeviceStage(ops: tuple[DeviceOp, ...] = (), op_index_offset: int = 0)` satisfying
@@ -3593,10 +3593,11 @@ and the `EGM.md` blueprints of deleted directories: 12 under `core/`, 45 under `
      `FilePairRecordSource`, `HFVisionRecordSource`, `TFDSRecordSource`, `WILDSVisionRecordSource`,
      `ZenodoImageFolderRecordSource`, `load_{huggingface,tfds,wilds,zenodo}_*_splits`, and `source_cache_dir`; the
      submodules' own `__all__` lists also export names the package does not re-export: the `Literal` aliases that
-     `crops` imports from `specs.py` (`CropType`, `EvalViewMode`, `InterpolationMode`, `PadMode`),
-     `panoptic_targets.OverflowPolicy`, the `crops.VALID_*` validation sets, the underscored
-     `decode._MAX_IMAGE_{BYTES,DIM,PIXELS}` budgets that the decode guards and the Zenodo source read at call time,
-     `auto_augment._B` (the `30.0` top of the magnitude scale), and the `host.corruptions` package API).
+     `crops` imports from `specs.py` (`CropType`, `EvalViewMode`, `InterpolationMode`, `PadMode`) and that `geometry`
+     defines (`CropType`, `InterpolationMode`, `PadMode`), `decode.MaskDtype`, `panoptic_targets.OverflowPolicy`, the
+     `crops.VALID_*` validation sets, the underscored `decode._MAX_IMAGE_{BYTES,DIM,PIXELS}` budgets that the decode
+     guards and the Zenodo source read at call time, `auto_augment._B` (the `30.0` top of the magnitude scale), and the
+     `host.corruptions` package API).
    - **Proposed Changes:**
      - [`justdata.vision.host.decode`](../../src/justdata/vision/host/decode.py): Implement Pillow `uint8` decoding
        (`DecodeVisionImage`, `NormalizeVisionRecord`, `decode_rgb_{bytes,file,payload}`, `decode_mask_payload`,
@@ -4501,11 +4502,12 @@ v1.7.0-vs-v2.0 deterministic parity without TensorFlow installed.
        non-augmentation configs, the shape and key helpers (`compute_num_frames`, `default_output_key`,
        `expected_audio_static_shape`, `frontend_output_kind`, `unbatched_shape_for_layout`), the 6 task constants, the 4
        `evals` metrics (`confusion_matrix`, `macro_classwise_accuracy`, `per_device_accuracy`, `per_scene_accuracy`),
-       and the 18 schema constants plus `AudioSample`, and resolves 24 attributes lazily through `_LAZY_ATTRS`: the 7
-       audio corruption registry and dataset functions from `justdata.acoustic.corruptions`, `compute_feature_stats`
-       from `justdata.acoustic.stats`, `make_source_dataset` and `make_target_dataset` from
-       `justdata.acoustic.dcase2025`, and 14 DCASE 2025 source, split, and device helpers (including `SplitLeakageError`
-       and `assert_stats_allowed`) from `justdata.acoustic.host.sources.dcase2025`.
+       and the 18 schema constants plus `AudioSample`, and resolves 26 attributes lazily through `_LAZY_ATTRS`: the 9
+       audio corruption specs, registry, and dataset exports (`CorruptedAudioSpec`, `CorruptedSpectrogramSpec`, and the
+       7 corruption functions) from `justdata.acoustic.corruptions`, `compute_feature_stats` from
+       `justdata.acoustic.stats`, `make_source_dataset` and `make_target_dataset` from `justdata.acoustic.dcase2025`,
+       and 14 DCASE 2025 source, split, and device helpers (including `SplitLeakageError` and `assert_stats_allowed`)
+       from `justdata.acoustic.host.sources.dcase2025`.
      - [`justdata.acoustic.configs`](../../src/justdata/acoustic/configs.py): Inherit `AudioPreset` (15 fields: `name`,
        `input_duration`, `target_sample_rate`, `preprocess`, `segment`, `frontend`, `label_transform`, `layout`,
        `output_key=None`, `static_shape=None`, `dtype="float32"`, `train_augment={}`, `eval_views={}` (retained for
@@ -4721,11 +4723,12 @@ v1.7.0-vs-v2.0 deterministic parity without TensorFlow installed.
    - **Type / Scope:** Non-`host/` acoustic corruption bundle builder, frozen corruption specs, and public re-exports.
    - **Proposed Changes:**
      - Define `CorruptedAudioSpec` (`corruption_domain: AudioDomain = "waveform"`, rejecting `"spectrogram"` with a
-       `ValueError` that points to `create_audio_corruption_datasets`) and `CorruptedSpectrogramSpec`, and export
-       `apply_audio_corruption`, `create_audio_corruption_datasets`, `get_audio_corruption`, `has_audio_corruption`,
-       `list_audio_corruption_versions`, `list_audio_corruptions`, and `register_audio_corruption` via `__all__`
-       (re-exporting these JAX-free registry helpers from `justdata.acoustic.host.corruptions`, whose operator
-       submodules register the `"2.0.0"`-versioned operators; no operator function is re-exported).
+       `ValueError` that points to `create_audio_corruption_datasets`) and `CorruptedSpectrogramSpec`, and export both
+       specs alongside `apply_audio_corruption`, `create_audio_corruption_datasets`, `get_audio_corruption`,
+       `has_audio_corruption`, `list_audio_corruption_versions`, `list_audio_corruptions`, and
+       `register_audio_corruption` via `__all__` (re-exporting the 6 JAX-free registry helpers from
+       `justdata.acoustic.host.corruptions`, whose operator submodules register the `"2.0.0"`-versioned operators; no
+       operator function is re-exported).
      - Implement `create_audio_corruption_datasets` with keyword parameters `corruption_types`, `severity=3`,
        `loader_options`, `corruption_domain: AudioDomain = "waveform"`, `corruption_configs=None`,
        `corruption_versions=None`, `data_dir: str | os.PathLike[str] | None = None`, `topology=None`, `cache=None`,

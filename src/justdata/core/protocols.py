@@ -158,6 +158,15 @@ def _is_array_spec_mapping(value: Mapping[str, Any]) -> bool:
     )
 
 
+def _sorted_field_keys(fields: Mapping[Any, Any]) -> list[str]:
+    # Validate before sorting: mixed key types would otherwise raise TypeError from sorted().
+    keys = list(fields)
+    for key in keys:
+        if not isinstance(key, str) or not key:
+            raise ValueError("BatchSchema field keys must be non-empty strings.")
+    return sorted(keys)
+
+
 @dataclass(frozen=True)
 class BatchSchema:
     """Immutable nested mapping of field names to ``ArraySpec`` or nested ``BatchSchema``."""
@@ -168,9 +177,7 @@ class BatchSchema:
         if not isinstance(self.fields, Mapping):
             raise TypeError("BatchSchema.fields must be a mapping.")
         normalized: dict[str, ArraySpec | BatchSchema] = {}
-        for key in sorted(self.fields):
-            if not isinstance(key, str) or not key:
-                raise ValueError("BatchSchema field keys must be non-empty strings.")
+        for key in _sorted_field_keys(self.fields):
             value = self.fields[key]
             if isinstance(value, BatchSchema):
                 if not value.fields:
@@ -296,9 +303,7 @@ class BatchSchema:
         if not isinstance(data, Mapping):
             raise TypeError("BatchSchema.from_dict requires a mapping or BatchSchema.")
         parsed: dict[str, ArraySpec | BatchSchema] = {}
-        for key in sorted(data):
-            if not isinstance(key, str) or not key:
-                raise ValueError("BatchSchema field keys must be non-empty strings.")
+        for key in _sorted_field_keys(data):
             value = data[key]
             if isinstance(value, (ArraySpec, BatchSchema)):
                 parsed[key] = value

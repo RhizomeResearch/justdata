@@ -109,7 +109,8 @@ comparison; keep it at `0.0` for the release gate. The gate enforces:
 - Peak `/dev/shm` within the `dev_shm_budget_mib` that `benchmark_input_resources.py` records for every dense-input
   cell, cache check, and multi-host run: the `psm_` `/dev/shm` segment bytes present at the run's start plus, per host,
   twice `(num_workers * (per_worker_buffer_size + 1) + prefetch + 1)` times the engine's `estimate_shm_batch_bytes`.
-  Peak usage is measured over `psm_` segments only.
+  Peak usage is measured over `psm_` segments only. Resource data without `dense_profiles` cells or a `cache_check` (for
+  example from `--skip-dense`) fails the gate.
 
 It also prints speedup ratios against `v1.7.0 (deterministic=True)` and exits `0` on full PASS or `1` on any regression.
 

@@ -75,3 +75,6 @@ def test_local_manifest_requires_columns_and_row_labels(tmp_path):
     _write_manifest(manifest, label=None)
     with pytest.raises(ValueError, match="rows must contain a label"):
         load_local_audio_manifest_splits(f"local_audio:{manifest}", ["eval"])
+    # Rows outside the requested split are validated too.
+    with pytest.raises(ValueError, match="rows must contain a label"):
+        load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])

@@ -80,8 +80,11 @@ def _has_multi_crop_eval_views(preset: Any, mode: PipelineMode) -> bool:
         return False
     duration_policy = _get_field(segment, "duration_policy", "none")
     eval_mode = _get_field(segment, "eval_mode", None)
+    train_mode = _get_field(segment, "train_mode", None)
+    segment_mode = eval_mode if mode == "eval" else train_mode
+    # Same effective-sliding rule as AudioPreset.compile, for duck-typed presets.
     if duration_policy == "sliding_windows" or (
-        mode == "eval" and duration_policy in (None, "none") and eval_mode == "sliding"
+        duration_policy in (None, "none") and segment_mode == "sliding"
     ):
         raise ValueError(
             "sliding segmentation has a data-dependent number of views and "

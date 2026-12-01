@@ -658,7 +658,7 @@ def test_abandoned_device_prefetcher_is_finalized(prefetch: int, wrapping: str) 
 
 
 def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
-    """Verify DeviceStage key requirements, cutpoint op_index preservation, and feature stats."""
+    """Verify DeviceStage key requirements and cutpoint feature stats."""
     source = make_synthetic_record_source(
         num_examples=10, feature_shape=(3, 4), groups=("devA", "devB")
     )
@@ -745,6 +745,47 @@ def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
     )
     assert isinstance(eval_bundle.device_transform, DeviceStage)
     assert "PipelineBundle" in eval_bundle.describe()
+
+
+@dataclass(frozen=True)
+class _UniformDrawOp:
+    """Device op writing one per-sample uniform draw from its folded key."""
+
+    name: str
+    is_stochastic: bool = True
+    cutpoint: str | None = None
+    scope: str = "per_sample"
+
+    def __call__(self, batch: dict[str, Any], key: jax.Array | None) -> dict[str, Any]:
+        out = dict(batch)
+        if self.is_stochastic:
+            out[self.name] = jax.vmap(lambda k: jax.random.uniform(k, ()))(key)
+        return out
+
+
+def test_device_stage_cutpoint_suffix_preserves_full_pipeline_op_index() -> None:
+    stage = DeviceStage(
+        (
+            _UniformDrawOp("head"),
+            _UniformDrawOp("frontend", is_stochastic=False, cutpoint="device_frontend"),
+            _UniformDrawOp("tail"),
+        )
+    )
+    batch = {"global_record_index": jnp.arange(4, dtype=jnp.int32)}
+    key = jax.random.key(7)
+
+    suffix = stage.suffix_after("device_frontend")
+    assert suffix.op_index_offset == 2
+    assert stage.prefix_through("device_frontend").op_index_offset == 0
+
+    full = stage(batch, key)
+    cached = stage.prefix_through("device_frontend")(batch, key)
+    resumed = suffix(cached, key)
+    np.testing.assert_array_equal(np.asarray(resumed["tail"]), np.asarray(full["tail"]))
+
+    # Without the offset the tail op would draw from op_index 0's stream instead.
+    unshifted = DeviceStage(suffix.ops)(cached, key)
+    assert not np.array_equal(np.asarray(unshifted["tail"]), np.asarray(full["tail"]))
 
 
 def _find_free_port() -> int:

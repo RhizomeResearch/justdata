@@ -672,6 +672,23 @@ def test_storage_writer_cleanup_and_v1_detection(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(f".{target.name}.tmp.*"))
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {1: ArraySpec((), "int32")},
+        {"": ArraySpec((), "int32")},
+        {"a": ArraySpec((), "int32"), 1: ArraySpec((), "int32")},
+    ],
+)
+def test_batch_schema_rejects_non_string_keys_with_value_error(
+    fields: dict[Any, ArraySpec],
+) -> None:
+    with pytest.raises(ValueError, match="non-empty strings"):
+        BatchSchema(fields)
+    with pytest.raises(ValueError, match="non-empty strings"):
+        BatchSchema.from_dict(fields)
+
+
 def test_core_immutable_contracts_pickle_roundtrip_across_protocols() -> None:
     empty_schema = BatchSchema({})
     nested_schema = BatchSchema(

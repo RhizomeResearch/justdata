@@ -244,12 +244,7 @@ def _validate_severity(severity: Any) -> int:
     elif isinstance(severity, (int, np.integer)):
         value = int(severity)
     else:
-        try:
-            value = int(severity)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "Audio corruption severity must be in the range 1..5."
-            ) from exc
+        raise ValueError("Audio corruption severity must be an integer in 1..5.")
     if value < 1 or value > 5:
         raise ValueError("Audio corruption severity must be in the range 1..5.")
     return value

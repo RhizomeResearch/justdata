@@ -134,6 +134,46 @@ def test_max_samples_accepts_the_default_budget(construct):
     construct(MAX_DECODED_AUDIO_SAMPLES)
 
 
+@pytest.mark.parametrize(
+    ("payload", "fallback", "expected"),
+    [
+        (
+            {"array": np.zeros(4), "sampling_rate": None, "sample_rate": 8000},
+            None,
+            8000,
+        ),
+        ({"array": None, "waveform": np.zeros(4), "sample_rate": 8000}, None, 8000),
+        (
+            {"array": np.zeros(4), "sampling_rate": None, "sample_rate": None},
+            22050,
+            22050,
+        ),
+    ],
+    ids=["sampling_rate_none", "array_none", "both_rates_none"],
+)
+def test_decode_payload_rate_chain_skips_present_none_values(
+    payload, fallback, expected
+):
+    waveform, sample_rate = AudioDecoder().decode_payload(
+        payload, fallback_sample_rate=fallback
+    )
+
+    assert waveform.shape == (4, 1)
+    assert int(sample_rate) == expected
+
+
+def test_decode_audio_transform_falls_back_to_sampling_rate_when_rate_key_is_none():
+    sample = {
+        "audio": np.zeros(4, np.float32),
+        "sample_rate": None,
+        "sampling_rate": 8000,
+    }
+
+    result = DecodeAudioTransform()(sample)
+
+    assert int(result["sample_rate"]) == 8000
+
+
 def test_decode_audio_transform_decodes_path_sample(tmp_path, write_wav_file):
     path = write_wav_file(tmp_path / "sample.wav", np.arange(8, dtype=np.int16))
     transform = DecodeAudioTransform()

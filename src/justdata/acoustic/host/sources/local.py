@@ -158,10 +158,8 @@ def _manifest_records(
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for row in rows:
-        split = _coalesce(row, *_SPLIT_COLUMNS, default=requested_split)
-        if split != requested_split:
-            continue
-
+        # Validate every row, not only the requested split, so a malformed manifest
+        # fails regardless of which split is loaded first.
         audio_path_value = _coalesce(row, PATH, "audio_path", "filename", "file")
         if not audio_path_value:
             raise ValueError("Acoustic manifest rows must contain a path or filename.")
@@ -169,6 +167,10 @@ def _manifest_records(
         label_value = _coalesce(row, LABEL, "scene_label", "event_label", "target")
         if label_value == "":
             raise ValueError("Local acoustic manifest rows must contain a label.")
+
+        split = _coalesce(row, *_SPLIT_COLUMNS, default=requested_split)
+        if split != requested_split:
+            continue
 
         audio_path = _resolve_audio_path(audio_path_value, manifest_path, data_dir)
         filename = _coalesce(row, FILENAME, "filename", default=Path(audio_path).name)

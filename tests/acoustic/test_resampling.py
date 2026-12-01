@@ -73,3 +73,18 @@ def test_resample_audio_transform_updates_sample_rate():
 def test_resample_rejects_unknown_quality(call):
     with pytest.raises(ValueError, match="quality"):
         call()
+
+
+@pytest.mark.parametrize("rate", [True, 16000.0, 44100.7, "16000", 0, -8000])
+def test_resample_rejects_non_positive_integer_rates(rate):
+    with pytest.raises(ValueError, match="sample_rate"):
+        resample_waveform(np.zeros(8, np.float32), rate, 16000, method="identity")
+    with pytest.raises(ValueError, match="sample_rate"):
+        ResampleAudioTransform(rate)
+
+
+@pytest.mark.parametrize("rate", [16000, np.int32(16000), np.array(16000)])
+def test_resample_accepts_python_and_numpy_integer_rates(rate):
+    out = resample_waveform(np.zeros(8, np.float32), rate, 16000, method="identity")
+
+    assert out.shape == (8,)

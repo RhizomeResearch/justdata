@@ -108,13 +108,19 @@ def test_compare_passes_with_multihost_scaling_and_shm_within_budget() -> None:
     assert "multi-host scaling verified" in table
 
 
+def _resources_without_multihost() -> dict[str, Any]:
+    resources = _resources_report()
+    del resources["multihost_scaling"]
+    return resources
+
+
 @pytest.mark.parametrize(
     "resources",
-    [None, _resources_report(process_counts=(1,))],
+    [_resources_without_multihost(), _resources_report(process_counts=(1,))],
     ids=["absent", "single_process_only"],
 )
 def test_compare_fails_without_multihost_scaling_unless_opted_out(
-    resources: dict[str, Any] | None,
+    resources: dict[str, Any],
 ) -> None:
     compare = _benchmark_module("compare_v1_vs_v2")
     passed, _table, failures = compare.compare_reports(
@@ -267,6 +273,7 @@ def test_compare_checks_dense_profiles_merged_into_v2_report() -> None:
     v2 = _v2_report()
     v2["multihost_scaling"] = resources["multihost_scaling"]
     v2["dense_profiles"] = resources["dense_profiles"]
+    v2["cache_check"] = resources["cache_check"]
     v2["dense_profiles"][0]["peak_dev_shm_mib"] = 64.0
     passed, _table, failures = compare.compare_reports(_v1_report(), v2)
     assert not passed
@@ -285,6 +292,29 @@ def test_training_merge_keeps_resource_shm_budget_gates(location: str) -> None:
     passed, _table, failures = compare.compare_reports(_v1_report(), v2)
     assert not passed
     assert ["exceeds budget" in msg for msg in failures] == [True]
+
+
+@pytest.mark.parametrize("section", ["dense_profiles", "cache_check", "both"])
+def test_compare_fails_when_resource_budget_sections_are_missing(section: str) -> None:
+    compare = _benchmark_module("compare_v1_vs_v2")
+    resources = _resources_report()
+    for key in ("dense_profiles", "cache_check"):
+        if section in (key, "both"):
+            del resources[key]
+
+    passed, table, failures = compare.compare_reports(
+        _v1_report(),
+        _v2_report(),
+        resources_data=resources,
+        allow_missing_multihost=True,
+    )
+
+    assert not passed
+    assert "VERDICT: PASS" not in table
+    for key in ("dense_profiles", "cache_check"):
+        assert any(f"no `{key}`" in msg for msg in failures) == (
+            section in (key, "both")
+        )
 
 
 @pytest.mark.parametrize("location", ["multihost_run", "dense_profile", "cache_check"])
@@ -318,8 +348,12 @@ def test_compare_cli_requires_multihost_scaling_by_default(
     compare = _benchmark_module("compare_v1_vs_v2")
     v1_path = tmp_path / "v1.json"
     v2_path = tmp_path / "v2.json"
+    v2 = _v2_report()
+    resources = _resources_without_multihost()
+    v2["dense_profiles"] = resources["dense_profiles"]
+    v2["cache_check"] = resources["cache_check"]
     v1_path.write_text(json.dumps(_v1_report()), encoding="utf-8")
-    v2_path.write_text(json.dumps(_v2_report()), encoding="utf-8")
+    v2_path.write_text(json.dumps(v2), encoding="utf-8")
     monkeypatch.setattr(
         sys,
         "argv",

@@ -436,8 +436,17 @@ def compare_reports(
         (_resource_cell_label("dense", cell), cell)
         for cell in resource_source.get("dense_profiles") or []
     ]
+    # An absent section would otherwise pass the budget gate without checking anything.
+    if not resource_cells:
+        failures.append(
+            "resources report has no `dense_profiles` cells for the /dev/shm budget gate."
+        )
     cache_check = resource_source.get("cache_check")
-    if cache_check is not None:
+    if cache_check is None:
+        failures.append(
+            "resources report has no `cache_check` for the /dev/shm budget gate."
+        )
+    else:
         resource_cells.append((_resource_cell_label("cache", cache_check), cache_check))
     for label, cell in resource_cells:
         budget_failure = _shm_budget_failure(label, cell)

@@ -187,6 +187,13 @@ class FilePairRecordSource:
                 entry["label"] = self._labels[idx]
             if self._mask_paths is not None:
                 entry["mask"] = _file_stat_entry(self._mask_paths[idx])
+            if self._metadata is not None:
+                # Per-record metadata overrides record identifiers (e.g. example_id),
+                # so it is part of the source identity.
+                entry["metadata"] = {
+                    key: value.item() if isinstance(value, np.generic) else value
+                    for key, value in self._metadata[idx].items()
+                }
             entries.append(entry)
         payload = canonical_config_json(
             {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import operator
 from typing import Any, get_args
 
 import numpy as np
@@ -30,8 +31,10 @@ def _validate_positive_rate(name: str, value: Any) -> int:
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be a positive integer; got {value!r}.")
     try:
-        rate = int(value)
-    except (TypeError, ValueError) as exc:
+        # operator.index accepts Python/NumPy integers (and 0-d integer arrays) but
+        # rejects floats and numeric strings instead of truncating them.
+        rate = operator.index(value)
+    except TypeError as exc:
         raise ValueError(f"{name} must be a positive integer; got {value!r}.") from exc
     if rate <= 0:
         raise ValueError(f"{name} must be positive; got {rate}.")

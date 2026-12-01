@@ -34,6 +34,7 @@ from justdata.acoustic.device.augment.spectrogram import (
 from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
 from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
 from justdata.acoustic.device.frontends import AcousticFrontendOp
+from justdata.acoustic.device.pipelines import build_acoustic_device_stage
 from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
 from justdata.acoustic.host.waveform_augment import (
     additive_noise,
@@ -239,6 +240,15 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
     )
     with pytest.raises(ValueError, match="sliding"):
         sliding_spec.compile("eval")
+
+    # The device builder applies the same effective-sliding rule as compile.
+    train_sliding = replace(base, segment=replace(base.segment, train_mode="sliding"))
+    for mode, preset in (("eval", sliding_spec), ("train", train_sliding)):
+        with pytest.raises(ValueError, match="sliding"):
+            preset.compile(mode)
+        with pytest.raises(ValueError, match="sliding"):
+            build_acoustic_device_stage(preset, mode=mode)
+    build_acoustic_device_stage(train_sliding, mode="eval")
 
 
 @pytest.mark.parametrize(

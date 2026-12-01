@@ -65,6 +65,15 @@ AV_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 
+def _first_not_none(mapping: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
+    # A key that is present but ``None`` must not stop the fallback chain.
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None:
+            return value
+    return default
+
+
 def _import_soundfile() -> Any:
     try:
         import soundfile as sf
@@ -453,10 +462,9 @@ class AudioDecoder:
                 and payload.get(WAVEFORM) is None
             ):
                 return self.decode_file(raw_path, format_hint=hint)
-            array = payload.get("array", payload.get(WAVEFORM))
-            sr = payload.get(
-                "sampling_rate",
-                payload.get(SAMPLE_RATE, fallback_sample_rate),
+            array = _first_not_none(payload, "array", WAVEFORM)
+            sr = _first_not_none(
+                payload, "sampling_rate", SAMPLE_RATE, default=fallback_sample_rate
             )
             if array is None:
                 raise ValueError(
@@ -477,6 +485,8 @@ class AudioDecoder:
                 try:
                     sr = payload["sampling_rate"]
                 except (KeyError, TypeError, IndexError):
+                    sr = None
+                if sr is None:
                     sr = fallback_sample_rate
                 if sr is None:
                     raise ValueError(
@@ -638,7 +648,7 @@ class DecodeAudioTransform:
             desired_channels=self.desired_channels,
             allow_ffmpeg=self.allow_ffmpeg,
         )
-        fallback_sr = sample.get(self.sample_rate_key, sample.get("sampling_rate"))
+        fallback_sr = _first_not_none(sample, self.sample_rate_key, "sampling_rate")
         if self.output_key in sample and sample[self.output_key] is not None:
             waveform, sample_rate = decoder.decode_payload(
                 sample[self.output_key],

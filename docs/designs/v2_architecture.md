@@ -1211,9 +1211,13 @@ to spawning workers).
       evaluate on `resolve_eval_canvas` when `fixed_eval_canvas=True`, else on `eval_canvas` or `config.eval_canvas`
       when set and on the tight patch multiple (dynamic shape) otherwise. `PanopticGeometryTransform` has no
       `record_seeds`, so its `is_stochastic` is `is_training`, while `DenseGeometryTransform.is_stochastic` is
-      `is_training and record_seeds is None`. `dense_views_from_files` builds a training transform exactly when `seeds`
-      is passed (its length must match `image_paths`) and defaults `fixed_eval_canvas=False`; spec-compiled stages and
-      `load_dense_from_files` pass `fixed_eval_canvas=True`.
+      `is_training and record_seeds is None`; a seeded training call draws from
+      `record_seeds[int(metadata["example_id"])]` (else `record_seeds[global_record_index]`, else `ValueError`), so it
+      requires positional record IDs such as the `str(index)` `example_id` of a `FilePairRecordSource` built without
+      per-record `metadata`; engine-applied host transforms see no `global_record_index`, which is attached only after
+      them. `dense_views_from_files` builds a training transform exactly when `seeds` is passed (its length must match
+      `image_paths`) and defaults `fixed_eval_canvas=False`; spec-compiled stages and `load_dense_from_files` pass
+      `fixed_eval_canvas=True`.
     - Non-recorded
       `PairedSegmentationCropTransform(image_size, crop_type="random_resized", crop_scale=(0.08, 1.0), crop_ratio=(0.75, 4 / 3), padding=4, pad_mode="REFLECT", interpolation="bicubic", horizontal_flip_probability=0.5, vertical_flip_probability=0.5, mask_fill_value=255, image_key="image", mask_key="mask")`
       draws randomness in the same order as `ClassificationCropTransform` and mirrors each image warp on the mask by
@@ -1235,12 +1239,12 @@ to spawning workers).
     `(H, W)` rectangle such as `(576, 1024)` for 16:9 LaRS), while on `VisionSegmentationSpec(recorded_geometry=False)`
     (which forbids `geometry`), `eval_canvas=None` resolves to the square of side `image_size` rounded up to a
     `patch_size` multiple when `patch_align=True` (the spec has no `eval_long_side`, so a non-square frame whose
-    short-side resize overflows that square shrinks to fit it; pass an explicit patch-aligned `eval_canvas` or use
-    `load_bucketed_eval` to keep the short side at `image_size`) and `(image_size, image_size)` when
-    `patch_align=False`. Every dense eval path gives 1 static `host_schema` and 1 XLA compilation per `PipelineBundle`.
-    Every `PipelineBundle` keeps a single-cursor $O(1)$ `ReplayState`. Batched dense evaluation omits variable-shape
-    `original_mask` from static device batches; callers retrieve original-resolution ground-truth masks on host via the
-    modality-scoped helper
+    short-side resize overflows that square shrinks to fit it; pass an explicit patch-aligned `eval_canvas`, or switch
+    to `recorded_geometry=True` and `load_bucketed_eval`, which rejects non-recorded specs, to keep the short side at
+    `image_size`) and `(image_size, image_size)` when `patch_align=False`. Every dense eval path gives 1 static
+    `host_schema` and 1 XLA compilation per `PipelineBundle`. Every `PipelineBundle` keeps a single-cursor $O(1)$
+    `ReplayState`. Batched dense evaluation omits variable-shape `original_mask` from static device batches; callers
+    retrieve original-resolution ground-truth masks on host via the modality-scoped helper
     `justdata.vision.host.geometry.read_original_mask(source: RecordSource, index: int, *, key: str = "mask") -> np.ndarray`
     (reading `source[index][key]` from any `RecordSource`, including `AdmittedInventory`, `FilePairRecordSource`,
     `ConcatRecordSource`, and `hf:`, and raising `KeyError` when `key` is absent: integer `[H, W]` or `[H, W, 1]`
@@ -1549,21 +1553,24 @@ to spawning workers).
     unless the effective segment mode is `"full"` (`duration_policy="keep_1s"`, or `train_mode`/`eval_mode` `"full"`
     with `duration_policy="none"`), which passes the waveform through at native length with a dynamic host time
     dimension, as in the four `keep_1s` presets `dcase2025_task1_ced_16k_1s`, `dcase2025_task1_efficientat_32k_1s`,
-    `dcase2025_task1_dymn_32k_1s`, and `dcase2025_task1_passt_32k_1s` (zero-padding short clips below the minimum
-    center-reflect STFT length `n_fft // 2 + 1` so the device pads with reflection; `efficientat_logmel` drops one
-    sample for its `0.97` pre-emphasis before centring, so a waveform of exactly that length reaches the pad with
-    `n_fft // 2` samples and [`reflect_or_constant_pad`](../../src/justdata/acoustic/device/frontends/stft.py) pads with
-    zeros instead, as it does for any input with `T <= n_fft // 2`; `AudioPreset.input_duration` is consulted only for
-    AST buffer sizing and `expected_audio_static_shape`) and emitting `float32` waveforms `[B, T, C]` (static `T` except
-    on non-AST presets whose effective segment mode is `"full"`; `C = 1` unless `channel_strategy == "keep"`, which
-    leaves `C` dynamic) plus `waveform_length: int32[B]`, `sample_rate: int32[B]`, and `duration: float32[B]`. When the
-    time axis is dynamic, `device_schema` also declares the frontend output time axis as `None` unless
+    `dcase2025_task1_dymn_32k_1s`, and `dcase2025_task1_passt_32k_1s` (in every segment mode, zero-padding short clips
+    and views below the minimum center-reflect STFT length `n_fft // 2 + 1` so the device pads with reflection, and
+    raising the static host `T` of fixed-length modes to `max(target_samples, n_fft // 2 + 1)`; `efficientat_logmel`
+    drops one sample for its `0.97` pre-emphasis before centring, so a waveform of exactly that length reaches the pad
+    with `n_fft // 2` samples and [`reflect_or_constant_pad`](../../src/justdata/acoustic/device/frontends/stft.py) pads
+    with zeros instead, as it does for any input with `T <= n_fft // 2`; `AudioPreset.input_duration` is consulted only
+    for AST buffer sizing and `expected_audio_static_shape`) and emitting `float32` waveforms `[B, T, C]` (static `T`
+    except on non-AST presets whose effective segment mode is `"full"`; `C = 1` unless `channel_strategy == "keep"`,
+    which leaves `C` dynamic) plus `waveform_length: int32[B]`, `sample_rate: int32[B]`, and `duration: float32[B]`.
+    When the time axis is dynamic, `device_schema` also declares the frontend output time axis as `None` unless
     `AudioPreset.static_shape` is set (which it copies verbatim), while `expected_audio_static_shape` still returns
     `static_shape` when set, else the nominal shape for a clip of exactly `input_duration` (else
     `segment.clip_duration`) seconds, e.g. `(101, 64)` for `dcase2025_task1_ced_16k_1s`, whose compiled `features` spec
-    is `(None, None, 64)`. For AST presets, host framing sizes the static waveform buffer to cover the full sample span
-    of `target_length` Kaldi frames (clamping `waveform_length` to the buffer length), ensuring all `target_length`
-    fbank frames survive H2D intact without truncating AudioSet, ESC-50, or SpeechCommands spectrograms.
+    is `(None, None, 64)`; with `duration_policy="none"` and `eval_mode="multi_crop"` it prepends the `num_views` view
+    axis to either shape, and it raises `ValueError` for `duration_policy="sliding_windows"` or `eval_mode="sliding"`.
+    For AST presets, host framing sizes the static waveform buffer to cover the full sample span of `target_length`
+    Kaldi frames (clamping `waveform_length` to the buffer length), ensuring all `target_length` fbank frames survive
+    H2D intact without truncating AudioSet, ESC-50, or SpeechCommands spectrograms.
   - **`eval_views` parity:** `multi_crop` runs per-sample inside `host_augment` emitting rank-4 `[B, V, T, C]` (plus
     runtime `"view_metadata"`; preserving v1.7's `[B, V, ...]` per-clip grouping with each device op mapping over `V`
     itself: `AcousticFrontendOp`, `ASTKaldiFbankOp`, and `EfficientATLogMelOp` key on `has_view_axis` or a rank-4
@@ -1625,8 +1632,9 @@ to spawning workers).
     `view_descriptor()` records the version under `"version"`.
     `apply_audio_corruption(audio_or_features, corruption, severity, seed=None, config=None, *, version=None)` validates
     `severity`, normalizes `seed` (`None` becomes `(0, 0)`), and returns contiguous `float32`. Operator algorithms:
-    `codec_compression` round-trips μ-law with `μ = levels - 1` over `CODEC_MULAW_LEVELS[severity]` quantization levels
-    (config `levels`; `CODEC_BITRATE_KBPS` is exported but not read), `resampling_degradation` resizes to
+    `codec_compression` clips its input to `[-1, 1]` (in the spectrogram domain too) and round-trips μ-law with
+    `μ = levels - 1` over `CODEC_MULAW_LEVELS[severity]` quantization levels, clipping the output to `[-1, 1]` (config
+    `levels`; `CODEC_BITRATE_KBPS` is exported but not read), `resampling_degradation` resizes to
     `round(T * intermediate_hz / sample_rate)` samples and back with `_resize_time` (config `intermediate_sample_rate`),
     `device_ir` convolves with the 5-tap `DEVICE_IR_SET` FIR (or config `ir`) at a centered `(len(ir) - 1) // 2` offset,
     `clipping` hard-clips at `±CLIPPING_THRESHOLD`, and `dynamic_range_compression` applies a static per-sample gain
@@ -1727,11 +1735,12 @@ to spawning workers).
     optional `CastAudioDtypeOp` (when `dtype != "float32"`) -> optional `PrepareAudioLabelsOp`
     ([`labels.py`](../../src/justdata/acoustic/device/labels.py)). `WavMix`, the spectrogram augmentations, `Patchout`,
     and the batch mixers compile only when `apply_aug` holds (`mode == "train"`, or `AudioPreset.augment_eval=True`,
-    which also applies the host waveform augmentations in `"eval"` mode) and no `multi_crop` eval view axis is present;
-    spectrogram augmentation specs (including `Patchout`) on `raw_waveform` raise `ValueError` in every mode, and under
-    that gate a `cutmix_spec` spec (any `prob`, non-`"text"` label transform) or a `batch_mixstyle`/`frequency_mixstyle`
-    spec on `raw_waveform` raises `ValueError`. A `wavmix`, `mixup`, or `cutmix_spec` spec with `prob <= 0.0`, or any of
-    them under a `"text"` label transform, compiles no op. Each compiled label mixer emits final labels; its
+    which also applies the host waveform augmentations in `"eval"` mode) and no `multi_crop` eval view axis is present
+    (`AudioPreset.compile` likewise omits the host waveform augmentations under that view axis); spectrogram
+    augmentation specs (including `Patchout`) on `raw_waveform` raise `ValueError` in every mode, and under that gate a
+    `cutmix_spec` spec (any `prob`, non-`"text"` label transform) or a `batch_mixstyle`/`frequency_mixstyle` spec on
+    `raw_waveform` raises `ValueError`. A `wavmix`, `mixup`, or `cutmix_spec` spec with `prob <= 0.0`, or any of them
+    under a `"text"` label transform, compiles no op. Each compiled label mixer emits final labels; its
     `label_smoothing` defaults to the `label_transform` smoothing for the first one and to `0.0` for later ones.
     `PrepareAudioLabelsOp` (smoothing applied only under `apply_aug`) is appended only when a non-`"text"`
     `label_transform` is set and no label mixer is compiled; the AST chain applies the same rule with
@@ -1800,17 +1809,18 @@ to spawning workers).
   - `build_acoustic_device_stage(preset, *, mode="train", start_cutpoint=None, mixing_scope="per_device", data_shards=1)`
     reads a duck-typed preset (mapping or attributes) and raises `ValueError` for a `mode` outside `PipelineMode`, a
     `start_cutpoint` other than `None`, `"host_preprocessed"`, `"host_ready"`, or `"device_frontend"`, a `mixing_scope`
-    outside `MixingScope`, a `data_shards` that is not a positive `int`, or a missing `preset.frontend`; only
-    `"device_frontend"` trims the stage (`suffix_after("device_frontend")`). Augmentations apply when `mode == "train"`
-    or `preset.augment_eval`, and never with a `multi_crop` view axis. The non-AST branch defaults `layout` /
-    `output_key` to `"bt"` / `"waveform"` for `raw_waveform` and `"btf"` / `"features"` otherwise, selects
-    `EfficientATLogMelOp` when `frontend.name == "efficientat_logmel"` (else `AcousticFrontendOp`), and raises
-    `ValueError` for spectrogram specs (including `Patchout`) on `raw_waveform` in every mode, and for `cutmix_spec`
-    (unless the label transform mode is `"text"`, which skips it), `batch_mixstyle`, or `frequency_mixstyle` on
-    `raw_waveform` and for unknown names among the batch specs or the spectrogram specs it builds when augmentations
-    apply. Specs come from duck-typed `preset.spectrogram_augmentations` / `preset.batch_augmentations` (`AudioPreset`
-    has neither), else `train_augment["spectrogram"]` / `train_augment["batch"]`, else the top-level `train_augment`
-    keys naming a spectrogram op (`spec_augment`, `specaugment`, `frequency_mask`, `time_mask`, `spectrogram_time_roll`,
+    outside `MixingScope`, a `data_shards` that is not a positive `int`, a missing `preset.frontend`, or sliding
+    segmentation that is effective in `mode` (the same rule as `AudioPreset.compile`); only `"device_frontend"` trims
+    the stage (`suffix_after("device_frontend")`). Augmentations apply when `mode == "train"` or `preset.augment_eval`,
+    and never with a `multi_crop` view axis. The non-AST branch defaults `layout` / `output_key` to `"bt"` /
+    `"waveform"` for `raw_waveform` and `"btf"` / `"features"` otherwise, selects `EfficientATLogMelOp` when
+    `frontend.name == "efficientat_logmel"` (else `AcousticFrontendOp`), and raises `ValueError` for spectrogram specs
+    (including `Patchout`) on `raw_waveform` in every mode, and for `cutmix_spec` (unless the label transform mode is
+    `"text"`, which skips it), `batch_mixstyle`, or `frequency_mixstyle` on `raw_waveform` and for unknown names among
+    the batch specs or the spectrogram specs it builds when augmentations apply. Specs come from duck-typed
+    `preset.spectrogram_augmentations` / `preset.batch_augmentations` (`AudioPreset` has neither), else
+    `train_augment["spectrogram"]` / `train_augment["batch"]`, else the top-level `train_augment` keys naming a
+    spectrogram op (`spec_augment`, `specaugment`, `frequency_mask`, `time_mask`, `spectrogram_time_roll`,
     `mel_bin_shift`, `time_frequency_erasing`, `random_eq`, `patchout`, `passt_patchout`) or a batch op (`wavmix`,
     `mixup`, `cutmix`, `cutmix_spec`, `batch_mixstyle`, `mixstyle`, `frequency_mixstyle`). `_normalize_aug_specs` maps
     `None` / `False` to no spec, a string to `{"name": s}`, a mapping with `"name"` to one spec, a name-keyed mapping to
@@ -2159,7 +2169,7 @@ ______________________________________________________________________
     prints a diagnostic `SKIPPED` verdict that does not pass the release gate.
   - Every benchmark cell and resource audit must leak zero `/dev/shm` segments, and peak `/dev/shm` must stay within the
     `dev_shm_budget_mib` recorded for each dense-input resource cell, the cache check, and each multi-host run (a
-    missing budget fails the gate).
+    missing budget, or a report without `dense_profiles` cells or a `cache_check`, fails the gate).
   - **Gate status ([`benchmarks/README.md`](../../benchmarks/README.md)):** Only the single-GPU `B_local = 64` cells are
     measured; the multi-GPU cells (every `B_local`) and the single-GPU `B_local = 128` and `256` cells are not yet run,
     so the hard gate is open until they pass. The recorded 2026-11-28 resource and multi-host runs predate the recorded
@@ -4207,7 +4217,7 @@ and the `EGM.md` blueprints of deleted directories: 12 under `core/`, 45 under `
        is a `uint8[h, w, 3]` crop with a bool or `[0, 1]` alpha whose bottom row is the waterline at
        `anchor_row_fraction` of the source height; `class_id=None` makes a null paste, and without `has_context` the
        pixels with alpha below `0.5` are filled ring by ring from neighbouring object colours before resizing.
-       `PlacementRule(scale="keep_row", max_outside_allowed_share=0.05, min_visible_pixels=64, allow_overlap=False, border_margin_px=0, max_attempts=50, min_scale=0.0, max_scale=2.0, null_source_max_shift=0.5)`
+       `PlacementRule(scale="keep_row", max_outside_allowed_share=0.05, min_visible_pixels=64, allow_overlap=False, border_margin_px=0, max_attempts=50, min_scale=0.0, max_scale=2.0, null_source_max_shift: float | None = 0.5)`
        and `BlendingRule(mix=(("hard", 1.0),), edge_sigma_px=1.0, harmonization_strength=1.0)` validate their ranges,
        and `CompositeDescriptor(placement, blending, version=COMPOSITE_VERSION).to_dict()` records 19 keys (the version,
        both rules, the threshold, the reference width, and 14 fixed semantic strings) whose compact sorted JSON SHA-256
@@ -4231,7 +4241,8 @@ and the `EGM.md` blueprints of deleted directories: 12 under `core/`, 45 under `
        instance carries `source_illuminant` (recording `gains=None` otherwise). Labels and new instance IDs (from
        `instance_map.max() + 1`) go where the `valid`-masked final alpha is at least `0.5` inside the object; a null
        paste copies the background from another allowed anchor clear of the destination box whose depth lies within
-       `null_source_max_shift` box heights, writes no label, and restores the original labels under earlier pastes.
+       `null_source_max_shift` box heights (any allowed anchor when `null_source_max_shift=None`), writes no label, and
+       restores the original labels under earlier pastes.
      - [`corruptions/registry.py`](../../src/justdata/vision/host/corruptions/registry.py) keys descriptor-backed
        entries as `"{name}@{version}"` only; `register_corruption(name, *, descriptor=None)` without a descriptor
        registers the bare `name` as an unversioned custom extension, and raises `ValueError` when
@@ -5491,25 +5502,25 @@ v1.7.0-vs-v2.0 deterministic parity without TensorFlow installed.
      has no v2 counterpart or a matched cell lacks its v1.7.0 `deterministic=False` baseline, a host-wait or H2D-wait
      metric on the v1.7.0 side, that same metric key on the v2 side, or a v2 `step_time` the v1.7.0 cell reports (cells
      present only in the v2 report are not compared), and when any v2 cell, multi-host run, or the v2 `shm_audit` counts
-     leaked `/dev/shm` segments, and when a resource dense-input cell, cache check, or multi-host run lacks
-     `dev_shm_budget_mib` or reports `peak_dev_shm_mib` above it. `--min-scaling-efficiency` (release gating keeps
-     `0.90`) sets the scaling threshold, `--markdown-out` also writes the report to a file, and `--tolerance` (default
-     `0.0`, the hard gate) is a fractional allowance that relaxes every throughput and latency comparison; release
-     gating keeps it at `0.0`. A `--resources-json` `multihost_scaling` section takes precedence over one merged into
-     `--v2-json`, a given `--resources-json` alone supplies the `dense_profiles` and `cache_check` the budget check
-     reads (ignoring copies merged into `--v2-json`), leaked segments in its `shm_audit` also fail the gate, and the
-     script exits `0` on PASS and `1` otherwise.
-     [`benchmarks/benchmark_input_resources.py`](../../benchmarks/benchmark_input_resources.py) runs each dense-input
-     case (`512×512`, `1024×1024`, `576×1024`, `1024×576` over `--dense-records 32 256` and `--dense-prefetch 1 2`) in a
-     fresh subprocess that raises when the real row count differs, additional peak RSS exceeds
-     `MAX_ADDITIONAL_RSS = 1 << 30`, peak `/dev/shm` exceeds its recorded `dev_shm_budget_mib`, or a `/dev/shm` segment
-     leaks, then builds one 32-record `host_preprocessed` cache and runs a 1-byte `CachePolicy` quota probe that must
-     fail with `quota_exceeded` without leaving a complete cache. Its multi-host suite (`--multihost-counts`, defaulting
-     to `1 2 4` with at least 4 CPUs and `1 2` otherwise, always including `P = 1`) launches `P` `jax.distributed`
-     subprocesses, pins each to disjoint physical cores via `os.sched_setaffinity` when at least the largest `P`
-     physical cores are available, caps every run's per-host Grain workers at one fewer than the physical cores per host
-     when the largest `P` exceeds 1 and leaves each host at least two physical cores (keeping one free for the
-     main/prefetcher thread), runs the jitted `device_transform` once on the first warmup batch, and times
+     leaked `/dev/shm` segments, when the resource data has no `dense_profiles` cell or no `cache_check` (as after
+     `--skip-dense`), and when a resource dense-input cell, cache check, or multi-host run lacks `dev_shm_budget_mib` or
+     reports `peak_dev_shm_mib` above it. `--min-scaling-efficiency` (release gating keeps `0.90`) sets the scaling
+     threshold, `--markdown-out` also writes the report to a file, and `--tolerance` (default `0.0`, the hard gate) is a
+     fractional allowance that relaxes every throughput and latency comparison; release gating keeps it at `0.0`. A
+     `--resources-json` `multihost_scaling` section takes precedence over one merged into `--v2-json`, a given
+     `--resources-json` alone supplies the `dense_profiles` and `cache_check` the budget check reads (ignoring copies
+     merged into `--v2-json`), leaked segments in its `shm_audit` also fail the gate, and the script exits `0` on PASS
+     and `1` otherwise. [`benchmarks/benchmark_input_resources.py`](../../benchmarks/benchmark_input_resources.py) runs
+     each dense-input case (`512×512`, `1024×1024`, `576×1024`, `1024×576` over `--dense-records 32 256` and
+     `--dense-prefetch 1 2`) in a fresh subprocess that raises when the real row count differs, additional peak RSS
+     exceeds `MAX_ADDITIONAL_RSS = 1 << 30`, peak `/dev/shm` exceeds its recorded `dev_shm_budget_mib`, or a `/dev/shm`
+     segment leaks, then builds one 32-record `host_preprocessed` cache and runs a 1-byte `CachePolicy` quota probe that
+     must fail with `quota_exceeded` without leaving a complete cache. Its multi-host suite (`--multihost-counts`,
+     defaulting to `1 2 4` with at least 4 CPUs and `1 2` otherwise, always including `P = 1`) launches `P`
+     `jax.distributed` subprocesses, pins each to disjoint physical cores via `os.sched_setaffinity` when at least the
+     largest `P` physical cores are available, caps every run's per-host Grain workers at one fewer than the physical
+     cores per host when the largest `P` exceeds 1 and leaves each host at least two physical cores (keeping one free
+     for the main/prefetcher thread), runs the jitted `device_transform` once on the first warmup batch, and times
      `--multihost-steps` batches after `--multihost-warmup`; `--skip-dense` and `--skip-multihost` drop either suite,
      and the script exits `1` on any leaked segment, peak `/dev/shm` above budget, or failed scaling gate. The
      `/dev/shm` budget is the `psm_` bytes present at the run's start plus, per host, `DEV_SHM_UNLINK_SLACK = 2` times

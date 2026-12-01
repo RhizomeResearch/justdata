@@ -4,6 +4,28 @@
 
 ### Fixed
 
+- **Stricter input validation matching the documented contracts:** `BatchSchema` and `BatchSchema.from_dict` raise
+  `ValueError` (not `TypeError`) for a mapping that mixes string and non-string keys. `resample_waveform` and
+  `ResampleAudioTransform` reject non-integer sample rates (`44100.7`, `"16000"`) instead of truncating them, and audio
+  corruption builders and specs reject non-integer severities (`2.7`, `"3"`) with `ValueError`. `local_audio:` validates
+  the path and label of every manifest row, not only rows of the requested split.
+
+- **Audio sample-rate fallback skips `None` values:** `decode_payload` and `DecodeAudioTransform` now fall through a
+  rate key that is present but `None` to the next documented source (`sampling_rate`, `sample_rate`, then the fallback
+  rate) instead of raising "missing a sample rate"; an `"array": None` payload entry likewise falls through to
+  `"waveform"`.
+
+- **`build_acoustic_device_stage` rejects train-mode sliding segmentation:** A duck-typed preset with
+  `duration_policy="none"` and `train_mode="sliding"` now raises `ValueError` in train mode, matching
+  `AudioPreset.compile`.
+
+- **Vision file-list digests include per-record metadata:** `FilePairRecordSource.source_digest()` now hashes the
+  per-record `metadata=` mappings, which can override record identifiers such as `example_id`. Replay states and caches
+  of file-pair sources built with `metadata=` get a new digest.
+
+- **Benchmark `/dev/shm` budget gate cannot pass vacuously:** `benchmarks/compare_v1_vs_v2.py` fails when the resource
+  data has no `dense_profiles` cells or no `cache_check`, instead of reporting a PASS with zero checked cells.
+
 - **Acoustic manifests cannot leak split-less rows across splits:** `local_audio:`, `dcase2025:`, and `dcase2025_task1`
   manifests in which some rows carry a `split` / `subset` / `partition` value and others do not now raise `ValueError`
   naming the first split-less row. Previously that row was added to every requested split, so

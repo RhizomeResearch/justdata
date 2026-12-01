@@ -60,15 +60,14 @@ def test_unknown_audio_corruption_raises():
         )
 
 
-def test_severity_rejected_out_of_range():
+@pytest.mark.parametrize("severity", [0, 6, 2.7, 3.0, "3", True])
+def test_severity_rejected_out_of_range_or_non_integer(severity):
     audio = np.zeros((16, 1), dtype=np.float32)
-    seed = (1, 2)
 
     with pytest.raises(ValueError, match="severity"):
-        apply_audio_corruption(audio, "additive_white_noise", severity=0, seed=seed)
-
-    with pytest.raises(ValueError, match="severity"):
-        apply_audio_corruption(audio, "additive_white_noise", severity=6, seed=seed)
+        apply_audio_corruption(
+            audio, "additive_white_noise", severity=severity, seed=(1, 2)
+        )
 
 
 # Elementwise or whole-array operators; every other built-in works on [T] or [T, C].

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 import pickle
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -100,6 +101,18 @@ def test_vision_file_pair_record_source_roundtrip_and_pickling(
         np.testing.assert_array_equal(restored[idx]["image"], src[idx]["image"])
         assert restored[idx]["label"] == src[idx]["label"]
         assert restored.get_record_metadata(idx) == src.get_record_metadata(idx)
+
+
+def test_vision_file_pair_digest_tracks_per_record_metadata(tmp_path: Path) -> None:
+    path = tmp_path / "image.png"
+    path.write_bytes(_png_bytes(1))
+
+    def digest(metadata: list[dict[str, Any]] | None) -> str:
+        return FilePairRecordSource([path], metadata=metadata).source_digest()
+
+    assert digest([{"example_id": "a"}]) != digest(None)
+    assert digest([{"example_id": "a"}]) != digest([{"example_id": "b"}])
+    assert digest([{"rank": np.int64(3)}]) == digest([{"rank": 3}])
 
 
 def test_vision_file_pair_decoding_remains_lazy_and_repeats(tmp_path: Path) -> None:

@@ -13,20 +13,22 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 - **AST Recipe Ops (`ast.py`)**:
   - Explicit partner batch keys `[ast.py:AST_MIX_WAVEFORM]`, `[ast.py:AST_MIX_LABEL]`, `[ast.py:AST_MIX_LAMBDA]`
     (imported from the JAX-free `justdata.acoustic.presets`, their single definition).
-  - Functional primitives `[ast.py:ast_waveform_buffer_length]`, `[ast.py:ast_kaldi_fbank]` (re-exported from
-    `../frontends/ast.py`), `[ast.py:ast_pad_or_crop_fbank]`, `[ast.py:ast_normalize_fbank]`,
-    `[ast.py:ast_frequency_mask]`, `[ast.py:ast_time_mask]`, `[ast.py:ast_specaugment]`,
+  - Functional primitives `[ast.py:ast_waveform_buffer_length]` (re-exported from `../../host/segment.py`),
+    `[ast.py:ast_kaldi_fbank]` (re-exported from `../frontends/ast.py`), `[ast.py:ast_pad_or_crop_fbank]`,
+    `[ast.py:ast_normalize_fbank]`, `[ast.py:ast_frequency_mask]`, `[ast.py:ast_time_mask]`, `[ast.py:ast_specaugment]`,
     `[ast.py:ast_add_noise_and_roll]`, `[ast.py:ast_mix_waveforms]`.
-  - `DeviceOp`s `[ast.py:ASTMixWaveformsOp]` (`scope="per_batch"`, `is_stochastic=True`), `[ast.py:ASTKaldiFbankOp]`,
-    `[ast.py:ASTPadOrCropFbankOp]` (`cutpoint="device_frontend"`), `[ast.py:ASTSpecAugmentOp]`,
-    `[ast.py:ASTNormalizeFbankOp]`, `[ast.py:ASTAddNoiseAndRollOp]`.
+  - `DeviceOp`s `[ast.py:ASTMixWaveformsOp]` (`scope="per_batch"`, `is_stochastic=True`), `[ast.py:ASTKaldiFbankOp]`
+    (treating rank-3 inputs as multi-view `[B, V, T]` only when `has_view_axis=True`), `[ast.py:ASTPadOrCropFbankOp]`
+    (`cutpoint="device_frontend"`), `[ast.py:ASTSpecAugmentOp]`, `[ast.py:ASTNormalizeFbankOp]`,
+    `[ast.py:ASTAddNoiseAndRollOp]`.
 - **EfficientAT / DyMN / PaSST Frontend (`efficientat.py`)**:
-  - `[efficientat.py:efficientat_logmel]`: Computes `0.97`-preemphasized STFT (`frame_length=n_fft`),
-    `efficientat_kaldi` mel projection at `jax.lax.Precision.HIGHEST`, log compression, and optional feature
-    normalization.
+  - `[efficientat.py:efficientat_logmel]`: Computes `0.97`-preemphasized STFT (`frame_length=n_fft`, honoring
+    `config.stft.center`), mel projection via `mel_weight_matrix(config)` at `jax.lax.Precision.HIGHEST` (honoring
+    `config.mel.filterbank_impl`, which EfficientAT/PaSST presets set to `"efficientat_kaldi"` and otherwise defaults to
+    `"kaldi_compatible"`), log compression, and optional feature normalization.
   - `[efficientat.py:EfficientATLogMelOp]`: Deterministic `per_sample` `DeviceOp` tagged with
     `cutpoint="device_frontend"` supporting single-view `[B, T]`/`[B, T, C]` and multi-view `[B, V, T]`/`[B, V, T, C]`
-    inputs.
+    inputs (treating rank-3 inputs as multi-view `[B, V, T]` only when `has_view_axis=True`).
 
 ## Invariants
 
@@ -44,9 +46,10 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
   - `ASTPadOrCropFbankOp` marks the `device_frontend` cutpoint after Kaldi fbank extraction and before
     `ASTSpecAugmentOp`, `ASTNormalizeFbankOp`, and `ASTAddNoiseAndRollOp`.
 - **EfficientAT / PaSST Golden Parity**: `efficientat_logmel` applies waveform preemphasis `x[1:] - 0.97 * x[:-1]`
-  before centered STFT with `frame_length=n_fft` and projects through `efficientat_kaldi` at `Precision.HIGHEST`,
-  keeping `apply_norm=False` on `EfficientATLogMelOp` when compiled into `DeviceStage` so `device_frontend` caches stay
-  pre-normalization.
+  before STFT with `frame_length=n_fft` and projects through `mel_weight_matrix(config)` at `Precision.HIGHEST` (using
+  `config.stft.center` and `config.mel.filterbank_impl`, which EfficientAT/PaSST presets configure as `center=True` and
+  `filterbank_impl="efficientat_kaldi"`), keeping `apply_norm=False` on `EfficientATLogMelOp` when compiled into
+  `DeviceStage` so `device_frontend` caches stay pre-normalization.
 
 ## Side Effects
 

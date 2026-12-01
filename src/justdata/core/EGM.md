@@ -24,9 +24,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`, `from_dict`).
 - `[specs.py:_SerializableConfig]`, `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`,
   `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]` — Frozen validated config mixin (`to_dict`, `to_json`,
-  `from_dict`, `from_json`, `replace`, `hash`), ordered host stage tuple, compiled host/device plan, abstract
-  preset-resolvable spec (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology,
-  and runtime loader options.
+  `from_dict`, `from_json`, `replace`, `hash`), ordered host stage tuple (with `op_index_offset` preserving
+  full-pipeline host RNG `op_index` on cutpoint tails), compiled host/device plan, abstract preset-resolvable spec
+  (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology, and runtime loader
+  options.
 - `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
@@ -39,9 +40,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[executed_config.py:canonical_config_json]` — Frozen `schema_version=2` canonical JSON execution snapshot
   (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`).
 - `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
-  `[filters.py:groupby_metadata]` — Serializable `&`-composable exact and `*_in` pre-index metadata filters evaluated
-  over `RecordSource.get_record_metadata` with deterministic index SHA-256 digests (`select_indices`,
-  `select_with_digest`, `digest_for_indices`, `digest`).
+  `[filters.py:groupby_metadata]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
+  (`MetadataFilter(predicate=...)`) pre-index metadata filters evaluated over `RecordSource.get_record_metadata` (or via
+  a vectorized PyArrow compute fast path over `metadata.arrow` for `ArrowRecordStore` and `AdmittedInventory`) with
+  deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`, `digest`).
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
   `[metadata.py:get_metadata_value]`, `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`,
@@ -52,13 +54,17 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,
   `[_storage.py:write_arrow_store]`, `[_storage.py:detect_v1_artifact]`, `[_storage.py:extract_specs_from_schema]`,
-  `[_storage.py:canonical_json_bytes]`, `[_storage.py:file_sha256]` — Internal Arrow IPC v2 record storage, non-blocking
-  locked atomic publisher, and manifest/Arrow integrity verifier.
+  `[_storage.py:metadata_arrow_type]`, `[_storage.py:record_column_arrow_type]`, `[_storage.py:canonical_json_bytes]`,
+  `[_storage.py:file_sha256]`, and storage constants (`CACHE_SCHEMA_V2`, `INVENTORY_SCHEMA_V2`, `VALID_SCHEMAS_V2`,
+  `V1_SCHEMAS`, `DEFAULT_RECORD_BATCH_SIZE`, `SUPPORTED_ARRAY_DTYPES`, `SUPPORTED_METADATA_DTYPES`, `MANIFEST_FILE`,
+  `METADATA_FILE`, `RECORDS_FILE`, `LEGACY_RECORDS_FILE`) — Internal Arrow IPC v2 record storage, non-blocking locked
+  atomic publisher, and manifest/Arrow integrity verifier.
 - `[cache.py:CachePolicy]`, `[cache.py:CacheError]`, `[cache.py:CacheCutpoint]`, `[cache.py:ResolvedCutpoint]`,
   `[cache.py:resolve_cache_cutpoint]`, `[cache.py:describe_upstream_host_plan]`, `[cache.py:compute_cache_fingerprint]`,
-  `[cache.py:open_cached_store]`, `[cache.py:materialize_host_cache]`, `[cache.py:inspect_cache]` — Eager, quota-bounded
-  (`max_bytes`, `max_examples`), auto-gated stage-typed disk caching (`justdata.cache.v2`) and full SHA-256 cache state
-  inspection (`missing`, `incomplete`, `complete`, `corrupt`, `unsupported_v1_format`).
+  `[cache.py:open_cached_store]`, `[cache.py:materialize_host_cache]`, `[cache.py:inspect_cache]`,
+  `[cache.py:_corruption_base_cache]` — Eager, quota-bounded (`max_bytes`, `max_examples`), auto-gated stage-typed disk
+  caching (`justdata.cache.v2`), shared corruption base-cache cutpoint validation (`"auto"` or `"host_preprocessed"`),
+  and full SHA-256 cache state inspection (`missing`, `incomplete`, `complete`, `corrupt`, `unsupported_v1_format`).
 - `[inventory.py:InventoryAsset]`, `[inventory.py:InventoryRecord]`, `[inventory.py:InventorySource]`,
   `[inventory.py:InventoryFilter]`, `[inventory.py:InventoryLoadError]`, `[inventory.py:AdmittedInventory]`,
   `[inventory.py:admit_inventory]`, `[inventory.py:open_inventory]`, `[inventory.py:manifest_digest]` — Offline
@@ -85,10 +91,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[engine.py:iter_canonical_records]`, and `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing
   `justdata.core` or `justdata.core.engine` leaves both `grain` and `jax` out of `sys.modules`.
 - **Static Schemas, Topology & Loader Validation**: `[protocols.py:ArraySpec]` restricts dtypes to
-  `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves;
-  `[protocols.py:BatchSchema]` stores sorted nested fields in `MappingProxyType` with pickle-safe
-  `__getstate__`/`__setstate__`; `[specs.py:TopologySpec]` requires
-  `0 <= effective_dp_process_index < effective_dp_process_count <= process_count`,
+  `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves; `[specs.py:PipelinePlan]`
+  forbids `dtype='bfloat16'` in `host_schema` (restricting `bfloat16` to `device_schema`); `[protocols.py:BatchSchema]`
+  stores sorted nested fields in `MappingProxyType` with pickle-safe `__getstate__`/`__setstate__`;
+  `[specs.py:TopologySpec]` requires `0 <= effective_dp_process_index < effective_dp_process_count <= process_count`,
   `effective_data_shards % effective_dp_process_count == 0`, and `global_batch_size` divisible by both
   `effective_data_shards` and `effective_dp_process_count`; `[specs.py:LoaderOptions]` defaults
   `effective_drop_remainder` to `mode == 'train'`.

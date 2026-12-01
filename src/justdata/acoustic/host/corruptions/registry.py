@@ -387,7 +387,8 @@ def identity_corruption(
     config: Mapping[str, Any] | None = None,
 ) -> np.ndarray:
     """No-op corruption returning a contiguous float32 view of the input."""
-    del severity, seed, config
+    del seed, config
+    _validate_severity(severity)
     return np.ascontiguousarray(audio_or_features, dtype=np.float32)
 
 

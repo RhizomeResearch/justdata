@@ -197,6 +197,7 @@ __all__ = [
     "CORRUPTION_REGISTRIES",
     "DATASET_REGISTRY",
     "DatasetInfo",
+    "Modality",
     "PRESET_REGISTRY",
     "Registry",
     "VISION_CORRUPTION_REGISTRY",

@@ -37,10 +37,12 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `[topology.py:is_single_device_sharding]` — Live JAX device and 1D/2D `Mesh` inspection into JAX-free `TopologySpec`
   descriptors and sharding compatibility assertions.
 - `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Host-local JAX ETL driver running
-  `HostStage` + local JIT `DeviceStage.prefix_through(cutpoint)`, stripping `padding_mask == False` tail rows, and
+  `HostStage` + `DeviceStage.prefix_through(cutpoint)` (JIT-compiled when `num_workers > 0`, eager when
+  `num_workers == 0`, with optional `canonical_order: bool = False`), stripping `padding_mask == False` tail rows, and
   materializing `device_frontend` Arrow IPC v2 caches in canonical `0..N-1` order.
 - `[stats.py:compute_feature_stats]` — Single-host eval-mode `float64` Welford feature statistics streaming over valid
-  device batches with main-process string `groupby` metadata joins.
+  device batches (supporting optional `cutpoint`, resetting `layout=None` at `"device_frontend"`) with main-process
+  string `groupby` metadata joins.
 
 ## Invariants
 
@@ -50,9 +52,10 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - **Zero-Resource Bundles & Scoped Resource Lifetimes**: `[loader.py:PipelineBundle]` holds no live worker processes,
   threads, or device queues; `[loader.py:PipelineBundle.iter_host]`, `[loader.py:PipelineBundle.iter_device]`, and
   `[loader.py:PipelineBundle.iter_ready]` own iterator lifetimes via context managers (`__enter__`/`__exit__`, `close`,
-  and `weakref.finalize`), flushing mutable `MetadataSidecar` updates only on clean close/exhaustion and suppressing
-  flushes on unhandled exceptions (`[prefetch.py:DevicePrefetcher.close]`). The prefetch producer thread holds only a
-  weak reference to its `DevicePrefetcher`, so an abandoned, unclosed iterator is still finalized.
+  and `weakref.finalize`), defaulting `prefetch=None` to `0` (synchronous consumer-thread execution) when
+  `num_workers == 0` and `2` otherwise, flushing mutable `MetadataSidecar` updates only on clean close/exhaustion, and
+  suppressing flushes on unhandled exceptions (`[prefetch.py:DevicePrefetcher.close]`). The prefetch producer thread
+  holds only a weak reference to its `DevicePrefetcher`, so an abandoned, unclosed iterator is still finalized.
 - **Multi-Host Sharding, Scalar Replication & Cardinality Lockstep**: `[topology.py:topology_from_jax]` rejects meshes
   where hosts hold non-contiguous, uneven, or partially overlapping coordinates along `data_axis`;
   `[prefetch.py:resolve_device_sharding]` requires an explicit `NamedSharding` matching `topology.effective_data_shards`
@@ -76,12 +79,15 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   partners and padded rows or shards with `<= 1` valid row remain exact identities.
 - **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_build_bundle]` rejects `pre_filter` on
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
-  `[loader.py:load_replay_epoch]` forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies
-  exact `ReplayState` parity, and rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`);
-  `[etl.py:materialize_device_cache]` builds the full cache on each host, while `[etl.py:iter_valid_device_batches]` and
-  `[stats.py:compute_feature_stats]` require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats);
-  `[prefetch.py:ReadyBatchIterator]` JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when
-  `num_workers == 0`.
+  `[loader.py:_check_sources_emit_host_keys]` fails fast when any `RecordSource.missing_record_keys()` overlaps
+  `host_schema`; `[loader.py:_build_bundle]` propagates `HostStage.op_index_offset` on `"host_preprocessed"` cache
+  tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds
+  stochastic-freeze caches to `_bound_epoch = 0` (raising `ValueError` on `epoch != 0`); `[loader.py:load_replay_epoch]`
+  forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies exact `ReplayState` parity, and
+  rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:materialize_device_cache]`
+  builds the full cache on each host, while `[etl.py:iter_valid_device_batches]` and `[stats.py:compute_feature_stats]`
+  require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]`
+  JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
 
 ## Side Effects
 
@@ -92,8 +98,9 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `jax.profiler.TraceAnnotation` spans (`justdata.host.next`, `justdata.h2d`, `justdata.prefetch_wait`,
   `justdata.device_transform`).
 - **Background Prefetch Thread & Host Resource Teardown**: `[prefetch.py:DevicePrefetcher]` spawns a daemon thread
-  (`justdata-device-prefetch`) when `prefetch > 0`, manages a bounded `queue.Queue`, joins the thread on `close()` or
-  finalization, and closes the underlying `HostBatchIterator`.
+  (`justdata-device-prefetch`) when `prefetch > 0`, manages a bounded `queue.Queue` and a `threading.Semaphore` acquired
+  before H2D transfer to cap in-flight HBM allocations, joins the thread on `close()` or finalization, and closes the
+  underlying `HostBatchIterator`.
 - **Disk Cache & Sidecar I/O**: `[loader.py:_build_bundle]` resolves URI sources (which may fetch/cache external data),
   opens or eagerly materializes host (`materialize_host_cache`) or `device_frontend`
   (`[etl.py:materialize_device_cache]`) Arrow IPC v2 stores under `FileLock`, and updates/flushes caller

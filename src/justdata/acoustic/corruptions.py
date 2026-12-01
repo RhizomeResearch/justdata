@@ -775,6 +775,8 @@ def create_audio_corruption_datasets(
 
 
 __all__ = [
+    "CorruptedAudioSpec",
+    "CorruptedSpectrogramSpec",
     "apply_audio_corruption",
     "create_audio_corruption_datasets",
     "get_audio_corruption",

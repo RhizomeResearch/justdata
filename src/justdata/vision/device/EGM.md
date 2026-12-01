@@ -37,13 +37,15 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   logits (`[H, W, C]`, `[C, H, W]`, `[B, H, W, C]`, or `[B, C, H, W]`) to a fixed Python-integer `(canvas_h, canvas_w)`.
 - `[pipelines.py:build_classification_device_stage]`, `[pipelines.py:build_dinov2_device_stage]`,
   `[pipelines.py:build_segmentation_device_stage]`, `[pipelines.py:build_panoptic_device_stage]` — `DeviceStage`
-  compilers accepting duck-typed vision specs or explicit keyword overrides.
+  compilers accepting duck-typed vision specs or explicit keyword overrides (including `photometric` and `augment_eval`
+  overrides on `build_classification_device_stage`).
 
 ## Invariants
 
-- **Pure-JAX Device Boundary**: Exempt from Ruff `TID251`; imports only `jax`, `justdata.core.protocols`, and
-  `justdata.jax.*` without importing `justdata.vision.host`, Pillow, OpenCV, TensorFlow, or PyTorch; never loaded inside
-  spawned Grain workers (enforced by `justdata.core.engine.assert_worker_isolation`).
+- **Pure-JAX Device Boundary**: Exempt from Ruff `TID251`; imports `jax`, `justdata.core.protocols`, `justdata.jax.*`,
+  and shared normalization constants/aliases from `justdata.vision.specs` (in `normalize.py`, which transitively imports
+  `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), with no direct Pillow, OpenCV, TensorFlow, or
+  PyTorch usage; never loaded inside spawned Grain workers (enforced by `justdata.core.engine.assert_worker_isolation`).
 - **Exact Scaling, Normalization & Layout Contracts**: `[normalize.py:scale_uint8_to_float32]` divides by `255.0` and,
   under `image_pad_mode == "CONSTANT"` with `source_valid_mask`, restores exact unquantized `image_pad_value / 255.0` on
   invalid border pixels; `[normalize.py:normalize_per_image]` floors per-channel std at `1 / sqrt(H * W)` and maps
@@ -53,7 +55,9 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   2-pass 9-tap separable convolution (`sigma == 0.0` yields an exact Dirac delta kernel) across `REFLECT`, `SYMMETRIC`,
   or `CONSTANT` padding; `[photometric.py:PhotometricDistortionOp]` computes contrast luminance mean strictly over
   `source_valid_mask` (with empty-mask guard) and restores `CONSTANT` border pixels;
-  `[pipelines.py:_append_dense_rgb_ops]` forbids setting both `photometric` and `color_jitter`.
+  `[pipelines.py:_append_dense_rgb_ops]` forbids setting both `photometric` and `color_jitter`, and
+  `[pipelines.py:build_segmentation_device_stage]` forbids both `photometric` and `color_jitter` when
+  `recorded_geometry=False`.
 - **Zero-Collective Scoped Mixing & Padding Safety**: `[mixing.py:MixupCutMixOp]` delegates to
   `justdata.jax.mixing.apply_scoped_batch_mix` with `sample_beta` and `sample_valid_partner_indices` so `per_device`
   mixing emits zero cross-device collectives, zero-fills converted sparse labels on padded rows, and leaves padded rows

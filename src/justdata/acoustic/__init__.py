@@ -114,6 +114,8 @@ from justdata.core.filters import (
 if TYPE_CHECKING:
     from justdata.acoustic import corruptions, dcase2025, device, host, stats
     from justdata.acoustic.corruptions import (
+        CorruptedAudioSpec,
+        CorruptedSpectrogramSpec,
         apply_audio_corruption,
         create_audio_corruption_datasets,
         get_audio_corruption,
@@ -153,6 +155,14 @@ _LAZY_SUBMODULES: frozenset[str] = frozenset(
 )
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "CorruptedAudioSpec": (
+        "justdata.acoustic.corruptions",
+        "CorruptedAudioSpec",
+    ),
+    "CorruptedSpectrogramSpec": (
+        "justdata.acoustic.corruptions",
+        "CorruptedSpectrogramSpec",
+    ),
     "DCASE2025RecordSource": (
         "justdata.acoustic.host.sources.dcase2025",
         "DCASE2025RecordSource",
@@ -293,6 +303,8 @@ __all__ = [
     "AudioSample",
     "AudioWavMixConfig",
     "CodecSimulationConfig",
+    "CorruptedAudioSpec",
+    "CorruptedSpectrogramSpec",
     "DCASE2025RecordSource",
     "DCASE2025Task1Adapter",
     "DynamicRangeCompressionConfig",

@@ -212,6 +212,7 @@ def fold_batch_key(
 
 
 __all__ = [
+    "IntLike",
     "fold_batch_key",
     "fold_sample_keys",
     "require_key",

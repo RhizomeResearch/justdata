@@ -26,17 +26,24 @@ flowchart TD
     Root --> Acoustic
     Jax --> Core
     Vision --> Core
+    Vision --> Jax
     Vision --> VisionHost
     Vision --> VisionDev
     VisionHost --> Core
+    VisionHost --> Vision
     VisionDev --> Jax
     VisionDev --> Core
+    VisionDev --> Vision
     Acoustic --> Core
+    Acoustic --> Jax
     Acoustic --> AcousticHost
     Acoustic --> AcousticDev
     AcousticHost --> Core
+    AcousticHost --> Acoustic
     AcousticDev --> Jax
     AcousticDev --> Core
+    AcousticDev --> Acoustic
+    AcousticDev --> AcousticHost
 ```
 
 ## Local Interface & Invariants
@@ -100,8 +107,13 @@ flowchart TD
   `justdata.vision`/`justdata.acoustic` entrypoints enforce a zero-`jax`/`jaxlib`/`scipy` firewall (enforced statically
   by Ruff `TID251` and dynamically by subprocess import tests). `grain` is imported strictly lazily inside
   `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `vision/host/sources/tfds.py`.
-- **Acyclic Architecture**: `justdata.core` never imports `justdata.jax`, `justdata.vision`, or `justdata.acoustic`;
-  `justdata.jax` never imports modality packages; host packages never import device packages.
+- **Acyclic Layering & Firewall Boundaries**: `justdata.core` never imports `justdata.jax`, `justdata.vision`, or
+  `justdata.acoustic`; `justdata.jax` never imports modality packages; host packages never import device packages.
+  Within each modality, `host` and `device` subpackages may import shared JAX-free config/spec/schema modules from their
+  modality root (and `justdata.acoustic.device.compat.ast` imports `ast_waveform_buffer_length` from
+  `justdata.acoustic.host.segment`; `justdata.vision.device.normalize` imports `justdata.vision.specs`, which
+  transitively loads `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), while modality root builders
+  lazily import `justdata.jax`.
 - **Deterministic Reproducibility & Provenance**: Host stochasticity uses record-addressed `PCG64` seeded by
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)` and device stochasticity uses stateless
   `Threefry` keys (`per_sample` folding `(epoch, view, op_index, global_record_index, repetition_index)` and `per_batch`

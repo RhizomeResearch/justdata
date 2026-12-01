@@ -68,6 +68,8 @@ def test_severity_rejected_out_of_range_or_non_integer(severity):
         apply_audio_corruption(
             audio, "additive_white_noise", severity=severity, seed=(1, 2)
         )
+    with pytest.raises(ValueError, match="severity"):
+        get_audio_corruption("identity")(audio, severity=severity, seed=(1, 2))
 
 
 # Elementwise or whole-array operators; every other built-in works on [T] or [T, C].

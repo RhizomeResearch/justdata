@@ -17,16 +17,17 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
     `start_cutpoint in {None, "host_preprocessed", "host_ready", "device_frontend"}`, `mixing_scope`, and `data_shards`
     into a `justdata.jax.stages.DeviceStage`.
 - **Feature Normalization (`normalization.py`)**:
-  - `[normalization.py:FeatureNormKind]`, `[normalization.py:apply_feature_normalization]`, 7 pure-JAX normalizers
-    (`[normalization.py:normalize_none]`, `[normalization.py:normalize_dataset_mean_std]`,
+  - `[../configs.py:FeatureNormKind]` (re-exported), `[normalization.py:apply_feature_normalization]`, 7 pure-JAX
+    normalizers (`[normalization.py:normalize_none]`, `[normalization.py:normalize_dataset_mean_std]`,
     `[normalization.py:normalize_checkpoint_mean_std]`, `[normalization.py:normalize_per_clip_mean_std]`,
     `[normalization.py:normalize_per_frequency_mean_std]`, `[normalization.py:normalize_kaldi_cmvn]`,
     `[normalization.py:normalize_affine]`), and `[normalization.py:FeatureNormalizationOp]`.
 - **Layouts, Padding & Casting (`layouts.py`)**:
-  - `[../configs.py:AudioLayout]`, `[../configs.py:OutputKind]`, `[../configs.py:AudioDtype]`,
-    `[layouts.py:convert_audio_layout]`, `[layouts.py:unbatched_shape_for_layout]`, `[layouts.py:cast_audio_dtype]`,
-    `[layouts.py:pad_or_crop_time]`, `[layouts.py:pad_time_to_multiple]`, `[layouts.py:pad_to_patch_multiple]`, and
-    `DeviceOp`s `[layouts.py:ConvertAudioLayoutOp]`, `[layouts.py:CastAudioDtypeOp]`, `[layouts.py:PadOrCropTimeOp]`.
+  - Re-exported `[../configs.py:AudioLayout]`, `[../configs.py:OutputKind]`, `[../configs.py:AudioDtype]`,
+    `[../configs.py:unbatched_shape_for_layout]`, plus `[layouts.py:convert_audio_layout]`,
+    `[layouts.py:cast_audio_dtype]`, `[layouts.py:pad_or_crop_time]`, `[layouts.py:pad_time_to_multiple]`,
+    `[layouts.py:pad_to_patch_multiple]`, and `DeviceOp`s `[layouts.py:ConvertAudioLayoutOp]`,
+    `[layouts.py:CastAudioDtypeOp]`, `[layouts.py:PadOrCropTimeOp]`.
 - **Labels & Mixing Preparation (`labels.py`)**:
   - `[labels.py:AudioLabelMode]`, `[../../core/protocols.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
     `[labels.py:num_classes_from_transform]`, `[labels.py:is_sparse_int_labels]`,
@@ -53,12 +54,17 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   - Starting from `start_cutpoint="device_frontend"` returns `full_stage.suffix_after("device_frontend")` so cached
     frontend features feed directly into post-frontend normalization, augmentation, layout, and mixing without
     recomputing STFT/mel.
-- **Static Batch Rejection of Sliding Views**: `build_acoustic_device_stage` rejects `sliding` / `sliding_windows`
-  segmentation and disables training augmentations when multi-crop eval views (`[B, V, ...]`) are active.
+- **Compile-Time Validation, `augment_eval`, Inert Mixers & Sliding Views**: `build_acoustic_device_stage` validates
+  declared device augmentation specs in both `"train"` and `"eval"` modes (rejecting generic spectrogram/batch specs on
+  AST presets and rejecting spectrogram/Patchout ops on `raw_waveform` presets), rejects `sliding` / `sliding_windows`
+  segmentation, enables training augmentations and label smoothing in `"eval"` mode when `preset.augment_eval=True`
+  (disabling them whenever multi-crop eval views `[B, V, ...]` are active), and skips emitting `WavMix` / `AudioMixup` /
+  `AudioCutMix` when `prob <= 0.0` so inert mixers do not suppress `PrepareAudioLabelsOp` or consume `label_smoothing`.
 - **Label Provenance & Padding Safety**: `PrepareAudioLabelsOp` records sparse integer labels into
-  `metadata["hard_label"]` when `keep_hard_label_in_metadata=True`, zeros padded (`padding_mask == False`) dense label
-  slots, passes `mode="text"` through untouched, and is skipped if an upstream mixer (`WavMix`, `ASTMixWaveformsOp`,
-  `AudioMixup`, `AudioCutMix`) already prepared and mixed labels.
+  `metadata["hard_label"]` when `keep_hard_label_in_metadata=True`, zeros padded (`padding_mask == False`) label slots
+  when converting originally sparse integer labels (`was_sparse=True` and `mode != "index"`), passes `mode="text"`
+  through untouched, and is skipped if an active upstream mixer (`WavMix`, `ASTMixWaveformsOp`, `AudioMixup`,
+  `AudioCutMix`) already prepared and mixed labels.
 - **Inline Numeric Stats Only**: `FeatureNormalizationOp` accepts inline numeric scalars/tuples and explicitly rejects
   unresolved string path references.
 

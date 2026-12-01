@@ -14,7 +14,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   Lazily exposes submodules (`device`, `eval_buckets`, `host`, `minic`, `pipelines`) and
   `[eval_buckets.py:load_bucketed_eval]` via PEP 562 `__getattr__`.
 - **Declarative Specs (`specs.py`)**:
-  - Normalization constants `[specs.py:IMAGENET_MEAN]`, `[specs.py:IMAGENET_STD]`, `[specs.py:IMAGENET_NORM]`.
+  - Normalization constants `[specs.py:IMAGENET_MEAN]`, `[specs.py:IMAGENET_STD]`, `[specs.py:IMAGENET_NORM]` and 8
+    exported `Literal` aliases (`AugmentType`, `CropType`, `EvalViewMode`, `InterpolationMode`, `LabelMode`,
+    `NormalizationMode`, `OverflowPolicy`, `PadMode`).
   - Config dataclasses `[specs.py:RandAugmentConfig]`, `[specs.py:TrivialAugmentConfig]`,
     `[specs.py:ColorJitterConfig]`, `[specs.py:PhotometricDistortionConfig]`, `[specs.py:EvalViewConfig]`, plus
     re-exported `[host/geometry.py:DenseGeometryConfig]` and `[host/geometry.py:PanopticGeometryConfig]`.
@@ -32,7 +34,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   `segmentation_a3`–`segmentation_a1` (abstract templates with `class_values=()`).
 - **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec` to inject a
   host `[host/corruptions/registry.py:VisionCorruptionTransform]` into `HostStage.augment` and attach a corruption view
-  descriptor; `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s.
+  descriptor; `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s (enforcing
+  `justdata.core.cache._corruption_base_cache` so shared corruption-independent base caches allow only `cutpoint="auto"`
+  or `"host_preprocessed"`); also exports `[minic.py:_LEGACY_MINIC_VERSIONS]`.
 - **Bucketed Dense Evaluation (`eval_buckets.py`)**: `[eval_buckets.py:MAX_EVAL_BUCKETS]` (`6`) and
   `[eval_buckets.py:load_bucketed_eval]` partition recorded-geometry dense eval datasets into fixed-canvas
   `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels.
@@ -48,12 +52,15 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 ## Invariants
 
 - **Zero-JAX Eager Import Firewall**: Importing `justdata.vision` (including `datasets`, `presets`, `specs`) must never
-  import `jax`, `jaxlib`, `scipy`, `grain`, `tensorflow`, `torch`, or `torchcodec`. `specs.py:backend_versions` reads
+  import `jax`, `jaxlib`, `scipy`, `grain`, `tensorflow`, `torch`, or `torchcodec`.
+  `[specs.py:_collect_vision_backend_versions]` (invoked by `.backend_versions()` on each vision spec class) reads
   installed `pillow` and `opencv` metadata via `importlib.metadata` without importing C extensions or JAX.
 - **Explicit Spec Validation & Cutpoints**:
   - `VisionSegmentationSpec(recorded_geometry=True)` requires non-empty `geometry.class_values` at compile time, rejects
     `augment_type != "none"`, `ra_config`, and `ta_config` (spatial RA/TA would invalidate recorded geometry), and
     rejects mutually non-`None` `photometric` and `color_jitter`.
+  - `VisionSegmentationSpec(recorded_geometry=False)` forbids `geometry`, `photometric`, `color_jitter`,
+    `augment_type="color_jitter"`, `emit_semantic_targets=True`, and `keep_original_mask=True`.
   - `VisionPanopticSpec` requires `thing_class_values <= class_values`, `max_segments`/`max_targets <= 32767` (compact
     `int16` index map limit), `overflow_policy in {"error", "exclude_supervision", "merge_by_category"}`, and rejects
     mutually non-`None` `photometric` and `color_jitter`.

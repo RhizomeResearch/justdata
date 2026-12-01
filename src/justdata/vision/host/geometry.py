@@ -1920,8 +1920,11 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "CropType",
     "DenseGeometryConfig",
     "DenseGeometryTransform",
+    "InterpolationMode",
+    "PadMode",
     "PairedSegmentationCropTransform",
     "PairedSegmentationEvalTransform",
     "PanopticGeometryConfig",

@@ -9,8 +9,10 @@ corruptions, plus ordered float32 corruption stack composition and picklable `Ho
 ## Interface
 
 - **Registry & HostTransform (`registry.py`, `__init__.py`)**:
-  - Data types `[registry.py:CorruptionDescriptor]`, `[registry.py:RegisteredVisionCorruption]`, and picklable
-    `HostTransform` `[registry.py:VisionCorruptionTransform]`.
+  - Data types `[registry.py:CorruptionDescriptor]`, `[registry.py:RegisteredVisionCorruption]`, type aliases
+    (`CorruptionFn`, `PlainValue`, `SeedKey`, `SeedLike`, `SeverityParameters`), registry constants (`AUXILIARY_INPUTS`,
+    `EPISODE_SEED_SALT`, `INTERPOLATION_RULES`, `SPATIAL_SCALE_POLICIES`), picklable `HostTransform`
+    `[registry.py:VisionCorruptionTransform]`, and `[__init__.py:Horizon]` (re-exported from `../horizon.py`).
   - Registry API `[registry.py:register_corruption]`, `[registry.py:get_corruption_descriptor]`,
     `[registry.py:list_corruption_descriptors]`, `[registry.py:list_corruption_versions]`,
     `[registry.py:list_corruptions]`.
@@ -51,9 +53,11 @@ corruptions, plus ordered float32 corruption stack composition and picklable `Ho
 - **Single-Rounding Stack Composition**: `apply_corruption_stack` validates optional conditioning inputs (`depth_m`
   float32 `>= 0`, `region` bool mask, `horizon` `Horizon`), evaluates ordered continuous steps in float32 `[0, 1]`, and
   performs `clip_then_round_half_to_even` to `uint8` once at stack exit.
-- **Explicit Versioned Registry**: Every corruption entry is registered into
+- **Explicit Versioned Registry**: Built-in corruptions are registered into
   `justdata.core.registry.VISION_CORRUPTION_REGISTRY` under an explicit `(name, version)` pair (`"2.0.0"`) with an
-  immutable `CorruptionDescriptor` declaring severity tables, modes, and `label_effect`.
+  immutable `CorruptionDescriptor` declaring severity tables, modes, and `label_effect`;
+  `register_corruption(name, descriptor=None)` also supports unversioned custom extensions consumed by
+  `apply_minic_corruption`.
 
 ## Side Effects
 

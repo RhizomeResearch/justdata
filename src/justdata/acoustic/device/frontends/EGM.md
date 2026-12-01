@@ -38,14 +38,17 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
 - **Static-Shape Framing & Reflection Safety**: `frame_signal` uses `pad_end=False` via `jax.vmap` over
   `jax.lax.dynamic_slice_in_dim`; `reflect_or_constant_pad` falls back to constant zero padding when `T <= pad`;
   `mel_spectrogram` requires `onesided=True` and `f_max <= sample_rate / 2`.
-- **Masked AST Kaldi Parity**: `ast_kaldi_fbank` requires `n_fft == next_pow2(win_length)`, computes waveform DC removal
-  strictly over `[0, waveform_length)`, applies per-frame DC removal and `0.97` preemphasis, floors mel energies at
-  `_KALDI_EPSILON`, and zero-masks frames `>= valid_frames` to `0.0` instead of leaking `log(eps)`.
+- **Masked AST Kaldi Parity**: `ast_kaldi_fbank` requires `n_fft == next_pow2(win_length)`, selects channel 0
+  (`ensure_waveform_tc(audio)[:, 0]`, always emitting `C=1`), computes waveform DC removal strictly over
+  `[0, waveform_length)`, applies per-frame DC removal and `0.97` preemphasis, floors mel energies at `_KALDI_EPSILON`,
+  zero-masks frames `>= valid_frames` to `0.0` instead of leaking `log(eps)`, and ignores `apply_norm` (so
+  `AcousticFrontendOp(..., apply_norm=True)` skips feature normalization for `"ast_kaldi_fbank"`).
 - **Recurrent PCEN via `jax.lax.scan`**: `pcen_compression` computes the IIR smoother along time axis 0 via
   `jax.lax.scan` so compilation time stays `O(1)` regardless of clip duration.
 - **Multi-View Support**: `AcousticFrontendOp` dispatches cleanly over both single-view `[B, T]`/`[B, T, C]` and
-  multi-view `[B, V, T]`/`[B, V, T, C]` batches via single or nested `jax.vmap`, emitting canonical
-  `[B, (V,) T_frames, F, C]` features (or `[B, (V,) T, C]` for `raw_waveform`).
+  multi-view `[B, V, T]`/`[B, V, T, C]` batches via single or nested `jax.vmap` (treating rank-3 inputs as multi-view
+  `[B, V, T]` only when `has_view_axis=True`, and otherwise as single-view `[B, T, C]`), emitting canonical
+  `[B, (V,) T_frames, F, C]` features (or `[B, (V,) T, C]` for `raw_waveform`, and `C=1` for `ast_kaldi_fbank`).
 
 ## Side Effects
 

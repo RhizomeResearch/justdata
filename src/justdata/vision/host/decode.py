@@ -593,6 +593,7 @@ __all__ = [
     "MAX_IMAGE_BYTES",
     "MAX_IMAGE_DIM",
     "MAX_IMAGE_PIXELS",
+    "MaskDtype",
     "NormalizeVisionRecord",
     "_MAX_IMAGE_BYTES",
     "_MAX_IMAGE_DIM",

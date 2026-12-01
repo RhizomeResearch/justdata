@@ -10,9 +10,11 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 ## Interface
 
-- **Lazy Package Facade (`__init__.py`)**: Re-exports all host transforms, functions, constants, corruptions, and
-  sources via PEP 562 `__getattr__`, ensuring importing `justdata.acoustic.host` loads zero `jax`, `jaxlib`, `scipy`,
-  `tensorflow`, `torch`, `torchcodec`, `librosa`, `grain`, `soundfile`, or `soxr`.
+- **Lazy Package Facade (`__init__.py`)**: Lazily re-exports the primary host transforms, functions, constants,
+  corruptions, and sources via PEP 562 `__getattr__`, ensuring importing `justdata.acoustic.host` loads zero `jax`,
+  `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, `librosa`, `grain`, `soundfile`, or `soxr` (submodule-only
+  type aliases, `VALID_*` sets, `_signal._EPS`, and selected corruption helpers `DEFAULT_AUDIO_CORRUPTION_VERSION`,
+  `corruption_max_input_rank`, `resolve_audio_corruption_version` remain on their defining submodules).
 - **Canonical Adapters (`adapters.py`)**:
   - 18 schema/metadata key constants (`AUDIO`, `WAVEFORM`, `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `ORIGINAL_SAMPLE_RATE`,
     `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`, `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`,
@@ -39,12 +41,16 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   `[preprocessing.py:remove_dc_offset]`, `[preprocessing.py:normalize_waveform]`, `[preprocessing.py:clip_value]`,
   `[preprocessing.py:PreprocessWaveformTransform]`, `[preprocessing.py:make_preprocessing]`.
 - **Segmentation & Evaluation Views (`segment.py`, `eval_views.py`)**:
-  - `[segment.py:min_reflect_stft_length]`, `[segment.py:ensure_min_reflect_length]`,
+  - `[segment.py:DurationPolicy]`, `[segment.py:EvalSegmentMode]`, `[segment.py:PadPosition]`,
+    `[segment.py:SegmentPadMode]`, `[segment.py:TrainSegmentMode]`, `VALID_*` sets (`VALID_DURATION_POLICIES`,
+    `VALID_EVAL_MODES`, `VALID_PAD_MODES`, `VALID_PAD_POSITIONS`, `VALID_TRAIN_MODES`),
+    `[segment.py:min_reflect_stft_length]`, `[segment.py:ensure_min_reflect_length]`,
     `[segment.py:ast_waveform_buffer_length]`, `[segment.py:pad_waveform]`, `[segment.py:segment_waveform]`,
     `[segment.py:SegmentWaveformTransform]`.
-  - `[eval_views.py:validate_static_eval_views]`, `[eval_views.py:generate_eval_views]`,
-    `[eval_views.py:AudioEvalViewsTransform]` (aliases `[eval_views.py:EvalViewsTransform]`,
-    `[eval_views.py:MultiCropEvalViewsTransform]`), `[eval_views.py:make_eval_views]`.
+  - `[eval_views.py:StaticEvalMode]`, `[eval_views.py:StaticPadPosition]`, `[eval_views.py:validate_static_eval_views]`,
+    `[eval_views.py:generate_eval_views]`, `[eval_views.py:AudioEvalViewsTransform]` (aliases
+    `[eval_views.py:EvalViewsTransform]`, `[eval_views.py:MultiCropEvalViewsTransform]`),
+    `[eval_views.py:make_eval_views]`.
 - **Numeric Metadata Encoding (`metadata.py`)**: `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
   `[metadata.py:python_value]`, `[metadata.py:stable_int64_hash]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:apply_metadata_mode]`, `[metadata.py:MetadataEncoder]`, `[metadata.py:project_acoustic_metadata]`,
@@ -55,16 +61,18 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[waveform_augment.py:PolarityInversion]`, `[waveform_augment.py:RandomClipping]`,
     `[waveform_augment.py:DynamicRangeCompression]`, `[waveform_augment.py:RIRConvolution]`,
     `[waveform_augment.py:SpeedPerturb]`, `[waveform_augment.py:CodecSimulation]`.
-  - Functional ops (`[waveform_augment.py:make_colored_noise]`, `[waveform_augment.py:random_gain]`,
-    `[waveform_augment.py:time_shift]`, `[waveform_augment.py:random_crop]`, `[waveform_augment.py:additive_noise]`,
-    `[waveform_augment.py:colored_noise]`, `[waveform_augment.py:polarity_inversion]`,
-    `[waveform_augment.py:random_clipping]`, `[waveform_augment.py:dynamic_range_compression]`,
-    `[waveform_augment.py:rir_convolution]`, `[waveform_augment.py:speed_perturb]`,
-    `[waveform_augment.py:codec_simulation]`) and compilers `[waveform_augment.py:normalize_waveform_augment_specs]`,
-    `[waveform_augment.py:build_waveform_augment_transforms]`, `[waveform_augment.py:apply_waveform_augmentations]`.
-  - Shared pure-NumPy DSP helpers in `_signal.py` (`[_signal.py:_fit_length]`, `[_signal.py:_convolve_channels]`,
-    `[_signal.py:_normalize_noise]`, `[_signal.py:_add_at_snr]`, `[_signal.py:_pink_noise]`,
-    `[_signal.py:_resize_time]`).
+  - Type aliases (`[waveform_augment.py:CodecKind]`, `[waveform_augment.py:NoiseKind]`,
+    `[waveform_augment.py:ShiftMode]`), functional ops (`[waveform_augment.py:make_colored_noise]`,
+    `[waveform_augment.py:random_gain]`, `[waveform_augment.py:time_shift]`, `[waveform_augment.py:random_crop]`,
+    `[waveform_augment.py:additive_noise]`, `[waveform_augment.py:colored_noise]`,
+    `[waveform_augment.py:polarity_inversion]`, `[waveform_augment.py:random_clipping]`,
+    `[waveform_augment.py:dynamic_range_compression]`, `[waveform_augment.py:rir_convolution]`,
+    `[waveform_augment.py:speed_perturb]`, `[waveform_augment.py:codec_simulation]`), and compilers
+    `[waveform_augment.py:normalize_waveform_augment_specs]`, `[waveform_augment.py:build_waveform_augment_transforms]`,
+    `[waveform_augment.py:apply_waveform_augmentations]`.
+  - Shared pure-NumPy DSP helpers in `_signal.py` (`[_signal.py:_EPS]`, `[_signal.py:_fit_length]`,
+    `[_signal.py:_convolve_channels]`, `[_signal.py:_normalize_noise]`, `[_signal.py:_add_at_snr]`,
+    `[_signal.py:_pink_noise]`, `[_signal.py:_resize_time]`).
 - **Subdirectories**:
   - `./sources/EGM.md`: Hugging Face (`hf_audio:`), local manifest (`local_audio:`), and DCASE 2025 Task 1
     (`dcase2025:`) `RecordSource`s.
@@ -94,7 +102,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 ## Side Effects
 
-- `AudioDecoder.decode_file`, `decode_audio_file`, and `decode_wav_file` perform read-only local filesystem reads.
+- `AudioDecoder.decode_file`, `AudioDecoder.decode_payload`, `decode_audio_file`, `decode_wav_file`,
+  `decode_audio_payload`, and `DecodeAudioTransform` perform read-only local filesystem reads (for path or
+  `{"path": ...}` payloads).
 - All resampling, channel selection, preprocessing, segmentation, metadata projection, and waveform augmentation
   transforms are pure in-memory computations.
 

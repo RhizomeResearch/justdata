@@ -15,10 +15,14 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     `[registry.py:get_audio_corruption]`, `[registry.py:has_audio_corruption]`, `[registry.py:list_audio_corruptions]`,
     `[registry.py:list_audio_corruption_versions]`, `[registry.py:resolve_audio_corruption_version]`,
     `[registry.py:corruption_uses_randomness]`, `[registry.py:corruption_max_input_rank]`.
-  - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`, types
+  - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`
+    (supporting `input_key`, `salt`, eager `@cached_property` `_entry` resolution in `__post_init__` for spawned worker
+    pickling, and `stable_int64_hash(f"{name}@{version}") + salt` per-corruption seed salting), types
     `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]` (re-exported `[../../configs.py:AudioDomain]`),
-    `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, and baseline
-    `[registry.py:identity_corruption]` (`"identity"`).
+    `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, baseline
+    `[registry.py:identity_corruption]` (`"identity"`), plus 17 internal DSP/seeding helpers in `registry.py:__all__`;
+    `__init__.py:__all__` also re-exports the 7 corruption submodules (`codec`, `device`, `dynamics`, `filters`,
+    `noise`, `reverb`, `timefreq`).
 - **Registered Corruptions (18 entries in `ACOUSTIC_CORRUPTION_REGISTRY`)**:
   - **Baseline (`registry.py`)**: `"identity"` (deterministic).
   - **Noise (`noise.py`)**: `[noise.py:additive_white_noise]`, `[noise.py:additive_pink_noise]`,
@@ -46,8 +50,10 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
   imports. All convolutions, frequency filters, pink-noise shaping, and antialiased resampling use pure NumPy
   (`justdata.acoustic.host._signal`).
 - **Validated Severity `1..5` & Contiguous `float32` Output**: Every corruption validates scalar integer severity in
-  `1..5` (rejecting booleans and out-of-range values) and returns a contiguous `np.float32` array preserving input rank
-  (`[T]` or `[T, C]`).
+  `1..5` (rejecting booleans and out-of-range values) and returns a contiguous `np.float32` array preserving input rank:
+  five elementwise/whole-array corruptions (`identity`, `additive_white_noise`, `clipping`, `dynamic_range_compression`,
+  `codec_compression`) set `max_input_rank=None` and accept arbitrary ranks, while the remaining 13 set
+  `max_input_rank=2` and enforce `[T]` or `[T, C]`.
 - **Domain, Versioning & Multi-View Semantics**: `AudioCorruptionTransform` resolves and pins semantic corruption
   `version` (defaulting to `DEFAULT_AUDIO_CORRUPTION_VERSION = "2.0.0"`), supports `domain="waveform"` (injecting
   `sample["sample_rate"]` into `config` and corrupting each view of rank-3 `[V, T, C]` multi-crop inputs with

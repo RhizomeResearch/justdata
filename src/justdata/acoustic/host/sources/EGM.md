@@ -15,17 +15,21 @@ manifest readers, DCASE metadata parsers, and split-leakage guards.
   - `[_dcase.py:DCASE_CLASSES]`: Re-export of the canonical 10-class tuple for DCASE 2025 Task 1 acoustic scenes
     (defined in `justdata.acoustic.presets` so `import justdata.acoustic` keeps `justdata.acoustic.host` lazy).
   - `[_manifests.py:_read_manifest]`: Pure-Python CSV, TSV/TAB, and JSONL manifest parser returning string-normalized
-    row dicts and column sets.
+    row dicts and column sets; `[_manifests.py:_require_uniform_split_values]` rejects manifests that mix rows with and
+    without a `split` column value (enforced by both `local.py` and `dcase2025.py`).
 - **Hugging Face Audio (`hf.py`)**:
   - `[hf.py:HFAudioRecordSource]`: Picklable lazy-mmap Arrow `RecordSource` implementing `__len__`, `__getitem__`,
     `get_record_metadata`, and `source_digest`.
   - `[hf.py:load_huggingface_audio_splits]`: Resolves `hf_audio:<repo>` splits into `HFAudioRecordSource`s cached under
-    `source_cache_dir(data_dir, "hf", "acoustic")`.
+    `source_cache_dir(data_dir, "hf", "acoustic")` (accepting `hf_audio_sampling_rate` as a fallback for
+    `target_sample_rate`).
 - **Local Audio Manifests (`local.py`)**:
   - `[local.py:LocalAudioRecordSource]`: Picklable deterministic `RecordSource` over local audio files and manifest rows
-    with optional `start_time`/`end_time` window slicing and `source_digest` over file stats.
-  - `[local.py:load_local_audio_manifest_splits]`: Loads `local_audio:<manifest_or_dir>` splits (CSV/JSONL) after
-    validating required columns (`path`, `label`, `split`, `clip_id`, `source_id`, `start_time`, `end_time`).
+    with optional `start_time`/`end_time` window slicing, `decode_audio=False` deferred-path mode (also supported on
+    `DCASE2025RecordSource`), and `source_digest` over file stats.
+  - `[local.py:load_local_audio_manifest_splits]`: Loads `local_audio:<manifest_or_dir>` splits (CSV/TSV/TAB/JSONL)
+    after validating required columns (`path`, `label`, `split`, `clip_id`, `source_id`, `start_time`, `end_time`) and
+    validating `path` and `label` across every row of the manifest (not only the requested split).
 - **DCASE 2025 Task 1 (`dcase2025.py`)**:
   - Source & adapter `[dcase2025.py:DCASE2025RecordSource]`, `[dcase2025.py:DCASE2025Task1Adapter]`,
     `[dcase2025.py:dcase2025_task1_adapter]`, `[dcase2025.py:load_dcase2025_task1_splits]`.

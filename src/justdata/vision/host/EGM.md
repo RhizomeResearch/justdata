@@ -23,9 +23,11 @@ and dataset record sources.
 - **Crops & Eval Views (`crops.py`)**: `[crops.py:resolve_eval_resize_size]`, `[crops.py:eval_view_count]`,
   `[crops.py:eval_view_descriptors]`, uint8 resize/crop primitives (`[crops.py:resize_rgb_uint8]`,
   `[crops.py:resize_short_side_uint8]`, `[crops.py:center_crop_uint8]`, `[crops.py:sample_random_resized_crop_box]`,
-  `[crops.py:random_resized_crop_uint8]`, `[crops.py:random_crop_with_pad_uint8]`), and `HostTransform`s
+  `[crops.py:random_resized_crop_uint8]`, `[crops.py:random_crop_with_pad_uint8]`), `HostTransform`s
   `[crops.py:ClassificationCropTransform]`, `[crops.py:EvalCropTransform]`, `[crops.py:EvalViewTransform]`,
-  `[crops.py:DINOv2MultiCropTransform]`.
+  `[crops.py:DINOv2MultiCropTransform]`, plus re-exported mode aliases and validation sets (`CropType`, `EvalViewMode`,
+  `InterpolationMode`, `PadMode`, `VALID_CROP_TYPES`, `VALID_EVAL_VIEW_MODES`, `VALID_INTERPOLATIONS`,
+  `VALID_PAD_MODES`).
 - **CPU Auto-Augment (`auto_augment.py`)**: 14-op `[auto_augment.py:RAND_AUGMENT_OPS]`, 5 spatial
   `[auto_augment.py:RAND_AUGMENT_SPATIAL_OPS]`, functional ops `[auto_augment.py:apply_pil_op]`,
   `[auto_augment.py:apply_rand_augment]`, `[auto_augment.py:apply_trivial_augment]`, and `HostTransform`s
@@ -38,9 +40,10 @@ and dataset record sources.
   `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]`, `[geometry.py:dense_views_from_files]`,
   and `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,
   `[geometry.py:ValidatePanopticSample]`, `[geometry.py:PanopticGeometryTransform]`,
-  `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`, plus the
-  `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and `[geometry.py:InterpolationMode]` aliases re-exported by
-  `[../specs.py]` and the persisted `[geometry.py:_PAD_MODE_CODES]` table.
+  `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export
+  `[geometry.py:decode_mask_png]`, plus the `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and
+  `[geometry.py:InterpolationMode]` aliases (module-level exports re-exported by `[../specs.py]`, not exposed on
+  `vision/host/__init__.py`) and the persisted `[geometry.py:_PAD_MODE_CODES]` table.
 - **Semantic & Panoptic Target Packing (`semantic_targets.py`, `panoptic_targets.py`)**:
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
     `[semantic_targets.py:with_semantic_targets]`, `[semantic_targets.py:SemanticTargetsTransform]`.
@@ -83,7 +86,7 @@ and dataset record sources.
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
     (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling
     (`apply_to_mask=True`) only for non-recorded segmentation.
-  - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `geometry_record` payloads, and
+  - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `"geometry"` sample payloads, and
     `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` (chunked at 512 channels) while enforcing
     `is_training=False`, unflipped, no pre-pad, and full eval crop.
   - `semantic_targets.py` (sparse `class_values` slot indices `0..len(class_values)-1`) and `panoptic_targets.py`
@@ -97,8 +100,9 @@ and dataset record sources.
 
 ## Side Effects
 
-- `decode_rgb_file`, `decode_mask_png`, `read_original_mask`, and `dense_views_from_files` perform read-only local
-  filesystem I/O.
+- `decode_rgb_file`, `validate_image_file`, `decode_rgb_payload`, `decode_mask_payload`, `read_original_mask`, and
+  `dense_views_from_files` perform read-only local filesystem I/O (whereas `decode_mask_png` operates strictly on
+  in-memory `bytes | bytearray | memoryview`).
 - All other host transforms and numerical primitives are pure in-memory NumPy/Pillow/OpenCV computations with zero
   global state mutation.
 

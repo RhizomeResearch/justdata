@@ -39,8 +39,10 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   and 4 lazy URI source loaders (`hf_audio:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`).
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
-    `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`) and metadata
-    constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`).
+    `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata & AST
+    mix constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `AST_MIX_LABEL`, `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`,
+    `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`), and 20 preset factory functions (`ast_*`, `ced_*`, `dcase2025_task1_*`,
+    `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported from `justdata.acoustic`.
   - Registers 27 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
     native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, and AST recipes.
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
@@ -75,10 +77,13 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
 - **DCASE Split-Safety & Spectrogram Corruption Guardrails**:
   - `compute_feature_stats` enforces `assert_stats_allowed` on DCASE splits (`dev_train_25` allowed; `dev_test`/`eval`
     raise `SplitLeakageError` unless `allow_override=True`).
+  - `create_audio_corruption_datasets(..., corruption_domain="waveform")` rejects `cache_dir` and validates any `cache`
+    via `justdata.core.cache._corruption_base_cache` (`cutpoint` in `{"auto", "host_preprocessed"}`).
   - `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` is restricted to single-host `mode="eval"`,
-    requires exactly one of `cache` or `cache_dir`, materializes the deterministic eval `DeviceStage` once via
-    `justdata.jax.etl.materialize_device_cache`, and wraps the resulting `CorruptedSpectrogramSpec` with an empty
-    `DeviceStage(())`.
+    rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`,
+    validates per-example spectrogram rank against `corruption_max_input_rank` before materialization, materializes the
+    deterministic eval `DeviceStage` once via `justdata.jax.etl.materialize_device_cache`, and wraps the resulting
+    `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`.
 
 ## Side Effects
 

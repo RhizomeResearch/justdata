@@ -253,7 +253,9 @@ def test_num_workers_zero_reads_records_on_consumer_thread_by_default(
     base = _vision_source(4)
     source = _ThreadRecordingSource(records=base.records, name=base.name)
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
-    bundle = justdata.load(source, None, _vision_spec(), loader_options=opts)
+    bundle = justdata.load(
+        source, None, _vision_spec(), loader_options=opts, topology=TopologySpec()
+    )
 
     with getattr(bundle, method)(**prefetch_kwargs) as it:
         batches = [next(it)]

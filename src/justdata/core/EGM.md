@@ -43,16 +43,19 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[executed_config.py:normalize_backend_versions]` — Frozen `schema_version=2` canonical JSON execution snapshot
   (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`).
 - `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
-  `[filters.py:groupby_metadata]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
+  `[filters.py:groupby_metadata]`, `[filters.py:hashable_metadata_value]`, `[filters.py:lookup_metadata_key]`,
+  `[filters.py:normalize_group_keys]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
   (`MetadataFilter(predicate=...)`) pre-index metadata filters evaluated over `RecordSource.get_record_metadata` (or via
   a vectorized PyArrow compute fast path over `metadata.arrow` for `ArrowRecordStore` and `AdmittedInventory`) with
-  deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`, `digest`).
+  deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`, `digest`), plus
+  shared metadata key/group normalization helpers.
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
-  `[metadata.py:get_metadata_value]`, `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`,
-  `[metadata.py:VALID_METADATA_MODES]`, `[metadata.py:SidecarPolicy]` — Metadata projection (`full`, `numeric_only`,
-  `none`), process-stable 63-bit integer hashing, and main-process JSONL sidecar tracking (`record_metadata`,
-  `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
+  `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
+  `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
+  `[metadata.py:SidecarPolicy]` — Metadata projection (`full`, `numeric_only`, `none`), process-stable 63-bit integer
+  hashing, per-row/per-view metadata derivation, and main-process JSONL sidecar tracking (`record_metadata`,
+  `record_batch`, `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
 - `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,
@@ -65,9 +68,12 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[cache.py:CachePolicy]`, `[cache.py:CacheError]`, `[cache.py:CacheCutpoint]`, `[cache.py:ResolvedCutpoint]`,
   `[cache.py:resolve_cache_cutpoint]`, `[cache.py:describe_upstream_host_plan]`, `[cache.py:compute_cache_fingerprint]`,
   `[cache.py:open_cached_store]`, `[cache.py:materialize_host_cache]`, `[cache.py:inspect_cache]`,
-  `[cache.py:_corruption_base_cache]` — Eager, quota-bounded (`max_bytes`, `max_examples`), auto-gated stage-typed disk
-  caching (`justdata.cache.v2`), shared corruption base-cache cutpoint validation (`"auto"` or `"host_preprocessed"`),
-  and full SHA-256 cache state inspection (`missing`, `incomplete`, `complete`, `corrupt`, `unsupported_v1_format`).
+  `[cache.py:translate_cache_storage_error]`, `[cache.py:_materialize_cache_store]`, `[cache.py:_corruption_base_cache]`
+  — Eager, quota-bounded (`max_bytes`, `max_examples`), auto-gated stage-typed disk caching (`justdata.cache.v2`),
+  shared Arrow store materialization with `justdata.jax.etl` (including `"spectrogram_eval_full"` cutpoint description
+  for `justdata.acoustic.corruptions`), shared corruption base-cache cutpoint validation (`"auto"` or
+  `"host_preprocessed"`), and full SHA-256 cache state inspection (`missing`, `incomplete`, `complete`, `corrupt`,
+  `unsupported_v1_format`).
 - `[inventory.py:InventoryAsset]`, `[inventory.py:InventoryRecord]`, `[inventory.py:InventorySource]`,
   `[inventory.py:InventoryFilter]`, `[inventory.py:InventoryLoadError]`, `[inventory.py:AdmittedInventory]`,
   `[inventory.py:admit_inventory]`, `[inventory.py:open_inventory]`, `[inventory.py:manifest_digest]` — Offline
@@ -91,8 +97,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - **Strict Import Firewall & Core Acyclicity**: Modules under `justdata.core` never import `jax`, `jaxlib`, `scipy`
   (enforced by Ruff `TID251`), `tensorflow`, `torch`, `torchcodec`, `justdata.jax`, `justdata.vision`, or
   `justdata.acoustic`; `grain` is imported strictly lazily inside `[engine.py:build_host_iterator]`,
-  `[engine.py:iter_canonical_records]`, and `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing
-  `justdata.core` or `justdata.core.engine` leaves both `grain` and `jax` out of `sys.modules`.
+  `[engine.py:iter_canonical_records]`, `[engine.py:_grain_map]`, `[engine.py:_start_grain_mp_iterator]`, and
+  `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing `justdata.core` or `justdata.core.engine` leaves
+  both `grain` and `jax` out of `sys.modules`.
 - **Static Schemas, Topology & Loader Validation**: `[protocols.py:ArraySpec]` restricts dtypes to
   `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves; `[specs.py:PipelinePlan]`
   forbids `dtype='bfloat16'` in `host_schema` (restricting `bfloat16` to `device_schema`); `[protocols.py:BatchSchema]`

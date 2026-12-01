@@ -14,9 +14,10 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - `[__init__.py:__all__]` — Re-exports 25 public symbols across `etl`, `loader`, `mixing`, `prefetch`, `prng`, `stages`,
   `stats`, and `topology`.
 - `[loader.py:PipelineBundle]`, `[loader.py:ReplayEpoch]`, `[loader.py:load]`, `[loader.py:load_inventory]`,
-  `[loader.py:load_replay_epoch]` — Immutable, zero-resource compiled pipeline descriptor (`iter_host`, `iter_device`,
-  `iter_ready`, `describe`), bound replay handle (`bundle`, `state`, `remaining_batches`, `remaining_examples`), and
-  primary v2 loading entrypoints.
+  `[loader.py:load_replay_epoch]`, `[loader.py:_assemble_pipeline_bundle]` — Immutable, zero-resource compiled pipeline
+  descriptor (`iter_host`, `iter_device`, `iter_ready`, `describe`), bound replay handle (`bundle`, `state`,
+  `remaining_batches`, `remaining_examples`), primary v2 loading entrypoints, and internal bundle-assembly helper shared
+  cross-package with `justdata.vision.pipelines`.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
@@ -31,17 +32,19 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `global` batch mixing and shared label-blending helpers using a fixed 16-step Marsaglia-Tsang log-Gamma `Beta(a, b)`
   sampler with Ahrens-Dieter small-alpha boosting.
 - `[prefetch.py:DevicePrefetcher]`, `[prefetch.py:DeviceBatchIterator]`, `[prefetch.py:ReadyBatchIterator]`,
-  `[prefetch.py:resolve_device_sharding]`, `[prefetch.py:build_leaf_shardings]`,
-  `[prefetch.py:validate_host_batch_for_device]` — Context-managed async double-buffered H2D transfer thread, per-leaf
-  sharding builder, string-free schema validator, and optional JIT-compiled device-transform iterator.
+  `[prefetch.py:compile_device_runner]`, `[prefetch.py:resolve_device_sharding]`, `[prefetch.py:build_leaf_shardings]`,
+  `[prefetch.py:validate_host_batch_for_device]` — Context-managed async double-buffered H2D transfer thread, shared
+  single-argument runner/JIT compiler (also consumed by `etl.py`), per-leaf sharding builder, string-free schema
+  validator, and optional JIT-compiled device-transform iterator.
 - `[topology.py:topology_from_jax]`, `[topology.py:batch_axis_shard_count]`,
   `[topology.py:validate_sharding_for_topology]`, `[topology.py:make_single_device_sharding]`,
   `[topology.py:is_single_device_sharding]` — Live JAX device and 1D/2D `Mesh` inspection into JAX-free `TopologySpec`
   descriptors and sharding compatibility assertions.
 - `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Host-local JAX ETL driver running
-  `HostStage` + `DeviceStage.prefix_through(cutpoint)` (JIT-compiled when `num_workers > 0`, eager when
+  `HostStage` + `DeviceStage.prefix_through(cutpoint)` (or the full `DeviceStage` when `resolved_cutpoint=None`, used by
+  `justdata.acoustic.corruptions`; JIT-compiled via `compile_device_runner` when `num_workers > 0`, eager when
   `num_workers == 0`, with optional `canonical_order: bool = False`), stripping `padding_mask == False` tail rows, and
-  materializing `device_frontend` Arrow IPC v2 caches in canonical `0..N-1` order.
+  materializing `device_frontend` or full-stage Arrow IPC v2 caches in canonical `0..N-1` order.
 - `[stats.py:compute_feature_stats]` — Single-host eval-mode `float64` Welford feature statistics streaming over valid
   device batches (supporting optional `cutpoint`, resetting `layout=None` at `"device_frontend"`) with main-process
   string `groupby` metadata joins.
@@ -96,8 +99,8 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - **JAX Runtime & Profiler Activity**: Queries live JAX device/process topology (`jax.local_devices`,
   `jax.process_index`, `jax.process_count`, `jax.distributed.is_initialized`), triggers XLA H2D transfers and `jax.jit`
   compilation caches (`[prefetch.py:_put_batch_to_device]`, `[prefetch.py:ReadyBatchIterator]`,
-  `[etl.py:_compile_prefix]`), runs `multihost_utils.assert_equal` collective checks in distributed runs, and emits
-  `jax.profiler.TraceAnnotation` spans (`justdata.host.next`, `justdata.h2d`, `justdata.prefetch_wait`,
+  `[prefetch.py:compile_device_runner]`), runs `multihost_utils.assert_equal` collective checks in distributed runs, and
+  emits `jax.profiler.TraceAnnotation` spans (`justdata.host.next`, `justdata.h2d`, `justdata.prefetch_wait`,
   `justdata.device_transform`).
 - **Background Prefetch Thread & Host Resource Teardown**: `[prefetch.py:DevicePrefetcher]` spawns a daemon thread
   (`justdata-device-prefetch`) when `prefetch > 0`, manages a bounded `queue.Queue` and a `threading.Semaphore` acquired

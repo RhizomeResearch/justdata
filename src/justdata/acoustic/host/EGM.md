@@ -105,10 +105,12 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 ## Side Effects
 
 - `AudioDecoder.decode_file`, `AudioDecoder.decode_payload`, `decode_audio_file`, `decode_wav_file`,
-  `decode_audio_payload`, and `DecodeAudioTransform` perform read-only local filesystem reads (for path or
-  `{"path": ...}` payloads).
-- All resampling, channel selection, preprocessing, segmentation, metadata projection, and waveform augmentation
-  transforms are pure in-memory computations.
+  `decode_audio_payload`, `DecodeAudioTransform`, `adapt_acoustic_sample`, `AdaptAcousticRecordTransform`, and
+  `PreprocessWaveformTransform` (via `_decode_or_get_waveform`) perform read-only local filesystem reads when given path
+  or `{"path": ...}` payloads.
+- All resampling, channel selection, standalone preprocessing helpers (`remove_dc_offset`, `normalize_waveform`,
+  `clip_value`), segmentation, metadata projection, and waveform augmentation transforms are pure in-memory
+  computations.
 
 ## Verification
 

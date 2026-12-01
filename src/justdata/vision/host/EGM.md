@@ -20,22 +20,23 @@ and dataset record sources.
     `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`, and
     `HostTransform`s `[decode.py:DecodeVisionImage]`, `[decode.py:NormalizeVisionRecord]`, with the
     `[decode.py:MaskDtype]` alias (`"uint8"`, `"uint16"`) shared by the file and Hugging Face mask sources.
-- **Crops & Eval Views (`crops.py`)**: `[crops.py:resolve_eval_resize_size]`, `[crops.py:eval_view_count]`,
-  `[crops.py:eval_view_descriptors]`, uint8 resize/crop primitives (`[crops.py:resize_rgb_uint8]`,
-  `[crops.py:resize_short_side_uint8]`, `[crops.py:center_crop_uint8]`, `[crops.py:sample_random_resized_crop_box]`,
-  `[crops.py:random_resized_crop_uint8]`, `[crops.py:random_crop_with_pad_uint8]`), `HostTransform`s
-  `[crops.py:ClassificationCropTransform]`, `[crops.py:EvalCropTransform]`, `[crops.py:EvalViewTransform]`,
-  `[crops.py:DINOv2MultiCropTransform]`, plus re-exported mode aliases and validation sets (`CropType`, `EvalViewMode`,
-  `InterpolationMode`, `PadMode`, `VALID_CROP_TYPES`, `VALID_EVAL_VIEW_MODES`, `VALID_INTERPOLATIONS`,
-  `VALID_PAD_MODES`).
+- **Crops & Eval Views (`crops.py`)**: Re-exported `[../specs.py:resolve_eval_resize_size]`,
+  `[crops.py:eval_view_count]`, `[crops.py:eval_view_descriptors]`, shared crop helpers
+  (`[crops.py:validate_crop_params]`, `[crops.py:apply_paired_crop_uint8]`), uint8 resize/crop primitives
+  (`[crops.py:resize_rgb_uint8]`, `[crops.py:resize_short_side_uint8]`, `[crops.py:center_crop_uint8]`,
+  `[crops.py:sample_random_resized_crop_box]`, `[crops.py:random_resized_crop_uint8]`,
+  `[crops.py:random_crop_with_pad_uint8]`), `HostTransform`s `[crops.py:ClassificationCropTransform]`,
+  `[crops.py:EvalCropTransform]`, `[crops.py:EvalViewTransform]`, `[crops.py:DINOv2MultiCropTransform]`, plus
+  re-exported mode aliases and validation sets (`CropType`, `EvalViewMode`, `InterpolationMode`, `PadMode`,
+  `VALID_CROP_TYPES`, `VALID_EVAL_VIEW_MODES`, `VALID_INTERPOLATIONS`, `VALID_PAD_MODES`).
 - **CPU Auto-Augment (`auto_augment.py`)**: 14-op `[auto_augment.py:RAND_AUGMENT_OPS]`, 5 spatial
   `[auto_augment.py:RAND_AUGMENT_SPATIAL_OPS]`, functional ops `[auto_augment.py:apply_pil_op]`,
   `[auto_augment.py:apply_rand_augment]`, `[auto_augment.py:apply_trivial_augment]`, and `HostTransform`s
   `[auto_augment.py:RandAugment]`, `[auto_augment.py:TrivialAugment]`, `[auto_augment.py:TrivialAugmentWide]`.
 - **Dense & Panoptic Recorded Geometry (`geometry.py`)**: `[geometry.py:DenseGeometryConfig]`,
-  `[geometry.py:PanopticGeometryConfig]`, `[geometry.py:train_input_size]`, `[geometry.py:resolve_eval_canvas]`,
-  `[geometry.py:sample_dense_geometry]`, `[geometry.py:sample_panoptic_geometry]`, `[geometry.py:center_dense_crop]`,
-  `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
+  `[geometry.py:PanopticGeometryConfig]`, `[geometry.py:train_input_size]`, `[geometry.py:eval_resized_size]`,
+  `[geometry.py:resolve_eval_canvas]`, `[geometry.py:sample_dense_geometry]`, `[geometry.py:sample_panoptic_geometry]`,
+  `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
   `[geometry.py:replay_panoptic_geometry]`, `[geometry.py:restore_dense_scores]`,
   `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]`, `[geometry.py:dense_views_from_files]`,
   and `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,

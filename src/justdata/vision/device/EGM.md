@@ -42,10 +42,11 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
 
 ## Invariants
 
-- **Pure-JAX Device Boundary**: Exempt from Ruff `TID251`; imports `jax`, `justdata.core.protocols`, `justdata.jax.*`,
-  and shared normalization constants/aliases from `justdata.vision.specs` (in `normalize.py`, which transitively imports
-  `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), with no direct Pillow, OpenCV, TensorFlow, or
-  PyTorch usage; never loaded inside spawned Grain workers (enforced by `justdata.core.engine.assert_worker_isolation`).
+- **Pure-JAX Device Boundary**: Exempt from Ruff `TID251`; imports `jax`, `justdata.core.protocols`,
+  `justdata.core.specs`, `justdata.jax.*`, and shared normalization constants/aliases from `justdata.vision.specs` (in
+  `normalize.py`, which transitively imports `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), with
+  no direct Pillow, OpenCV, TensorFlow, or PyTorch usage; never loaded inside spawned Grain workers (enforced by
+  `justdata.core.engine.assert_worker_isolation`).
 - **Exact Scaling, Normalization & Layout Contracts**: `[normalize.py:scale_uint8_to_float32]` divides by `255.0` and,
   under `image_pad_mode == "CONSTANT"` with `source_valid_mask`, restores exact unquantized `image_pad_value / 255.0` on
   invalid border pixels; `[normalize.py:normalize_per_image]` floors per-channel std at `1 / sqrt(H * W)` and maps
@@ -55,7 +56,7 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   2-pass 9-tap separable convolution (`sigma == 0.0` yields an exact Dirac delta kernel) across `REFLECT`, `SYMMETRIC`,
   or `CONSTANT` padding; `[photometric.py:PhotometricDistortionOp]` computes contrast luminance mean strictly over
   `source_valid_mask` (with empty-mask guard) and restores `CONSTANT` border pixels;
-  `[pipelines.py:_append_dense_rgb_ops]` forbids setting both `photometric` and `color_jitter`, and
+  `[pipelines.py:_build_dense_device_stage_common]` forbids setting both `photometric` and `color_jitter`, and
   `[pipelines.py:build_segmentation_device_stage]` forbids both `photometric` and `color_jitter` when
   `recorded_geometry=False`.
 - **Zero-Collective Scoped Mixing & Padding Safety**: `[mixing.py:MixupCutMixOp]` delegates to

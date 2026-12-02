@@ -7,8 +7,9 @@
   adaptation, and domain validation, applies optional post-decode `InventoryFilter` selection with full reporting, and
   remains self-contained after original upstream files are removed.
 - **`CachePolicy` (`justdata.cache.v2`):** An **ephemeral, stage-keyed acceleration cache** on local SSD that avoids
-  repeating deterministic decode, resample, crop, or acoustic frontend computation across epochs and invalidates
-  automatically when upstream inputs or stage configs change.
+  repeating deterministic decode, resample, crop, or acoustic frontend computation across epochs. A fingerprint detects
+  changed upstream inputs or stage configs and refuses to reuse a stale cache (`CacheError(code="incompatible")`); it is
+  never rebuilt in place, so delete the directory or choose a new `CachePolicy.path`.
 
 Both formats use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `manifest.json`, plus `report.json` for
 inventories). Opening legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, or
@@ -44,10 +45,12 @@ filesystem paths. `adapter` accepts a callable or `None` only (global string ada
 
 `output_signature` is a `BatchSchema` or nested mapping of `ArraySpec(shape, dtype)` leaves (dimensions may be `None`
 for variable-shape arrays). Supported array dtypes are `"bool"`, `"uint8"`, `"uint16"`, `"int16"`, `"int32"`, `"int64"`,
-`"float16"`, `"float32"`, `"float64"`, `"complex64"`, and `"complex128"`; `"string"` is restricted to scalar `shape=()`
-metadata leaves. Admission automatically adds `metadata.example_id: ArraySpec((), "string")` and fails if a reader or
-adapter emits a conflicting `example_id`. The optional `validate(sample)` callback runs after adaptation and schema
-validation; it must return `None` and raise on domain errors.
+`"float16"`, `"float32"`, `"float64"`, `"complex64"`, and `"complex128"`. Every leaf under `metadata` must be scalar
+(`shape=()`) with a string, bool, integer, or floating-point dtype (stored as `large_utf8`, `bool`, `int64`, or
+`float64`); `"string"` is allowed only there, and complex dtypes only outside `metadata`. Violations fail with
+`invalid_schema` before any asset is read. Admission automatically adds `metadata.example_id: ArraySpec((), "string")`
+and fails if a reader or adapter emits a conflicting `example_id`. The optional `validate(sample)` callback runs after
+adaptation and schema validation; it must return `None` and raise on domain errors.
 
 ______________________________________________________________________
 
@@ -147,11 +150,14 @@ fails admission (`filter_failed`). Retaining zero records is a valid, explicitly
 
 `admitted.report` (also written to `report.json`) is JSON-serializable and includes:
 
-- `schema` (`"justdata.inventory.v2"`), `inventory_id`, `complete`, and `selection` (`name` and `version` per filter);
-- `requested_count`, `retained_count`, `excluded_count`, `excluded_counts` per filter name, and ordered `splits`
-  entries;
+- `schema` (`"justdata.inventory.v2"`), `inventory_id`, `complete`, and `selection` (`None`, or
+  `{"inventory_id": ..., "filters": [{"name": ..., "version": ...}, ...]}`);
+- `requested_count`, `retained_count`, `excluded_count`, `excluded_counts` per filter name, and ordered `splits` entries
+  (`source`, `split`, and `requested`/`retained`/`excluded` `_ids` and `_count`);
+- an `excluded` list of `{source, split, record_id, excluded_by}` entries naming the first filter that rejected each
+  record;
 - ordered `records` evidence with `disposition` (`"retained"` / `"excluded"`), `source`, `split`, `record_id`,
-  `metadata`, and verified `assets` (`role`, `path`, `sha256`, `size_bytes`);
+  `metadata`, verified `assets` (`role`, `path`, `sha256`, `size_bytes`), and `excluded_by` on excluded records;
 - `snapshot` digests for `records.arrow` and `metadata.arrow`, and `failures`.
 
 `InventoryLoadError` exposes a structured `.issue` dictionary (with `.issue["code"]` and attribution context) and a
@@ -231,6 +237,23 @@ bundle = justdata.load_inventory(
 assert inspect_cache(policy.path)["state"] == "complete"
 ```
 
+`CachePolicy(path, *, cutpoint="auto", max_bytes, max_examples, mmap=True, allow_stochastic_freeze=False)` requires
+`max_bytes` and `max_examples` as keyword-only positive integers (there are no defaults). `max_bytes` bounds
+`records.arrow` plus `metadata.arrow`. Quotas are enforced incrementally while building and again when reopening an
+existing cache; exceeding either raises `CacheError(code="quota_exceeded")` (an existing cache is never truncated). The
+parent directory of `path` must exist (`"invalid_path"`), and builds take a sibling `<path>.lock`.
+
+`inspect_cache(path)` verifies a cache with full SHA-256 checks without opening any source and returns a dict with
+`state` and `path`:
+
+| `state`                   | Meaning                                                                                                              |
+| :------------------------ | :------------------------------------------------------------------------------------------------------------------- |
+| `"missing"`               | `path` does not exist.                                                                                               |
+| `"incomplete"`            | `path` is a directory without `manifest.json` (for example an interrupted or foreign directory).                     |
+| `"unsupported_v1_format"` | `path` holds a legacy v1 artifact.                                                                                   |
+| `"corrupt"`               | Manifest, sizes, digests, or Arrow structure fail verification (or the store is not a cache); also carries `reason`. |
+| `"complete"`              | Verified cache; also carries `schema`, `fingerprint`, `count`, `records_bytes`, `metadata_bytes`, and `bytes`.       |
+
 Cutpoint resolution (`cutpoint="auto"` selects the latest deterministic boundary automatically):
 
 | Cutpoint            | Materialized output                                                                                                              | Auto-selected when                                                                                                               |
@@ -247,19 +270,76 @@ Key caching contracts:
 - **Narrow upstream fingerprints:** Cache fingerprints hash only
   `(schema, source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` — changing
   training seed, `num_workers`, `global_batch_size`, device count, or downstream device augmentations (`Mixup`,
-  `SpecAugment`) never invalidates an upstream deterministic cache.
-- **Stochastic freeze guard:** Requesting a cutpoint downstream of any `is_stochastic=True` op raises
-  `CacheError(code="stochastic_upstream")` unless `allow_stochastic_freeze=True`. When frozen, eager materialization
-  binds `"stochastic_freeze": {"run_seed": run_seed, "epoch": 0, "view": view}` into the cache fingerprint and
+  `SpecAugment`) never invalidates an upstream deterministic cache. Changes that do alter the fingerprint make reuse of
+  an existing cache at the same path fail with `CacheError(code="incompatible")` rather than rebuilding it.
+- **Stochastic freeze guard:** Caching at a cutpoint downstream of any `is_stochastic=True` op raises
+  `CacheError(code="stochastic_upstream")` unless `allow_stochastic_freeze=True`. This includes `cutpoint="auto"` when
+  `HostStage.preprocess` itself is stochastic, and an explicit `"device_frontend"` when a stochastic device op runs at
+  or before the frontend (for example `WavMix` or `ASTMixWaveformsOp`). When frozen, eager materialization binds
+  `"stochastic_freeze": {"run_seed": run_seed, "epoch": 0, "view": view}` into the cache fingerprint and
   `iter_*(epoch != 0)` raises `ValueError`. A frozen stochastic `host_preprocess` at `"host_preprocessed"` leaves
   `host_augment` on its full-pipeline host `op_index` (`HostStage.op_index_offset`), so epoch 0 of the cached bundle
   reproduces the uncached run exactly.
 - **Multi-host behavior:** Every cutpoint, `"device_frontend"` included, can build independently on node-local SSD (each
   host materializes the full cache) or reuse pre-materialized shared caches; simultaneous misses from multiple hosts on
-  the same shared cache path fail fast with `CacheError(code="concurrent_multihost_build")`. Build caches on node-local
-  SSD or pre-materialize once before launching multi-host jobs.
+  the same shared cache path fail fast with `CacheError(code="concurrent_multihost_build")`. The same code is raised on
+  a single host whenever another writer holds the cache's `<path>.lock`. Build caches on node-local SSD or
+  pre-materialize once before launching multi-host jobs.
 - **Structured error codes (`CacheError.code`):** `"unsupported_v1_format"`, `"stochastic_upstream"`, `"incompatible"`,
   `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`, and `"corrupt"`.
+
+______________________________________________________________________
+
+## Metadata sidecars
+
+`MetadataSidecar(*, path=None, policy="resume", immutable=False)` (exported from `justdata.core`) keeps full JSON record
+metadata, strings included, in the main process while batches carry only numeric metadata. Pass it as `sidecar=` to
+`load`, `load_inventory`, or `load_replay_epoch` with `LoaderOptions(metadata_mode="numeric_only")` (other modes raise
+`ValueError`). Each real row is keyed by a stable non-negative int64 ID derived from `metadata.example_id` (or from
+`dataset`/`split`/`clip_id` when all three are set), and batches gain `metadata.row_id` and `metadata.view_id` for
+joining back to the sidecar.
+
+```python
+from justdata.core import LoaderOptions, MetadataSidecar
+
+sidecar = MetadataSidecar(path="eval-metadata.jsonl", policy="create")
+bundle = justdata.load_inventory(
+    admitted,
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=32, mode="eval", metadata_mode="numeric_only"
+    ),
+    sidecar=sidecar,
+)
+with bundle.iter_host() as batches:
+    for batch in batches:
+        real = batch["padding_mask"]
+        rows = [
+            sidecar.records[int(row_id)] for row_id in batch["metadata"]["row_id"][real]
+        ]
+# metadata.jsonl is written atomically when the iterator closes cleanly.
+```
+
+File-backed sidecars (`path` set) persist JSONL atomically (temporary file, `fsync`, `os.replace`) under one of three
+policies:
+
+- **`"resume"` (default):** Loads an existing file at construction; flushes merge new rows into the on-disk file
+  (conflicting metadata or identity for an existing ID raises `ValueError`) and skip the write when nothing changed.
+- **`"create"`:** Raises `FileExistsError` at construction (or at the first flush) if `path` already exists; the first
+  flush writes the file even when empty.
+- **`"overwrite"`:** Ignores existing contents; the first flush replaces the file.
+
+After its first flush a sidecar merges later flushes as `"resume"`. `sidecar.write_jsonl(path, policy=...)` exports to
+an explicit path under the same three policies.
+
+**Mutable vs. immutable:** A mutable sidecar (the constructor default) records each consumed real row and flushes to
+`path` when its iterator closes cleanly (context exit without an exception, exhaustion, or `close()`); an exception
+skips the flush. `MetadataSidecar.from_inventory(admitted)` (retained rows plus `source_record` provenance with the
+source, split, record ID, verified assets, and admission metadata) and `MetadataSidecar.from_metadata(records)` build a
+complete mapping up front and set `immutable=True`: `add`/`add_view` then raise `ValueError`, and iteration validates
+every row against the stored entry (unknown IDs or conflicting values raise `ValueError`) instead of adding it. Mutable
+sidecars are rejected with `ValueError` when `topology.process_count > 1` and by `load_replay_epoch`
+(`reason="streaming_sidecar"`); use an immutable sidecar there.
 
 ______________________________________________________________________
 
@@ -317,13 +397,16 @@ Replay invariants:
 - **Self-contained PRNG:** Because host `PCG64` and device Threefry RNGs are coordinate-addressed from
   `(run_seed, epoch, view, ...)` and `bundle.run_key`, `ReplayState` v2 reproduces identical host and device streams on
   resume without checkpointing running JAX keys.
-- **Compatibility contract (`schema="justdata.replay.v2"`):** `ReplayState` binds `source_digest` (cryptographic
-  manifest digest for `AdmittedInventory`, cache/metadata fingerprint for unadmitted sources), `config_digest`,
-  `run_seed`, `epoch`, `view`, `global_batch_size`, `drop_remainder`, `total_batches`, `next_batch`, `mixing_scope`,
-  `data_shards`, and `backend_versions`. Every field except `next_batch` must match on resume or `load_replay_epoch`
-  raises `ReplayError(status="incompatible_replay", reason="state_mismatch")`.
+- **Compatibility contract (`schema="justdata.replay.v2"`):** `ReplayState` binds `source_digest` (SHA-256 of the
+  canonical JSON `{"source": raw_source.source_digest(), "pre_filter": pre_filter_digest}`, computed before any cache
+  replaces the source; the raw digest is the canonical manifest digest for `AdmittedInventory` and a provider descriptor
+  digest for URI and local sources), `config_digest`, `run_seed`, `epoch`, `view`, `global_batch_size`,
+  `drop_remainder`, `total_batches`, `next_batch`, `mixing_scope`, `data_shards`, and `backend_versions`. Every field
+  except `next_batch` must match on resume or `load_replay_epoch` raises
+  `ReplayError(status="incompatible_replay", reason="state_mismatch")`.
 - **Unsupported configurations & v1 rejection:** `load_replay_epoch` rejects `CachePolicy(allow_stochastic_freeze=True)`
-  (`reason="stochastic_cache_freeze"`) and mutable streaming sidecars (`reason="streaming_sidecar"`; use an immutable
+  (`ReplayError(status="unsupported_replay", reason="stochastic_cache_freeze")`) and mutable sidecars
+  (`ReplayError(status="unsupported_replay", reason="streaming_sidecar")`; use an immutable
   `MetadataSidecar.from_inventory` / `from_metadata`). Loading a `justdata.replay.v1` JSON/dict raises
   `ReplayError(status="incompatible_replay", reason="unsupported_v1_format")`.
 - **Tail batches:** Evaluation (`drop_remainder=False`) retains all real rows in the final padded batch

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import threading
 from typing import Any, Protocol
+from urllib.parse import parse_qsl
 
 import numpy as np
 
@@ -123,6 +124,30 @@ def strip_uri_prefix(uri: str, prefix: str, *, allow_empty: bool = False) -> str
     return rest
 
 
+def split_uri_options(
+    uri: str, prefix: str, *, allowed: Sequence[str]
+) -> tuple[str, dict[str, str]]:
+    """Split ``<prefix><name>?key=value&...`` into the bare name and its options.
+
+    Unknown, duplicate, or empty-valued options raise ``ValueError`` so a typo
+    never silently falls back to a default column or setting.
+    """
+    name, sep, query = strip_uri_prefix(uri, prefix, allow_empty=True).partition("?")
+    options: dict[str, str] = {}
+    for key, value in parse_qsl(query if sep else "", keep_blank_values=True):
+        if key not in allowed:
+            raise ValueError(
+                f"Unsupported {prefix} option {key!r}. Supported options: "
+                f"{', '.join(sorted(allowed))}."
+            )
+        if key in options:
+            raise ValueError(f"Duplicate {prefix} option {key!r}.")
+        if not value:
+            raise ValueError(f"{prefix} option {key!r} requires a non-empty value.")
+        options[key] = value
+    return name, options
+
+
 def list_source_prefixes() -> tuple[str, ...]:
     """Return sorted registered ``RecordSource`` URI prefixes."""
     with _SOURCE_LOCK:
@@ -137,5 +162,6 @@ __all__ = [
     "normalize_record_index",
     "register_source_loader",
     "source_cache_dir",
+    "split_uri_options",
     "strip_uri_prefix",
 ]

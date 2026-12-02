@@ -22,7 +22,7 @@ def main() -> None:
         normalize_image=False,
     )
     bundle = justdata.load(
-        "hf:cifar10",
+        "hf:cifar10?image_column=img",
         "train",
         spec,
         loader_options=LoaderOptions(

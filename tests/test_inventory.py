@@ -587,6 +587,28 @@ def test_invalid_declarations_fail_before_reading(tmp_path: Path, kind: str) -> 
     assert not (tmp_path / "snapshot").exists()
 
 
+@pytest.mark.parametrize(
+    "metadata_leaf",
+    [ArraySpec((2,), "int32"), ArraySpec((), "complex64"), ArraySpec((), "bfloat16")],
+)
+def test_unstorable_metadata_schema_leaves_are_invalid_schema(
+    tmp_path: Path, metadata_leaf: ArraySpec
+) -> None:
+    def unread(*_: Any) -> dict[str, Any]:
+        pytest.fail("Schema errors must fail before payload I/O")
+
+    signature = BatchSchema(
+        {
+            "x": ArraySpec((), "int32"),
+            "metadata": BatchSchema({"score": metadata_leaf}),
+        }
+    )
+    with pytest.raises(InventoryLoadError) as caught:
+        _admit(tmp_path, _source(tmp_path, reader=unread), output_signature=signature)
+    assert caught.value.issue["code"] == "invalid_schema"
+    assert not (tmp_path / "snapshot").exists()
+
+
 def test_validator_mutations_do_not_change_validated_snapshot(tmp_path: Path) -> None:
     def validate(sample: dict[str, Any]) -> None:
         sample["metadata"]["example_id"] = "wrong"

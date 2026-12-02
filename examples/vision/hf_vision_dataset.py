@@ -18,7 +18,7 @@ def main() -> None:
 
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
     bundle = justdata.load(
-        "hf:cifar10",
+        "hf:cifar10?image_column=img",
         "train",
         spec,
         loader_options=LoaderOptions(

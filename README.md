@@ -40,16 +40,17 @@ pip install "justdata[vision,hf]"
 pip install "justdata[acoustic,hf]"
 ```
 
-| Extra / Layer       | Packages                                                                  | Purpose                                                                                                                                                                      |
-| :------------------ | :------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base (`justdata`)   | `grain`, `numpy`, `pyarrow`, `jax`, `loguru`, `filelock`, `threadpoolctl` | Modality-neutral core, Grain host engine, Arrow IPC v2 storage/cache/replay, and pure-JAX runtime. Zero `tensorflow`, `torch`, `torchcodec`, or `scipy`.                     |
-| `[vision]`          | `pillow`, `opencv-python-headless`                                        | `uint8` image decode with header guards, `timm`-parity crops, host CPU Pillow RA/TA, recorded dense geometry, OpenCV `restore_dense_scores`, and `2.0.0` vision corruptions. |
-| `[acoustic]`        | `soundfile`, `soxr`                                                       | Torch-free WAV/FLAC/OGG decoding (with 256 MiB / 67M-sample guard) and GIL-releasing `soxr` resampling.                                                                      |
-| `[acoustic-ffmpeg]` | `av` (PyAV)                                                               | Optional torch-free demuxer for MP4/M4A/AAC/WebM/Opus audio containers.                                                                                                      |
-| `[hf]`              | `datasets`                                                                | Memory-mapped Hugging Face catalog sources (`hf:` and `hf_audio:`), forcing `Image(decode=False)` and `Audio(decode=False)`.                                                 |
-| `[tfds]`            | `tensorflow-datasets`, `array-record`                                     | Optional `tfds:` wrapper for pre-built ArrayRecord TFDS splits (no runtime TensorFlow required for pre-built ArrayRecord).                                                   |
-| `[wilds]`           | `wilds`                                                                   | Optional `wilds:` image classification sources (Camelyon17, FMoW, iWildCam, RxRx1); keeps `torch` confined to main-process manifest construction.                            |
-| `[golden]`          | `torch`, `torchaudio`, `torchlibrosa`, `opencv-python-headless`           | Opt-in external-oracle certification suite only. Declared conflicting with `[wilds]` in `[tool.uv] conflicts` so `uv sync --extra golden` uses `pytorch-cpu` wheels cleanly. |
+| Extra / Layer       | Packages                                                                                    | Purpose                                                                                                                                                                      |
+| :------------------ | :------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base (`justdata`)   | `grain`, `numpy`, `pyarrow`, `jax`, `loguru`, `filelock`, `threadpoolctl`                   | Modality-neutral core, Grain host engine, Arrow IPC v2 storage/cache/replay, and pure-JAX runtime. Zero `tensorflow`, `torch`, `torchcodec`; `scipy` only via `jax`.         |
+| `[vision]`          | `pillow`, `opencv-python-headless`                                                          | `uint8` image decode with header guards, `timm`-parity crops, host CPU Pillow RA/TA, recorded dense geometry, OpenCV `restore_dense_scores`, and `2.0.0` vision corruptions. |
+| `[acoustic]`        | `soundfile`, `soxr`                                                                         | Torch-free WAV/FLAC/OGG decoding (with 256 MiB / 67M-sample guard) and GIL-releasing `soxr` resampling.                                                                      |
+| `[acoustic-ffmpeg]` | `av` (PyAV)                                                                                 | Optional torch-free demuxer for MP4/M4A/AAC/WebM/Opus audio containers.                                                                                                      |
+| `[hf]`              | `datasets`                                                                                  | Memory-mapped Hugging Face catalog sources (`hf:` and `hf_audio:`), forcing `Image(decode=False)` and `Audio(decode=False)`.                                                 |
+| `[tfds]`            | `tensorflow-datasets`, `array-record`                                                       | Optional `tfds:` wrapper for pre-built ArrayRecord TFDS splits (no runtime TensorFlow required for pre-built ArrayRecord).                                                   |
+| `[wilds]`           | `wilds`                                                                                     | Optional `wilds:` image classification sources (Camelyon17, FMoW, iWildCam, RxRx1); keeps `torch` confined to main-process manifest construction.                            |
+| `[golden]`          | `torch`, `torchaudio`, `torchlibrosa`, `opencv-python-headless`                             | Opt-in external-oracle certification suite only. Declared conflicting with `[wilds]` in `[tool.uv] conflicts` so `uv sync --extra golden` uses `pytorch-cpu` wheels cleanly. |
+| `[dev]`             | `pytest`, `datasets`, `pillow`, `opencv-python-headless`, `soundfile`, `soxr`, `matplotlib` | Test and example convenience extra mirroring the `dev` dependency group (without the lint tools) for `pip` users running the test suite or `examples/`.                      |
 
 > Downstream `pip` users installing `justdata[golden]` should pass
 > `--extra-index-url https://download.pytorch.org/whl/cpu` if CPU-only PyTorch wheels are desired, since `pip` does not
@@ -61,35 +62,44 @@ ______________________________________________________________________
 
 Every `justdata` v2.0 pipeline crosses a strict **one-way Host-to-Device (H2D) boundary**:
 
-```text
-[RecordSource: Arrow IPC / mmap HF Arrow / Local Files & Manifests / Zenodo / WILDS / ArrayRecord]
-   |  (Grain MapDataset + stateless O(1) Feistel shuffle + sentinel -1 tail pad
-   |   + block-interleaved global-batch sharding; spawned workers with threadpool clamping)
-   v
-[HostStage (JAX-free: justdata.core, vision.host, acoustic.host)]
-   |  1. host_preprocess (deterministic: decode, header/byte guards, format norm, soxr resample, vision eval
-   |                      views/crops, non-stochastic crops, eval-mode dense geometry and compact int16 targets)
-   |  2. host_augment    (stochastic crops, CPU Pillow RA/TA, train-mode recorded dense geometry and compact int16
-   |                      targets, vision corruptions, waveform augmentations/corruptions -> audio segmentation +
-   |                      waveform_length)
-   v
-[Worker Batching & Selective SharedMemoryArray (>= 64 KiB leaves; zero strings over IPC)]
-   |
-   |  === SINGLE ASYNC ONE-WAY H2D (Double-Buffered DevicePrefetcher) ===>
-   |      Per-leaf NamedSharding ([B, ...] sharded; rank-0 scalars replicated)
-   v
-[DeviceStage (Pure JAX: justdata.jax, vision.device, acoustic.device)]
-   |  - Vision:   uint8 -> float32 / 255.0 -> photometrics / DINOv2 (9x9 separable GaussianBlur)
-   |              -> normalize -> optional NHWC->NCHW -> RandomErasing -> zero-collective [D, B_local]
-   |              padding_mask-aware Mixup/CutMix (or PrepareLabelsOp) -> late ExpandTargetIndexMapOp
-   |  - Acoustic: optional pre-STFT WavMix / AST waveform mix -> Precision.HIGHEST STFT/Mel/LogMel/
-   |              MFCC/PCEN/Kaldi/EfficientAT/AST (valid_frames zero-mask; cutpoint="device_frontend")
-   |              -> norm -> SpecAugment -> layout -> Patchout (AST: SpecAugment -> norm -> noise/roll -> layout)
-   |              -> AudioMixup / CutMix / MixStyle -> dtype cast -> labels
-   v
-[JAX / Equinox Model Forward + Backward Step]
-   (Dense eval only: compact logits D2H -> host OpenCV restore_dense_scores / restore_dense_predictions)
+```mermaid
+flowchart TD
+    subgraph Host["Host: spawned Grain workers (JAX-free)"]
+        Source["RecordSource<br/>Arrow IPC, mmap HF Arrow, local files and manifests,<br/>Zenodo, WILDS, ArrayRecord"]
+        Index["Grain MapDataset<br/>Feistel shuffle, sentinel -1 tail pad,<br/>block-interleaved global-batch sharding"]
+        Preprocess["host_preprocess<br/>(deterministic)"]
+        Augment["host_augment<br/>(stochastic)"]
+        Batch["Worker batching<br/>SharedMemoryArray leaves >= 64 KiB"]
+        Source --> Index --> Preprocess --> Augment --> Batch
+    end
+
+    subgraph Device["Device: pure JAX"]
+        DeviceStage["DeviceStage<br/>vision or acoustic op chain"]
+        Model["JAX / Equinox model<br/>forward + backward step"]
+        DeviceStage --> Model
+    end
+
+    Batch -- "single async one-way H2D<br/>(double-buffered DevicePrefetcher)" --> DeviceStage
+    Model -. "dense eval only: compact logits D2H" .-> Restore["Host OpenCV restore_dense_scores /<br/>restore_dense_predictions"]
 ```
+
+- **Host stages** (`justdata.core`, `justdata.vision.host`, `justdata.acoustic.host`): workers are spawned with
+  threadpool clamping, and the shuffle is a stateless $O(1)$ Feistel permutation.
+  - `host_preprocess` is deterministic: decode, header/byte guards, format normalization, `soxr` resampling, vision eval
+    views and non-stochastic crops, eval-mode dense geometry, and compact `int16` targets.
+  - `host_augment` is stochastic: random crops, CPU Pillow RA/TA, train-mode recorded dense geometry and compact `int16`
+    targets, vision corruptions, waveform augmentations/corruptions, then audio segmentation plus `waveform_length`.
+- **H2D transfer:** no strings cross worker IPC or H2D. Each leaf gets a `NamedSharding`: `[B, ...]` leaves are sharded
+  and rank-0 scalars are replicated.
+- **Vision device order** (`justdata.vision.device`): `uint8` -> `float32 / 255.0` -> photometrics / DINOv2 (9×9
+  separable GaussianBlur) -> normalize -> optional NHWC->NCHW -> `RandomErasing` -> zero-collective `[D, B_local]`
+  `padding_mask`-aware Mixup/CutMix (or `PrepareLabelsOp`) -> late `ExpandTargetIndexMapOp`.
+- **Acoustic device order** (`justdata.acoustic.device`): optional pre-STFT `WavMix` / AST waveform mix ->
+  `Precision.HIGHEST` STFT/Mel/LogMel/MFCC/PCEN/Kaldi/EfficientAT/AST frontend (`valid_frames` zero-mask;
+  `cutpoint="device_frontend"`) -> norm -> SpecAugment -> layout -> Patchout -> `AudioMixup` / `AudioCutMix` /
+  `BatchMixStyle` -> dtype cast -> labels. AST presets instead run SpecAugment -> norm -> noise/roll -> layout.
+- **Dense evaluation:** only compact logits travel back D2H; host OpenCV `restore_dense_scores` /
+  `restore_dense_predictions` map them to original resolution.
 
 Key architectural guarantees:
 
@@ -114,8 +124,11 @@ ______________________________________________________________________
 
 ## Core Public API
 
-All primary entrypoints are lazily re-exported from top-level `justdata` (preserving host isolation until JAX runtime
-functions are accessed):
+Top-level `justdata` lazily re-exports `load`, `load_inventory`, `load_replay_epoch`, `admit_inventory`,
+`open_inventory`, `compute_feature_stats`, `create_corruption_datasets`, `PipelineBundle`, and `ReplayEpoch`, so
+`import justdata` loads no JAX until a runtime function is accessed. Import option and spec types (`LoaderOptions`,
+`TopologySpec`, `CachePolicy`, `inspect_cache`, `MetadataFilter`, `MetadataSidecar`, `ReplayState`) from
+`justdata.core`, and `topology_from_jax` from `justdata.jax`:
 
 | Symbol                                     | Module                             | Description                                                                                                                   |
 | :----------------------------------------- | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
@@ -126,10 +139,22 @@ functions are accessed):
 | `justdata.open_inventory(...)`             | `justdata.core.inventory`          | Verify and lazily open a completed `justdata.inventory.v2` snapshot without original sources.                                 |
 | `justdata.compute_feature_stats(...)`      | `justdata.jax.stats`               | Single-host eval-mode `float64` Welford statistics with main-process `groupby` metadata joins.                                |
 | `justdata.create_corruption_datasets(...)` | `justdata.corruptions`             | Cross-modal corruption benchmark builder dispatching to vision Mini-C or acoustic waveform/spectrogram datasets.              |
-| `PipelineBundle`                           | `justdata.jax.loader`              | Immutable descriptor exposing `iter_host()`, `iter_device()`, `iter_ready()`, `device_transform`, `config`, `describe()`.     |
-| `LoaderOptions` / `TopologySpec`           | `justdata.core.specs`              | Single owner of runtime batching/seed/worker options and host/device shard topology (`topology_from_jax()`).                  |
+| `PipelineBundle`                           | `justdata.jax.loader`              | Immutable compiled pipeline (holds no OS resources); its iterators and attributes are listed below the table.                 |
+| `LoaderOptions` / `TopologySpec`           | `justdata.core.specs`              | Single owner of runtime batching/seed/worker options and host/device shard topology.                                          |
+| `topology_from_jax(...)`                   | `justdata.jax.topology`            | Derive a `TopologySpec` from the active JAX processes/devices and an optional `Mesh` data axis.                               |
 | `CachePolicy` / `inspect_cache`            | `justdata.core.cache`              | Eager, quota-bounded, auto-gated stage-typed Arrow IPC v2 disk caches (`host_preprocessed`, `host_ready`, `device_frontend`). |
 | `MetadataFilter` / `MetadataSidecar`       | `justdata.core.{filters,metadata}` | Serializable pre-index metadata filtering (`filter_by_metadata`, `groupby_metadata`) and main-process JSONL sidecars.         |
+
+A `PipelineBundle` exposes:
+
+- the context-managed iterators `iter_host()`, `iter_device()`, and `iter_ready()`;
+- `describe()`, which summarizes the host and device stages, schemas, and topology;
+- `device_transform`, the pure-JAX `DeviceStage` callable `(batch, key)`;
+- `run_key`, the device RNG root key;
+- `cardinality`, the number of global batches per epoch;
+- `host_schema` / `device_schema`, the batch `BatchSchema` before and after `device_transform`;
+- `mode`, `spec`, and `topology`;
+- `config`, the `ExecutedConfig`.
 
 Import `justdata.vision` or `justdata.acoustic` before resolving built-in presets or URI source loaders (`hf:`,
 `hf_audio:`, `zenodo:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`, `wilds:`, `tfds:`).
@@ -140,7 +165,8 @@ ______________________________________________________________________
 
 ### Vision Classification
 
-Presets are frozen `PipelineSpec` dataclasses customized cleanly with `.replace(...)`:
+Presets are frozen `PipelineSpec` dataclasses customized cleanly with `.replace(...)`. The Hugging Face CIFAR-10 dataset
+names its image column `img`, so the source URI selects it with `?image_column=img`:
 
 ```python
 import justdata
@@ -148,30 +174,42 @@ import justdata.vision  # registers vision presets and URI source loaders
 from justdata.core import LoaderOptions
 from justdata.vision import VisionClassificationSpec
 
-spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 
-train_bundle = justdata.load(
-    "hf:cifar10",
-    "train",
-    spec,
-    loader_options=LoaderOptions(global_batch_size=128, mode="train", seed=42),
-)
-print(train_bundle.describe())
+def main() -> None:
+    spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 
-with train_bundle.iter_ready(epoch=0) as batches:
-    for batch in batches:
-        images = batch["image"]  # float32 [128, 3, 32, 32] on JAX device
-        labels = batch["label"]  # float32 [128, 10] (Mixup/CutMix + label smoothing)
-        padding_mask = batch["padding_mask"]  # bool [128]
-        break
+    train_bundle = justdata.load(
+        "hf:cifar10?image_column=img",
+        "train",
+        spec,
+        loader_options=LoaderOptions(global_batch_size=128, mode="train", seed=42),
+    )
+    print(train_bundle.describe())
+
+    with train_bundle.iter_ready(epoch=0) as batches:
+        for batch in batches:
+            images = batch["image"]  # float32 [128, 3, 32, 32] on JAX device
+            labels = batch[
+                "label"
+            ]  # float32 [128, 10] (Mixup/CutMix + label smoothing)
+            padding_mask = batch["padding_mask"]  # bool [128]
+            break
+
+
+if __name__ == "__main__":
+    main()
 ```
+
+> With `num_workers > 0` (the default is `4`), host transforms run in spawned Grain worker processes that re-import your
+> script, so scripts must keep loader construction and iteration under an `if __name__ == "__main__":` guard. The
+> remaining snippets omit the guard for brevity.
 
 The same `spec` drives deterministic evaluation by switching `mode="eval"` (which defaults `drop_remainder=False` and
 retains every real example with `padding_mask=True`):
 
 ```python
 val_bundle = justdata.load(
-    "hf:cifar10",
+    "hf:cifar10?image_column=img",
     "test",
     spec,
     loader_options=LoaderOptions(global_batch_size=256, mode="eval", seed=0),
@@ -226,6 +264,7 @@ def train_step(params, raw_batch, run_key):
     return params, batch["image"].shape
 
 
+params = {}  # replace with your initialized model/optimizer pytree
 with bundle.iter_device(sharding=sharding) as batches:
     for raw_batch in batches:
         params, _ = train_step(params, raw_batch, bundle.run_key)
@@ -340,7 +379,7 @@ from justdata.vision import VisionClassificationSpec
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 bundles = justdata.create_corruption_datasets(
     "vision",
-    "hf:cifar10",
+    "hf:cifar10?image_column=img",
     "test",
     spec,
     corruption_types=["gaussian_noise", "jpeg_compression", "haze"],
@@ -361,21 +400,53 @@ ______________________________________________________________________
   archive validation), `wilds:` (Camelyon17, FMoW, iWildCam, RxRx1), `tfds:` (pre-built ArrayRecord), `local_audio:`,
   and `dcase2025:` / `dcase2025_task1`. Remote source download caches live under `data_dir` (default
   `~/.cache/justdata`) in namespaced subdirectories (`hf/vision/`, `hf/acoustic/`, `wilds/`, `zenodo/`, `tfds/`).
+
+- **Hugging Face column options:** Use URI query options to point the Hugging Face loaders at non-default columns.
+  `hf:<name>` accepts `image_column` (default `image`), `label_column` (default `label`), and `mask_column`.
+  `hf_audio:<name>` accepts `audio_column` (default `audio`) and `label_column` (default `label`). For example,
+  `"hf:cifar10?image_column=img"`. Unknown, duplicate, or empty options raise `ValueError`. See
+  [docs/vision.md](docs/vision.md) and [docs/acoustic.md](docs/acoustic.md).
+
+- **Topology:** `topology=None` resolves to `justdata.jax.topology_from_jax()`. That covers all active processes and
+  local devices, with one data shard per device. Pass `topology_from_jax(mesh, data_axis="data")` to follow a `Mesh`, or
+  build `TopologySpec(...)` manually, for example in host-only tests or custom launchers. Its fields are:
+
+  - `process_index` / `process_count`: this host's JAX process index and the number of processes (defaults `0` / `1`).
+  - `local_device_count`: devices on this host (default `1`).
+  - `data_shards`: global data-parallel shard count (default `process_count * local_device_count`).
+  - `dp_process_index` / `dp_process_count`: this host's data-parallel group and the number of groups (default
+    `process_index` / `process_count`). Hosts that share the same data shards, such as model-parallel peers, share an
+    index.
+
+  For example, use `TopologySpec(process_index=1, process_count=2, local_device_count=4)` on the second of two 4-GPU
+  hosts. Multi-process iteration requires an explicit `NamedSharding` in `iter_device()` / `iter_ready()`.
+
+- **Device iteration options:** `iter_device(sharding=None, prefetch=None, epoch=None, validate_every_batch=False)`
+  checks the first host batch against `host_schema`, including the no-strings rule. Pass `validate_every_batch=True` to
+  check every batch. `sharding=None` picks a single-device or 1D data sharding on one host. `iter_ready()` takes the
+  same options plus `key=None`, which defaults to `bundle.run_key` when `device_transform` is stochastic. Pass an
+  explicit key to override the device RNG stream.
+
 - **Stage-typed Arrow IPC v2 caches (`CachePolicy`):** Pass `cache=CachePolicy(path, max_bytes=..., max_examples=...)`
   to `load`, `load_inventory`, or `load_replay_epoch`. With `cutpoint="auto"`, deterministic upstream stages cache
   eagerly in canonical `0..N-1` order at `"host_preprocessed"`, `"host_ready"`, or `"device_frontend"` without silently
   freezing stochastic training augmentations. See [docs/inventory.md](docs/inventory.md#stage-typed-arrow-ipc-caches).
+
 - **Metadata & sidecars:** `LoaderOptions.metadata_mode` defaults to `"numeric_only"` (dropping strings while keeping
   numeric metadata plus `row_id` and `view_id`). Pass `sidecar=MetadataSidecar.from_inventory(admitted)` or
   `MetadataSidecar(path="metadata.jsonl")` for main-process JSONL joins; use `bundle.iter_host(metadata_mode="full")` to
   inspect original strings on host.
+
 - **Worker and memory tuning:** `LoaderOptions` defaults to `num_workers=4` and `per_worker_buffer_size=2`, so host
   shared memory holds up to `num_workers * per_worker_buffer_size` in-flight batches (only leaves `>= 64 KiB` travel
   through `/dev/shm`). On Linux a `/dev/shm` free-space preflight fails fast before workers start when the estimated
   in-flight bytes do not fit; lower `num_workers`, `per_worker_buffer_size`, or `global_batch_size`, or enlarge
-  `/dev/shm` (e.g. Docker `--shm-size`). `iter_device()` / `iter_ready()` keep up to `prefetch` (default `2` when
-  `num_workers > 0`) batches staged on device; pass `prefetch=1` for large DINOv2 or 1024 px batches to cap accelerator
-  memory.
+  `/dev/shm` (e.g. Docker `--shm-size`). `LoaderOptions.intra_op_threads` (an `int >= 1`, default `None`) caps the
+  BLAS/OpenMP, OpenCV, and PyArrow thread pools inside each spawned worker. `None` gives each worker
+  `max(1, available_cpus // num_workers)` threads. `iter_device()` / `iter_ready()` keep up to `prefetch` (default `2`
+  when `num_workers > 0`) batches staged on device; pass `prefetch=1` for large DINOv2 or 1024 px batches to cap
+  accelerator memory.
+
 - **Synchronous eager debugging:** Setting `LoaderOptions(global_batch_size=..., num_workers=0)` alone runs host
   transforms synchronously on the calling thread (`prefetch` defaults to `0`) and runs `iter_ready()` without JIT
   compilation, so standard Python tracebacks and `breakpoint()` work directly while preserving identical RNG outputs.

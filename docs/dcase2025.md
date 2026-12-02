@@ -52,9 +52,51 @@ Use `allow_override=True` only when an experimental protocol explicitly permits 
 `parse_device_from_row`, `parse_city_from_row`, `parse_source_recording_id`) are exported from
 `justdata.acoustic.dcase2025`.
 
+`assert_stats_allowed` knows only `dev_train_25`, `dev_test`, and `eval`; any other split name raises plain `ValueError`
+(`Unknown DCASE 2025 split`). `SplitLeakageError` subclasses `ValueError`, and `allow_override=True` downgrades it to a
+`RuntimeWarning`.
+
+## Manifest format
+
 Load DCASE data as `dcase2025_task1` with `data_dir`, or as `dcase2025:<path>` for an explicit manifest path (relative
 paths are looked up under `data_dir` first when one is given). `dcase2025_task1:<path>` names and a bare `dcase2025:`
 without `data_dir` raise `ValueError`.
+
+**Finding the manifest:**
+
+- A `data_dir` (or `dcase2025:` path) that is a directory resolves to the first existing file among `manifest.csv`,
+  `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`.
+  Otherwise loading raises `ValueError`. Any other file must be named explicitly with `dcase2025:<path>`.
+- `.csv` files are always read as comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files.
+
+**Columns:**
+
+- **Audio path:** one of `path`, `audio_path`, `filepath`, `file_path`, or `filename`. Relative paths resolve against
+  the manifest's directory, then `data_dir`.
+- **Split:** `split`, `subset`, or `partition`. Values must be the requested split names (`dev_train_25`, `dev_test`,
+  `eval`).
+- **Scene:** `scene_label`, `scene`, `scene_name`, `class_name`, or a `label` / `target` holding a class name or index,
+  falling back to the filename. The integer `label` (index into `DCASE_CLASSES`) is set only when a scene parses.
+- **Device:** `device`, `device_id`, `recording_device`, `source_device`, or `domain`, falling back to the last `a`–`d`
+  / `s1`–`s10` filename token. A row whose device cannot be parsed raises `ValueError`, unless its split is `eval`, in
+  which case the device becomes `"unknown"`.
+- **City, location, segment, and source recording:** `city`, `location_id`, `segment_id`, and `source_recording_id` are
+  read from same-named columns, or parsed from DCASE-style filenames such as `airport-lisbon-1000-40000-0-a.wav` (scene,
+  city, location, segment, device).
+- **Optional:** `example_id`, `clip_id`, `source_id`, `start_time` / `end_time` (seconds; slice the file when
+  `end_time > start_time`), and `fold`.
+
+```text
+filename,scene_label,split
+audio/airport-lisbon-1000-40000-0-a.wav,airport,dev_train_25
+audio/bus-lyon-1001-40001-3-s2.wav,bus,dev_train_25
+audio/park-vienna-1002-40002-7-b.wav,park,dev_test
+```
+
+Each record's manifest metadata includes `dataset`, `split`, `example_id`, `clip_id`, `source_id`, `filename`, `path`,
+`start_time`, `end_time`, `scene_label`, `scene_id`, `device`, `device_type` (`real` / `simulated` / `unknown`),
+`is_known_device`, `city`, `location_id`, `segment_id`, `source_recording_id`, and `fold`. `pre_filter` and `groupby`
+read these fields without decoding audio.
 
 A manifest (`dcase2025:`, `dcase2025_task1`, or `local_audio:`) in which some rows carry a `split` / `subset` /
 `partition` value and others do not raises `ValueError` naming the first split-less row, because that row would be
@@ -99,6 +141,15 @@ over worker IPC), and accumulates exact `np.float64` Welford/Chan statistics (re
 arrays). Pass `cutpoint=None` and `feature_key=spec.output_key or "features"` if you instead want statistics after full
 post-frontend normalization and layout conversion.
 
+`stats` maps each group value (`"all"` when `groupby=None`) to `{"mean", "std", "count", "axes", "feature_key"}`.
+`count` is the number of reduced positions (clips × frames for `axes=("time",)`).
+
+- **Default cutpoint:** at `cutpoint="device_frontend"` the features are canonical `[B, T, F, C]`. Reducing over time
+  therefore leaves `[F, C]`: `stats["A"]["mean"].shape == (128, 1)` for `dcase2025_task1_efficientat_32k_1s`.
+- **`cutpoint=None`:** reduces the final layout instead, e.g. `(128,)` for the `btf` native preset.
+- **`groupby`:** reads record metadata. The default `"device"` exists only on DCASE sources and raises `KeyError`
+  elsewhere.
+
 ## Target datasets and metadata filtering
 
 `make_source_dataset` and `make_target_dataset` both return a `PipelineBundle`:
@@ -139,12 +190,16 @@ Key filtering rules:
   `mode="eval"` on other splits) with `allow_stats=True`; `make_target_dataset` defaults to `split="dev_test"`,
   `mode="eval"`, and `allow_stats=False`. Whenever `loader_options` is passed explicitly, its `mode` is honored
   verbatim.
+- `allow_stats=True` runs `assert_stats_allowed(split, allow_override=allow_override)` before loading. With it,
+  `make_source_dataset(split="dev_test")` raises `SplitLeakageError`, and a split name outside `dev_train_25` /
+  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g.
+  `local_audio:` `"train"`).
 
 ## Metadata modes and sidecars
 
 `LoaderOptions.metadata_mode` defaults to `"numeric_only"`, keeping batches purely numeric for JAX device transfers. To
-retain string fields (`device`, `city`, `scene`, `filename`, `source_id`) for downstream evaluation joins, attach a
-`MetadataSidecar` (flushed atomically in the main process on iterator `.close()` for single-host runs, or built
+retain string fields (`device`, `city`, `scene_label`, `filename`, `source_id`) for downstream evaluation joins, attach
+a `MetadataSidecar` (flushed atomically in the main process on iterator `.close()` for single-host runs, or built
 immutably via `MetadataSidecar.from_metadata` for multi-host runs):
 
 ```python

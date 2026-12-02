@@ -212,7 +212,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         default=None,
-        help="Optional URI source such as hf:cifar10 (defaults to a synthetic offline source).",
+        help="Optional URI source such as hf:cifar10?image_column=img (defaults to a synthetic offline source).",
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--num-examples", type=int, default=18)

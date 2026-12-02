@@ -7,7 +7,7 @@ import os
 
 from justdata.core.protocols import RecordSource
 from justdata.core.registry import DATASET_REGISTRY, DatasetInfo
-from justdata.core.sources import register_source_loader
+from justdata.core.sources import register_source_loader, split_uri_options
 
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cifar10", "vision", "classification", "cifar"),
@@ -27,6 +27,9 @@ for _info in _VISION_DATASETS:
     DATASET_REGISTRY.register(_info.name, _info)
 
 
+_HF_VISION_URI_OPTIONS = ("image_column", "label_column", "mask_column")
+
+
 @register_source_loader("hf:")
 def _load_hf_vision_record_sources(
     dataset_name: str,
@@ -36,11 +39,20 @@ def _load_hf_vision_record_sources(
 ) -> list[RecordSource]:
     from justdata.vision.host.sources.hf import load_huggingface_vision_splits
 
+    name, options = split_uri_options(
+        dataset_name, "hf:", allowed=_HF_VISION_URI_OPTIONS
+    )
     # Label-free splits serve self-supervised specs; load() rejects a spec whose
     # host_schema needs ``label`` over them.
     return list(
         load_huggingface_vision_splits(
-            dataset_name, splits, data_dir=data_dir, require_label=False
+            f"hf:{name}",
+            splits,
+            data_dir=data_dir,
+            image_column=options.get("image_column", "image"),
+            label_column=options.get("label_column", "label"),
+            mask_column=options.get("mask_column"),
+            require_label=False,
         )
     )
 

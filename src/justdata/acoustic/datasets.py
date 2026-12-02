@@ -7,7 +7,7 @@ import os
 
 from justdata.core.protocols import RecordSource
 from justdata.core.registry import DATASET_REGISTRY, DatasetInfo
-from justdata.core.sources import register_source_loader
+from justdata.core.sources import register_source_loader, split_uri_options
 
 AUDIO_CLASSIFICATION_SINGLE_LABEL = "audio_classification_single_label"
 AUDIO_CLASSIFICATION_MULTI_LABEL = "audio_classification_multi_label"
@@ -47,6 +47,9 @@ for _info in _ACOUSTIC_DATASETS:
     DATASET_REGISTRY.register(_info.name, _info)
 
 
+_HF_AUDIO_URI_OPTIONS = ("audio_column", "label_column")
+
+
 @register_source_loader("hf_audio:")
 def _load_hf_audio_record_sources(
     dataset_name: str,
@@ -56,7 +59,18 @@ def _load_hf_audio_record_sources(
 ) -> list[RecordSource]:
     from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
 
-    return list(load_huggingface_audio_splits(dataset_name, splits, data_dir=data_dir))
+    name, options = split_uri_options(
+        dataset_name, "hf_audio:", allowed=_HF_AUDIO_URI_OPTIONS
+    )
+    return list(
+        load_huggingface_audio_splits(
+            f"hf_audio:{name}",
+            splits,
+            data_dir=data_dir,
+            audio_column=options.get("audio_column", "audio"),
+            label_column=options.get("label_column", "label"),
+        )
+    )
 
 
 @register_source_loader("local_audio:")

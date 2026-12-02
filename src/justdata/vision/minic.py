@@ -275,6 +275,5 @@ def create_minic_datasets(
 
 __all__ = [
     "CorruptedVisionSpec",
-    "_LEGACY_MINIC_VERSIONS",
     "create_minic_datasets",
 ]

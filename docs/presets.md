@@ -107,8 +107,9 @@ acoustic presets**.
 `.replace(geometry=preset.geometry.replace(class_values=..., ignore_value=...))` (or copy `preset.geometry` into a
 `PanopticGeometryConfig` for `VisionPanopticSpec`). `tests/test_vision_preset_contracts.py` validates the 16
 classification/SSL vision presets and 5 aliases (hex format, distinctness, round-trip hash stability, normalization, and
-deterministic eval contracts), while the 4 dense segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`) are
-tested in `tests/test_presets.py` and `tests/test_segmentation_presets.py`.
+deterministic eval contracts) and also pins the `preset_hash()` of all 20 vision presets, including the 4 dense
+segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`), whose recipe contracts are tested in
+`tests/test_presets.py` and `tests/test_segmentation_presets.py`.
 
 ### Acoustic presets (27 canonical)
 
@@ -152,13 +153,16 @@ ______________________________________________________________________
 
 ## Executed configuration
 
-Every `PipelineBundle` returned by `load`, `load_inventory`, or `load_replay_epoch` always carries an immutable
-`bundle.config: ExecutedConfig` (`schema_version=2`):
+Every `PipelineBundle` returned by `load` or `load_inventory`, and the `.bundle` of the `ReplayEpoch` returned by
+`load_replay_epoch`, always carries an immutable `bundle.config: ExecutedConfig` (`schema_version=2`):
 
 ```python
 from pathlib import Path
 
-bundle = justdata.load("hf:cifar10", "test", cifar_spec, loader_options=options)
+# CIFAR-10 on the Hugging Face Hub names its image column "img".
+bundle = justdata.load(
+    "hf:cifar10?image_column=img", "test", cifar_spec, loader_options=options
+)
 Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
 full_digest = bundle.config.sha256()
 ```
@@ -171,8 +175,9 @@ full_digest = bundle.config.sha256()
 - `pre_filter` (`filter` via `to_dict()` and selected-indices SHA-256 `digest` when set),
 - `loader_options` (including `effective_drop_remainder`),
 - `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),
-- `mixing_scope`, `backend_versions`, optional `cache` / `sidecar` / `replay`, and concrete `host_schema` /
-  `device_schema`.
+- `mixing_scope`, `backend_versions`, optional `cache` (`cutpoint`, `fingerprint`, `froze_stochastic`, `path`) and
+  `sidecar` (`immutable`, `path`, `policy`), and concrete `host_schema` / `device_schema`. Replay cursors are not
+  recorded here; they live in `ReplayState`, which binds `bundle.config.sha256()` as its `config_digest`.
 
 `bundle.config.to_json()` uses sorted keys, compact separators, preserved Unicode, and finite JSON numbers.
 `bundle.config.to_bytes()` returns its exact UTF-8 bytes, and `bundle.config.sha256()` returns the 64-character hex

@@ -28,7 +28,8 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
   `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `zenodo:`, `wilds:camelyon17`, `wilds:fmow`,
   `wilds:iwildcam`, `wilds:rxrx1`) in `DATASET_REGISTRY` and registers lazy URI source loaders (`hf:`, `zenodo:`,
-  `wilds:`, `tfds:`) into `justdata.core.sources`.
+  `wilds:`, `tfds:`) into `justdata.core.sources`; `hf:<name>` accepts `?image_column=`, `?label_column=`, and
+  `?mask_column=` query options.
 - **Preset Registration (`presets.py`)**: Registers built-in vision presets in `PRESET_REGISTRY`: `_default` (aliases
   `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`), `cifar` (alias `cifar10`), `cifar100`, `imagenet_resnet`,
   `imagenet_a1`–`imagenet_a3`, `dinov2`, four `wilds:*` presets and four `wilds:*_strong` variants, `kitti_road`, and
@@ -37,7 +38,7 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   host `[host/corruptions/registry.py:VisionCorruptionTransform]` into `HostStage.augment` and attach a corruption view
   descriptor; `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s (enforcing
   `justdata.core.cache._corruption_base_cache` so shared corruption-independent base caches allow only `cutpoint="auto"`
-  or `"host_preprocessed"`); also exports `[minic.py:_LEGACY_MINIC_VERSIONS]`.
+  or `"host_preprocessed"`); default Mini-C versions come from `[host/corruptions/registry.py:_MINIC_VERSIONS]`.
 - **Bucketed Dense Evaluation (`eval_buckets.py`)**: `[eval_buckets.py:MAX_EVAL_BUCKETS]` (`6`) and
   `[eval_buckets.py:load_bucketed_eval]` partition recorded-geometry dense eval datasets into fixed-canvas
   `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels.

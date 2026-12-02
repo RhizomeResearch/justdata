@@ -174,3 +174,43 @@ def test_hf_uri_loads_label_free_split_for_dinov2_and_rejects_classification_spe
     loader = get_source_loader("hf:unit/no_image")
     with pytest.raises(ValueError, match=r"must contain an 'image' column\."):
         loader("hf:unit/no_image", ["train"], data_dir=tmp_path)
+
+
+def test_hf_uri_query_selects_columns_and_rejects_bad_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    datasets = pytest.importorskip("datasets")
+    png_rgb = _make_png(np.full((20, 20, 3), 70, dtype=np.uint8), mode="RGB")
+    # CIFAR-10 on the Hugging Face Hub names its image column ``img``.
+    cifar_like = datasets.Dataset.from_dict(
+        {"img": [{"bytes": png_rgb, "path": "c0.png"}], "label": [7]}
+    ).cast_column("img", datasets.Image(decode=True))
+    requested: list[str] = []
+
+    def load_dataset(name: str, *args: Any, **kwargs: Any) -> Any:
+        requested.append(name)
+        return cifar_like
+
+    monkeypatch.setattr(datasets, "load_dataset", load_dataset)
+    loader = get_source_loader("hf:unit/cifar")
+
+    with pytest.raises(ValueError, match=r"must contain an 'image' column\."):
+        loader("hf:unit/cifar", ["train"], data_dir=tmp_path)
+
+    (src,) = loader("hf:unit/cifar?image_column=img", ["train"], data_dir=tmp_path)
+    assert requested[-1] == "unit/cifar"
+    record = src[0]
+    assert record["image"].shape == (20, 20, 3)
+    assert record["label"] == np.int64(7)
+    assert src.get_record_metadata(0)["dataset"] == "unit/cifar"
+
+    for uri, message in (
+        ("hf:unit/cifar?image=img", "Unsupported hf: option 'image'"),
+        (
+            "hf:unit/cifar?image_column=img&image_column=img",
+            "Duplicate hf: option 'image_column'",
+        ),
+        ("hf:unit/cifar?image_column=", "requires a non-empty value"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            loader(uri, ["train"], data_dir=tmp_path)

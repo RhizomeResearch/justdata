@@ -17,6 +17,7 @@ import numpy as np
 from justdata.core._storage import (
     INVENTORY_SCHEMA_V2,
     MANIFEST_FILE,
+    SUPPORTED_METADATA_DTYPES,
     ArrowRecordStore,
     ArrowRecordWriter,
     StorageError,
@@ -225,6 +226,11 @@ def _normalize_output_signature(
             if spec.shape != ():
                 raise ValueError(
                     f"Metadata leaf {path!r} must be scalar with shape=(); got {spec.shape!r}."
+                )
+            if spec.dtype not in SUPPORTED_METADATA_DTYPES:
+                raise ValueError(
+                    f"Metadata leaf {path!r} has unsupported dtype {spec.dtype!r}; "
+                    f"supported: {', '.join(sorted(SUPPORTED_METADATA_DTYPES))}."
                 )
         elif spec.dtype == "string":
             raise ValueError(

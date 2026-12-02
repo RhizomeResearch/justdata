@@ -24,8 +24,9 @@ checkpoint or logits compatibility.
 Golden fixtures must satisfy all of these rules:
 
 - The oracle is produced by a pinned external implementation, never by `justdata`.
-- Inputs are deterministic synthetic waveforms from `tests/acoustic/golden/corpus.npz`; no copyrighted source audio is
-  stored.
+- Inputs are deterministic synthetic waveforms, never copyrighted source audio. Most families read them from
+  `tests/acoustic/golden/corpus.npz`. AST synthesizes its own two-tone 16 kHz waveform in `generate_ast_golden.py` and
+  stores it in each fixture's `waveform` array.
 - Each compressed fixture is at most 2 MiB, and the complete acoustic golden directory should remain below 5 MiB.
 - Metadata records schema version, source repository and 40-character revision, source path, license, dependency
   versions, tensor layout, hashes, tolerances, and a numerical-tolerance rationale.
@@ -34,8 +35,8 @@ Golden fixtures must satisfy all of these rules:
 - A frontend or preset-hash semantic change requires external regeneration and recertification. Updating an oracle
   solely from changed `justdata` output is forbidden.
 
-Each family README contains its regeneration command. First regenerate the shared corpus when the waveform recipe
-intentionally changes:
+Each family README contains its regeneration command. When the shared waveform recipe intentionally changes, regenerate
+the corpus first; AST does not use it:
 
 ```bash
 uv run python tests/acoustic/golden/generate_corpus.py

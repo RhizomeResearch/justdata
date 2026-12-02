@@ -40,7 +40,7 @@ Raw, host, and device vision samples use these keys:
 | `label`             | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                           |
 | `mask`              | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                                                                                                                     |
 | `panoptic_mask`     | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                                                                                                                           |
-| `segments`          | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`).                                                                                                                |
+| `segments`          | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`); batches add recomputed `area` (`int32`) and `bbox` (`int32 [S, 4]`).                                           |
 | `geometry`          | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).                                                                                                          |
 | `source_valid_mask` | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                          |
 | `pixel_valid_mask`  | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds); panoptic `targets["pixel_valid_mask"]` also drops overflow things under `overflow_policy="exclude_supervision"`. |
@@ -57,24 +57,45 @@ ______________________________________________________________________
 Vision specs (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`, `VisionPanopticSpec`) compile
 into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
 
-```text
-[RecordSource: hf: / zenodo: / wilds: / tfds: / FilePairRecordSource / AdmittedInventory]
-   v
-[HostStage (justdata.vision.host — zero JAX, zero SciPy)]
-   1. host_preprocess: decode & header guards (256 MiB / 32,768 px / 64M px), PNG IHDR mask checks, RGB uint8,
-                       EvalViewConfig views / eval crops / non-stochastic crop_type crops /
-                       eval-mode dense geometry + compact int16 target_index_map
-   2. host_augment:    host corruptions, stochastic crop_type crops / train-mode DINOv2 stacked crops /
-                       CPU Pillow RA/TA, or train-mode recorded dense geometry + compact int16 target_index_map
-   v  === ONE-WAY ASYNC H2D (uint8 images + int16 target_index_map) ===>
-[DeviceStage (justdata.vision.device — pure JAX)]
-   1. ScaleUint8ToFloat32 (restoring exact float32 image_pad_value/255.0 on ~source_valid_mask for CONSTANT pad)
-   2. Photometrics: PhotometricDistortionOp (source_valid_mask-masked contrast + CONSTANT restore)
-      or unmasked ColorJitterOp or DINOv2PhotometricOp (ColorJitter, Grayscale, 9x9 separable GaussianBlur, Solarize)
-   3. NormalizeImage (mean_std or per_image) -> optional PermuteNHWCToNCHW
-   4. RandomErasingOp -> zero-collective [D, B_local] padding_mask-aware MixupCutMixOp (or PrepareLabelsOp)
-   5. Late ExpandTargetIndexMapOp (expands int16[B, H, W] -> bool[B, T, H, W] targets["masks"])
+```mermaid
+flowchart TD
+    Source["RecordSource<br/>hf: / zenodo: / wilds: / tfds: /<br/>FilePairRecordSource / AdmittedInventory"]
+
+    subgraph Host["HostStage: justdata.vision.host (Grain workers, zero JAX, zero SciPy)"]
+        Preprocess["1. host_preprocess<br/>guarded decode, deterministic views"]
+        Augment["2. host_augment<br/>corruptions, stochastic crops, CPU Pillow RA/TA"]
+        Preprocess --> Augment
+    end
+
+    subgraph Device["DeviceStage: justdata.vision.device (pure JAX)"]
+        Scale["1. ScaleUint8ToFloat32"]
+        Photometric["2. Photometrics"]
+        Normalize["3. NormalizeImage, optional PermuteNHWCToNCHW"]
+        Mix["4. RandomErasingOp, MixupCutMixOp or PrepareLabelsOp"]
+        Expand["5. ExpandTargetIndexMapOp"]
+        Scale --> Photometric --> Normalize --> Mix --> Expand
+    end
+
+    Source --> Preprocess
+    Augment -->|"one-way async H2D<br/>uint8 images + int16 target_index_map"| Scale
 ```
+
+- **`host_preprocess`:** decode with header guards (256 MiB encoded file, 32,768 px per side, 64,000,000 decoded
+  pixels), PNG IHDR mask checks, and RGB `uint8` conversion, followed by every deterministic view: `EvalViewConfig`
+  views, eval crops, non-stochastic `crop_type` crops, and eval-mode dense geometry plus compact `int16`
+  `target_index_map`.
+- **`host_augment`:** host corruptions, stochastic `crop_type` crops, train-mode DINOv2 stacked crops, CPU Pillow RA/TA,
+  or train-mode recorded dense geometry plus compact `int16` `target_index_map`.
+- **Step 1:** scales `uint8 -> float32 / 255.0` and, for `CONSTANT` dense padding, restores exact `float32`
+  `image_pad_value / 255.0` on `~source_valid_mask`.
+- **Step 2 (train mode, or `augment_eval=True` on classification):** `PhotometricDistortionOp`
+  (`source_valid_mask`-masked contrast plus `CONSTANT` restore), unmasked `ColorJitterOp`, or `DINOv2PhotometricOp`
+  (ColorJitter, Grayscale, `9×9` separable GaussianBlur, Solarize).
+- **Step 3:** `mean_std` or `per_image` normalization, then `NHWC -> NCHW` when `permute_image=True`.
+- **Step 4 (classification):** `RandomErasingOp`, then zero-collective `[D, B_local]` `padding_mask`-aware
+  `MixupCutMixOp` (or `PrepareLabelsOp` when mixing is off).
+- **Step 5 (dense semantic/panoptic targets):** late expansion of `int16[B, H, W]` into `bool[B, T, H, W]`
+  `targets["masks"]`.
 
 ### Permanent host CPU Pillow RA/TA backend
 
@@ -91,10 +112,30 @@ input throughput.
   `TrivialAugmentWide` draw an integer bin `m ~ U{0..30}`) in `[0, 255]` `uint8` image space between sequential layers.
 - Configured via frozen `RandAugmentConfig` and `TrivialAugmentConfig` (`wide=True` for `TrivialAugmentWide`,
   `wide=False` for `TrivialAugment`) on `VisionClassificationSpec` or non-recorded `VisionSegmentationSpec`.
-- For non-recorded segmentation (`VisionSegmentationSpec(recorded_geometry=False)`), affine ops (`Rotate`, `ShearX`,
-  `ShearY`, `TranslateX`, `TranslateY`) warp the image with bilinear interpolation and the raw `mask` with
-  nearest-neighbor interpolation (filling vacated pixels with `mask_fill_value`, default `255`). Affine RA/TA is
-  strictly forbidden on recorded-geometry (`recorded_geometry=True`) and panoptic (`VisionPanopticSpec`) pipelines.
+- For non-recorded segmentation (`VisionSegmentationSpec(recorded_geometry=False, emit_semantic_targets=False)`), affine
+  ops (`Rotate`, `ShearX`, `ShearY`, `TranslateX`, `TranslateY`) warp the image with bilinear interpolation and the raw
+  `mask` with nearest-neighbor interpolation (filling vacated pixels with `mask_fill_value`, default `255`). All RA/TA
+  (`augment_type != "none"`, `ra_config`, or `ta_config`) is forbidden on recorded-geometry (`recorded_geometry=True`)
+  pipelines, and `VisionPanopticSpec` has no RA/TA fields.
+
+Non-recorded segmentation emits the paired `mask` (no `geometry` or `targets`). It must pass
+`emit_semantic_targets=False` because the default `True` raises `ValueError` without recorded geometry; it also rejects
+`geometry`, `photometric`, `color_jitter`, `keep_original_mask=True`, and `augment_type="color_jitter"`:
+
+```python
+import justdata.vision
+from justdata.vision import RandAugmentConfig, VisionSegmentationSpec
+
+paired_spec = VisionSegmentationSpec(
+    recorded_geometry=False,
+    emit_semantic_targets=False,
+    image_size=224,
+    crop_type="random_resized",
+    augment_type="rand_augment",
+    ra_config=RandAugmentConfig(),
+    mask_fill_value=255,
+)
+```
 
 ### Classification crops, `EvalViewConfig`, and caching
 
@@ -121,16 +162,27 @@ Import `justdata.vision` to register all **20 built-in vision presets** and **5 
 `zenodo -> _default`). Customize any preset with `Spec.from_preset(...).replace(...)` and record `spec.preset_hash()`
 (`justdata.preset.v2:` SHA-256) in experiment metadata:
 
-| Use case                                   | Preset & Spec Class                                                                               |
-| :----------------------------------------- | :------------------------------------------------------------------------------------------------ |
-| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                |
-| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                  |
-| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                        |
-| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.          |
-| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                         |
-| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`). |
-| Non-recorded paired segmentation           | `VisionSegmentationSpec.from_preset("kitti_road")`.                                               |
-| Recorded semantic or panoptic segmentation | `VisionSegmentationSpec.from_preset("segmentation_a2")` (`a3` lighter, `a1` large scale jitter).  |
+| Use case                                   | Preset & Spec Class                                                                                                  |
+| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                                   |
+| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                                     |
+| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                           |
+| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                             |
+| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                            |
+| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).                    |
+| Non-recorded paired segmentation           | `VisionSegmentationSpec.from_preset("kitti_road")`.                                                                  |
+| Recorded semantic segmentation             | `VisionSegmentationSpec.from_preset("segmentation_a2")` (`a3` lighter, `a1` large scale jitter).                     |
+| Recorded panoptic segmentation             | `VisionPanopticSpec` built from a `segmentation_a*` geometry ([§15](#15-generic-segmentation-augmentation-presets)). |
+
+Two preset families need specializing before `compile()` or `justdata.load()`:
+
+- **Classification label count:** `VisionClassificationSpec.compile()` raises `ValueError` when `num_classes` is `None`
+  and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. Every CIFAR
+  and ImageNet preset enables Mixup/CutMix and label smoothing, so call `.replace(num_classes=...)` on them.
+- **Segmentation classes:** the `segmentation_a*` presets ship empty `geometry.class_values`, so compiling them raises
+  `ValueError` until you call `spec.replace(geometry=spec.geometry.replace(class_values=...))`. They are
+  `VisionSegmentationSpec` presets: `VisionPanopticSpec.from_preset("segmentation_a2")` raises `TypeError`, so build a
+  `VisionPanopticSpec` from their geometry instead ([§15](#15-generic-segmentation-augmentation-presets)).
 
 See [docs/presets.md](presets.md) for the complete table of all 20 vision presets and defaults.
 
@@ -176,6 +228,37 @@ bundle = justdata.load(
 )
 ```
 
+Supported WILDS datasets are image classification only: `camelyon17`, `fmow`, `iwildcam`, and `rxrx1`. Separate query
+options with `&`; unknown or duplicate options raise `ValueError`:
+
+| Option            | Default    | Behavior                                                                                                                                                                                                                 |
+| :---------------- | :--------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `download`        | `false`    | Download missing data into `<data_dir>/wilds` (`true`/`1`/`yes`/`y` or `false`/`0`/`no`/`n`).                                                                                                                            |
+| `split_scheme`    | `official` | WILDS split scheme passed to `wilds.get_dataset` (e.g. `time_after_2016` for FMoW).                                                                                                                                      |
+| `version`         | WILDS' own | WILDS dataset version string.                                                                                                                                                                                            |
+| `unlabeled`       | `false`    | Allowed only with unlabeled splits (`*_unlabeled`, `extra_unlabeled`), which already enable WILDS' unlabeled data and load without labels. Load labeled and unlabeled splits in separate `load()` calls.                 |
+| `source_metadata` | none       | FMoW only: `location_id`, `timestamp`, or both (comma-separated), aligned through WILDS' authoritative `full_idxs` public-to-raw mapping. Unknown, duplicate, or target-equivalent fields (`y`, `category`) fail closed. |
+
+Inspect string `wilds_source` fields on host via `bundle.iter_host(metadata_mode="full")` or persist them via
+`MetadataSidecar`.
+
+### Other source URIs and extras
+
+Import `justdata.vision` to register the `hf:`, `zenodo:`, `wilds:`, and `tfds:` URI loaders. Install the extras listed
+for each prefix:
+
+| URI                                                                 | Extras           | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| :------------------------------------------------------------------ | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf:<hub name>[?image_column=...&label_column=...&mask_column=...]` | `[vision,hf]`    | Calls `datasets.load_dataset(name, split=...)`. The image column (default `image`) is required. The label column (default `label`) is optional: splits without it load unlabeled (enough for DINOv2), and `load()` rejects specs that need `label`. Without `mask_column`, `mask` and `panoptic_mask` columns are decoded automatically; with it, only that column is decoded, into `mask`. Unknown, duplicate, or empty options raise `ValueError`. |
+| `zenodo:<record_id>?file=<archive>`                                 | `[vision]`       | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`).                                                  |
+| `wilds:<dataset>[?option=...]`                                      | `[vision,wilds]` | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tfds:<name>`                                                       | `[vision,tfds]`  | Opens pre-built ArrayRecord splits with `tfds.data_source` from `<data_dir>/tfds`; it never downloads or prepares data, and TFRecord-only datasets are unsupported.                                                                                                                                                                                                                                                                                  |
+
+For example, CIFAR-10 on the Hugging Face Hub names its image column `img`, so load it as
+`"hf:cifar10?image_column=img"`. URI masks decode as 8-bit grayscale PNGs; for 16-bit masks, build the source with
+`justdata.vision.host.sources.load_huggingface_vision_splits(..., mask_column=..., mask_dtype="uint16")` and pass it to
+`justdata.load` as a `RecordSource`.
+
 For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/vision/`, `wilds/`, `zenodo/`, and
 `tfds/` (default `~/.cache/justdata`).
 
@@ -186,12 +269,6 @@ through these guards. `zenodo:` additionally enforces positive numeric record ID
 `zenodo.org` origin pinning, 60 s network timeout, 1 h overall deadline, 20 GiB archive limit, exact declared size and
 checksum verification, 100,000-member / 100 GiB extraction budgets, regular-files-and-directories-only extraction
 (rejecting symlinks, special files, duplicates, and path escapes), and per-archive interprocess locking.
-
-Supported WILDS datasets are image classification only: `camelyon17`, `fmow`, `iwildcam`, and `rxrx1`. Downloads are
-disabled by default (`download=false`); pass `?download=true` and separate query options with `&`. FMoW supports
-`&source_metadata=location_id,timestamp`, aligned through WILDS' authoritative `full_idxs` public-to-raw mapping
-(unknown, duplicate, or target-equivalent fields such as `y`/`category` fail closed). Inspect string `wilds_source`
-fields on host via `bundle.iter_host(metadata_mode="full")` or persist them via `MetadataSidecar`.
 
 ______________________________________________________________________
 
@@ -205,7 +282,9 @@ ______________________________________________________________________
   optional Repeated Augmentation via `.replace(num_repeats=3)`, and device Mixup/CutMix.
 - **DINOv2 (`dinov2`):** Host extracts stacked `uint8` `global_crops` (`[B, 2, 224, 224, 3]`) and `local_crops`
   (`[B, 8, 96, 96, 3]`); device applies asymmetric `ColorJitter`, `RandomGrayscale`, unconditional 2-pass separable
-  `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at threshold `0.5`, ImageNet normalization, and `NCHW`.
+  `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at threshold `0.5`, ImageNet normalization, and `NCHW`. In
+  `mode="eval"` it emits no crops: a single `image` (`[B, 224, 224, 3]` on host) resized on the shorter side to
+  `int(224 / 0.875) = 256` px and center-cropped, then normalized without photometric augmentation.
 - **WILDS (`wilds:*` and `wilds:*_strong`):** Benchmark-faithful defaults (`camelyon17` 96 px, `fmow` 224 px, `iwildcam`
   448 px, `rxrx1` 256 px with `random_rot90_hflip` and `normalization_mode="per_image"`) plus opt-in `_strong` recipes
   with Mixup/CutMix disabled by default.
@@ -246,10 +325,11 @@ ______________________________________________________________________
 - `tests/test_golden_poisson.py` provides **3 golden tests** comparing pure-NumPy `np.float64`
   `justdata.vision.host.poisson.seamless_clone` against pinned `opencv-python-headless==5.0.0.93`
   `cv2.seamlessClone(NORMAL_CLONE)` (part of the 26-test golden suite in [docs/golden_tests.md](golden_tests.md)).
-- `tests/test_vision_preset_contracts.py` validates the 16 classification/SSL vision presets and 5 aliases
-  (`justdata.preset.v2:` hex format, distinctness, round-trip hash stability, normalization, and deterministic eval
-  contracts), while the 4 dense segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`) are tested in
-  `tests/test_presets.py` and `tests/test_segmentation_presets.py`.
+- `tests/test_vision_preset_contracts.py` pins the `spec.preset_hash()` of all 20 built-in vision presets and validates
+  the 16 classification/SSL presets and 5 aliases (`justdata.preset.v2:` hex format, distinctness, round-trip hash
+  stability, normalization, and deterministic eval contracts). The behavior of the 4 dense segmentation presets
+  (`kitti_road`, `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
+  `tests/test_segmentation_presets.py`.
 - `tests/test_v1_numerical_parity.py` verifies v2.0 deterministic numerical parity against frozen v1.7.0 snapshots in
   `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
 
@@ -281,8 +361,11 @@ shifted = apply_corruption(
   via `apply_minic_corruption` and through `create_minic_datasets`.
 
 `justdata.vision.minic.create_minic_datasets` (also dispatched via `justdata.create_corruption_datasets("vision", ...)`)
-returns a `PipelineBundle` for a single string or `list[PipelineBundle]` for a sequence, applying corruptions on host
-before crops/resizing/device normalization and recording `corruption`, `corruption_version`, `corruption_identity`,
+returns a `PipelineBundle` for a single string or `list[PipelineBundle]` for a sequence. It prepends the corruption to
+`HostStage.augment`, so the corruption runs after `host_preprocess` (decode plus any deterministic view: eval
+resize/center crop, `EvalViewConfig` views, non-stochastic `crop_type` crops, or eval-mode dense geometry) and before
+stochastic crops, RA/TA, and device normalization. In `mode="eval"` the corruption therefore sees the resized eval view,
+not the original image. Each bundle records `corruption`, `corruption_version`, `corruption_identity`,
 `corruption_identity_hash`, `severity`, and `corruption_domain` in view descriptors and metadata. Every per-corruption
 `load()` shares one corruption-independent base `cache: CachePolicy`: `cutpoint="auto"` resolves to
 `"host_preprocessed"`, and an explicit `"host_ready"` or `"device_frontend"` raises `ValueError`:
@@ -295,7 +378,7 @@ from justdata.vision.minic import create_minic_datasets
 
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 bundles = create_minic_datasets(
-    "hf:cifar10",
+    "hf:cifar10?image_column=img",
     "test",
     spec,
     corruption_types=["gaussian_noise", "jpeg_compression", "blur"],
@@ -340,7 +423,9 @@ result.record.to_dict()  # resolved parameters, mode, inputs, episode_seed sourc
 ### Scene condition corruptions
 
 All ten conditions below are version `2.0.0` and photometric (`label_effect="none"`), accepting `uint8` or `float32` RGB
-in `[0, 255]` and returning `uint8` (round half to even; reference width 1024 unless noted):
+in `[0, 255]` and returning `uint8` (round half to even). `lens_droplets`, `rain`, and `sun_glitter` use
+`spatial_scale_policy="relative_to_width"` with reference width 1024 and `motion_blur` with reference width 224; the
+other six use `"absolute_pixels"` and have no reference width:
 
 | Name                 | Model                                                                                                                                                                         | Severity 1–5                                                                              | Source of the values                                   |
 | :------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------- | :----------------------------------------------------- |
@@ -368,8 +453,8 @@ ______________________________________________________________________
 
 Use `VisionSegmentationSpec(recorded_geometry=True, geometry=DenseGeometryConfig(...))` (or specialize a
 `segmentation_a*` preset) for paired, aspect-preserving dense training and deterministic evaluation. Spec validation
-rejects simultaneous `photometric` and `color_jitter`, and forbids affine RA/TA (`augment_type != "none"`) when
-`recorded_geometry=True`:
+rejects simultaneous `photometric` and `color_jitter`, and forbids all RA/TA (`augment_type != "none"`, `ra_config`, or
+`ta_config`) when `recorded_geometry=True`:
 
 ```python
 import numpy as np
@@ -411,9 +496,15 @@ spec = VisionSegmentationSpec(
   upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (when `None`, falls back to
   `geometry.eval_canvas` before defaulting to the patch-aligned square derived from `eval_long_side`; pass an explicit
   patch-aligned `(H, W)` rectangle such as `(576, 1024)` for 16:9 frames). For mixed-aspect evaluation sets, call
-  `justdata.vision.load_bucketed_eval(source, split, spec, loader_options=..., buckets=[...])` to partition records
-  using manifest `(H, W)` dimensions from `get_record_metadata` into $K \le 6$ fixed-canvas `PipelineBundle`s iterated
-  in lockstep across hosts (empty buckets omitted consistently across all hosts).
+  `justdata.vision.load_bucketed_eval(source, split, spec, *, loader_options, buckets, data_dir=None, topology=None)`.
+  It partitions records into $K \le 6$ fixed-canvas bundles without decoding pixels and returns
+  `list[tuple[tuple[int, int], PipelineBundle]]` in caller bucket order. Iterate those bundles in lockstep across hosts;
+  empty buckets are omitted consistently on every host. It requires:
+  - `loader_options.mode == "eval"`;
+  - a recorded `VisionSegmentationSpec` or a `VisionPanopticSpec`;
+  - 1 to 6 unique, patch-aligned `(H, W)` buckets;
+  - a source whose `get_record_metadata(index)` provides manifest dimensions as `height`/`width`,
+    `image_height`/`image_width`, or a 2-sequence `original_size` (also `image_shape`, `image_size`, or `shape`).
 - **Masked `photometric` vs. unmasked `color_jitter` & `CONSTANT` pad restoration:** On `DeviceStage`,
   `ScaleUint8ToFloat32` restores exact `float32` `image_pad_value / 255.0` on `~source_valid_mask` whenever
   `image_pad_mode == "CONSTANT"`. `PhotometricDistortionOp` computes its grayscale contrast luminance mean strictly over
@@ -431,7 +522,7 @@ spec = VisionSegmentationSpec(
   return as 2D (a `uint8[H, W, 3]` `"panoptic_mask"` decodes via `decode_panoptic_rgb`), while PNG bytes, paths, and
   `{bytes, path}` payloads decode `"mask"` as an 8-/16-bit grayscale PNG (`decode_mask_png`) and `"panoptic_mask"` as an
   8-bit RGB/RGBA or grayscale panoptic PNG, which only custom sources or inventory readers returning raw payloads reach,
-  because `FilePairRecordSource` emits only an already-decoded `"mask"` and `hf:` decodes both mask columns through
+  because `FilePairRecordSource` emits only an already-decoded `"mask"` and `hf:` decodes its mask columns through
   grayscale-only `decode_mask_payload`, rejecting RGB panoptic PNGs (or use `iter_host` at `global_batch_size=1` with
   `keep_original_mask=True`).
 
@@ -441,6 +532,16 @@ spec = VisionSegmentationSpec(
 `resized_size`, `model_input_size`, `grid_size`, `crop_box`, `pre_padding`, `post_padding`, `horizontal_flip`,
 `is_training`, `image_antialias`, `image_interpolation`, `mask_interpolation`, `alignment`, `image_pad_mode`,
 `image_pad_value`, `mask_fill_value`, `class_values`, and `patch_size`.
+
+Versions 1 and 2 share these persisted integer codes. Replay, `center_dense_crop`, and restoration reject records that
+carry any other value:
+
+| Field                 | Code                                                                          |
+| :-------------------- | :---------------------------------------------------------------------------- |
+| `image_interpolation` | `1` (bilinear RGB resampling)                                                 |
+| `mask_interpolation`  | `0` (nearest-neighbor categorical resampling)                                 |
+| `alignment`           | `1` (half-pixel centers)                                                      |
+| `image_pad_mode`      | `0` = `"CONSTANT"`, `1` = `"REFLECT"`, `2` = `"SYMMETRIC"` (never renumbered) |
 
 Direct host helpers in `justdata.vision.host.geometry`:
 
@@ -470,9 +571,11 @@ index-aware losses.
 `cv2.INTER_LINEAR` (`half_pixel_centers=True`, matching v1.7 TF eager bilinear within `atol <= 1e-4`): by default
 (`from_model_input=False`), they first bilinearly resize `scores` to `model_input_size` (skipped when
 `from_model_input=True`, which requires `scores` already at `model_input_size`), slice off `post_padding` to
-`resized_size`, and bilinearly resize to `original_size`. Transfer compact patch-grid logits D2H (up to `256×` smaller
-than canvas resolution at `patch_size=16`) to avoid XLA recompilations. When static-shape device canvas upsampling is
-desired inside JIT, call `justdata.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
+`resized_size`, and bilinearly resize to `original_size`. Only deterministic evaluation records have an inverse: both
+raise `ValueError` for training records, flipped views, pre-padded views, or any `crop_box` other than
+`[0, 0, *resized_size]`. Transfer compact patch-grid logits D2H (up to `256×` smaller than canvas resolution at
+`patch_size=16`) to avoid XLA recompilations. When static-shape device canvas upsampling is desired inside JIT, call
+`justdata.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
 
 ______________________________________________________________________
 
@@ -481,7 +584,9 @@ ______________________________________________________________________
 Configure panoptic pipelines with
 `VisionPanopticSpec(geometry=PanopticGeometryConfig(...), class_values=..., thing_class_values=..., void_value=0, max_segments=128, max_targets=None, overflow_policy="error", eval_canvas=None, ...)`.
 Source samples provide `image`, `panoptic_mask` (`int64` HW; `decode_panoptic_rgb` computes `R + 256*G + 65536*B` in
-`int64`), and `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`).
+`int64`), and `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`). Batched `segments` keep only
+segments visible in the view, padded to `max_segments`, and add recomputed `area` (`int32 [B, S]`) and `bbox`
+(`int32 [B, S, 4]`).
 
 - Host workers run `justdata.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values`
   order then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in

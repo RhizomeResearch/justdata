@@ -24,7 +24,8 @@ manifest readers, DCASE metadata parsers, and split-leakage guards.
     `get_record_metadata`, and `source_digest`.
   - `[hf.py:load_huggingface_audio_splits]`: Resolves `hf_audio:<repo>` splits into `HFAudioRecordSource`s cached under
     `source_cache_dir(data_dir, "hf", "acoustic")` (accepting `hf_audio_sampling_rate` as a fallback for
-    `target_sample_rate`).
+    `target_sample_rate`); the registered `hf_audio:` URI loader forwards `?audio_column=`/`?label_column=` query
+    options as keywords.
 - **Local Audio Manifests (`local.py`)**:
   - `[local.py:LocalAudioRecordSource]`: Picklable deterministic `RecordSource` over local audio files and manifest rows
     with optional `start_time`/`end_time` window slicing, `decode_audio=False` deferred-path mode (also supported on

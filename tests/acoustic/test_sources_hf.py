@@ -265,3 +265,42 @@ def test_hf_audio_module_import_firewall():
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_hf_audio_uri_query_selects_columns(monkeypatch, tmp_path):
+    datasets = pytest.importorskip("datasets")
+    import justdata.acoustic  # noqa: F401
+    from justdata.core.sources import get_source_loader
+
+    fake = FakeHFDataset(
+        [
+            {
+                "sound": {
+                    "array": np.array([0.0, 0.25], dtype=np.float32),
+                    "sampling_rate": 8000,
+                },
+                "target": 2,
+            }
+        ]
+    )
+    requested = []
+
+    def load_dataset(name, *args, **kwargs):
+        requested.append(name)
+        return fake
+
+    monkeypatch.setattr(datasets, "load_dataset", load_dataset)
+    loader = get_source_loader("hf_audio:unit/audio")
+
+    (src,) = loader(
+        "hf_audio:unit/audio?audio_column=sound&label_column=target",
+        ["train"],
+        data_dir=tmp_path,
+    )
+    assert requested == ["unit/audio"]
+    sample = src[0]
+    assert sample["waveform"].shape == (2, 1)
+    assert int(sample["label"]) == 2
+
+    with pytest.raises(ValueError, match="Unsupported hf_audio: option 'mask_column'"):
+        loader("hf_audio:unit/audio?mask_column=m", ["train"], data_dir=tmp_path)

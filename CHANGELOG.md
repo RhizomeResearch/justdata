@@ -1,8 +1,198 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-11-28
+
+This breaking major release replaces the TensorFlow, `tf.data`, `torch`, and `torchcodec` runtime stack with a **Google
+Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and acoustic pipelines. All 47 built-in
+presets (plus 5 explicit vision aliases), dense recorded-geometry segmentation and panoptic pipelines, vision and audio
+corruptions, DCASE 2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay,
+and all 26 external-oracle golden tests are preserved on the zero-TensorFlow runtime.
+
+See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API upgrade map.
+
+### Breaking Changes
+
+- **New public loading API (`PipelineBundle`, `LoaderOptions`, `TopologySpec`):** `justdata.load`,
+  `justdata.load_inventory`, and `justdata.load_replay_epoch` replace `load_ds`, `fetch_ds`, and `return_raw_ds=True` /
+  `finalize_epoch`. Callers construct an immutable `PipelineBundle` holding zero OS resources and consume
+  context-managed iterators via `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()`, or fuse pure
+  `bundle.device_transform(batch, bundle.run_key)` inside `@eqx.filter_jit` / `jax.jit` training steps. `LoaderOptions`
+  is now the single owner of runtime execution parameters (`global_batch_size` required, `mode`, `seed`, `view`,
+  `num_workers`, `drop_remainder`, `mixing_scope`, `metadata_mode`).
+- **Declarative frozen `PipelineSpec` presets:** Vision and acoustic recipes are frozen `_SerializableConfig`
+  `PipelineSpec` subclasses (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`,
+  `VisionPanopticSpec`, `AudioPreset`) registered in `PRESET_REGISTRY` with 5 explicit exact-key vision aliases
+  (`cifar10`, `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`). Construct and customize presets with
+  `Spec.from_preset(...).replace(...)` instead of `get_pipeline(..., overrides=...)` or `smart_merge`. v2 preset hashes
+  use `spec.preset_hash()` with the `"justdata.preset.v2:"` SHA-256 namespace.
+- **Schema and inventory contract updates:** `ArraySpec` and `BatchSchema` replace `tf.TensorSpec` in
+  `admit_inventory(..., output_signature=...)` and `PipelineBundle.{host_schema,device_schema}`. `InventoryFilter` now
+  takes `(name, version, predicate)` instead of `(transformation_id, predicate)`. `InventorySource.adapter` accepts a
+  callable or `None` only.
+- **Explicit pre-index filtering only:** Post-index dynamic `filter_fn` is removed across all topologies. Load-time
+  filtering uses serializable `MetadataFilter` (`filter_by_metadata`, `groupby_metadata`) via `pre_filter=` on `load`
+  and `load_replay_epoch`, while admitted inventories enforce admission-time `InventoryFilter` and forbid post-admission
+  `pre_filter` (`load_inventory` omits `pre_filter`; `load` and `load_replay_epoch` raise `ValueError`).
+- **Vision API updates:** `EvalViewConfig` inherits `image_size` from `VisionClassificationSpec` (and uses `resize_size`
+  or `val_resize_size`). Dense evaluation batches onto a static patch-aligned `eval_canvas` (with opt-in
+  `justdata.vision.load_bucketed_eval` for multi-aspect datasets) and retrieves original-resolution ground truth on host
+  via `justdata.vision.host.geometry.read_original_mask`. All vision corruption descriptors bump to version `2.0.0`.
+- **Acoustic API updates:** `AudioPreprocessConfig.resampler` is restricted to `Literal["soxr", "identity"] = "soxr"`
+  across all 27 acoustic presets. `MelConfig.filterbank_impl` replaces `"librosa"` with `"slaney"` (updating
+  `panns_frontend()`). `justdata.acoustic.stats.compute_feature_stats` now accepts a single-host eval-mode
+  `PipelineBundle`, validates DCASE split safety, and defaults `feature_key="features"` (was `"inputs"`) and
+  `cutpoint="device_frontend"`. AST presets compile directly through `AudioPreset` without a separate `ast_pipeline`.
+  `justdata.acoustic.corruptions` replaces the old `corruptions/` subpackage for `create_audio_corruption_datasets`.
+- **Versioned v2 storage, cache, config, and replay schemas:** Persisted snapshots (`justdata.inventory.v2`), eager
+  stage-typed caches (`justdata.cache.v2`), executed configs (`schema_version=2`), and replay cursors
+  (`justdata.replay.v2`) use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `manifest.json`). Opening
+  legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, `justdata.replay.v1`) fails
+  fast with `"unsupported_v1_format"`.
+- **Stricter acoustic configuration validation:** The following configurations now raise instead of being silently
+  ignored, truncated, or overridden:
+  - `LabelTransformConfig` raises `ValueError` when `num_frames`, `frame_hop_seconds`, `hop_length`, or `sample_rate` is
+    set. No transform read them, so a v1.7.0 event-rasterization config validated and was silently ignored;
+    `event_frames` labels must arrive as dense `[T_frames, C]` arrays.
+  - `CodecSimulationConfig`, `CodecSimulation`, and `codec_simulation` no longer accept `bitrate`, which no codec read;
+    passing it to either constructor, `CodecSimulationConfig.from_dict`, or `codec_simulation` now raises `TypeError`
+    instead of producing the same output as `bitrate=None`.
+  - `AudioPreset` raises `ValueError` for a non-empty `eval_views`, which no pipeline reads; configure evaluation views
+    with `segment.eval_mode="multi_crop"` and `segment.num_views`. Built-in preset hashes are unchanged.
+  - `MelConfig` requires `mel_scale` and `mel_norm` to match `filterbank_impl`: `"slaney"` needs `"slaney"`/`"slaney"`,
+    `"htk"` needs `mel_scale="htk"`, and `"kaldi_compatible"`, `"torchaudio"`, and `"efficientat_kaldi"` need
+    `mel_scale="htk"` with `mel_norm="none"`.
+  - `FrontendConfig` raises `ValueError` when `mel.f_max` exceeds `stft.sample_rate / 2`, and the `ast_kaldi_fbank`
+    frontend rejects an `f_max` above Nyquist.
+  - `FeatureNormConfig.mean` and `std` accept only numeric tuples or `None`; string path references raise `ValueError`.
+  - `RIRConvolutionConfig` raises `ValueError` for any `rir_dataset`, which is not implemented; pass an explicit `rir`
+    array to `RIRConvolution`.
+  - Acoustic `max_samples` must be a positive `int` no greater than the 67,108,864-sample decode budget; it may only
+    lower the budget, and any other value raises `ValueError`.
+  - `soxr` resampling validates `quality` against `ResampleQuality` and raises `ValueError` for any other value.
+  - The waveform-augmentation `from_config` constructors raise `ValueError` for mapping keys they do not accept instead
+    of dropping them.
+- **Explicit DCASE URI forms:** `dcase2025_task1:<path>` names raise `ValueError`; use `dcase2025:<path>` for a manifest
+  path or `dcase2025_task1` with `data_dir`. A bare `dcase2025:` without `data_dir` also raises `ValueError`.
+- **Non-recorded `patch_align` segmentation eval uses one static canvas:**
+  `VisionSegmentationSpec(recorded_geometry=False, patch_align=True)` and `PairedSegmentationEvalTransform` with
+  `eval_canvas=None` pad every frame onto the square of side `image_size` rounded up to `patch_size` (frames whose
+  short-side resize overflows it shrink to fit) instead of each frame's own patch multiple, so the bundle declares a
+  static `host_schema`, batches mixed aspect ratios, and compiles `DeviceStage` once. Pass an explicit `eval_canvas` or
+  use `justdata.vision.load_bucketed_eval` to keep the short side at `image_size` on non-square frames.
+
+### Removed
+
+- Removed `tensorflow`, `tensorflow-datasets`, `torch`, `torchcodec`, and `librosa` from base `justdata`, `[vision]`,
+  `[acoustic]`, and `[hf]` runtime dependencies.
+- Removed the `justdata.audio` v1 compatibility alias for `justdata.acoustic`.
+- Removed `load_ds`, `fetch_ds`, `get_pipeline`, `smart_merge`, `configure_tensorflow_cpu`, `make_stats_iterator`,
+  `ast_pipeline`, `justdata.core.adapters`, `justdata.core.presets`, `justdata.core.loader`, post-index `filter_fn`, v1
+  in-graph lazy cache materialization, and the unused `justdata.vision.tasks.depth` stub.
+- Removed the v1 function registries and pipeline factories: `register_pipeline` / `get_pipeline_for_dataset` /
+  `DataPipeline`, `register_preset` / `get_resolved_preset` / `merge_with_presets`, `register_dataset` /
+  `get_dataset_info`, `register_default_source_loader`, the `register_audio_*` / `get_audio_*` / `has_audio_*` /
+  `list_audio_*` component registries (corruptions excepted), `justdata.vision.augmentations`
+  (`register_augment_strategy`, `register_crop_strategy`), `justdata.vision.pipelines.default_*_pipeline`, and the
+  `justdata.vision.tasks` package. Presets and datasets register through `PRESET_REGISTRY` and `DATASET_REGISTRY`; see
+  the migration guide's API map.
+- `compute_epoch_cardinality` no longer accepts `num_repeats`. Repeated Augmentation keeps the `N`-slot epoch, so the
+  keyword never changed the count; drop it from calls, which now raise `TypeError`.
+- `TrivialAugmentConfig.resolved_translate_const` is removed. The host `TrivialAugment` op resolves
+  `translate_const=None` per image.
+- `justdata.vision.minic.__all__` no longer exports the private `_LEGACY_MINIC_VERSIONS`.
+
+### Added
+
+- **Acyclic host/device architecture & import firewall:** Separated JAX- and SciPy-free host packages (`justdata.core`,
+  `justdata.vision.host`, `justdata.acoustic.host`) from pure-JAX device packages (`justdata.jax`,
+  `justdata.vision.device`, `justdata.acoustic.device`), enforced via Ruff `TID251`, subprocess isolation tests, and
+  spawned Grain worker guards (including `grain._src.core.tree_lib` CPU-platform locking and per-thread
+  BLAS/OpenMP/PyArrow/OpenCV threadpool clamping).
+- **Grain random-access host engine (`justdata.core.engine`):** Stateless Feistel index shuffling, block-interleaved
+  global-batch sharding with pre-stride sentinel `-1` tail padding, Repeated Augmentation (`num_repeats`), record-
+  addressed `PCG64` host RNG, selective `SharedMemoryArray` IPC (`>= 64 KiB` leaves), Linux `/dev/shm` preflight checks,
+  structured `HostWorkerError` attribution, and buffered main-process `MetadataSidecar` flushing.
+- **Pure-JAX device runtime (`justdata.jax`):** Ordered `DeviceStage` of typed `DeviceOp`s, double-buffered async H2D
+  `DevicePrefetcher` with per-leaf `NamedSharding` and rank-0 scalar replication, coordinate-folded Threefry PRNG,
+  `topology_from_jax` (1D DDP and 2D `(dp, mp)` meshes), `justdata.jax.etl` batched JIT driver, and zero-collective
+  GSPMD `[D, B_local]` `padding_mask`-aware batch mixing via fixed-step log-space Marsaglia-Tsang `sample_beta`.
+- **Vision host/device stack:** Shared Pillow `uint8` decode with 256 MiB / 32,768 px / 64M-pixel header guards across
+  all vision sources, forced `Image(decode=False)` on `hf:`, worker-isolated `wilds:` and optional `[tfds]` ArrayRecord
+  sources, permanent host CPU Pillow `RandAugment`/`TrivialAugment`/`TrivialAugmentWide`
+  (`justdata.vision.host.auto_augment`), pure-JAX photometrics and DINOv2 9×9 separable `GaussianBlur`, compact `int16`
+  `target_index_map` with late device `ExpandTargetIndexMapOp`, OpenCV `restore_dense_scores` /
+  `restore_dense_predictions`, `load_bucketed_eval`, `load_dense_from_files`, `read_original_mask`, and pure-NumPy
+  `np.float64` FFT DST-I Poisson cloning.
+- **Torch-free acoustic host/device stack:** `AudioDecoder` (`soundfile` + optional `[acoustic-ffmpeg]` `av` with 256
+  MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on `hf_audio:`, direct `soxr` resampling,
+  `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames` zero-masking,
+  pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST, EfficientAT/DyMN,
+  PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, and pure-NumPy waveform/spectrogram corruptions.
+- **Auto-gated stage-typed `CachePolicy` v2 & `ReplayState` v2:** Eager canonical Arrow IPC caching across
+  `"host_preprocessed"`, `"host_ready"`, and `"device_frontend"` cutpoints with narrow upstream-only fingerprints, and
+  $O(1)$ committed-batch `ReplayState` v2 resume across built-in sources.
+- **Strict static typing and isolated extras:** Removed `replace-imports-with-any = ["tensorflow.**"]` so
+  `ty check src/` passes cleanly across the entire codebase, and isolated `[golden]` vs. `[wilds]` via
+  `[tool.uv] conflicts` with `pytorch-cpu` scoped exclusively to `[golden]`.
+- **Hugging Face column URI options:** `hf:<name>` accepts `?image_column=`, `?label_column=`, and `?mask_column=`, and
+  `hf_audio:<name>` accepts `?audio_column=` and `?label_column=` query options, for example
+  `hf:cifar10?image_column=img` because CIFAR-10 on the Hub names its image column `img`. Unknown, duplicate, or empty
+  options raise `ValueError`. Custom source loaders can parse the same syntax with the new
+  `justdata.core.sources.split_uri_options(uri, prefix, *, allowed)` helper.
+- `justdata.acoustic.configs.__all__` now lists every acoustic `Literal` alias the module declares.
+- `ArraySpec` accepts the device-only `bfloat16` dtype. `PipelinePlan` raises `ValueError` for a `bfloat16` leaf in
+  `host_schema`, and Arrow IPC caches cannot store it.
+
+### Changed
+
+Behavior refined on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 development builds, not to v1.7.0.
+
+- `MetadataFilter` rejects non-empty `children` combined with `predicate` or `criteria` with `ValueError`; such a filter
+  previously matched and serialized as its children alone, silently dropping the predicate or criteria. Compose filters
+  with `&`.
+- The acoustic device schema follows the device builder's Patchout spec extraction: Patchout nested under
+  `train_augment["spectrogram"]` (or duck-typed `spectrogram_augmentations`) reports `None` time and frequency
+  dimensions, the channel dimension of `btfc` is kept, and `unstructured > 0` (or `n_patches > 0`) reports the token
+  shape `[N]` / `[N, C]` instead of the spectrogram rank.
+- **Spectrogram-domain corruptions check feature rank up front:**
+  `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` (before it materializes the base cache) and
+  `CorruptedSpectrogramSpec.compile` raise `ValueError` when an operator cannot accept the per-example rank of the
+  corrupted feature field (or the field is missing), instead of failing per record during iteration.
+  `register_audio_corruption` gains `max_input_rank: int | None = 2`, read back by the new `corruption_max_input_rank`;
+  operators registered without it are treated as `[T]`/`[T, C]`-only.
+- Corruption descriptor, `CompositeDescriptor`, and corruption stack identities, the dense-loader `record_seeds_sha256`
+  digest, and the acoustic frontend op hashes encode through `canonical_config_json`. Built-in identities are unchanged;
+  a custom descriptor or frontend mapping with a non-finite value now raises `ValueError` when its identity or hash is
+  computed instead of encoding `NaN` / `Infinity`, and a custom descriptor with non-ASCII strings gets a new identity
+  because they are no longer `\uXXXX`-escaped.
+- **`hf:` accepts label-free splits:** The registered `hf:` loader no longer requires a label column, so DINOv2 and
+  other label-free specs run over image-only Hugging Face datasets through `load("hf:...")`. `load()` raises
+  `ValueError` naming the missing label column when a spec whose `host_schema` needs `label` (such as classification) is
+  loaded over such a split, instead of failing at the first device batch. `load_huggingface_vision_splits` keeps
+  `require_label=True` as its default.
+- **`num_workers=0` alone runs synchronously:** `PipelineBundle.iter_device()` / `iter_ready()` take
+  `prefetch: int | None = None`, resolving to `0` when `LoaderOptions.num_workers == 0` and to `2` otherwise, so
+  `RecordSource` and `HostTransform` code runs on the consumer thread without passing `prefetch=0`. Callers that relied
+  on the default H2D overlap at `num_workers=0` (for example `examples/vision/lars_local_inventory.py` and
+  `examples/vision/semantic_targets.py`) now iterate synchronously; pass an explicit `prefetch=2` to keep it.
+- **`view_id` always comes from the plan:** Under `metadata_mode="numeric_only"`, a numeric `view_id` in record metadata
+  replaced the static `PipelinePlan.view_descriptors` id when no `MetadataSidecar` was attached, while the sidecar
+  rejected the same key. Under `"numeric_only"`, record metadata carrying `view_id` now raises `ValueError` with or
+  without a sidecar, naming the offending record.
+- `collect_backend_versions` always records `grain`, `jax`, and `pyarrow`, raising `PackageNotFoundError` when one is
+  not installed instead of omitting it, and raises `ValueError` when an `extra` key (such as one returned by
+  `PipelineSpec.backend_versions()`) would shadow a core key; such a key previously overrode the core version silently.
+- `build_segmentation_device_stage(recorded_geometry=False)` raises `ValueError` for `photometric` or `color_jitter`,
+  passed as keywords or through the spec. Previously `photometric` was silently dropped and `color_jitter` was applied.
+- `build_dinov2_device_stage` raises `ValueError` when `global_blur_probs` or `global_solarize_probs` passed as keywords
+  does not have exactly `n_global_crops` entries, including a length-1 tuple, as `VisionDINOv2Spec.validate()` already
+  required for specs.
+- Train-mode `build_dinov2_device_stage` scales a carried `local_crops` leaf to `float32` whatever `n_local_crops` is;
+  with `n_local_crops=0` the leaf previously reached `DINOv2PhotometricOp` unscaled.
 
 ### Fixed
+
+Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 development builds, not to v1.7.0.
 
 - **Stricter input validation matching the documented contracts:** `BatchSchema` and `BatchSchema.from_dict` raise
   `ValueError` (not `TypeError`) for a mapping that mixes string and non-string keys. `resample_waveform` and
@@ -179,178 +369,9 @@
   now returns `target_length` frames from the AST config (`metadata["ast"]` or `train_augment["ast"]`) and raises
   `ValueError` when no `target_length` is set, instead of returning `None` or an STFT frame count.
 
-### Changed
-
-- `justdata.acoustic.configs.__all__` now lists every acoustic `Literal` alias the module declares.
-- `LabelTransformConfig` raises `ValueError` when `num_frames`, `frame_hop_seconds`, `hop_length`, or `sample_rate` is
-  set. No transform read them, so a v1.7.0 event-rasterization config validated and was silently ignored; `event_frames`
-  labels must arrive as dense `[T_frames, C]` arrays.
-- `MetadataFilter` rejects non-empty `children` combined with `predicate` or `criteria` with `ValueError`; such a filter
-  previously matched and serialized as its children alone, silently dropping the predicate or criteria. Compose filters
-  with `&`.
-- `CodecSimulationConfig`, `CodecSimulation`, and `codec_simulation` no longer accept `bitrate`, which no codec read;
-  passing it to either constructor, `CodecSimulationConfig.from_dict`, or `codec_simulation` now raises `TypeError`
-  instead of producing the same output as `bitrate=None`.
-- `AudioPreset` raises `ValueError` for a non-empty `eval_views`, which no pipeline reads; configure evaluation views
-  with `segment.eval_mode="multi_crop"` and `segment.num_views`. Built-in preset hashes are unchanged.
-- The acoustic device schema follows the device builder's Patchout spec extraction: Patchout nested under
-  `train_augment["spectrogram"]` (or duck-typed `spectrogram_augmentations`) reports `None` time and frequency
-  dimensions, the channel dimension of `btfc` is kept, and `unstructured > 0` (or `n_patches > 0`) reports the token
-  shape `[N]` / `[N, C]` instead of the spectrogram rank.
-- **Spectrogram-domain corruptions check feature rank up front:**
-  `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` (before it materializes the base cache) and
-  `CorruptedSpectrogramSpec.compile` raise `ValueError` when an operator cannot accept the per-example rank of the
-  corrupted feature field (or the field is missing), instead of failing per record during iteration.
-  `register_audio_corruption` gains `max_input_rank: int | None = 2`, read back by the new `corruption_max_input_rank`;
-  operators registered without it are treated as `[T]`/`[T, C]`-only.
-- Corruption descriptor, `CompositeDescriptor`, and corruption stack identities, the dense-loader `record_seeds_sha256`
-  digest, and the acoustic frontend op hashes encode through `canonical_config_json`. Built-in identities are unchanged;
-  a custom descriptor or frontend mapping with a non-finite value now raises `ValueError` when its identity or hash is
-  computed instead of encoding `NaN` / `Infinity`, and a custom descriptor with non-ASCII strings gets a new identity
-  because they are no longer `\uXXXX`-escaped.
-- **Non-recorded `patch_align` segmentation eval uses one static canvas:**
-  `VisionSegmentationSpec(recorded_geometry=False, patch_align=True)` and `PairedSegmentationEvalTransform` with
-  `eval_canvas=None` pad every frame onto the square of side `image_size` rounded up to `patch_size` (frames whose
-  short-side resize overflows it shrink to fit) instead of each frame's own patch multiple, so the bundle declares a
-  static `host_schema`, batches mixed aspect ratios, and compiles `DeviceStage` once. Pass an explicit `eval_canvas` or
-  use `justdata.vision.load_bucketed_eval` to keep the short side at `image_size` on non-square frames.
-- **`hf:` accepts label-free splits:** The registered `hf:` loader no longer requires a label column, so DINOv2 and
-  other label-free specs run over image-only Hugging Face datasets through `load("hf:...")`. `load()` raises
-  `ValueError` naming the missing label column when a spec whose `host_schema` needs `label` (such as classification) is
-  loaded over such a split, instead of failing at the first device batch. `load_huggingface_vision_splits` keeps
-  `require_label=True` as its default.
-- **`num_workers=0` alone runs synchronously:** `PipelineBundle.iter_device()` / `iter_ready()` take
-  `prefetch: int | None = None`, resolving to `0` when `LoaderOptions.num_workers == 0` and to `2` otherwise, so
-  `RecordSource` and `HostTransform` code runs on the consumer thread without passing `prefetch=0`. Callers that relied
-  on the default H2D overlap at `num_workers=0` (for example `examples/vision/lars_local_inventory.py` and
-  `examples/vision/semantic_targets.py`) now iterate synchronously; pass an explicit `prefetch=2` to keep it.
-- **`view_id` always comes from the plan:** Under `metadata_mode="numeric_only"`, a numeric `view_id` in record metadata
-  replaced the static `PipelinePlan.view_descriptors` id when no `MetadataSidecar` was attached, while the sidecar
-  rejected the same key. Under `"numeric_only"`, record metadata carrying `view_id` now raises `ValueError` with or
-  without a sidecar, naming the offending record.
-- `compute_epoch_cardinality` no longer accepts `num_repeats`. Repeated Augmentation keeps the `N`-slot epoch, so the
-  keyword never changed the count; drop it from calls, which now raise `TypeError`.
-- `ArraySpec` accepts the device-only `bfloat16` dtype. `PipelinePlan` raises `ValueError` for a `bfloat16` leaf in
-  `host_schema`, and Arrow IPC caches cannot store it.
-- `collect_backend_versions` always records `grain`, `jax`, and `pyarrow`, raising `PackageNotFoundError` when one is
-  not installed instead of omitting it, and raises `ValueError` when an `extra` key (such as one returned by
-  `PipelineSpec.backend_versions()`) would shadow a core key; such a key previously overrode the core version silently.
-- `build_segmentation_device_stage(recorded_geometry=False)` raises `ValueError` for `photometric` or `color_jitter`,
-  passed as keywords or through the spec. Previously `photometric` was silently dropped and `color_jitter` was applied.
-- `build_dinov2_device_stage` raises `ValueError` when `global_blur_probs` or `global_solarize_probs` passed as keywords
-  does not have exactly `n_global_crops` entries, including a length-1 tuple, as `VisionDINOv2Spec.validate()` already
-  required for specs.
-- Train-mode `build_dinov2_device_stage` scales a carried `local_crops` leaf to `float32` whatever `n_local_crops` is;
-  with `n_local_crops=0` the leaf previously reached `DINOv2PhotometricOp` unscaled.
-- `TrivialAugmentConfig.resolved_translate_const` is removed. The host `TrivialAugment` op resolves
-  `translate_const=None` per image.
-- `MelConfig` requires `mel_scale` and `mel_norm` to match `filterbank_impl`: `"slaney"` needs `"slaney"`/`"slaney"`,
-  `"htk"` needs `mel_scale="htk"`, and `"kaldi_compatible"`, `"torchaudio"`, and `"efficientat_kaldi"` need
-  `mel_scale="htk"` with `mel_norm="none"`.
-- `FrontendConfig` raises `ValueError` when `mel.f_max` exceeds `stft.sample_rate / 2`, and the `ast_kaldi_fbank`
-  frontend rejects an `f_max` above Nyquist.
-- `FeatureNormConfig.mean` and `std` accept only numeric tuples or `None`; string path references raise `ValueError`.
-- `RIRConvolutionConfig` raises `ValueError` for any `rir_dataset`, which is not implemented; pass an explicit `rir`
-  array to `RIRConvolution`.
-- Acoustic `max_samples` must be a positive `int` no greater than the 67,108,864-sample decode budget; it may only lower
-  the budget, and any other value raises `ValueError`.
-- `soxr` resampling validates `quality` against `ResampleQuality` and raises `ValueError` for any other value.
-- The waveform-augmentation `from_config` constructors raise `ValueError` for mapping keys they do not accept instead of
-  dropping them.
-- `dcase2025_task1:<path>` names raise `ValueError`; use `dcase2025:<path>` for a manifest path or `dcase2025_task1`
-  with `data_dir`. A bare `dcase2025:` without `data_dir` also raises `ValueError`.
-
-## 2.0.0 — 2026-11-28
-
-This breaking major release replaces the TensorFlow, `tf.data`, `torch`, and `torchcodec` runtime stack with a **Google
-Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and acoustic pipelines. All 47 built-in
-presets (plus 5 explicit vision aliases), dense recorded-geometry segmentation and panoptic pipelines, vision and audio
-corruptions, DCASE 2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay,
-and all 26 external-oracle golden tests are preserved on the zero-TensorFlow runtime.
-
-See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API upgrade map.
-
-### Breaking Changes
-
-- **New public loading API (`PipelineBundle`, `LoaderOptions`, `TopologySpec`):** `justdata.load`,
-  `justdata.load_inventory`, and `justdata.load_replay_epoch` replace `load_ds`, `fetch_ds`, and `return_raw_ds=True` /
-  `finalize_epoch`. Callers construct an immutable `PipelineBundle` holding zero OS resources and consume
-  context-managed iterators via `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()`, or fuse pure
-  `bundle.device_transform(batch, bundle.run_key)` inside `@eqx.filter_jit` / `jax.jit` training steps. `LoaderOptions`
-  is now the single owner of runtime execution parameters (`global_batch_size` required, `mode`, `seed`, `view`,
-  `num_workers`, `drop_remainder`, `mixing_scope`, `metadata_mode`).
-- **Declarative frozen `PipelineSpec` presets:** Vision and acoustic recipes are frozen `_SerializableConfig`
-  `PipelineSpec` subclasses (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`,
-  `VisionPanopticSpec`, `AudioPreset`) registered in `PRESET_REGISTRY` with 5 explicit exact-key vision aliases
-  (`cifar10`, `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`). Construct and customize presets with
-  `Spec.from_preset(...).replace(...)` instead of `get_pipeline(..., overrides=...)` or `smart_merge`. v2 preset hashes
-  use `spec.preset_hash()` with the `"justdata.preset.v2:"` SHA-256 namespace.
-- **Schema and inventory contract updates:** `ArraySpec` and `BatchSchema` replace `tf.TensorSpec` in
-  `admit_inventory(..., output_signature=...)` and `PipelineBundle.{host_schema,device_schema}`. `InventoryFilter` now
-  takes `(name, version, predicate)` instead of `(transformation_id, predicate)`. `InventorySource.adapter` accepts a
-  callable or `None` only.
-- **Explicit pre-index filtering only:** Post-index dynamic `filter_fn` is removed across all topologies. Load-time
-  filtering uses serializable `MetadataFilter` (`filter_by_metadata`, `groupby_metadata`) via `pre_filter=` on `load`
-  and `load_replay_epoch`, while admitted inventories enforce admission-time `InventoryFilter` and forbid post-admission
-  `pre_filter` (`load_inventory` omits `pre_filter`; `load` and `load_replay_epoch` raise `ValueError`).
-- **Vision API updates:** `EvalViewConfig` inherits `image_size` from `VisionClassificationSpec` (and uses `resize_size`
-  or `val_resize_size`). Dense evaluation batches onto a static patch-aligned `eval_canvas` (with opt-in
-  `justdata.vision.load_bucketed_eval` for multi-aspect datasets) and retrieves original-resolution ground truth on host
-  via `justdata.vision.host.geometry.read_original_mask`. All vision corruption descriptors bump to version `2.0.0`.
-- **Acoustic API updates:** `AudioPreprocessConfig.resampler` is restricted to `Literal["soxr", "identity"] = "soxr"`
-  across all 27 acoustic presets. `MelConfig.filterbank_impl` replaces `"librosa"` with `"slaney"` (updating
-  `panns_frontend()`). `justdata.acoustic.stats.compute_feature_stats` now accepts a single-host eval-mode
-  `PipelineBundle`, validates DCASE split safety, and defaults `feature_key="features"` (was `"inputs"`) and
-  `cutpoint="device_frontend"`. AST presets compile directly through `AudioPreset` without a separate `ast_pipeline`.
-  `justdata.acoustic.corruptions` replaces the old `corruptions/` subpackage for `create_audio_corruption_datasets`.
-- **Versioned v2 storage, cache, config, and replay schemas:** Persisted snapshots (`justdata.inventory.v2`), eager
-  stage-typed caches (`justdata.cache.v2`), executed configs (`schema_version=2`), and replay cursors
-  (`justdata.replay.v2`) use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `manifest.json`). Opening
-  legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, `justdata.replay.v1`) fails
-  fast with `"unsupported_v1_format"`.
-
-### Removed
-
-- Removed `tensorflow`, `tensorflow-datasets`, `torch`, `torchcodec`, and `librosa` from base `justdata`, `[vision]`,
-  `[acoustic]`, and `[hf]` runtime dependencies.
-- Removed the `justdata.audio` v1 compatibility alias for `justdata.acoustic`.
-- Removed `load_ds`, `fetch_ds`, `get_pipeline`, `smart_merge`, `configure_tensorflow_cpu`, `make_stats_iterator`,
-  `ast_pipeline`, `justdata.core.adapters`, `justdata.core.presets`, `justdata.core.loader`, post-index `filter_fn`, v1
-  in-graph lazy cache materialization, and the unused `justdata.vision.tasks.depth` stub.
-
-### Added
-
-- **Acyclic host/device architecture & import firewall:** Separated JAX- and SciPy-free host packages (`justdata.core`,
-  `justdata.vision.host`, `justdata.acoustic.host`) from pure-JAX device packages (`justdata.jax`,
-  `justdata.vision.device`, `justdata.acoustic.device`), enforced via Ruff `TID251`, subprocess isolation tests, and
-  spawned Grain worker guards (including `grain._src.core.tree_lib` CPU-platform locking and per-thread
-  BLAS/OpenMP/PyArrow/OpenCV threadpool clamping).
-- **Grain random-access host engine (`justdata.core.engine`):** Stateless Feistel index shuffling, block-interleaved
-  global-batch sharding with pre-stride sentinel `-1` tail padding, Repeated Augmentation (`num_repeats`), record-
-  addressed `PCG64` host RNG, selective `SharedMemoryArray` IPC (`>= 64 KiB` leaves), Linux `/dev/shm` preflight checks,
-  structured `HostWorkerError` attribution, and buffered main-process `MetadataSidecar` flushing.
-- **Pure-JAX device runtime (`justdata.jax`):** Ordered `DeviceStage` of typed `DeviceOp`s, double-buffered async H2D
-  `DevicePrefetcher` with per-leaf `NamedSharding` and rank-0 scalar replication, coordinate-folded Threefry PRNG,
-  `topology_from_jax` (1D DDP and 2D `(dp, mp)` meshes), `justdata.jax.etl` batched JIT driver, and zero-collective
-  GSPMD `[D, B_local]` `padding_mask`-aware batch mixing via fixed-step log-space Marsaglia-Tsang `sample_beta`.
-- **Vision host/device stack:** Shared Pillow `uint8` decode with 256 MiB / 32,768 px / 64M-pixel header guards across
-  all vision sources, forced `Image(decode=False)` on `hf:`, worker-isolated `wilds:` and optional `[tfds]` ArrayRecord
-  sources, permanent host CPU Pillow `RandAugment`/`TrivialAugment`/`TrivialAugmentWide`
-  (`justdata.vision.host.auto_augment`), pure-JAX photometrics and DINOv2 9×9 separable `GaussianBlur`, compact `int16`
-  `target_index_map` with late device `ExpandTargetIndexMapOp`, OpenCV `restore_dense_scores` /
-  `restore_dense_predictions`, `load_bucketed_eval`, `load_dense_from_files`, `read_original_mask`, and pure-NumPy
-  `np.float64` FFT DST-I Poisson cloning.
-- **Torch-free acoustic host/device stack:** `AudioDecoder` (`soundfile` + optional `[acoustic-ffmpeg]` `av` with 256
-  MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on `hf_audio:`, direct `soxr` resampling,
-  `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames` zero-masking,
-  pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST, EfficientAT/DyMN,
-  PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, and pure-NumPy waveform/spectrogram corruptions.
-- **Auto-gated stage-typed `CachePolicy` v2 & `ReplayState` v2:** Eager canonical Arrow IPC caching across
-  `"host_preprocessed"`, `"host_ready"`, and `"device_frontend"` cutpoints with narrow upstream-only fingerprints, and
-  $O(1)$ committed-batch `ReplayState` v2 resume across built-in sources.
-- **Strict static typing and isolated extras:** Removed `replace-imports-with-any = ["tensorflow.**"]` so
-  `ty check src/` passes cleanly across the entire codebase, and isolated `[golden]` vs. `[wilds]` via
-  `[tool.uv] conflicts` with `pytorch-cpu` scoped exclusively to `[golden]`.
+- **`admit_inventory` rejects unsupported metadata schema leaves up front:** A non-scalar or unsupported-dtype (for
+  example `complex64` or `bfloat16`) `metadata.*` leaf in `output_signature` now raises `InventoryLoadError` with code
+  `"invalid_schema"` before any record is read, instead of failing later with `"snapshot_io"`.
 
 ### Compatibility
 

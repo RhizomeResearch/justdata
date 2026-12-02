@@ -36,8 +36,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   exact-key registries with explicit aliases and modality-scoped corruption registry lookup.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
-  `[sources.py:file_stat_entry]`, `[sources.py:strip_uri_prefix]` — URI prefix `RecordSource` loader protocol,
-  longest-prefix resolver, `~/.cache/justdata` cache directory helper, and shared index/stat/URI utilities.
+  `[sources.py:file_stat_entry]`, `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]` — URI prefix
+  `RecordSource` loader protocol, longest-prefix resolver, `~/.cache/justdata` cache directory helper, and shared
+  index/stat/URI utilities (`split_uri_options` splits `<prefix><name>?k=v` and rejects unknown, duplicate, or empty
+  options).
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
   `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
   `[executed_config.py:normalize_backend_versions]` — Frozen `schema_version=2` canonical JSON execution snapshot
@@ -136,7 +138,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   augmentations, batch size, or worker counts never invalidates a deterministic cache.
 - **Inventory Admission, Replay & Sidecar Safety**: `[inventory.py:admit_inventory]` verifies every asset's 64-hex
   SHA-256 digest before `reader`/`adapter`/`validate`/`InventoryFilter`, enforces unique `record_id` and
-  `metadata.example_id` equality, commits `report.json` whose SHA-256 is stored as `manifest.fingerprint`, and
+  `metadata.example_id` equality, rejects (`"invalid_schema"`) `metadata.*` schema leaves that are non-scalar or outside
+  `_storage.SUPPORTED_METADATA_DTYPES`, commits `report.json` whose SHA-256 is stored as `manifest.fingerprint`, and
   re-verifies via `[inventory.py:open_inventory]`; `[replay.py:ReplayState]` rejects `justdata.replay.v1`
   (`"unsupported_v1_format"`), requires exact equality across all fields except `next_batch`, and enforces monotonic
   `with_next_batch`; `[metadata.py:validate_sidecar_usage]` requires `metadata_mode == "numeric_only"`, forbids mutable

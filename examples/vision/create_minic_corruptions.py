@@ -20,7 +20,7 @@ def main() -> None:
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
     corruption_types = ["noise", "blur"]
     corrupted_bundles = create_minic_datasets(
-        "hf:cifar10",
+        "hf:cifar10?image_column=img",
         "test",
         spec,
         corruption_types=corruption_types,

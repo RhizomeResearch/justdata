@@ -1,143 +1,92 @@
 # AGENTS.md
 
-Repository-specific guidance for agents working on `justdata`. This file applies to the entire repository. Add a nested
-`AGENTS.md` only when a subtree needs rules that do not apply elsewhere.
+Repository-specific reference for `justdata`.
 
-## Start Here
+## Package Layout And Docs
 
-- Read the relevant implementation and tests before changing behavior.
-- Use `README.md` for the public API and the files under `docs/` for modality contracts. Treat code and tests as the
-  source of truth when documentation has drifted.
-- Keep changes within the requested scope. Preserve current behavior unless the task explicitly changes a contract.
+- `src/justdata/`: PEP 562 lazy public entrypoints and cross-modal `corruptions.py`.
+- `src/justdata/core/`: JAX-, SciPy-, and modality-free specs, protocols, thread-safe registries, Arrow IPC v2
+  storage/inventory/cache/replay, and Grain host `engine.py`.
+- `src/justdata/jax/`: pure-JAX runtime (`loader`, `stages`, `topology`, `prefetch`, `prng`, `mixing`, `etl`, `stats`).
+- `src/justdata/{vision,acoustic}/`: eager JAX-free registration/spec modules at package root, lazy CPU `host/`, lazy
+  pure-JAX `device/`, and lazy bundle helpers. Importing `justdata.vision` or `justdata.acoustic` registers built-in
+  presets, datasets, and URI source loaders without importing `jax`, `scipy`, or `grain`.
+- `README.md` and `docs/*.md` document current public and modality contracts (code and tests are authoritative; update
+  them when changing public behavior). `docs/designs/` holds pre-implementation design specs—a discrepancy with code may
+  be unimplemented intent or a superseded design choice, so do not blindly overwrite either.
 
-## Repository Map
+## Commands And Tooling Pitfalls
 
-`justdata` is a TensorFlow-native data pipeline library using a `src/` layout:
-
-- `src/justdata/core/`: modality-neutral loading, registries, presets, metadata, batching, padding, caching, and seeded
-  execution.
-- `src/justdata/vision/`: vision schemas, transforms, augmentations, corruptions, sources, presets, and task pipelines.
-- `src/justdata/acoustic/`: acoustic schemas, decoding, resampling, frontends, augmentations, corruptions, DCASE
-  helpers, presets, and task pipelines.
-- `src/justdata/audio/`: compatibility alias for `justdata.acoustic`; preserve its module identity and public behavior.
-- `tests/`: core and vision tests; `tests/acoustic/` contains acoustic and optional golden-compatibility tests.
-- `examples/vision/` and `examples/acoustic/`: runnable, modality-specific examples.
-
-Documentation routes:
-
-- `docs/vision.md`: vision stages, schemas, presets, metadata, and parity.
-- `docs/acoustic.md`: acoustic schema, stages, frontends, metadata, and parity.
-- `docs/dcase2025.md`: DCASE Task 1 sources, targets, and split safety.
-- `docs/presets.md`: preset selection, serialization, and hash contracts.
-- `docs/golden_tests.md`: optional external-reference compatibility workflow.
-
-## Environment And Commands
-
-The development environment pins Python 3.12 through devenv; the published package supports Python 3.11-3.13. The
-tracked `.envrc` activates devenv after a one-time approval.
+Tracked `.envrc` / `devenv shell` provides Python 3.12 and native libraries (`ffmpeg`, `zlib`, `libuv`); the package
+supports Python 3.11–3.13. Run from the repository root (`devenv shell -- <cmd>` when outside an activated shell):
 
 ```bash
-direnv allow                         # approve automatic activation once
-devenv shell                         # enter the environment manually
-uv sync                              # install/update development dependencies
-uv run pytest                        # default suite (excludes golden tests)
-uv run pytest tests/path.py::test    # focused test
-uv run ruff check .                  # lint
-uv run ruff format --check .         # formatting check
-uv run ty check src/                 # type check
-sh tests/doctor/test_lint.sh         # CI lint, including Markdown formatting
-devenv test                          # CI-equivalent default pytest entry point
+uv run pytest tests/path.py::test_name                                      # focused test
+uv run pytest                                                               # default suite (excludes -m golden)
+XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest \
+    tests/test_device_prefetch_sharding.py                                  # 4-device sharding + 2-process test
+uv run ruff check . && uv run ruff format --check . && uv run ty check src/ # lint, format, strict type check
+sh tests/doctor/test_lint.sh                                                # CI lint (Ruff, mdformat, ty)
+sh tests/doctor/test_package_support.sh                                     # wheel/sdist + clean-venv extras probe
 ```
 
-Run commands from the repository root. If the shell is not already activated, use `devenv shell -- <command>`.
+Non-obvious tooling and verification traps:
+
+- **Pinned `uv@0.11.16` lockfile:** `devenv` ships a newer `uv` than CI (`.gitlab-ci.yml` pins `0.11.16`), and entering
+  `devenv shell` runs `uv sync`, rewriting `uv.lock` markers after any `pyproject.toml` edit (including version bumps).
+  Never hand-edit `uv.lock`; after changing `pyproject.toml`, run in order:
+  `UVX=$(devenv shell -- sh -c 'command -v uvx' | tail -1)`, `jj restore uv.lock`, `"$UVX" uv@0.11.16 lock`.
+- **`devenv.lock` and CI CLI sync:** When updating `devenv.lock`, update the `devenv` commit in `.gitlab-ci.yml`
+  (`nix profile install`) to the matching release so CI Nix-store evaluation does not deadlock.
+- **Ruff import firewall:** Keep `TID251` probes in `tests/doctor/test_lint.sh`, not pytest. The PyPI Ruff binary needs
+  the standard Linux dynamic loader provided by the lint image but absent from the Nix test image.
+- **Markdown lint (`test_lint.sh`):** `mdformat --check --wrap 120` checks `./*.md` and Markdown under `benchmarks`,
+  `docs`, `examples`, `src`, and `tests`, including untracked/gitignored files (e.g. `*_DRIFT_REPORT.md`). Format edited
+  Markdown with `uv run --locked --only-group lint mdformat --wrap 120 <paths>` or remove scratch `.md` files first.
+  Ruff's formatter also checks fenced Python examples in Markdown.
+- **Frozen dataclass mixins:** Use getter-only properties inside `if TYPE_CHECKING:` for fields supplied by frozen
+  subclasses. Plain annotations promise writability to ty; runtime properties can become inherited dataclass defaults.
+- **Opt-in golden suite (`docs/golden_tests.md`):** Run only when changing golden-certified behavior, fixtures, or
+  `[golden]` dependencies, then run `uv sync` afterward to remove `torch` and restore the zero-`torch` dev environment.
+  Do not claim checkpoint or logits compatibility from frontend-only golden tests.
+- **Shared-layer verification:** Changes to shared `core/` or `jax/` contracts should run
+  `tests/test_import_firewall.py`, `tests/test_cross_modal_parity.py`, and the 4-device
+  `tests/test_device_prefetch_sharding.py` suite.
 
 ## Architectural Invariants
 
-### Imports And Registration
-
-- Import `justdata.vision` before resolving built-in vision datasets or pipelines; the import performs required
-  registrations.
-- Use explicit namespaces. Do not restore removed flat modules such as `justdata.loader`, `justdata.registry`,
-  `justdata.presets`, `justdata.tasks`, `justdata.augmentations`, or `justdata.transforms`.
-- Generic APIs belong under `justdata.core.*`; modality-specific APIs belong under `justdata.vision.*` or
-  `justdata.acoustic.*`.
-- Hugging Face vision sources use the `hf:` prefix and must expose `image` and `label` columns.
-- Registry mutation must remain thread-safe and duplicate registration must fail with a descriptive error.
-
-### Pipeline Contract
-
-Core execution order is:
-
-```text
-fetch_ds -> adapter -> preprocess -> cache -> augment -> shuffle -> postprocess -> batch -> late_augment -> pad -> prefetch
-```
-
-The pipeline tuple is `(preprocess_fn, augment_fn, late_augment_fn, postprocess_fn)`: preprocess normalizes before
-caching, augment is per-sample and training-only, postprocess is deterministic before batching, and late augment is
-batch-level and training-only.
-
-- Keep `justdata.core` schema-neutral. It must not import `justdata.vision` or assume modality keys such as `image`,
-  `mask`, `label`, `bboxes`, `waveform`, or `features`.
-- Preserve the canonical acoustic schema: `waveform`, `sample_rate`, and optional `label`, `features`, `duration`, and
-  `metadata`.
-- Preserve deterministic evaluation views and stateless seeded stochastic transforms.
-- Give each `tf.data` stage that draws from a stateful `tf.random.Generator` its own generator, and map it with
-  `num_parallel_calls=1` when `deterministic=True`. Stages run concurrently, so a shared generator hands out seeds in
-  scheduling order; in 1.5.0 this made about half of 200 late-augmentation batches differ between identically seeded
-  loads.
-
-### Presets, Dependencies, And Compatibility
-
-- Presets are modality-scoped, serializable, and hashable. Contract changes require corresponding preset-hash and parity
-  test updates.
-- Keep the base dependency set modality-neutral. Put vision-only dependencies in the `vision` extra, audio source
-  dependencies in `acoustic`, WILDS support in `wilds`, and external-reference dependencies in `golden`.
-- Change dependencies in `pyproject.toml`, then regenerate `uv.lock` with `uv lock`; do not hand-edit the lockfile.
-- Lock with the uv version pinned in `.gitlab-ci.yml` (0.11.16 at the 1.3.0 release). A newer devenv uv rewrites
-  unrelated markers whenever it relocks, and entering `devenv shell` runs `uv sync`, which relocks after any
-  `pyproject.toml` change (including a version bump) before your command runs. Ran, in this order:
-  `UVX=$(devenv shell -- sh -c 'command -v uvx' | tail -1)`, `jj restore uv.lock`, then `"$UVX" uv@0.11.16 lock`.
-- When updating `devenv.lock`, also move the devenv CLI pinned by `nix profile install` in `.gitlab-ci.yml` to the
-  matching release. With CLI 2.1.3 and modules newer than 2.4.0, the `devenv:python:uv` shell task waits forever for
-  "exclusive access to the Nix store" and the `test` and `golden` jobs hit the 1-hour timeout. Confirmed in 1.5.0 by
-  running the CI image `nixos/nix@sha256:1a711b6…` under podman with the repository mounted at `/builds/justdata`.
-- Maintain vision/acoustic parity for metadata propagation, evaluation views, seeded transforms, corruption datasets,
-  numeric JAX metadata, `padding_mask`, and `as_numpy`.
-- Do not claim checkpoint or logits compatibility from frontend golden tests; follow the certification levels in
-  `docs/golden_tests.md`.
-- Treat remote dataset metadata and archives as untrusted. Do not weaken source URL validation, checksums, download
-  limits, extraction budgets, path/link checks, or atomic cache updates.
-
-## Change And Verification Rules
-
-- Bug fixes must include a regression test that fails without the fix.
-- Compare resize or replay outputs bit-exactly only within one execution mode: with static image shapes, a `tf.function`
-  resize can differ from eager by about 1e-4 (confirmed for dense geometry replay in 1.2.1 and 1.3.0). The same holds
-  for continuous-strength corruptions: inlined into a caller's `tf.function`, Grappler constant folding flips about
-  0.01% of uint8 pixels by one level against eager calls (confirmed for `haze` and `lens_droplets`; disabling
-  `constant_folding` removes it).
-- OpenCV 5's Python `cv2.seamlessClone` writes its eroded mask back into the mask array it is given; pass a copy when
-  comparing against it.
-- New or changed public behavior requires tests and updates to the relevant README, modality document, or runnable
-  example.
-- Prefer focused tests while iterating. Before handoff, run the smallest set that fully covers the changed contract and
-  report any checks not run.
-- For Python changes, run `uv run ruff check .`, `uv run ruff format --check .`, and `uv run ty check src/`.
-- For shared loader, registry, preset, metadata, batching, or padding changes, run
-  `uv run pytest tests/test_cross_modal_parity.py` in addition to focused tests.
-- For broad or cross-cutting changes, run the full `uv run pytest` suite.
-- For dependency, environment, or CI changes, run `uv lock`, the relevant `tests/doctor/` checks, and the full default
-  suite.
-- Golden tests are opt-in. Run the workflow in `docs/golden_tests.md` only when changing certified golden behavior,
-  fixtures, or golden dependencies.
-- Documentation-only changes do not require the Python suite unless they alter documented commands or executable
-  contracts; verify links, paths, and examples against the repository instead.
-
-Useful focused suites:
-
-- `tests/test_modalities.py`: core/vision boundary and acoustic registration.
-- `tests/test_registry.py`: modality-aware dataset and pipeline resolution.
-- `tests/test_loader.py`: shared loader and vision Mini-C integration.
-- `tests/test_pipelines.py`: vision recipes and augmentation behavior.
-- `tests/test_cross_modal_parity.py`: shared vision/acoustic contracts.
-- `tests/acoustic/`: acoustic implementation and contract tests.
+- **Acyclic import firewall & extras:** Dependency flow is strictly one-way (`justdata.jax -> justdata.core`; `core`
+  never imports `jax` or modality packages; `justdata.jax` never imports modality packages; `host` never imports
+  `device`). Zero `jax`, `jaxlib`, or `scipy` imports are allowed in `core/`, `vision/host/`, `acoustic/host/`, or eager
+  modality registration/spec modules (Ruff `TID251` + `tests/test_import_firewall.py`). Zero `tensorflow`, `torch`, or
+  `torchcodec` imports are allowed under `src/justdata/` (`tensorflow_datasets` lazily in `vision/host/sources/tfds.py`
+  only). Keep base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` free of `tensorflow`, `torch`, `torchcodec`, and
+  `librosa`; keep `[tool.uv] conflicts` between `[golden]` and `[wilds]` with `pytorch-cpu` scoped to `[golden]`.
+- **Grain host engine & worker isolation (`core/engine.py`):** Keep `grain` imports lazy inside functions (`grain`
+  imports `jax.tree_util` in spawned workers before `worker_init_fn`). `assert_worker_isolation()` must force CPU-only
+  JAX via `sys.modules.get("jax")` and inspect `jax._src.xla_bridge._backends` directly (never call
+  `jax.extend.backend.backends()`, which initializes XLA clients), keep device packages unimported, and preserve
+  per-thread BLAS/OpenMP/PyArrow/OpenCV threadpool clamping and `/dev/shm` guards.
+- **Single-source `Literal` aliases:** Declare each `Literal` value set once as a type alias and reuse the alias or
+  `typing.get_args(alias)`—never repeat its values inline or as a string tuple/set, and give any `Literal` used twice an
+  alias (`tests/test_import_firewall.py`). Shared runtime aliases live in `core/{protocols,registry,metadata}.py`;
+  modality aliases live in `vision/host/geometry.py` (re-exported by `vision/specs.py`) and `acoustic/configs.py`.
+- **Host/device & spec contracts:** `core/` is schema-neutral (never hardcode modality keys). `LoaderOptions` owns
+  runtime parameters (`global_batch_size`, `mode`, `seed`, workers, sharding, `metadata_mode`); `PipelineSpec` presets
+  stay seed- and mode-agnostic. `PipelineBundle` holds zero OS resources; iterators own teardown. Vision `RandAugment` /
+  `TrivialAugment*` stay on CPU Pillow (`vision/host/auto_augment.py`); do not add device RA/TA kernels. Acoustic
+  STFT/mel/DCT matmuls must pass `precision=jax.lax.Precision.HIGHEST`.
+- **Zero-collective GSPMD mixing & stateless RNG:** Batch mixers must use `justdata.jax.mixing.sample_beta` via
+  `apply_scoped_batch_mix`—never `jax.random.beta` / `jax.random.gamma`, whose rejection `while_loop` emits cross-device
+  collectives under `vmap` + `NamedSharding`. Keep host RNG record-addressed (`PCG64` over
+  `(run_seed, epoch, view, global_record_index, repetition_index, op_index)`) and device RNG coordinate-folded via
+  Threefry (`fold_sample_keys` / `fold_batch_key`). Cutpoint tail plans must preserve full-pipeline `op_index` via
+  `HostStage.op_index_offset` (stochastic-op count) and `DeviceStage.op_index_offset` (positional op index).
+- **Storage, caches, presets, parity, and safety:** Arrow IPC v2 stores stage to a sibling directory under `filelock`
+  and publish via atomic `os.replace`; v1 artifacts must fail fast with `"unsupported_v1_format"`.
+  `justdata.core.cache.describe_upstream_host_plan` is the sole cache fingerprint descriptor—changing its output
+  invalidates existing caches. Built-in preset `spec.preset_hash()` digests are pinned in
+  `tests/test_vision_preset_contracts.py` and `tests/acoustic/test_model_presets.py`. Keep vision and acoustic aligned
+  across metadata/sidecars, `padding_mask` mixing, eval views, corruptions, stage caching, and `ReplayState` v2. Do not
+  weaken untrusted archive/URL/checksum/path guards, image/audio header and decode-budget guards, `decode=False` casts,
+  or DCASE `SplitLeakageError` checks.

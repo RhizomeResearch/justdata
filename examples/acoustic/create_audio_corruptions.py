@@ -1,22 +1,68 @@
+"""Build corrupted DCASE 2025 Task 1 evaluation bundles."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
 import justdata.acoustic  # noqa: F401
-from justdata.acoustic.corruptions.datasets import create_audio_corruption_datasets
-from justdata.core.registry import get_pipeline
+from justdata.acoustic.configs import AudioPreset
+from justdata.acoustic.corruptions import create_audio_corruption_datasets
+from justdata.core.specs import LoaderOptions
 
 
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-)
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path("/path/to/dcase"),
+        help="Path to the local DCASE 2025 Task 1 dataset directory.",
+    )
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--severity", type=int, default=3)
+    parser.add_argument("--num-workers", type=int, default=4)
+    parser.add_argument(
+        "--domain",
+        choices=("waveform", "spectrogram"),
+        default="waveform",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Required cache directory when --domain=spectrogram.",
+    )
+    args = parser.parse_args()
 
-corrupted_datasets, n = create_audio_corruption_datasets(
-    corruption_types=["additive_white_noise", "clipping"],
-    severity=3,
-    base_dataset="dcase2025:task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-    split="dev_test",
-    pipeline=pipeline,
-    batch_size=64,
-    seed=0,
-    num_classes=10,
-    metadata_mode="numeric_only",
-)
+    spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+    corruption_types = ["additive_white_noise", "clipping"]
+    corrupted_bundles = create_audio_corruption_datasets(
+        "dcase2025_task1",
+        "dev_test",
+        spec,
+        corruption_types=corruption_types,
+        severity=args.severity,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="eval",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+        corruption_domain=args.domain,
+        data_dir=args.data_dir,
+        cache_dir=args.cache_dir,
+    )
+    for name, bundle in zip(corruption_types, corrupted_bundles, strict=True):
+        with bundle.iter_ready() as batches:
+            first = next(iter(batches))
+        feature_key = spec.output_key or "features"
+        print(
+            f"corruption={name} batches={bundle.cardinality} "
+            f"{feature_key}={tuple(first[feature_key].shape)}"
+        )
+
+
+if __name__ == "__main__":
+    main()

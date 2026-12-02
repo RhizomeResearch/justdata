@@ -1,65 +1,38 @@
+"""URI-prefixed RecordSource loader registry and source cache path helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+import operator
 import os
-import threading
-from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Optional, Protocol, Union
+import threading
+from typing import Any, Protocol
+from urllib.parse import parse_qsl
 
 import numpy as np
-import tensorflow as tf
-import tensorflow_datasets as tfds
+
+from justdata.core.protocols import RecordSource
 
 
 class SourceLoader(Protocol):
+    """URI prefix loader returning indexed ``RecordSource`` instances per split."""
+
     def __call__(
         self,
         dataset_name: str,
-        splits: list[str],
-        data_dir: Union[None, str, os.PathLike] = None,
-    ) -> list[tf.data.Dataset]: ...
+        splits: Sequence[str],
+        *,
+        data_dir: str | os.PathLike[str] | None = None,
+    ) -> list[RecordSource]: ...
 
 
 _SOURCE_LOCK = threading.Lock()
-_PREFIX_LOADERS: dict[str, SourceLoader] = {}
-_DEFAULT_LOADER: Optional[SourceLoader] = None
-
-
-def _dataset_from_materialized_records(
-    generator: Callable[[], Iterator[dict]],
-    *,
-    output_signature: dict,
-) -> tf.data.Dataset:
-    """Tensorize an existing finite snapshot of scalar records, without media I/O."""
-    specs = tf.nest.flatten(output_signature)
-    columns = [[] for _ in specs]
-    try:
-        for record in generator():
-            tf.nest.assert_same_structure(output_signature, record)
-            for column, value in zip(columns, tf.nest.flatten(record)):
-                column.append(value)
-        tensors = []
-        for column, spec in zip(columns, specs):
-            values = np.asarray(column, dtype=spec.dtype.as_numpy_dtype)
-            tensor = tf.convert_to_tensor(values, dtype=spec.dtype)
-            tensor.set_shape([None, *spec.shape.as_list()])
-            tensors.append(tensor)
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-        OverflowError,
-        tf.errors.InvalidArgumentError,
-    ):
-        # Preserve the generator's iteration-time errors for malformed records.
-        return tf.data.Dataset.from_generator(
-            generator, output_signature=output_signature
-        )
-    return tf.data.Dataset.from_tensor_slices(
-        tf.nest.pack_sequence_as(output_signature, tensors)
-    )
+_SOURCE_LOADERS: dict[str, SourceLoader] = {}
 
 
 def source_cache_dir(
-    data_dir: Union[None, str, os.PathLike],
+    data_dir: str | os.PathLike[str] | None,
     *parts: str,
 ) -> Path:
     root = (
@@ -71,29 +44,27 @@ def source_cache_dir(
 
 
 def register_source_loader(prefix: str):
+    """Register a ``RecordSource`` URI prefix loader (thread-safe, duplicate-rejecting)."""
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("Source loader prefix must be a non-empty string.")
+
     def decorator(fn: SourceLoader) -> SourceLoader:
         with _SOURCE_LOCK:
-            if prefix in _PREFIX_LOADERS:
+            if prefix in _SOURCE_LOADERS:
                 raise ValueError(f"Source loader for prefix '{prefix}' already exists.")
-            _PREFIX_LOADERS[prefix] = fn
+            _SOURCE_LOADERS[prefix] = fn
         return fn
 
     return decorator
 
 
-def register_default_source_loader(fn: SourceLoader) -> SourceLoader:
-    global _DEFAULT_LOADER
-    with _SOURCE_LOCK:
-        if _DEFAULT_LOADER is not None:
-            raise ValueError("Default source loader already exists.")
-        _DEFAULT_LOADER = fn
-    return fn
-
-
 def get_source_loader(dataset_name: str) -> SourceLoader:
+    """Resolve a ``RecordSource`` URI loader by longest matching registered prefix."""
+    if not isinstance(dataset_name, str) or not dataset_name:
+        raise ValueError("dataset_name must be a non-empty string.")
+
     with _SOURCE_LOCK:
-        prefix_loaders = tuple(_PREFIX_LOADERS.items())
-        default_loader = _DEFAULT_LOADER
+        prefix_loaders = tuple(_SOURCE_LOADERS.items())
 
     for prefix, loader in sorted(
         prefix_loaders, key=lambda kv: len(kv[0]), reverse=True
@@ -101,24 +72,96 @@ def get_source_loader(dataset_name: str) -> SourceLoader:
         if dataset_name.startswith(prefix):
             return loader
 
-    if default_loader is None:
-        raise ValueError("No default source loader registered.")
-    return default_loader
+    available = sorted(prefix for prefix, _ in prefix_loaders)
+    raise ValueError(
+        f"No source loader registered for '{dataset_name}'. "
+        f"Use an explicit URI prefix (registered prefixes: {available})."
+    )
 
 
-@register_default_source_loader
-def load_tfds_splits(
-    dataset_name: str,
-    splits: list[str],
-    data_dir: Union[None, str, os.PathLike] = None,
-) -> list[tf.data.Dataset]:
-    return [
-        tfds.load(
-            dataset_name,
-            split=s,
-            as_supervised=False,
-            shuffle_files=False,
-            data_dir=os.fspath(source_cache_dir(data_dir, "tfds")),
+def normalize_record_index(index: Any, length: int, *, label: str = "source") -> int:
+    """Validate and normalize a possibly negative integer index against ``length``."""
+    if isinstance(index, (bool, np.bool_)):
+        raise TypeError("Record index must be an integer, not bool.")
+    try:
+        idx = operator.index(index)
+    except TypeError as exc:
+        raise TypeError(
+            f"Record index must be an integer; got {type(index).__name__}."
+        ) from exc
+    if idx < 0:
+        idx += length
+    if idx < 0 or idx >= length:
+        raise IndexError(
+            f"Record index {index} out of range for {label} of length {length}."
         )
-        for s in splits
-    ]
+    return idx
+
+
+def file_stat_entry(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Return a canonical ``path``/``size``/``mtime_ns`` stat dict for source digests."""
+    path_str = os.fspath(path)
+    try:
+        st = Path(path_str).stat()
+    except OSError:
+        return {"path": path_str, "exists": False}
+    return {
+        "path": path_str,
+        "size": int(st.st_size),
+        "mtime_ns": int(st.st_mtime_ns),
+    }
+
+
+def strip_uri_prefix(uri: str, prefix: str, *, allow_empty: bool = False) -> str:
+    """Strip a required URI ``prefix`` from ``uri``."""
+    if not uri.startswith(prefix):
+        raise ValueError(
+            f"Expected dataset name to start with {prefix!r}; got {uri!r}."
+        )
+    rest = uri[len(prefix) :]
+    if not allow_empty and not rest:
+        raise ValueError(f"Expected a non-empty dataset name after {prefix!r}.")
+    return rest
+
+
+def split_uri_options(
+    uri: str, prefix: str, *, allowed: Sequence[str]
+) -> tuple[str, dict[str, str]]:
+    """Split ``<prefix><name>?key=value&...`` into the bare name and its options.
+
+    Unknown, duplicate, or empty-valued options raise ``ValueError`` so a typo
+    never silently falls back to a default column or setting.
+    """
+    name, sep, query = strip_uri_prefix(uri, prefix, allow_empty=True).partition("?")
+    options: dict[str, str] = {}
+    for key, value in parse_qsl(query if sep else "", keep_blank_values=True):
+        if key not in allowed:
+            raise ValueError(
+                f"Unsupported {prefix} option {key!r}. Supported options: "
+                f"{', '.join(sorted(allowed))}."
+            )
+        if key in options:
+            raise ValueError(f"Duplicate {prefix} option {key!r}.")
+        if not value:
+            raise ValueError(f"{prefix} option {key!r} requires a non-empty value.")
+        options[key] = value
+    return name, options
+
+
+def list_source_prefixes() -> tuple[str, ...]:
+    """Return sorted registered ``RecordSource`` URI prefixes."""
+    with _SOURCE_LOCK:
+        return tuple(sorted(_SOURCE_LOADERS))
+
+
+__all__ = [
+    "SourceLoader",
+    "file_stat_entry",
+    "get_source_loader",
+    "list_source_prefixes",
+    "normalize_record_index",
+    "register_source_loader",
+    "source_cache_dir",
+    "split_uri_options",
+    "strip_uri_prefix",
+]

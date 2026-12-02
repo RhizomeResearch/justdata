@@ -43,7 +43,7 @@ with tarfile.open(sdist) as archive:
         raise SystemExit("Source distribution does not contain LICENSE")
 PY
 
-for extra in base vision acoustic; do
+for extra in base vision acoustic hf; do
     venv="$work_dir/$extra"
     uv venv --python "$(command -v python)" "$venv"
 
@@ -53,17 +53,41 @@ for extra in base vision acoustic; do
         requirement="$wheel[$extra]"
     fi
 
-    uv pip install --torch-backend cpu --python "$venv/bin/python" "$requirement"
+    uv pip install --python "$venv/bin/python" "$requirement"
 
-    case "$extra" in
-        base)
-            "$venv/bin/python" -c 'import justdata; import justdata.core'
-            ;;
-        vision)
-            "$venv/bin/python" -c 'import justdata; import justdata.core; import justdata.vision'
-            ;;
-        acoustic)
-            "$venv/bin/python" -c 'import justdata; import justdata.core; import justdata.acoustic'
-            ;;
-    esac
+    "$venv/bin/python" - "$extra" <<'PY'
+import importlib.util
+import sys
+
+extra = sys.argv[1]
+
+for banned_pkg in ("tensorflow", "torch", "torchcodec"):
+    spec = importlib.util.find_spec(banned_pkg)
+    if spec is not None:
+        raise SystemExit(
+            f"Unexpected package {banned_pkg!r} installed in [{extra}] venv: {spec}"
+        )
+
+if extra == "base":
+    import justdata
+    import justdata.core
+elif extra == "vision":
+    import justdata.vision
+    import justdata.vision.host
+elif extra == "acoustic":
+    import justdata.acoustic
+    import justdata.acoustic.host
+elif extra == "hf":
+    import datasets
+    import justdata.vision.host.sources.hf
+    import justdata.acoustic.host.sources.hf
+else:
+    raise SystemExit(f"Unknown extra: {extra!r}")
+
+leaked = [m for m in ("jax", "jaxlib", "scipy") if m in sys.modules]
+if leaked:
+    raise SystemExit(
+        f"Unexpected modules imported in [{extra}] host probe: {leaked}"
+    )
+PY
 done

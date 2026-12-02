@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
-
 from corpus import RECIPE, array_sha256, synthetic_waveform
-
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 

@@ -1,34 +1,51 @@
+"""Worker-isolated host WILDS vision RecordSource, metadata, presets, and Grain worker tests."""
+
+from __future__ import annotations
+
 import os
+from pathlib import Path
+import pickle
 import sys
 import types
-from pathlib import Path
 
 import numpy as np
+from PIL import Image
 import pytest
 
+import justdata
+from justdata.core.engine import build_host_iterator
+from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
+from justdata.core.registry import DATASET_REGISTRY
+from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
 import justdata.vision  # noqa: F401
-from justdata.core.loader import fetch_ds, load_ds
-from justdata.core.registry import get_pipeline, get_task_for_dataset
-from justdata.vision.presets import get_dataset_presets
-from justdata.vision.sources import load_wilds_vision_splits
+from justdata.vision.host import decode as _host_decode
+from justdata.vision.host.sources.wilds import (
+    WILDSVisionRecordSource,
+    load_wilds_vision_splits,
+)
+from justdata.vision.specs import VisionClassificationSpec
+from test_vision_host_auto_augment import (
+    NoopHostDeviceTransform as _WILDSNoopDeviceTransform,
+    WorkerIsolationAuditTransform as _WILDSWorkerIsolationAuditTransform,
+)
 
 
 class FakeWILDSSubset:
     metadata_fields = ("year", "region", "y", "from_source_domain")
 
-    def __init__(self, split, *, unlabeled=False):
+    def __init__(self, split: str, *, unlabeled: bool = False) -> None:
         self.split = split
         self.unlabeled = unlabeled
         self.indices = np.array([10, 12, 14], dtype=np.int64)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.indices)
 
     def __iter__(self):
         for idx in range(len(self)):
             yield self[idx]
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int):
         image = np.full((8, 8, 3), idx + 1, dtype=np.uint8)
         metadata = np.array([2016 + idx, 2, idx % 2, 1], dtype=np.int64)
         if self.unlabeled:
@@ -37,24 +54,24 @@ class FakeWILDSSubset:
 
 
 class FakeWILDSDataset:
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
         self.version = kwargs.get("version", "1.0")
         self.split_scheme = kwargs.get("split_scheme", "official")
 
-    def get_subset(self, split, transform=None):
+    def get_subset(self, split: str, transform=None):
         assert transform is None
         return FakeWILDSSubset(split, unlabeled=split.endswith("_unlabeled"))
 
 
 class FakeFMoWSourceSubset(FakeWILDSSubset):
-    def __init__(self, dataset, split):
+    def __init__(self, dataset: FakeFMoWSourceDataset, split: str) -> None:
         self.dataset = dataset
         self.split = split
         self.unlabeled = False
         self.indices = np.asarray(dataset.split_indices[split], dtype=np.int64)
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int):
         wilds_index = int(self.indices[idx])
         image = np.full((8, 8, 3), wilds_index + 1, dtype=np.uint8)
         metadata = np.array(
@@ -65,7 +82,7 @@ class FakeFMoWSourceSubset(FakeWILDSSubset):
 
 
 class FakeFMoWSourceDataset(FakeWILDSDataset):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs) -> None:
         import pandas as pd
 
         super().__init__(**kwargs)
@@ -78,7 +95,7 @@ class FakeFMoWSourceDataset(FakeWILDSDataset):
                         "ground_transportation_station_000000000000123/"
                         "ground_transportation_station_000000000000123_0_rgb.jpg"
                     ),
-                    ("val/airport/airport_0007/airport_0007_4_rgb.jpg"),
+                    "val/airport/airport_0007/airport_0007_4_rgb.jpg",
                     "unused/oil_or_gas_facility/unused/unused_0_rgb.jpg",
                     (
                         "train/airport/airport_000000000000000000001/"
@@ -116,16 +133,41 @@ class FakeFMoWSourceDataset(FakeWILDSDataset):
             "id_test": [0, 1],
         }
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.public_size
 
-    def get_subset(self, split, transform=None):
+    def get_subset(self, split: str, transform=None):
         assert transform is None
         return FakeFMoWSourceSubset(self, split)
 
 
-def _install_fake_wilds(monkeypatch):
-    calls = []
+class _FakeDiskWILDSDataset(FakeWILDSDataset):
+    """WILDS-like dataset backed by real on-disk PNGs + y_array + metadata_array."""
+
+    def __init__(self, root_dir: Path, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._data_dir = root_dir
+        self._input_array = np.array(
+            [f"patches/img_{i}.png" for i in range(6)], dtype=object
+        )
+        (root_dir / "patches").mkdir(parents=True, exist_ok=True)
+        for i in range(6):
+            arr = np.full((8, 8, 3), 20 + i * 10, dtype=np.uint8)
+            Image.fromarray(arr, mode="RGB").save(root_dir / "patches" / f"img_{i}.png")
+        self.y_array = np.array([i % 2 for i in range(6)], dtype=np.int64)
+        self.metadata_array = np.array(
+            [[2016 + i, 2, i % 2, 1] for i in range(6)], dtype=np.int64
+        )
+
+    def get_subset(self, split: str, transform=None):
+        assert transform is None
+        subset = FakeWILDSSubset(split, unlabeled=split.endswith("_unlabeled"))
+        subset.indices = np.array([1, 3, 4], dtype=np.int64)
+        return subset
+
+
+def _install_fake_wilds(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    calls: list[dict] = []
 
     def get_dataset(**kwargs):
         calls.append(kwargs)
@@ -139,8 +181,10 @@ def _install_fake_wilds(monkeypatch):
     return calls
 
 
-def _install_fake_fmow_source(monkeypatch, dataset=None):
-    calls = []
+def _install_fake_fmow_source(
+    monkeypatch: pytest.MonkeyPatch, dataset: FakeFMoWSourceDataset | None = None
+) -> tuple[FakeFMoWSourceDataset, list[dict]]:
+    calls: list[dict] = []
     dataset = dataset or FakeFMoWSourceDataset()
 
     def get_dataset(**kwargs):
@@ -158,15 +202,17 @@ def _install_fake_fmow_source(monkeypatch, dataset=None):
     return dataset, calls
 
 
-def test_wilds_source_parses_options_and_preserves_metadata(monkeypatch):
+def test_wilds_source_parses_options_and_preserves_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls = _install_fake_wilds(monkeypatch)
 
-    ds = load_wilds_vision_splits(
+    (src,) = load_wilds_vision_splits(
         "wilds:fmow?split_scheme=time_after_2016&download=true&version=1.1",
         ["train"],
         data_dir="/tmp/wilds-data",
-    )[0]
-    sample = next(iter(ds))
+    )
+    sample = src[0]
 
     assert calls == [
         {
@@ -178,84 +224,51 @@ def test_wilds_source_parses_options_and_preserves_metadata(monkeypatch):
         }
     ]
     assert sample["image"].shape == (8, 8, 3)
-    assert sample["label"].numpy() == 0
-    assert sample["metadata"]["dataset"].numpy() == b"fmow"
-    assert sample["metadata"]["split"].numpy() == b"train"
-    assert sample["metadata"]["wilds_index"].numpy() == 10
-    assert sample["metadata"]["wilds"]["year"].numpy() == 2016
-    assert sample["metadata"]["wilds"]["from_source_domain"].numpy() == 1
+    assert sample["label"] == np.int64(0)
+    assert sample["metadata"]["dataset"] == "fmow"
+    assert sample["metadata"]["split"] == "train"
+    assert sample["metadata"]["wilds_index"] == np.int64(10)
+    assert sample["metadata"]["wilds"]["year"] == np.int64(2016)
+    assert sample["metadata"]["wilds"]["from_source_domain"] == np.int64(1)
     assert "wilds_source" not in sample["metadata"]
 
 
-def test_wilds_fmow_source_metadata_uses_authoritative_index_mapping(monkeypatch):
+def test_v2_wilds_source_parses_options_and_fmow_source_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _install_fake_fmow_source(monkeypatch)
     selector = (
         "wilds:fmow?split_scheme=official&version=1.1&download=false"
         "&source_metadata=timestamp,location_id"
     )
+    train_src, val_src = load_wilds_vision_splits(selector, ["train", "val"])
+    assert isinstance(train_src, WILDSVisionRecordSource)
+    assert isinstance(train_src, RecordSource)
+    assert len(train_src) == 4
+    assert len(val_src) == 3
 
-    train, val = load_wilds_vision_splits(selector, ["train", "val"])
     expected = {
-        0: (
-            b"airport_000000000000000000001",
-            b"2010-01-02T03:04:05Z",
-        ),
+        0: ("airport_000000000000000000001", "2010-01-02T03:04:05Z"),
         1: (
-            b"ground_transportation_station_000000000000123",
-            b"2011-02-07T02:48:56+05:30",
+            "ground_transportation_station_000000000000123",
+            "2011-02-07T02:48:56+05:30",
         ),
-        2: (
-            b"oil_or_gas_facility_42",
-            b"2012-03-04T05:06:07.890Z",
-        ),
-        3: (
-            b"airport_0007",
-            b"2013-04-05T06:07:08.123456-04:00",
-        ),
+        2: ("oil_or_gas_facility_42", "2012-03-04T05:06:07.890Z"),
+        3: ("airport_0007", "2013-04-05T06:07:08.123456-04:00"),
     }
+    for src in (train_src, val_src):
+        for i in range(len(src)):
+            sample = src[i]
+            assert sample["image"].shape == (8, 8, 3)
+            assert sample["image"].dtype == np.uint8
+            w_idx = int(sample["metadata"]["wilds_index"])
+            assert (
+                sample["metadata"]["wilds_source"]["location_id"] == expected[w_idx][0]
+            )
+            assert sample["metadata"]["wilds_source"]["timestamp"] == expected[w_idx][1]
+            assert src.get_record_metadata(i) == sample["metadata"]
 
-    for dataset in (train, val):
-        for sample in dataset.as_numpy_iterator():
-            wilds_index = int(sample["metadata"]["wilds_index"])
-            source = sample["metadata"]["wilds_source"]
-            assert (source["location_id"], source["timestamp"]) == expected[wilds_index]
-
-    train_by_index = {
-        int(sample["metadata"]["wilds_index"]): sample["metadata"]["wilds_source"]
-        for sample in train.as_numpy_iterator()
-    }
-    val_by_index = {
-        int(sample["metadata"]["wilds_index"]): sample["metadata"]["wilds_source"]
-        for sample in val.as_numpy_iterator()
-    }
-    for wilds_index in set(train_by_index) & set(val_by_index):
-        assert train_by_index[wilds_index] == val_by_index[wilds_index]
-
-
-def test_wilds_fmow_source_metadata_propagates_through_fetch_ds(monkeypatch):
-    _dataset, calls = _install_fake_fmow_source(monkeypatch)
-    selector = (
-        "wilds:fmow?split_scheme=official&version=1.1&download=false"
-        "&source_metadata=location_id,timestamp"
-    )
-
-    ds = fetch_ds([selector], {selector: ["train"]})
-    sample = next(ds.as_numpy_iterator())
-
-    assert calls == [
-        {
-            "dataset": "fmow",
-            "download": False,
-            "split_scheme": "official",
-            "root_dir": os.fspath(Path.home() / ".cache" / "justdata" / "wilds"),
-            "version": "1.1",
-        }
-    ]
-    assert sample["metadata"]["wilds_index"] == 2
-    assert sample["metadata"]["wilds_source"] == {
-        "location_id": b"oil_or_gas_facility_42",
-        "timestamp": b"2012-03-04T05:06:07.890Z",
-    }
+    assert train_src.source_digest() != val_src.source_digest()
 
 
 @pytest.mark.parametrize(
@@ -266,12 +279,11 @@ def test_wilds_fmow_source_metadata_propagates_through_fetch_ds(monkeypatch):
         ("category", "Target-equivalent"),
     ],
 )
-def test_wilds_fmow_source_metadata_rejects_disallowed_fields(field, message):
+def test_wilds_fmow_source_metadata_rejects_disallowed_fields(
+    field: str, message: str
+) -> None:
     with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(
-            f"wilds:fmow?source_metadata={field}",
-            ["train"],
-        )
+        load_wilds_vision_splits(f"wilds:fmow?source_metadata={field}", ["train"])
 
 
 @pytest.mark.parametrize(
@@ -282,62 +294,42 @@ def test_wilds_fmow_source_metadata_rejects_disallowed_fields(field, message):
         ("location_id,location_id", "Duplicate"),
     ],
 )
-def test_wilds_fmow_source_metadata_rejects_invalid_lists(value, message):
+def test_wilds_fmow_source_metadata_rejects_invalid_lists(
+    value: str, message: str
+) -> None:
     with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(
-            f"wilds:fmow?source_metadata={value}",
-            ["train"],
-        )
+        load_wilds_vision_splits(f"wilds:fmow?source_metadata={value}", ["train"])
 
 
-def test_wilds_source_metadata_is_fmow_only():
+def test_wilds_source_metadata_validation_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with pytest.raises(ValueError, match="only for the 'fmow' dataset"):
         load_wilds_vision_splits(
-            "wilds:camelyon17?source_metadata=location_id",
-            ["train"],
+            "wilds:camelyon17?source_metadata=location_id", ["train"]
         )
 
-
-@pytest.mark.parametrize(
-    ("mapping", "message"),
-    [
+    for mapping, message in (
         (np.array([4.0, 1.0, 5.0, 2.0]), "one-dimensional integer"),
         (np.array([4, 1, 5], dtype=np.int64), "length does not match"),
         (np.array([4, 1, 4, 2], dtype=np.int64), "unique raw metadata row"),
         (np.array([4, 1, 99, 2], dtype=np.int64), "outside the valid range"),
-    ],
-)
-def test_wilds_fmow_source_metadata_rejects_unreliable_mapping(
-    monkeypatch,
-    mapping,
-    message,
-):
-    dataset = FakeFMoWSourceDataset()
-    dataset.full_idxs = mapping
-    _install_fake_fmow_source(monkeypatch, dataset)
+    ):
+        dataset = FakeFMoWSourceDataset()
+        dataset.full_idxs = mapping
+        _install_fake_fmow_source(monkeypatch, dataset)
+        with pytest.raises(ValueError, match=message):
+            load_wilds_vision_splits(
+                "wilds:fmow?source_metadata=location_id", ["train"]
+            )
 
-    with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(
-            "wilds:fmow?source_metadata=location_id",
-            ["train"],
-        )
-
-
-def test_wilds_fmow_source_metadata_requires_authoritative_mapping(monkeypatch):
-    dataset = FakeFMoWSourceDataset()
-    del dataset.full_idxs
-    _install_fake_fmow_source(monkeypatch, dataset)
-
+    missing_idxs = FakeFMoWSourceDataset()
+    del missing_idxs.full_idxs
+    _install_fake_fmow_source(monkeypatch, missing_idxs)
     with pytest.raises(ValueError, match="dataset.full_idxs"):
-        load_wilds_vision_splits(
-            "wilds:fmow?source_metadata=location_id",
-            ["train"],
-        )
+        load_wilds_vision_splits("wilds:fmow?source_metadata=location_id", ["train"])
 
-
-@pytest.mark.parametrize(
-    ("field", "column", "value", "message"),
-    [
+    for field, column, value, message in (
         ("location_id", "img_path", "image.jpg", "sequence directory"),
         (
             "timestamp",
@@ -345,43 +337,27 @@ def test_wilds_fmow_source_metadata_requires_authoritative_mapping(monkeypatch):
             "2010-01-02T03:04:05",
             "timezone offset is required",
         ),
-    ],
-)
-def test_wilds_fmow_source_metadata_rejects_invalid_values(
-    monkeypatch,
-    field,
-    column,
-    value,
-    message,
-):
-    dataset = FakeFMoWSourceDataset()
-    dataset.metadata.loc[4, column] = value
-    _install_fake_fmow_source(monkeypatch, dataset)
+    ):
+        bad_ds = FakeFMoWSourceDataset()
+        bad_ds.metadata.loc[4, column] = value
+        _install_fake_fmow_source(monkeypatch, bad_ds)
+        with pytest.raises(ValueError, match=message):
+            load_wilds_vision_splits(f"wilds:fmow?source_metadata={field}", ["train"])
 
-    with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(
-            f"wilds:fmow?source_metadata={field}",
-            ["train"],
-        )
-
-
-def test_wilds_fmow_source_metadata_rejects_missing_columns(monkeypatch):
-    dataset = FakeFMoWSourceDataset()
-    dataset.metadata = dataset.metadata.drop(columns=["timestamp"])
-    _install_fake_fmow_source(monkeypatch, dataset)
-
+    missing_col = FakeFMoWSourceDataset()
+    missing_col.metadata = missing_col.metadata.drop(columns=["timestamp"])
+    _install_fake_fmow_source(monkeypatch, missing_col)
     with pytest.raises(ValueError, match="missing column.*timestamp"):
-        load_wilds_vision_splits(
-            "wilds:fmow?source_metadata=timestamp",
-            ["train"],
-        )
+        load_wilds_vision_splits("wilds:fmow?source_metadata=timestamp", ["train"])
 
 
-def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(monkeypatch):
+def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import pandas as pd
 
     original_to_datetime = pd.to_datetime
-    parsed_formats = []
+    parsed_formats: list[str | None] = []
 
     def strict_to_datetime(arg, *args, **kwargs):
         if getattr(arg, "name", None) == "timestamp":
@@ -407,132 +383,362 @@ def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(monkeypatch):
         types.SimpleNamespace(get_dataset=get_dataset),
     )
 
-    ds = load_wilds_vision_splits(
-        "wilds:fmow?split_scheme=time_after_2016",
-        ["train"],
-    )[0]
-    sample = next(iter(ds))
+    (src,) = load_wilds_vision_splits(
+        "wilds:fmow?split_scheme=time_after_2016", ["train"]
+    )
+    sample = src[0]
 
     assert parsed_formats == [None, "ISO8601"]
-    assert sample["metadata"]["dataset"].numpy() == b"fmow"
+    assert sample["metadata"]["dataset"] == "fmow"
 
 
-def test_wilds_source_loads_unlabeled_splits_separately(monkeypatch):
+def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _install_fake_wilds(monkeypatch)
-
-    ds = load_wilds_vision_splits(
-        "wilds:camelyon17",
-        ["test_unlabeled"],
-    )[0]
-    sample = next(iter(ds))
+    (src,) = load_wilds_vision_splits("wilds:camelyon17", ["test_unlabeled"])
+    sample = src[0]
 
     assert calls[0]["unlabeled"] is True
     assert "label" not in sample
-    assert sample["metadata"]["split"].numpy() == b"test_unlabeled"
+    assert sample["metadata"]["split"] == "test_unlabeled"
 
-
-def test_wilds_source_rejects_mixed_labeled_and_unlabeled_splits(monkeypatch):
-    _install_fake_wilds(monkeypatch)
-
-    with pytest.raises(ValueError, match="separate load_ds calls"):
+    with pytest.raises(ValueError, match=r"separate load\(\) calls"):
         load_wilds_vision_splits("wilds:camelyon17", ["train", "test_unlabeled"])
-
-
-def test_wilds_source_rejects_unsupported_modalities():
     with pytest.raises(ValueError, match="object detection"):
         load_wilds_vision_splits("wilds:globalwheat", ["train"])
 
 
-def test_wilds_registry_and_presets_support_query_names():
-    dataset = "wilds:fmow?split_scheme=time_after_2016"
+def test_wilds_registry_and_presets_contracts() -> None:
+    for dataset in (
+        "wilds:camelyon17",
+        "wilds:fmow",
+        "wilds:iwildcam",
+        "wilds:rxrx1",
+    ):
+        info = DATASET_REGISTRY.get(dataset)
+        assert info.modality == "vision"
+        assert info.task_type == "classification"
 
-    assert get_task_for_dataset(dataset) == "classification"
-    pipeline = get_pipeline(dataset=dataset)
+    rxrx = VisionClassificationSpec.from_preset("wilds:rxrx1")
+    assert rxrx.image_size == 256
+    assert rxrx.normalization_mode == "per_image"
+    assert rxrx.crop_type == "random_rot90_hflip"
 
-    assert pipeline.pipeline_name == "vision/classification"
-    assert pipeline.kwargs["postproc_kwargs"]["image_size"] == 224
-    assert get_dataset_presets(dataset)["laug_kwargs"]["enable"] is False
-
-
-def test_wilds_rxrx1_uses_per_image_256px_preset():
-    pipeline = get_pipeline(dataset="wilds:rxrx1")
-    presets = get_dataset_presets("wilds:rxrx1")
-
-    assert pipeline.kwargs["postproc_kwargs"]["image_size"] == 256
-    assert pipeline.kwargs["postproc_kwargs"]["normalization_mode"] == "per_image"
-    assert presets["aug_kwargs"]["crop_type"] == "random_rot90_hflip"
-
-
-def test_wilds_strong_presets_are_explicit_opt_ins():
-    base = get_pipeline(dataset="wilds:fmow")
-    strong = get_pipeline(dataset="wilds:fmow", preset="wilds:fmow_strong")
-
-    assert base.kwargs["aug_kwargs"]["enable"] is False
-    assert strong.kwargs["aug_kwargs"]["enable"] is True
-    assert strong.kwargs["aug_kwargs"]["crop_type"] == "resize_random_hflip"
+    base = VisionClassificationSpec.from_preset("wilds:fmow")
+    strong = VisionClassificationSpec.from_preset("wilds:fmow_strong")
+    assert base.crop_type == "none"
+    assert base.mixup_alpha == 0.0 and base.cutmix_alpha == 0.0
+    assert strong.crop_type == "resize_random_hflip"
 
 
-def test_load_ds_accepts_wilds_dataset_string_as_split_key(monkeypatch):
-    _install_fake_wilds(monkeypatch)
-    dataset = "wilds:camelyon17?split_scheme=official"
-    pipeline = get_pipeline(dataset=dataset)
+def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
 
-    ds, n = load_ds(
-        dataset_names_arg=[dataset],
-        splits_arg={dataset: ["train"]},
-        dataset_type="validation",
-        batch_size=2,
-        seed=0,
-        pipeline=pipeline,
-        cache_dataset=False,
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    (src,) = load_wilds_vision_splits(
+        "wilds:camelyon17?split_scheme=official",
+        ["train"],
+        data_dir=tmp_path / "cache",
+    )
+    assert src.is_path_backed is True
+    assert len(src) == 3
+
+    # Decode guards apply on __getitem__
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 16)
+    with pytest.raises(ValueError, match="decoded pixels"):
+        _ = src[0]
+    monkeypatch.setattr(_host_decode, "_MAX_IMAGE_PIXELS", 64_000_000)
+
+    # Pickle round-trip has zero wilds/torch references
+    restored = pickle.loads(pickle.dumps(src))
+    np.testing.assert_array_equal(restored[0]["image"], src[0]["image"])
+
+    # End-to-end justdata.load with wilds:camelyon17 preset
+    bundle = justdata.load(
+        src,
+        None,
+        VisionClassificationSpec.from_preset("wilds:camelyon17"),
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            seed=0,
+            num_workers=0,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready(prefetch=0) as it:
+        first_batch = next(it)
+    assert bundle.cardinality == 2
+    assert first_batch["image"].shape == (2, 3, 96, 96)
+    np.testing.assert_array_equal(
+        np.asarray(first_batch["metadata"]["wilds"]["year"]), [2017, 2019]
+    )
+
+    # Run inside spawned Grain workers (num_workers=2) and assert torch/wilds absent
+    schema = BatchSchema(
+        {
+            "image": ArraySpec((None, 8, 8, 3), "uint8"),
+            "label": ArraySpec((None,), "int64"),
+            "worker_pid": ArraySpec((None,), "int64"),
+        }
+    )
+    plan = PipelinePlan(
+        host=HostStage(preprocess=(_WILDSWorkerIsolationAuditTransform(),)),
+        device=_WILDSNoopDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+    )
+    options = LoaderOptions(
+        global_batch_size=2,
+        mode="eval",
+        num_workers=2,
+        per_worker_buffer_size=1,
         metadata_mode="numeric_only",
     )
-    batch = next(iter(ds))
+    main_pid = os.getpid()
+    worker_pids: set[int] = set()
+    wilds_indices_seen: list[int] = []
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=options,
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        for batch in host_iter:
+            valid = np.asarray(batch["padding_mask"])
+            worker_pids.update(
+                int(p) for p in np.asarray(batch["worker_pid"])[valid].tolist()
+            )
+            wilds_indices_seen.extend(
+                int(x)
+                for x in np.asarray(batch["metadata"]["wilds_index"])[valid].tolist()
+            )
+            assert "year" in batch["metadata"]["wilds"]
 
-    assert n == 2
-    assert batch["image"].shape == (2, 3, 96, 96)
-    np.testing.assert_array_equal(batch["label"].numpy(), [0, 1])
-    np.testing.assert_array_equal(
-        batch["metadata"]["wilds"]["year"].numpy(),
-        [2016, 2017],
+    assert sorted(wilds_indices_seen) == [1, 3, 4]
+    assert any(pid != main_pid for pid in worker_pids)
+
+
+def test_wilds_path_backed_split_rejects_missing_image_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
+    (tmp_path / "camelyon" / "patches" / "img_3.png").unlink()
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
     )
 
-
-@pytest.mark.parametrize("metadata_mode", ["full", "numeric_only"])
-def test_load_ds_applies_metadata_mode_to_wilds_source_metadata(
-    monkeypatch,
-    metadata_mode,
-):
-    _install_fake_fmow_source(monkeypatch)
-    dataset = "wilds:fmow?source_metadata=location_id,timestamp"
-    pipeline = get_pipeline(dataset=dataset)
-
-    ds, _n = load_ds(
-        dataset_names_arg=[dataset],
-        splits_arg={dataset: ["train"]},
-        dataset_type="validation",
-        batch_size=2,
-        seed=0,
-        pipeline=pipeline,
-        cache_dataset=False,
-        metadata_mode=metadata_mode,
-    )
-    batch = next(iter(ds))
-
-    if metadata_mode == "numeric_only":
-        assert "wilds_source" not in batch["metadata"]
-    else:
-        np.testing.assert_array_equal(
-            batch["metadata"]["wilds_source"]["location_id"].numpy(),
-            [
-                b"oil_or_gas_facility_42",
-                b"airport_000000000000000000001",
-            ],
+    with pytest.raises(FileNotFoundError, match="WILDS index 3") as excinfo:
+        load_wilds_vision_splits(
+            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
         )
-        np.testing.assert_array_equal(
-            batch["metadata"]["wilds_source"]["timestamp"].numpy(),
-            [
-                b"2012-03-04T05:06:07.890Z",
-                b"2010-01-02T03:04:05Z",
+    message = str(excinfo.value)
+    assert "camelyon17" in message and "'train'" in message
+    assert os.fspath(tmp_path / "camelyon" / "patches" / "img_3.png") in message
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "pattern"),
+    [
+        ("metadata_array", None, "metadata_array"),
+        ("metadata_array", np.arange(6, dtype=np.int64), "2-D"),
+        ("y_array", None, "y_array"),
+    ],
+)
+def test_wilds_path_backed_split_rejects_missing_label_or_metadata_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    attribute: str,
+    value: np.ndarray | None,
+    pattern: str,
+) -> None:
+    disk_ds = _FakeDiskWILDSDataset(tmp_path / "camelyon")
+    setattr(disk_ds, attribute, value)
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    with pytest.raises(ValueError, match=pattern):
+        load_wilds_vision_splits(
+            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
+        )
+
+
+def _write_solid_png(path: Path, value: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arr = np.full((8, 8, 3), value, dtype=np.uint8)
+    Image.fromarray(arr, mode="RGB").save(path)
+
+
+def _fmow_disk_dataset(root: Path) -> _FakeDiskWILDSDataset:
+    # Upstream FMoW: root == _data_dir, images/rgb_img_<raw row>.png, and
+    # full_idxs maps public indices to raw rows (raw 1, 4, 6 sequestered).
+    dataset = _FakeDiskWILDSDataset(root)
+    dataset._input_array = None
+    dataset.root = root
+    dataset.full_idxs = np.array([0, 2, 3, 5, 7, 8], dtype=np.int64)
+    for raw in range(9):
+        _write_solid_png(root / "images" / f"rgb_img_{raw}.png", 10 * raw)
+    return dataset
+
+
+def _iwildcam_unlabeled_disk_dataset(root: Path) -> _FakeDiskWILDSDataset:
+    # Upstream unlabeled iWildCam reads <_data_dir>/images/<filename>.
+    dataset = _FakeDiskWILDSDataset(root)
+    dataset.y_array = None
+    dataset._input_array = np.array([f"cam_{i}.png" for i in range(6)], dtype=object)
+    for i in range(6):
+        _write_solid_png(root / "images" / f"cam_{i}.png", 100 + i)
+    return dataset
+
+
+@pytest.mark.parametrize(
+    ("dataset_name", "split", "build", "expected_files", "expected_values"),
+    [
+        (
+            "wilds:fmow",
+            "train",
+            _fmow_disk_dataset,
+            ["rgb_img_2.png", "rgb_img_5.png", "rgb_img_7.png"],
+            [20, 50, 70],
+        ),
+        (
+            "wilds:iwildcam",
+            "extra_unlabeled",
+            _iwildcam_unlabeled_disk_dataset,
+            ["cam_1.png", "cam_3.png", "cam_4.png"],
+            [101, 103, 104],
+        ),
+    ],
+)
+def test_wilds_path_backed_split_resolves_upstream_image_layout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dataset_name: str,
+    split: str,
+    build,
+    expected_files: list[str],
+    expected_values: list[int],
+) -> None:
+    disk_ds = build(tmp_path / "data")
+    monkeypatch.setitem(
+        sys.modules,
+        "wilds",
+        types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
+    )
+
+    (src,) = load_wilds_vision_splits(
+        dataset_name, [split], data_dir=tmp_path / "cache"
+    )
+
+    assert src.is_path_backed is True
+    assert [
+        src.get_record_metadata(i)["filename"] for i in range(len(src))
+    ] == expected_files
+    assert [int(src[i]["image"][0, 0, 0]) for i in range(len(src))] == expected_values
+
+
+@pytest.mark.parametrize(
+    ("limits", "pattern"),
+    [
+        ({"max_dim": 4}, r"wilds:camelyon17:train\[7\] dimensions 6x5 exceed"),
+        ({"max_pixels": 29}, r"wilds:camelyon17:train\[7\] has 30 decoded pixels"),
+    ],
+)
+def test_wilds_in_memory_source_enforces_configured_dimension_caps(
+    limits: dict[str, int], pattern: str
+) -> None:
+    def build(**caps: int) -> WILDSVisionRecordSource:
+        return WILDSVisionRecordSource(
+            dataset_name="camelyon17",
+            split="train",
+            split_scheme="official",
+            version="1.0",
+            wilds_indices=np.asarray([3, 7], dtype=np.int64),
+            metadata_rows=[{"wilds_index": 3}, {"wilds_index": 7}],
+            images=[
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                np.zeros((5, 6, 3), dtype=np.uint8),
             ],
+            **caps,
+        )
+
+    with pytest.raises(ValueError, match=pattern):
+        build(**limits)
+
+    src = build(max_dim=6, max_pixels=30)
+    assert src[1]["image"].shape == (5, 6, 3)
+
+
+def test_v2_wilds_in_memory_fmow_source_metadata_numeric_only_vs_full_in_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_fmow_source(monkeypatch)
+    (src,) = load_wilds_vision_splits(
+        "wilds:fmow?source_metadata=location_id,timestamp",
+        ["train"],
+    )
+    assert src.is_path_backed is False
+
+    schema = BatchSchema(
+        {
+            "image": ArraySpec((None, 8, 8, 3), "uint8"),
+            "label": ArraySpec((None,), "int64"),
+            "worker_pid": ArraySpec((None,), "int64"),
+        }
+    )
+    plan = PipelinePlan(
+        host=HostStage(preprocess=(_WILDSWorkerIsolationAuditTransform(),)),
+        device=_WILDSNoopDeviceTransform(),
+        host_schema=schema,
+        device_schema=schema,
+    )
+
+    # numeric_only omits string wilds_source while preserving wilds_index + wilds
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            num_workers=2,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        batch = next(iter(host_iter))
+        assert "wilds_source" not in batch["metadata"]
+        assert "wilds_index" in batch["metadata"]
+
+    # full metadata is joined on main thread without crossing worker IPC
+    with build_host_iterator(
+        src,
+        plan,
+        loader_options=LoaderOptions(
+            global_batch_size=2, mode="eval", num_workers=2, metadata_mode="full"
+        ),
+        topology=TopologySpec(),
+        epoch=0,
+    ) as host_iter:
+        batch = next(iter(host_iter))
+        assert (
+            batch["metadata"]["wilds_source"]["location_id"][0]
+            == "oil_or_gas_facility_42"
+        )
+        assert (
+            batch["metadata"]["wilds_source"]["timestamp"][0]
+            == "2012-03-04T05:06:07.890Z"
         )

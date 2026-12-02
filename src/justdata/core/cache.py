@@ -1,270 +1,647 @@
-"""Bounded, identity-checked caches for deterministic pipeline stages."""
+"""Eager, auto-gated, stage-typed Arrow IPC v2 disk caches (JAX- and grain-free)."""
 
 from __future__ import annotations
 
-import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import KW_ONLY, dataclass, fields, is_dataclass, replace
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-import tensorflow as tf
-
-from justdata.core._records import (
-    RECORDS_FILE,
-    file_sha256,
-    parse_example_fn,
-    read_examples,
-    serialize_example,
+from justdata.core._storage import (
+    CACHE_SCHEMA_V2,
+    MANIFEST_FILE,
+    ArrowRecordStore,
+    ArrowRecordWriter,
+    StorageError,
+    detect_v1_artifact,
+    verify_store,
 )
-from justdata.core.config_resolution import is_positive_int
-from justdata.core.executed_config import canonical_config_json
+from justdata.core.executed_config import (
+    canonical_config_json,
+    canonical_config_sha256,
+    normalize_backend_versions,
+)
+from justdata.core.protocols import (
+    HOST_CUTPOINTS,
+    DeviceOp,
+    HostTransform,
+    RecordSource,
+    ResolvedCutpoint,
+)
+from justdata.core.specs import (
+    LoaderOptions,
+    PipelinePlan,
+    TopologySpec,
+)
+
+CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_frontend"]
+
+_VALID_CUTPOINTS: frozenset[str] = frozenset(get_args(CacheCutpoint))
+_HOST_CUTPOINTS: frozenset[str] = frozenset(HOST_CUTPOINTS)
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_nonnegative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 class CacheError(RuntimeError):
-    """A protected cache cannot be built or safely reused."""
+    """Structured error raised when a v2 cache cannot be built or safely reused."""
 
-    def __init__(self, code: str, path: str, message: str):
+    def __init__(self, code: str, path: str | os.PathLike[str], message: str) -> None:
         self.code = code
-        self.path = path
+        self.path = os.fspath(path)
         super().__init__(message)
 
 
+@dataclass(frozen=True)
 class CachePolicy:
-    """Opt in to finite, deterministic file caches.
+    """Eager, quota-bounded, stage-typed local-SSD cache configuration."""
 
-    ``input_identity`` must identify the ordered source contents. Inventory
-    loading supplies its verified manifest identity when this is omitted.
+    path: Path | str
+    _: KW_ONLY
+    cutpoint: CacheCutpoint = "auto"
+    max_bytes: int
+    max_examples: int
+    mmap: bool = True
+    allow_stochastic_freeze: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, (str, os.PathLike)):
+            raise TypeError("CachePolicy.path must be a string or PathLike.")
+        raw_path = os.fspath(self.path)
+        if not raw_path:
+            raise ValueError("CachePolicy.path must be non-empty.")
+        object.__setattr__(self, "path", Path(raw_path))
+
+        if self.cutpoint not in _VALID_CUTPOINTS:
+            raise ValueError(
+                f"CachePolicy.cutpoint must be one of {sorted(_VALID_CUTPOINTS)}; "
+                f"got {self.cutpoint!r}."
+            )
+        if not _is_positive_int(self.max_bytes):
+            raise ValueError(
+                f"CachePolicy.max_bytes must be a positive integer; got {self.max_bytes!r}."
+            )
+        if not _is_positive_int(self.max_examples):
+            raise ValueError(
+                f"CachePolicy.max_examples must be a positive integer; got {self.max_examples!r}."
+            )
+        if not isinstance(self.mmap, bool):
+            raise TypeError("CachePolicy.mmap must be a boolean.")
+        if not isinstance(self.allow_stochastic_freeze, bool):
+            raise TypeError("CachePolicy.allow_stochastic_freeze must be a boolean.")
+
+
+def _corruption_base_cache(cache: CachePolicy | None) -> CachePolicy | None:
+    """Return the policy every per-corruption ``load()`` of one builder call shares.
+
+    Corruption builders prepend the corruption to ``HostStage.augment``, so only the
+    ``"host_preprocessed"`` fingerprint is independent of the corruption and severity;
+    any later cutpoint would give each corruption a different fingerprint at one path.
     """
+    if cache is None:
+        return None
+    if not isinstance(cache, CachePolicy):
+        raise TypeError(
+            f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
+        )
+    if cache.cutpoint == "auto":
+        return replace(cache, cutpoint="host_preprocessed")
+    if cache.cutpoint != "host_preprocessed":
+        raise ValueError(
+            "Corruption datasets share one corruption-independent base cache and "
+            "accept only cutpoint='auto' or 'host_preprocessed'; "
+            f"got {cache.cutpoint!r}."
+        )
+    return cache
 
-    def __init__(
-        self,
-        *,
-        input_identity: str | None = None,
-        max_bytes: int,
-        max_examples: int,
-        materialization: Literal["lazy", "eager"] = "lazy",
-        callbacks_are_deterministic: bool = False,
+
+def _detect_pre_frontend_stochastic_device_op(plan: PipelinePlan) -> bool:
+    """Inspect ``plan.device.ops`` when present to detect stochastic ops at/before ``device_frontend``."""
+    ops = getattr(plan.device, "ops", None)
+    if ops is None:
+        return False
+    for op in ops:
+        if bool(getattr(op, "is_stochastic", False)):
+            return True
+        if getattr(op, "cutpoint", None) == "device_frontend":
+            return False
+    return False
+
+
+def resolve_cache_cutpoint(
+    plan: PipelinePlan,
+    policy: CachePolicy,
+    *,
+    has_pre_frontend_stochastic_device_op: bool = False,
+) -> tuple[str, bool]:
+    """Resolve ``policy.cutpoint`` against ``plan`` stochasticity boundaries.
+
+    Returns ``(resolved_cutpoint, froze_stochastic)``. Raises
+    ``CacheError(code="stochastic_upstream")`` when caching would freeze an upstream
+    stochastic op without ``policy.allow_stochastic_freeze=True``.
+    """
+    if not isinstance(plan, PipelinePlan):
+        raise TypeError("plan must be a PipelinePlan.")
+    if not isinstance(policy, CachePolicy):
+        raise TypeError("policy must be a CachePolicy.")
+
+    supported = set(plan.supported_cutpoints)
+    preprocess_stochastic = plan.host.is_preprocess_stochastic
+    augment_stochastic = plan.host.is_augment_stochastic
+    device_pre_frontend_stochastic = (
+        has_pre_frontend_stochastic_device_op
+        or _detect_pre_frontend_stochastic_device_op(plan)
+    )
+
+    if policy.cutpoint == "auto":
+        if preprocess_stochastic:
+            if not policy.allow_stochastic_freeze:
+                raise CacheError(
+                    "stochastic_upstream",
+                    policy.path,
+                    "host_preprocess contains a stochastic transform; set "
+                    "allow_stochastic_freeze=True to freeze epoch 0.",
+                )
+            if "host_preprocessed" in supported:
+                return "host_preprocessed", True
+            if plan.supported_cutpoints:
+                return plan.supported_cutpoints[0], True
+            raise CacheError(
+                "invalid_cutpoint",
+                policy.path,
+                "PipelinePlan declares no supported cache cutpoints.",
+            )
+        if augment_stochastic:
+            if "host_preprocessed" not in supported:
+                raise CacheError(
+                    "invalid_cutpoint",
+                    policy.path,
+                    "host_augment is stochastic, but 'host_preprocessed' is not in "
+                    f"supported_cutpoints={plan.supported_cutpoints!r}.",
+                )
+            return "host_preprocessed", False
+        if "device_frontend" in supported and not device_pre_frontend_stochastic:
+            return "device_frontend", False
+        if "host_ready" in supported:
+            return "host_ready", False
+        if "host_preprocessed" in supported:
+            return "host_preprocessed", False
+        raise CacheError(
+            "invalid_cutpoint",
+            policy.path,
+            f"PipelinePlan declares no usable cache cutpoint: {plan.supported_cutpoints!r}.",
+        )
+
+    requested = policy.cutpoint
+    if requested not in supported:
+        raise CacheError(
+            "invalid_cutpoint",
+            policy.path,
+            f"Cutpoint {requested!r} is not supported by this pipeline plan "
+            f"(supported: {plan.supported_cutpoints!r}).",
+        )
+
+    if requested == "host_preprocessed":
+        upstream_stochastic = preprocess_stochastic
+    elif requested == "host_ready":
+        upstream_stochastic = preprocess_stochastic or augment_stochastic
+    else:  # "device_frontend"
+        upstream_stochastic = (
+            preprocess_stochastic
+            or augment_stochastic
+            or device_pre_frontend_stochastic
+        )
+
+    if upstream_stochastic:
+        if not policy.allow_stochastic_freeze:
+            raise CacheError(
+                "stochastic_upstream",
+                policy.path,
+                f"Cutpoint {requested!r} is downstream of a stochastic transform; "
+                "set allow_stochastic_freeze=True to freeze epoch 0.",
+            )
+        return requested, True
+    return requested, False
+
+
+def _describe_transform(op: Any) -> dict[str, Any]:
+    descriptor: dict[str, Any] = {
+        "type": f"{type(op).__module__}.{type(op).__qualname__}",
+        "is_stochastic": bool(getattr(op, "is_stochastic", False)),
+    }
+    scope = getattr(op, "scope", None)
+    if scope is not None:
+        descriptor["scope"] = scope
+    cutpoint = getattr(op, "cutpoint", None)
+    if cutpoint is not None:
+        descriptor["cutpoint"] = cutpoint
+    if hasattr(op, "to_dict") and callable(op.to_dict):
+        descriptor["config"] = op.to_dict()
+    elif is_dataclass(op) and not isinstance(op, type):
+        descriptor["config"] = {f.name: getattr(op, f.name) for f in fields(op)}
+    return descriptor
+
+
+def describe_upstream_host_plan(
+    plan: PipelinePlan,
+    resolved_cutpoint: str,
+    *,
+    device_ops: Sequence[DeviceOp] = (),
+) -> str:
+    """Return canonical JSON describing the stages up to ``resolved_cutpoint``.
+
+    This is the ``upstream_stage_plan_json`` that ``justdata.load`` fingerprints.
+    ``"device_frontend"`` also requires ``device_ops``, the device ops through the
+    frontend cutpoint (``DeviceStage.prefix_through("device_frontend").ops``),
+    because JAX-free core cannot slice the device stage itself.
+    """
+    if resolved_cutpoint == "host_preprocessed":
+        host_ops: tuple[HostTransform, ...] = plan.host.preprocess
+    elif resolved_cutpoint in {
+        "host_ready",
+        "device_frontend",
+        "spectrogram_eval_full",
+    }:
+        host_ops = (*plan.host.preprocess, *plan.host.augment)
+    else:
+        raise ValueError(f"Unknown cutpoint: {resolved_cutpoint!r}.")
+    descriptor: dict[str, Any] = {
+        "cutpoint": resolved_cutpoint,
+        "host_ops": [_describe_transform(op) for op in host_ops],
+    }
+    if resolved_cutpoint == "device_frontend":
+        if not device_ops:
+            raise ValueError(
+                "A 'device_frontend' plan description requires the device ops "
+                "through the frontend cutpoint (`device_ops`)."
+            )
+        descriptor["device_ops"] = [_describe_transform(op) for op in device_ops]
+    elif resolved_cutpoint == "spectrogram_eval_full":
+        descriptor["device_ops"] = [_describe_transform(op) for op in device_ops]
+    elif device_ops:
+        raise ValueError(
+            f"`device_ops` only applies to 'device_frontend', not {resolved_cutpoint!r}."
+        )
+    return canonical_config_json(descriptor)
+
+
+def compute_cache_fingerprint(
+    *,
+    source_digest: str,
+    pre_filter_digest: str | None,
+    upstream_stage_plan_json: str | Mapping[str, Any],
+    upstream_backend_versions: Mapping[str, str],
+    cutpoint: str | None = None,
+    froze_stochastic: bool = False,
+    run_seed: int | None = None,
+    view: int | None = None,
+) -> str:
+    """Compute a narrow SHA-256 fingerprint over upstream inputs and stage plan only.
+
+    Changing training seed, view, worker count, batch size, device count, or downstream
+    augmentations never invalidates a deterministic cache. When ``froze_stochastic=True``,
+    ``(run_seed, 0, view)`` is bound into the fingerprint because eager materialization
+    freezes epoch ``0``.
+    """
+    if not isinstance(source_digest, str) or not source_digest:
+        raise ValueError("source_digest must be a non-empty string.")
+    if pre_filter_digest is not None and (
+        not isinstance(pre_filter_digest, str) or not pre_filter_digest
     ):
-        for name, value in (("max_bytes", max_bytes), ("max_examples", max_examples)):
-            if not is_positive_int(value):
-                raise ValueError(f"{name} must be a positive integer")
-        if input_identity is not None and (
-            not isinstance(input_identity, str) or not input_identity
-        ):
-            raise ValueError("input_identity must be a nonempty string")
-        if materialization not in {"lazy", "eager"}:
-            raise ValueError("materialization must be 'lazy' or 'eager'")
-        if not isinstance(callbacks_are_deterministic, bool):
-            raise TypeError("callbacks_are_deterministic must be boolean")
-        self.input_identity = input_identity
-        self.max_bytes = max_bytes
-        self.max_examples = max_examples
-        self.materialization = materialization
-        self.callbacks_are_deterministic = callbacks_are_deterministic
-        self._paths: dict[str, Path] = {}
-        self._failures: dict[str, dict[str, Any]] = {}
+        raise ValueError("pre_filter_digest must be a non-empty string or None.")
+    if isinstance(upstream_stage_plan_json, Mapping):
+        plan_json = canonical_config_json(upstream_stage_plan_json)
+    elif isinstance(upstream_stage_plan_json, str) and upstream_stage_plan_json:
+        plan_json = upstream_stage_plan_json
+    else:
+        raise TypeError(
+            "upstream_stage_plan_json must be a non-empty JSON string or mapping."
+        )
+    normalized_versions = normalize_backend_versions(
+        upstream_backend_versions, label="upstream_backend_versions"
+    )
 
-    def status(self, stage: str) -> dict[str, Any] | None:
-        """Inspect the most recently bound path for a cache stage."""
-        path = self._paths.get(stage)
-        if path is None:
+    payload: dict[str, Any] = {
+        "schema": CACHE_SCHEMA_V2,
+        "source_digest": source_digest,
+        "pre_filter_digest": pre_filter_digest,
+        "upstream_stage_plan_json": plan_json,
+        "upstream_backend_versions": normalized_versions,
+    }
+    if cutpoint is not None:
+        payload["cutpoint"] = cutpoint
+
+    if froze_stochastic:
+        if not _is_nonnegative_int(run_seed) or not _is_nonnegative_int(view):
+            raise ValueError(
+                "froze_stochastic=True requires non-negative integer run_seed and view."
+            )
+        payload["stochastic_freeze"] = {
+            "run_seed": run_seed,
+            "epoch": 0,
+            "view": view,
+        }
+
+    return canonical_config_sha256(payload)
+
+
+def open_cached_store(
+    policy: CachePolicy,
+    *,
+    expected_fingerprint: str,
+) -> ArrowRecordStore | None:
+    """Validate and open a completed v2 cache using fast O(1) main-process checks.
+
+    Returns ``None`` on cache miss. Raises ``CacheError`` on v1 artifacts
+    (``"unsupported_v1_format"``), fingerprint mismatch (``"incompatible"``), quota
+    violation (``"quota_exceeded"``), or corrupt cache directories (``"corrupt"``).
+    """
+    if not isinstance(policy, CachePolicy):
+        raise TypeError("policy must be a CachePolicy.")
+    if not isinstance(expected_fingerprint, str) or not expected_fingerprint:
+        raise ValueError("expected_fingerprint must be a non-empty string.")
+
+    root = Path(policy.path).absolute()
+    v1_reason = detect_v1_artifact(root)
+    if v1_reason is not None:
+        raise CacheError("unsupported_v1_format", root, v1_reason)
+
+    if not root.exists():
+        return None
+
+    try:
+        store = ArrowRecordStore.open(
+            root,
+            expected_schema=CACHE_SCHEMA_V2,
+            mmap=policy.mmap,
+            verify_sha256=False,
+        )
+    except StorageError as exc:
+        if exc.code == "unsupported_v1_format":
+            raise CacheError("unsupported_v1_format", root, exc.message) from exc
+        if exc.code == "missing_artifact":
             return None
-        status = inspect_cache(path)
-        if stage in self._failures:
-            return status | self._failures[stage]
-        return status
+        raise CacheError("corrupt", root, exc.message) from exc
+
+    if store.fingerprint != expected_fingerprint:
+        store.close()
+        raise CacheError(
+            "incompatible",
+            root,
+            f"Cache at {root} has a different fingerprint (upstream inputs or stages changed).",
+        )
+
+    total_bytes = store.manifest.records_bytes + store.manifest.metadata_bytes
+    if store.count > policy.max_examples or total_bytes > policy.max_bytes:
+        store.close()
+        raise CacheError(
+            "quota_exceeded",
+            root,
+            f"Existing cache at {root} ({store.count} examples, {total_bytes} bytes) "
+            f"exceeds quota (max_examples={policy.max_examples}, max_bytes={policy.max_bytes}).",
+        )
+    return store
 
 
-def _canonical_bytes(value: dict) -> bytes:
-    return canonical_config_json(value).encode("utf-8")
+def translate_cache_storage_error(
+    exc: StorageError,
+    *,
+    path: Path,
+    topology: TopologySpec,
+) -> CacheError:
+    """Map a ``StorageError`` raised during cache materialization into a ``CacheError``."""
+    if exc.code == "unsupported_v1_format":
+        return CacheError("unsupported_v1_format", path, exc.message)
+    if exc.code == "concurrent_build":
+        if topology.process_count > 1:
+            return CacheError(
+                "concurrent_multihost_build",
+                path,
+                f"Multiple hosts missed simultaneously on shared cache path {path}; "
+                "pre-materialize once or use node-local SSD.",
+            )
+        return CacheError(
+            "concurrent_multihost_build",
+            path,
+            f"Another writer currently holds the cache lock for {path}.",
+        )
+    if exc.code == "quota_exceeded":
+        return CacheError("quota_exceeded", path, exc.message)
+    if exc.code == "invalid_path":
+        return CacheError("invalid_path", path, exc.message)
+    return CacheError("corrupt", path, exc.message)
 
 
-def inspect_cache(path: str | os.PathLike) -> dict[str, Any]:
-    """Report persisted completion without opening source datasets."""
+def _materialize_cache_store(
+    policy: CachePolicy,
+    *,
+    fingerprint: str,
+    topology: TopologySpec,
+    populate_writer: Callable[[ArrowRecordWriter], None],
+    open_store_fn: Callable[..., ArrowRecordStore | None] = open_cached_store,
+) -> ArrowRecordStore:
+    """Shared double-checked ``ArrowRecordWriter`` lifecycle for host and device caches."""
+    root = Path(policy.path).absolute()
+    existing = open_store_fn(policy, expected_fingerprint=fingerprint)
+    if existing is not None:
+        return existing
+
+    if not root.parent.is_dir():
+        raise CacheError(
+            "invalid_path",
+            root,
+            f"Cache parent directory does not exist: {root.parent}",
+        )
+
+    try:
+        with ArrowRecordWriter(
+            root,
+            schema=CACHE_SCHEMA_V2,
+            fingerprint=fingerprint,
+            max_examples=policy.max_examples,
+            max_bytes=policy.max_bytes,
+            reject_if_exists=False,
+        ) as writer:
+            # Re-check after acquiring the exclusive build lock in case another writer
+            # published an identical cache while we were checking.
+            existing = open_store_fn(policy, expected_fingerprint=fingerprint)
+            if existing is not None:
+                writer.abort()
+                return existing
+            populate_writer(writer)
+            writer.commit()
+    except CacheError:
+        raise
+    except StorageError as exc:
+        raise translate_cache_storage_error(exc, path=root, topology=topology) from exc
+
+    return ArrowRecordStore.open(
+        root,
+        expected_schema=CACHE_SCHEMA_V2,
+        mmap=policy.mmap,
+        verify_sha256=False,
+    )
+
+
+def _stream_canonical_host_records(
+    source: RecordSource,
+    transforms: Sequence[HostTransform],
+    *,
+    loader_options: LoaderOptions,
+    estimated_shm_record_bytes: int | None = None,
+) -> Iterator[dict[str, Any]]:
+    # Imported lazily so importing justdata.core.cache stays free of the engine module.
+    from justdata.core.engine import iter_canonical_records
+
+    return iter(
+        iter_canonical_records(
+            source,
+            transforms,
+            num_workers=loader_options.num_workers,
+            per_worker_buffer_size=loader_options.per_worker_buffer_size,
+            intra_op_threads=loader_options.intra_op_threads,
+            run_seed=loader_options.seed,
+            epoch=0,
+            view=loader_options.view,
+            estimated_shm_record_bytes=estimated_shm_record_bytes,
+        )
+    )
+
+
+def materialize_host_cache(
+    source: RecordSource,
+    plan: PipelinePlan,
+    policy: CachePolicy,
+    *,
+    resolved_cutpoint: str,
+    fingerprint: str,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    froze_stochastic: bool = False,
+) -> ArrowRecordStore:
+    """Eagerly materialize a host-cutpoint Arrow IPC v2 cache in canonical ``0..N-1`` order."""
+    if not isinstance(source, RecordSource):
+        raise TypeError("source must implement RecordSource.")
+    if not isinstance(plan, PipelinePlan):
+        raise TypeError("plan must be a PipelinePlan.")
+    if not isinstance(policy, CachePolicy):
+        raise TypeError("policy must be a CachePolicy.")
+    if resolved_cutpoint not in _HOST_CUTPOINTS:
+        raise ValueError(
+            f"materialize_host_cache only supports {sorted(_HOST_CUTPOINTS)}; "
+            f"got {resolved_cutpoint!r}."
+        )
+    if not isinstance(loader_options, LoaderOptions):
+        raise TypeError("loader_options must be a LoaderOptions.")
+    if not isinstance(topology, TopologySpec):
+        raise TypeError("topology must be a TopologySpec.")
+    if not isinstance(froze_stochastic, bool):
+        raise TypeError("froze_stochastic must be a boolean.")
+
+    transforms: tuple[HostTransform, ...] = (
+        plan.host.preprocess
+        if resolved_cutpoint == "host_preprocessed"
+        else (*plan.host.preprocess, *plan.host.augment)
+    )
+    root = Path(policy.path).absolute()
+    if (
+        froze_stochastic or any(op.is_stochastic for op in transforms)
+    ) and not policy.allow_stochastic_freeze:
+        raise CacheError(
+            "stochastic_upstream",
+            root,
+            f"Cutpoint {resolved_cutpoint!r} freezes a stochastic host transform; "
+            "set allow_stochastic_freeze=True to freeze epoch 0.",
+        )
+
+    est_shm_record_bytes: int | None = None
+    if resolved_cutpoint == "host_ready":
+        from justdata.core.engine import _has_dynamic_shm_leaf, estimate_shm_batch_bytes
+
+        if not _has_dynamic_shm_leaf(plan.host_schema):
+            est_shm_record_bytes = estimate_shm_batch_bytes(plan.host_schema, 1)
+
+    def _populate(writer: ArrowRecordWriter) -> None:
+        records = _stream_canonical_host_records(
+            source,
+            transforms,
+            loader_options=loader_options,
+            estimated_shm_record_bytes=est_shm_record_bytes,
+        )
+        try:
+            for sample in records:
+                writer.write(sample)
+        finally:
+            close_fn = getattr(records, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+    return _materialize_cache_store(
+        policy,
+        fingerprint=fingerprint,
+        topology=topology,
+        populate_writer=_populate,
+        open_store_fn=open_cached_store,
+    )
+
+
+def inspect_cache(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Verify a v2 cache directory with full SHA-256 checks without opening sources."""
     root = Path(path)
     if not root.exists():
         return {"state": "missing", "path": os.fspath(root)}
-    manifest_path = root / "manifest.json"
-    if not manifest_path.is_file():
-        result = {"state": "incomplete", "path": os.fspath(root)}
-        failure_path = root / "failure.json"
-        if failure_path.is_file():
-            try:
-                failure = json.loads(failure_path.read_text())
-                result.update(
-                    {
-                        name: failure[name]
-                        for name in ("failure_code", "reason")
-                        if isinstance(failure.get(name), str)
-                    }
-                )
-            except (OSError, ValueError, TypeError):
-                result["failure_code"] = "unreadable_failure_record"
-        data = root / RECORDS_FILE
-        if data.is_file():
-            result["bytes"] = data.stat().st_size
-        return result
+
+    v1_reason = detect_v1_artifact(root)
+    if v1_reason is not None:
+        return {"state": "unsupported_v1_format", "path": os.fspath(root)}
+
+    if root.is_dir() and not (root / MANIFEST_FILE).is_file():
+        return {"state": "incomplete", "path": os.fspath(root)}
+
     try:
-        manifest = json.loads(manifest_path.read_text())
-        if manifest.get("schema") != "justdata.cache.v1":
-            raise ValueError("unknown manifest schema")
-        if not isinstance(manifest.get("count"), int) or manifest["count"] < 0:
-            raise ValueError("invalid record count")
-        if not isinstance(manifest.get("bytes"), int) or manifest["bytes"] < 0:
-            raise ValueError("invalid byte count")
-        data = root / RECORDS_FILE
-        if (
-            data.stat().st_size != manifest["bytes"]
-            or file_sha256(data) != manifest["sha256"]
-        ):
-            raise ValueError("record checksum mismatch")
-        return {
-            "state": "complete",
-            "path": os.fspath(root),
-            "fingerprint": manifest["fingerprint"],
-            "count": manifest["count"],
-            "bytes": manifest["bytes"],
-        }
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return {"state": "corrupt", "path": os.fspath(root), "reason": str(exc)}
-
-
-def protected_cache(
-    ds: tf.data.Dataset,
-    path: str | os.PathLike,
-    *,
-    stage: str,
-    policy: CachePolicy,
-    fingerprint: str,
-) -> tf.data.Dataset:
-    """Cache one deterministic stage with exclusive, atomic completion."""
-    root = Path(path).absolute()
-    policy._paths[stage] = root
-    policy._failures.pop(stage, None)
-    if not root.parent.is_dir():
-        raise CacheError("invalid_path", os.fspath(root), "Cache parent must exist.")
-    signature = ds.element_spec
-    if not all(
-        isinstance(spec, tf.TensorSpec) and spec.shape.rank is not None
-        for spec in tf.nest.flatten(signature)
-    ):
-        raise CacheError(
-            "invalid_schema", os.fspath(root), "Cache needs known-rank tensor leaves."
+        manifest = verify_store(
+            root,
+            expected_schema=CACHE_SCHEMA_V2,
+            verify_sha256=True,
         )
-    schema = tf.nest.map_structure(
-        lambda spec: {"dtype": spec.dtype.name, "shape": spec.shape.as_list()},
-        signature,
-    )
-    schema_bytes = _canonical_bytes({"element_spec": schema})
+    except StorageError as exc:
+        if exc.code == "unsupported_v1_format":
+            return {"state": "unsupported_v1_format", "path": os.fspath(root)}
+        if exc.code == "missing_artifact":
+            return {"state": "missing", "path": os.fspath(root)}
+        return {
+            "state": "corrupt",
+            "path": os.fspath(root),
+            "reason": exc.message,
+        }
 
-    def check_compatible(complete: dict[str, Any]) -> None:
-        if (
-            complete["fingerprint"] != fingerprint
-            or (root / "schema.json").read_bytes() != schema_bytes
-        ):
-            raise CacheError(
-                "incompatible", os.fspath(root), "Cache identity or schema changed."
-            )
-
-    existing = inspect_cache(root)
-    if existing["state"] != "missing":
-        if existing["state"] != "complete":
-            raise CacheError(
-                existing["state"], os.fspath(root), "Cache is incomplete or corrupt."
-            )
-        check_compatible(existing)
-        if (
-            existing["count"] > policy.max_examples
-            or existing["bytes"] > policy.max_bytes
-        ):
-            raise CacheError(
-                "quota_exceeded", os.fspath(root), "Existing cache exceeds limits."
-            )
-        return read_examples(root, signature, existing["count"])
-
-    def records():
-        current = inspect_cache(root)
-        if current["state"] == "complete":
-            check_compatible(current)
-            for serialized in tf.data.TFRecordDataset(os.fspath(root / RECORDS_FILE)):
-                yield serialized.numpy()
-            return
-        try:
-            root.mkdir()
-        except FileExistsError as exc:
-            error = CacheError(
-                "incomplete", os.fspath(root), "Another writer owns this path."
-            )
-            policy._failures[stage] = {
-                "failure_code": error.code,
-                "reason": str(error),
-            }
-            raise error from exc
-        count = 0
-        size = 0
-        try:
-            (root / "schema.json").write_bytes(schema_bytes)
-            with tf.io.TFRecordWriter(os.fspath(root / RECORDS_FILE)) as writer:
-                for sample in ds:
-                    serialized = serialize_example(sample)
-                    count += 1
-                    size += len(serialized) + 16
-                    if count > policy.max_examples or size > policy.max_bytes:
-                        raise CacheError(
-                            "quota_exceeded", os.fspath(root), "Cache limit exceeded."
-                        )
-                    writer.write(serialized)
-                    yield serialized
-            data = root / RECORDS_FILE
-            actual_size = data.stat().st_size
-            if actual_size > policy.max_bytes:
-                raise CacheError(
-                    "quota_exceeded", os.fspath(root), "Cache byte limit exceeded."
-                )
-            manifest = {
-                "schema": "justdata.cache.v1",
-                "fingerprint": fingerprint,
-                "count": count,
-                "bytes": actual_size,
-                "sha256": file_sha256(data),
-            }
-            pending = root / "manifest.pending"
-            pending.write_bytes(_canonical_bytes(manifest))
-            pending.replace(root / "manifest.json")
-        except Exception as exc:
-            code = (
-                exc.code
-                if isinstance(exc, CacheError)
-                else (
-                    "resource_exhausted"
-                    if isinstance(exc, tf.errors.ResourceExhaustedError)
-                    else "source_or_io_failed"
-                )
-            )
-            policy._failures[stage] = {"failure_code": code, "reason": str(exc)}
-            try:
-                (root / "failure.json").write_bytes(
-                    _canonical_bytes(policy._failures[stage])
-                )
-            except OSError:
-                pass
-            if isinstance(exc, CacheError):
-                raise
-            raise CacheError(
-                code, os.fspath(root), "Cache construction failed."
-            ) from exc
-
-    if policy.materialization == "eager":
-        for _ in records():
-            pass
-        return read_examples(root, signature, count=inspect_cache(root)["count"])
-
-    encoded = tf.data.Dataset.from_generator(
-        records, output_signature=tf.TensorSpec([], tf.string)
-    )
-    return encoded.map(
-        parse_example_fn(signature), num_parallel_calls=1, deterministic=True
-    )
+    return {
+        "state": "complete",
+        "path": os.fspath(root),
+        "schema": manifest.schema,
+        "fingerprint": manifest.fingerprint,
+        "count": manifest.count,
+        "records_bytes": manifest.records_bytes,
+        "metadata_bytes": manifest.metadata_bytes,
+        "bytes": manifest.records_bytes + manifest.metadata_bytes,
+    }
 
 
-__all__ = ["CacheError", "CachePolicy", "inspect_cache"]
+__all__ = [
+    "CacheCutpoint",
+    "CacheError",
+    "CachePolicy",
+    "ResolvedCutpoint",
+    "compute_cache_fingerprint",
+    "describe_upstream_host_plan",
+    "inspect_cache",
+    "materialize_host_cache",
+    "open_cached_store",
+    "resolve_cache_cutpoint",
+]

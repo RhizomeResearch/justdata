@@ -1,18 +1,42 @@
+"""Load a Hugging Face vision dataset using the hf: URI source."""
+
+from __future__ import annotations
+
+import argparse
+
+import justdata
+from justdata.core.specs import LoaderOptions
 import justdata.vision  # noqa: F401
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.vision.specs import VisionClassificationSpec
 
 
-pipeline = get_pipeline(dataset="cifar10")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-ds, n = load_ds(
-    dataset_names_arg=["hf:cifar10"],
-    splits_arg={"hf:cifar10": ["train"]},
-    dataset_type="train",
-    batch_size=128,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    cache_dataset=False,
-    metadata_mode="numeric_only",
-)
+    spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
+    bundle = justdata.load(
+        "hf:cifar10?image_column=img",
+        "train",
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="train",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+    )
+    print(bundle.describe())
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+    print(
+        f"batches={bundle.cardinality} image={tuple(first['image'].shape)} "
+        f"label={tuple(first['label'].shape)}"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -3,6 +3,12 @@
 Golden tests compare `justdata` with pinned external reference implementations. They certify numerical compatibility
 that ordinary shape and smoke tests cannot establish.
 
+In v2.0, all five certified acoustic frontend families run in pure JAX (`justdata.acoustic.device.frontends` and
+`justdata.acoustic.device.compat`) with `precision=jax.lax.Precision.HIGHEST` on spectrum-by-mel and DCT matmuls to
+prevent Ampere/TPU TF32 drift, and are verified against the **unmodified** external-oracle `.npz`/`.json` fixtures and
+tolerances under `tests/acoustic/golden/`. Vision Poisson seamless cloning runs in pure NumPy `np.float64`
+(`justdata.vision.host.poisson.seamless_clone`) and is verified against pinned `opencv-python-headless`.
+
 ## Certification levels
 
 - **Declared**: the intended external contract is documented, but no checked-in oracle proves it.
@@ -18,8 +24,9 @@ checkpoint or logits compatibility.
 Golden fixtures must satisfy all of these rules:
 
 - The oracle is produced by a pinned external implementation, never by `justdata`.
-- Inputs are deterministic synthetic waveforms from `tests/acoustic/golden/corpus.npz`; no copyrighted source audio is
-  stored.
+- Inputs are deterministic synthetic waveforms, never copyrighted source audio. Most families read them from
+  `tests/acoustic/golden/corpus.npz`. AST synthesizes its own two-tone 16 kHz waveform in `generate_ast_golden.py` and
+  stores it in each fixture's `waveform` array.
 - Each compressed fixture is at most 2 MiB, and the complete acoustic golden directory should remain below 5 MiB.
 - Metadata records schema version, source repository and 40-character revision, source path, license, dependency
   versions, tensor layout, hashes, tolerances, and a numerical-tolerance rationale.
@@ -28,17 +35,17 @@ Golden fixtures must satisfy all of these rules:
 - A frontend or preset-hash semantic change requires external regeneration and recertification. Updating an oracle
   solely from changed `justdata` output is forbidden.
 
-Each family README contains its regeneration command. First regenerate the shared corpus when the waveform recipe
-intentionally changes:
+Each family README contains its regeneration command. When the shared waveform recipe intentionally changes, regenerate
+the corpus first; AST does not use it:
 
 ```bash
-python tests/acoustic/golden/generate_corpus.py
+uv run python tests/acoustic/golden/generate_corpus.py
 ```
 
 ## Acoustic certification index
 
 | Family                | Frontend status | Logits status | External authority                                                                   |
-| --------------------- | --------------- | ------------- | ------------------------------------------------------------------------------------ |
+| :-------------------- | :-------------- | :------------ | :----------------------------------------------------------------------------------- |
 | AST                   | Frontend Golden | Declared      | YuanGongND/ast + Torchaudio Kaldi fbank                                              |
 | EfficientAT / DyMN    | Frontend Golden | Declared      | fschmid56/EfficientAT `AugmentMelSTFT`                                               |
 | PaSST                 | Frontend Golden | Declared      | kkoutini/PaSST `AugmentMelSTFT`, evaluation without Patchout                         |
@@ -49,29 +56,56 @@ python tests/acoustic/golden/generate_corpus.py
 Logits remain Declared because this repository does not redistribute checkpoints or checkpoint-derived output fixtures.
 The golden tests never download weights.
 
+## Dependency isolation (`[golden]` vs. `[wilds]`)
+
+Base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` contain zero `tensorflow`, `torch`, or `torchcodec` dependencies.
+External-oracle packages (`torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`,
+`opencv-python-headless==5.0.0.93`) are isolated in the opt-in `[golden]` extra.
+
+In `pyproject.toml`, `[tool.uv] conflicts` declares `[golden]` and `[wilds]` mutually exclusive so `[tool.uv.sources]`
+can scope `pytorch-cpu` wheels exclusively to `[golden]` without affecting `[wilds]` or runtime installs. Downstream
+`pip` users installing `justdata[golden]` should pass `--extra-index-url https://download.pytorch.org/whl/cpu` if
+CPU-only PyTorch wheels are desired, because `pip` ignores `[tool.uv.sources]`.
+
 ## Running the suites
 
-Default development and CI remain independent of the golden stack:
+Default development and CI remain completely independent of `torch` and the golden stack:
 
 ```bash
 uv run pytest
 ```
 
-Install and run the optional reference suite with:
+Install and run the optional 26-test golden suite, then restore the zero-`torch` development environment:
 
 ```bash
 uv sync --extra golden
 uv run pytest -o addopts= -m golden --junitxml=golden.xml
-python tests/acoustic/golden/check_report.py golden.xml --expected 26
+uv run python tests/acoustic/golden/check_report.py golden.xml --expected 26
+uv sync
 ```
 
-The report guard requires exactly 26 tests and zero skips. The GitLab golden job is manual because of dependency cost,
-but it is not allowed to fail.
+The report guard requires **exactly 26 tests and zero skips**:
 
-Vision has non-external preset contract tests in `tests/test_vision_preset_contracts.py`; no vision preset currently
-claims a golden certification level.
+- **23 acoustic golden tests**: 17 frontend tests across
+  `tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py` plus 6 fixture-policy tests in
+  `tests/acoustic/test_golden_fixture_policy.py`
+- **3 vision Poisson seamless cloning golden tests** (`tests/test_golden_poisson.py`)
 
-`tests/test_golden_poisson.py` compares `justdata.vision.poisson.seamless_clone` with the pinned
-`opencv-python-headless` `seamlessClone(NORMAL_CLONE)` on deterministic synthetic images, computing the oracle when the
-test runs. OpenCV solves in float32 and justdata in float64, and both truncate, so the test allows one level of
-difference on fewer than 0.1% of pixels.
+The GitLab `golden` job is manual because of dependency cost, but it is not allowed to fail and is required before PyPI
+tag publication.
+
+## Vision golden & contract suites
+
+- `tests/test_golden_poisson.py` compares host `np.float64` `justdata.vision.host.poisson.seamless_clone` against the
+  pinned `opencv-python-headless==5.0.0.93` `cv2.seamlessClone(NORMAL_CLONE)` on three deterministic synthetic image
+  sizes (passing `mask.copy()` because OpenCV 5 mutates the mask array in-place). OpenCV solves in `float32` and
+  `justdata` in `float64`, and both truncate toward zero, so the test allows at most 1 `uint8` level of difference on
+  fewer than 0.1% of pixels.
+- Vision preset contracts live in `tests/test_vision_preset_contracts.py` (validating the 16 classification/SSL vision
+  presets and 5 aliases for `justdata.preset.v2:` hex format, distinctness, round-trip hash stability, normalization,
+  and deterministic eval contracts) and in `tests/test_presets.py` / `tests/test_segmentation_presets.py` (covering the
+  4 dense segmentation presets `kitti_road`, `segmentation_a1`, `segmentation_a2`, and `segmentation_a3`); no vision
+  preset currently claims a golden certification level.
+- Deterministic v1.7.0-vs-v2.0 numerical parity (`float32` scale/norm, `float64` geometry & Welford stats, Pillow
+  `center_crop`, dense replay/restoration, and `2.0.0` corruptions) is verified in the default non-golden suite by
+  `tests/test_v1_numerical_parity.py` against `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.

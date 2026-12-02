@@ -1,7 +1,12 @@
 # AST Golden Fixtures
 
 Run `generate_ast_golden.py` from the project environment after installing the `golden` extra. The reference path uses
-the Python 3.12-compatible Torch/Torchaudio versions locked by this repo.
+the Python 3.12-compatible Torch/Torchaudio versions locked by this repo. Unlike the other families, AST synthesizes its
+own waveform and does not read the shared corpus:
+
+```bash
+python tests/acoustic/golden/ast/generate_ast_golden.py
+```
 
 The generated `.npz` files are intentionally small and contain:
 

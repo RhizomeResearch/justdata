@@ -1,15 +1,26 @@
+"""Lazy picklable host RecordSource contracts for local audio, DCASE 2025, and vision files."""
+
+from __future__ import annotations
+
+import io
 from pathlib import Path
+import pickle
+from typing import Any
 
 import numpy as np
+from PIL import Image
 import pytest
-import tensorflow as tf
 
-from justdata.acoustic import dcase2025
-from justdata.acoustic import sources as acoustic_sources
-from justdata.vision import sources as vision_sources
+from justdata.acoustic.host.sources.dcase2025 import (
+    DCASE2025RecordSource,
+    load_dcase2025_task1_splits,
+)
+from justdata.acoustic.host.sources.local import LocalAudioRecordSource
+from justdata.core.protocols import RecordSource
+from justdata.vision.host.sources.files import FilePairRecordSource
 
 
-def _local_records(labels):
+def _local_records(labels: list[object]) -> list[dict[str, object]]:
     return [
         {
             "path": f"/missing/{index}.wav",
@@ -17,7 +28,7 @@ def _local_records(labels):
             "split": "eval",
             "clip_id": str(index),
             "source_id": "device-a",
-            "start_time": -0.0,
+            "start_time": 0.0,
             "end_time": 0.1,
             "dataset": "local",
             "example_id": f"é-{index}",
@@ -27,125 +38,94 @@ def _local_records(labels):
     ]
 
 
-def _assert_datasets_equal(actual, expected):
-    assert actual.element_spec == expected.element_spec
-    assert actual.cardinality().numpy() == expected.cardinality().numpy()
-    for _ in range(2):
-        actual_records = list(actual.as_numpy_iterator())
-        expected_records = list(expected.as_numpy_iterator())
-        assert len(actual_records) == len(expected_records)
-        for left, right in zip(actual_records, expected_records):
-            tf.nest.assert_same_structure(left, right)
-            for a, b in zip(tf.nest.flatten(left), tf.nest.flatten(right)):
-                np.testing.assert_array_equal(a, b)
-                if np.asarray(a).dtype.kind in "fiu":
-                    assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
-
-
-def _generator_reference(monkeypatch, module, build):
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            module,
-            "_dataset_from_materialized_records",
-            tf.data.Dataset.from_generator,
-            raising=False,
-        )
-        return build()
+def _png_bytes(pixel: int, *, shape: tuple[int, int] = (8, 10)) -> bytes:
+    buf = io.BytesIO()
+    arr = np.full((shape[0], shape[1], 3), pixel, dtype=np.uint8)
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
 
 
 @pytest.mark.parametrize("labels", [[], [1, 2], ["airport"], [1, "park"]])
-def test_local_records_match_generator(monkeypatch, labels):
-    records = _local_records(labels)
+def test_local_audio_record_source_handles_label_types_metadata_and_pickling(
+    labels: list[object],
+) -> None:
+    src = LocalAudioRecordSource(_local_records(labels), decode_audio=False)
+    assert isinstance(src, RecordSource)
+    assert len(src) == len(labels)
+    assert len(src.source_digest()) == 64
 
-    def build():
-        return acoustic_sources._records_to_dataset(records)
-
-    expected = _generator_reference(monkeypatch, acoustic_sources, build)
-    _assert_datasets_equal(build(), expected)
+    restored = pickle.loads(pickle.dumps(src))
+    assert len(restored) == len(labels)
+    for idx in range(len(labels)):
+        meta = src.get_record_metadata(idx)
+        assert meta["example_id"] == f"é-{idx}"
+        assert restored.get_record_metadata(idx) == meta
+        row = src[idx]
+        assert row["example_id"] == f"é-{idx}"
+        assert restored[idx] == row
 
 
 @pytest.mark.parametrize("split", ["dev_train_25", "dev_test", "eval", "absent"])
-def test_dcase_records_match_generator(monkeypatch, split):
+def test_dcase_record_source_loads_fixture_splits_deterministically(split: str) -> None:
     fixture = Path(__file__).parent / "acoustic" / "fixtures" / "dcase2025"
+    (src,) = load_dcase2025_task1_splits(
+        "dcase2025_task1", [split], fixture, decode_audio=False
+    )
+    assert isinstance(src, DCASE2025RecordSource)
+    assert isinstance(src, RecordSource)
+    assert len(src.source_digest()) == 64
 
-    def build():
-        return dcase2025.load_dcase2025_task1_splits(
-            "dcase2025_task1", [split], fixture
-        )[0]
-
-    expected = _generator_reference(monkeypatch, dcase2025, build)
-    _assert_datasets_equal(build(), expected)
-
-
-def _vision_records(path):
-    return [
-        {
-            "_path": str(path),
-            "label": np.int64(index),
-            "metadata": {
-                "dataset": "zenodo:123",
-                "record_id": "123",
-                "archive": "images.zip",
-                "split": "eval",
-                "class_name": f"class-{index}",
-                "class_index": np.int64(index),
-                "filename": path.name,
-                "path": str(path),
-                "example_id": f"é-{index}",
-            },
-        }
-        for index in range(2)
-    ]
+    restored = pickle.loads(pickle.dumps(src))
+    assert len(restored) == len(src)
+    for idx in range(len(src)):
+        assert restored.get_record_metadata(idx) == src.get_record_metadata(idx)
+        assert restored[idx] == src[idx]
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_vision_records_match_generator(monkeypatch, tmp_path, empty):
+def test_vision_file_pair_record_source_roundtrip_and_pickling(
+    tmp_path: Path, empty: bool
+) -> None:
     path = tmp_path / "image.png"
-    path.write_bytes(tf.io.encode_png(tf.ones([8, 10, 3], tf.uint8)).numpy())
-    records = [] if empty else _vision_records(path)
+    path.write_bytes(_png_bytes(1))
+    paths = [] if empty else [path, path]
+    labels = [] if empty else [0, 1]
 
-    def build():
-        return vision_sources._records_to_vision_dataset(records)
+    src = FilePairRecordSource(paths, labels=labels, dataset_name="local", split="eval")
+    assert isinstance(src, RecordSource)
+    assert len(src) == len(paths)
+    assert len(src.source_digest()) == 64
 
-    expected = _generator_reference(monkeypatch, vision_sources, build)
-    _assert_datasets_equal(build(), expected)
-
-
-def test_materialized_source_has_no_python_generator():
-    dataset = acoustic_sources._records_to_dataset(_local_records([1, 2]))
-    graph = tf.compat.v1.GraphDef()
-    graph.ParseFromString(dataset._as_serialized_graph().numpy())
-    nodes = list(graph.node)
-    for function in graph.library.function:
-        nodes.extend(function.node_def)
-    assert not {"GeneratorDataset", "PyFunc", "EagerPyFunc"}.intersection(
-        node.op for node in nodes
-    )
+    restored = pickle.loads(pickle.dumps(src))
+    for idx in range(len(src)):
+        np.testing.assert_array_equal(restored[idx]["image"], src[idx]["image"])
+        assert restored[idx]["label"] == src[idx]["label"]
+        assert restored.get_record_metadata(idx) == src.get_record_metadata(idx)
 
 
-def test_invalid_label_keeps_iteration_time_error(monkeypatch):
-    records = _local_records([1, 2**100])
-
-    def build():
-        return acoustic_sources._records_to_dataset(records)
-
-    expected = _generator_reference(monkeypatch, acoustic_sources, build)
-    actual = build()
-    for dataset in (expected, actual):
-        iterator = iter(dataset)
-        assert next(iterator)["label"].numpy() == 1
-        with pytest.raises(tf.errors.UnknownError, match="OverflowError"):
-            next(iterator)
-
-
-def test_vision_decoding_remains_lazy_and_repeats(tmp_path):
+def test_vision_file_pair_digest_tracks_per_record_metadata(tmp_path: Path) -> None:
     path = tmp_path / "image.png"
-    dataset = vision_sources._records_to_vision_dataset(_vision_records(path))
-    with pytest.raises(tf.errors.NotFoundError):
-        next(iter(dataset))
+    path.write_bytes(_png_bytes(1))
+
+    def digest(metadata: list[dict[str, Any]] | None) -> str:
+        return FilePairRecordSource([path], metadata=metadata).source_digest()
+
+    assert digest([{"example_id": "a"}]) != digest(None)
+    assert digest([{"example_id": "a"}]) != digest([{"example_id": "b"}])
+    assert digest([{"rank": np.int64(3)}]) == digest([{"rank": 3}])
+
+
+def test_vision_file_pair_decoding_remains_lazy_and_repeats(tmp_path: Path) -> None:
+    path = tmp_path / "lazy.png"
+    src = FilePairRecordSource([path, path], labels=[0, 1], validate_headers=False)
+    assert len(src) == 2
+    assert src.get_record_metadata(0)["filename"] == "lazy.png"
+    with pytest.raises(FileNotFoundError):
+        _ = src[0]
+
     for pixel in (11, 29):
-        path.write_bytes(
-            tf.io.encode_png(tf.fill([8, 10, 3], tf.constant(pixel, tf.uint8))).numpy()
-        )
-        for sample in dataset:
-            np.testing.assert_array_equal(sample["image"].numpy(), pixel)
+        path.write_bytes(_png_bytes(pixel))
+        for idx in range(len(src)):
+            sample = src[idx]
+            assert sample["image"].shape == (8, 10, 3)
+            np.testing.assert_array_equal(sample["image"], pixel)

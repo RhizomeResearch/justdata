@@ -1,316 +1,556 @@
 # Acoustic Pipelines
 
-`justdata.acoustic` is the audio modality package for TensorFlow-native loading, preprocessing, augmentation, batching,
-metadata, DCASE helpers, and corruption benchmarks.
+`justdata.acoustic` is the audio modality package for Grain + NumPy host loading and pure-JAX device frontends,
+augmentations, batch mixing, DCASE 2025 helpers, feature statistics, and audio corruption benchmarks — with **zero
+`tensorflow`, `torch`, `torchcodec`, or `librosa`** in runtime dependencies.
 
-The `hf_audio:` source uses Hugging Face Datasets and defaults to its TorchCodec decoder. The acoustic dependency set
-pins the compatible Torch 2.10 and TorchCodec 0.10 pair. TorchCodec also requires FFmpeg shared libraries at runtime;
-the devenv shell supplies them. Set `decode_mode="justdata"` to ask Datasets for undecoded path/bytes records and use
-justdata's TensorFlow WAV decoder instead.
+The vision counterpart is [docs/vision.md](vision.md). Shared inventory, Arrow IPC v2 caching, and replay contracts live
+in [docs/inventory.md](inventory.md).
 
-The vision counterpart is [docs/vision.md](vision.md). Keep the two documents aligned when changing shared loader
-behavior, preset contracts, metadata modes, or corruption dataset APIs.
-
-Shared bounded prefetch, CPU placement, and protected cache controls are documented in the
-[usage guide](../README.md#bounded-input-execution-and-protected-caches). The cache fingerprint includes the resolved
-frontend and normalization configuration; cached model inputs require deterministic preprocessing.
+______________________________________________________________________
 
 ## 1. Why justdata owns audio frontends
 
-Audio checkpoints usually assume exact frontend semantics: resampling, channel folding, segmentation, STFT windowing,
-mel scale, log compression, feature normalization, tensor layout, and static shape. If those steps live outside the data
-pipeline, training and evaluation can silently drift from the model contract.
+Audio checkpoints assume exact frontend semantics: resampling, channel folding, segmentation, STFT windowing, mel scale,
+log compression, feature normalization, tensor layout, and static shape. Owning the frontend inside a frozen, hashable
+`AudioPreset` guarantees that training loops, evaluation loops, offline `CachePolicy` v2 materialization,
+`compute_feature_stats`, corruption benchmarks, and external-oracle golden tests execute the exact same pure-JAX math.
 
-`justdata` owns audio frontends so a preset can describe the full input contract in one hashable object and so
-TensorFlow, JAX/NumPy consumers, golden tests, and corruption benchmarks all use the same preprocessing path.
+______________________________________________________________________
 
 ## 2. Acoustic canonical schema
 
-Raw or adapted acoustic samples use these keys:
+Raw, host-preprocessed, and device acoustic samples use the keys defined in `justdata.acoustic.schema`:
 
-| Key           | Meaning                                                                                       |
-| :------------ | :-------------------------------------------------------------------------------------------- |
-| `waveform`    | Float waveform in time-major layout, normally `[time, channels]`.                             |
-| `sample_rate` | Integer sample rate for `waveform`.                                                           |
-| `label`       | Optional class index, dense vector, string label, or event target.                            |
-| `features`    | Optional model frontend output when the frontend is not raw waveform.                         |
-| `duration`    | Optional duration in seconds.                                                                 |
-| `metadata`    | Optional nested metadata such as dataset, split, clip, device, source, city, and view fields. |
+| Key               | Meaning                                                                                                         |
+| :---------------- | :-------------------------------------------------------------------------------------------------------------- |
+| `waveform`        | Float32 waveform in time-major layout (`[T, C]` on host; `[B, T]` / `[B, T, C]` or `[B, V, ...]` when batched). |
+| `sample_rate`     | Integer (`int32`) sample rate for `waveform`.                                                                   |
+| `waveform_length` | Optional `int32` valid sample count (`WAVEFORM_LENGTH`) preserved across host framing for masked device math.   |
+| `label`           | Optional class index, one-hot/multi-hot vector, text label, or event-frame target.                              |
+| `features`        | Optional model frontend output (`STFT`, `Mel`, `LogMel`, `MFCC`, `PCEN`, `Kaldi fbank`, `AST`, `EfficientAT`).  |
+| `duration`        | Optional clip or view duration in seconds.                                                                      |
+| `metadata`        | Optional nested metadata (`dataset`, `split`, `example_id`, `clip_id`, `source_id`; DCASE adds `scene_label`).  |
 
-DCASE-compatible adapters also preserve `dataset`, `split`, `example_id`, `clip_id`, `source_id`, `filename`, `path`,
-`start_time`, and `end_time` inside metadata when available.
+An `event_frames` `label` must already be a dense `[T_frames, C]` array: `LabelTransformConfig` does not rasterize event
+lists and raises `ValueError` when `num_frames`, `frame_hop_seconds`, `hop_length`, or `sample_rate` is set.
 
-## 3. Four acoustic pipeline stages
+Shared engine coordinate leaves (`padding_mask`, `global_record_index`, `epoch`, `view`, `batch_index`) accompany every
+batched `PipelineBundle` element.
 
-Acoustic pipelines use the same four callables as vision:
+______________________________________________________________________
 
-```python
-(preprocess_fn, augment_fn, late_augment_fn, postprocess_fn)
+## 3. Host/Device architecture and execution order
+
+Every `AudioPreset` compiles via `spec.compile(mode, ...)` into a JAX-free `HostStage` (running in Grain workers) and a
+pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
+
+```mermaid
+flowchart TD
+    Source["RecordSource<br/>hf_audio: / local_audio: / dcase2025: / dcase2025_task1 / AdmittedInventory"]
+
+    subgraph Host["HostStage: justdata.acoustic.host"]
+        subgraph Preprocess["host_preprocess"]
+            Decode["AudioDecoder<br/>soundfile + optional av"]
+            Resample["float32 layout -> soxr resample"]
+            Channel["channel strategy -> DC removal / peak or rms norm / clip"]
+        end
+        subgraph Augment["host_augment"]
+            WaveAug["waveform corruptions / augmentations"]
+            Segment["segmentation + padding + waveform_length<br/>or eval multi_crop views"]
+        end
+    end
+
+    subgraph Device["DeviceStage: justdata.acoustic.device"]
+        PreMix["pre-STFT WavMix or ASTMixWaveformsOp"]
+        Branch{"frontend.name"}
+        Frontend["STFT / Mel / LogMel / MFCC / PCEN / Kaldi / EfficientAT"]
+        ASTFbank["ASTKaldiFbankOp -> ASTPadOrCropFbankOp"]
+        CutStd{{"cutpoint: device_frontend"}}
+        CutAST{{"cutpoint: device_frontend"}}
+        Norm["FeatureNormalizationOp"]
+        SpecAug["SpecAugment + per-sample spectrogram augs"]
+        Layout["ConvertAudioLayoutOp -> Patchout"]
+        Mixers["AudioMixup / AudioCutMix / BatchMixStyle"]
+        Finish["CastAudioDtypeOp -> PrepareAudioLabelsOp"]
+        ASTAug["ASTSpecAugmentOp -> ASTNormalizeFbankOp -> ASTAddNoiseAndRollOp"]
+        ASTFinish["ConvertAudioLayoutOp -> CastAudioDtypeOp -> PrepareAudioLabelsOp"]
+    end
+
+    Source --> Decode
+    Decode --> Resample
+    Resample --> Channel
+    Channel --> WaveAug
+    WaveAug --> Segment
+    Segment -->|"one-way async H2D<br/>DevicePrefetcher"| PreMix
+    PreMix --> Branch
+    Branch -->|"standard frontends"| Frontend
+    Branch -->|"ast_kaldi_fbank"| ASTFbank
+    Frontend --> CutStd
+    CutStd --> Norm
+    Norm --> SpecAug
+    SpecAug --> Layout
+    Layout --> Mixers
+    Mixers --> Finish
+    ASTFbank --> CutAST
+    CutAST --> ASTAug
+    ASTAug --> ASTFinish
 ```
 
-The loader executes them as:
+- The host stage runs in Grain workers with zero JAX, zero SciPy, and zero Torch. Host segmentation also sizes the AST
+  static waveform buffer.
+- The device stage is pure JAX, with `Precision.HIGHEST` on spectrum-by-mel and DCT matmuls. The AST fbank zero-masks
+  frames past `valid_frames`, which is derived from `waveform_length`.
+- Pre-STFT mixing, spectrogram augmentations, `Patchout`, and batch mixers compile only when `mode == "train"` or
+  `AudioPreset.augment_eval=True`, and are omitted when a multi-crop view axis is present. `WavMix` precedes standard
+  frontends and `ASTMixWaveformsOp` precedes `ASTKaldiFbankOp`.
+- `ConvertAudioLayoutOp` permutes to the preset `layout` (`bt`, `btc`, `btf`, `bft`, `bcft`, `btfc`) and renames
+  `"features"` to `output_key`.
+- Batch mixers are zero-collective over `[D, B_local]` and `padding_mask`-aware.
+- `CastAudioDtypeOp` compiles only when `dtype != "float32"`. `PrepareAudioLabelsOp` is skipped when a label mixer
+  (`WavMix`, `ASTMixWaveformsOp`, `AudioMixup`, `AudioCutMix`) already prepares the labels.
+
+### Host decoding (`AudioDecoder`) and resampling (`soxr`)
+
+- **`hf_audio:` (`justdata.acoustic.host.sources.hf`):** Uses plain `datasets` (`[hf]` extra) and forces
+  `Audio(decode=False)` so Hugging Face never invokes `torchcodec`. `soundfile`/`soxr`/`av` are imported lazily only
+  when decoding records. An in-memory array cell must carry its own `sampling_rate` (`ValueError` otherwise, whether or
+  not a target rate is set); byte and path cells take the decoded header rate. Column names and URI options are covered
+  in [Record sources and manifest formats](#record-sources-and-manifest-formats).
+- **Sample-rate authority:** For bytes or path audio, the decoded container header rate is authoritative.
+  `adapt_acoustic_sample` and `PreprocessWaveformTransform` raise `ValueError` when a declared record-level
+  `sample_rate` / `sampling_rate` or payload rate contradicts it. In-memory arrays use their declared rate.
+- **`AudioDecoder` (`justdata.acoustic.host.decoding`):** Routes WAV, FLAC, OGG, AIFF, AU, CAF, RF64, and W64 through
+  GIL-releasing `soundfile` (`libsndfile`, in `[acoustic]`), and optionally MP4, M4A, AAC, WebM, Opus, MKV, MKA, WMA,
+  and MOV through `av` (PyAV, in `[acoustic-ffmpeg]`). `AudioDecoder` enforces a **256 MiB / 67,108,864 total `float32`
+  sample budget** (`MAX_DECODED_AUDIO_SAMPLES = 67_108_864`) via header inspection and bounded chunk reads, raising
+  `ValueError` on over-budget input instead of truncating it. `max_samples` on the acoustic decoders, transforms,
+  helpers, and sources may only lower this budget; a larger value raises `ValueError`.
+- **Resampling (`justdata.acoustic.host.resampling`):** `AudioPreprocessConfig.resampler` accepts
+  `Literal["soxr", "identity"] = "soxr"`. All 27 built-in presets use GIL-releasing `soxr` (`libsoxr`) and handle
+  multichannel `[T, C]` waveforms directly. The `soxr` quality is the `ResampleQuality` alias (`"QQ"`, `"LQ"`, `"MQ"`,
+  `"HQ"`, `"VHQ"`, default `"HQ"`); `resample_waveform`, `resample_sample`, and `ResampleAudioTransform` reject any
+  other value with `ValueError` before resampling, including equal-rate and empty inputs.
+- **Waveform normalization:** Supports `"none"`, `"peak"`, and `"rms"` (pure NumPy). `"lufs"` is part of the
+  `WaveformNormalization` alias, so `AudioPreprocessConfig` and `AudioPreset` accept and hash it, but
+  `spec.compile(...)` raises `ValueError` when it builds `PreprocessWaveformTransform`.
+
+### Segmentation, `waveform_length`, AST buffering, and `eval_views`
+
+- `SegmentStrategyConfig.pad_position` (`"right"`, `"center"`, `"random"`) applies consistently across `"zero"`,
+  `"repeat"`, and `"reflect"` padding. Short clips below `n_fft // 2 + 1` are zero-padded up to the minimum reflect
+  length so centered STFT padding uses reflection. `efficientat_logmel` drops one sample for pre-emphasis before
+  centring, so a clip of exactly `n_fft // 2 + 1` samples reaches the pad with `n_fft // 2` and
+  `reflect_or_constant_pad` pads with zeros instead.
+- Host framing emits `waveform_length: int32` (`WAVEFORM_LENGTH`) recording the valid sample span before right-padding.
+- **AST static buffer & `valid_frames` masking:** For `ast_kaldi_fbank` presets, host framing sizes the static waveform
+  buffer to `T = max(int(round(input_duration * sr)), (target_length - 1) * hop_length + win_length)` and sets
+  `waveform_length = min(raw_len, T)` for `"zero"` padding and `T` for `"repeat"`/`"reflect"` padding of a non-empty
+  clip, in every segment mode including `"full"`. On device, `ast_kaldi_fbank` computes DC mean removal strictly over
+  `[0, waveform_length)` and zero-masks frames past `valid_frames = (waveform_length - win_length) // hop_length + 1` to
+  `0.0` (matching AST's `ZeroPad2d` semantics rather than emitting `log(eps)`).
+- **`eval_views` contract:**
+  - `eval_mode="multi_crop"` runs per-sample on host emitting `[V, T]` / `[V, T, C]` (batched `[B, V, ...]`) while each
+    device op handles `V` itself (`AcousticFrontendOp`, `ASTKaldiFbankOp`, and `EfficientATLogMelOp` key on
+    `has_view_axis` or a rank-4 waveform, `ConvertAudioLayoutOp`, `FeatureNormalizationOp`, and `ASTPadOrCropFbankOp` on
+    input rank, and device augmentations and batch mixers are omitted under `has_view_axis`; `DeviceStage` adds no
+    `vmap`) with zero startup scan.
+  - Views apply only when `segment.duration_policy="none"`. Any other policy (`keep_1s`, `pad_to_model_duration`,
+    `repeat_pad_to_model_duration`, `tile_to_model_duration`) takes precedence and silently ignores
+    `eval_mode="multi_crop"`. This affects the 8 `dcase2025_task1_*` presets other than `dcase2025_task1_native_44k_1s`,
+    which emit one view per clip.
+  - `eval_mode="sliding"` and `duration_policy="sliding_windows"` have data-dependent view counts and are supported only
+    via direct host helpers (`justdata.acoustic.host.eval_views.generate_eval_views`,
+    `make_eval_views(..., allow_sliding=True)`, `justdata.acoustic.host.segment.segment_waveform`, and
+    `SegmentWaveformTransform(..., allow_sliding=True)`); static batched `PipelineBundle`s reject
+    `duration_policy="sliding_windows"` in either mode, and with `duration_policy="none"` reject `eval_mode="sliding"`
+    in eval and `train_mode="sliding"` in train, with `ValueError`.
+  - `drop_short=True` and non-`None` `min_duration` remain rejected during `SegmentStrategyConfig` validation.
+  - Evaluation views come only from `segment.eval_mode` and `segment.num_views`; `AudioPreset.eval_views` is kept for
+    serialization and a non-empty mapping raises `ValueError`.
+
+### Pure-JAX device frontends, pre-STFT mixing, and `CachePolicy` cutpoints
+
+- Static Hann/Povey/Hamming/rectangular windows, Kaldi/Slaney/HTK/Torchaudio/EfficientAT mel filterbanks, and MFCC
+  DCT-II bases are precomputed in host `np.float64` before casting to `jnp.float32`. All spectrum-by-mel and DCT matmuls
+  enforce `precision=jax.lax.Precision.HIGHEST` to prevent Ampere/TPU TF32 drift.
+- `"slaney"` mel filterbanks (`MelConfig.filterbank_impl="slaney"`, used by `panns_frontend()`) compute piecewise
+  linear-below-1000 Hz / log-above-1000 Hz edges with exact Slaney area normalization in pure NumPy/JAX (zero
+  `librosa`).
+- `filterbank_impl` fixes the mel scale and normalization, so `MelConfig` raises `ValueError` unless `mel_scale` and
+  `mel_norm` match it: `"slaney"` requires `mel_scale="slaney"` and `mel_norm="slaney"`; `"htk"` requires
+  `mel_scale="htk"` with either norm; `"kaldi_compatible"`, `"torchaudio"` (same weights as `"kaldi_compatible"`), and
+  `"efficientat_kaldi"` require `mel_scale="htk"` and `mel_norm="none"`.
+- Pre-STFT `WavMix` (updating `waveform_length = jnp.maximum(len_a, len_b)`) and `ASTMixWaveformsOp` execute *before*
+  STFT/fbank inside `DeviceStage`. All batch mixers (`WavMix`, `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) use
+  fixed-step Marsaglia-Tsang `justdata.jax.mixing.sample_beta` via `apply_scoped_batch_mix` for zero cross-device HLO
+  collectives under `mixing_scope="per_device"`. `build_acoustic_device_stage` compiles no `WavMix`, `AudioMixup`, or
+  `AudioCutMix` for a `wavmix`, `mixup`, or `cutmix_spec` spec with `prob <= 0.0`, so labels still go through
+  `PrepareAudioLabelsOp` and the label smoothing passes to the next active mixer.
+- **Stage-typed caching (`CachePolicy`):** Acoustic plans support all three cutpoints (`"host_preprocessed"`,
+  `"host_ready"`, `"device_frontend"`). With `cutpoint="auto"`, stochastic host augmentation stops at
+  `"host_preprocessed"`, deterministic-host pipelines with pre-STFT mixing (`WavMix` or `ASTMixWaveformsOp`) stop at
+  `"host_ready"`, and deterministic-host pipelines without pre-STFT mixing cache `"device_frontend"` via
+  `justdata.jax.etl` (reloading directly into post-frontend normalization, spectrogram augmentation, layout conversion,
+  `Patchout`, and batch mixing; multi-host jobs build `"device_frontend"` caches on node-local SSD or reuse
+  pre-materialized ones).
+
+______________________________________________________________________
+
+## 4. Choosing a preset and loading data
+
+All 27 built-in acoustic presets are registered when importing `justdata.acoustic` (see [docs/presets.md](presets.md)
+for the complete catalog and frontend parameters):
+
+| Use case                                              | Presets                                                                                                                                   |
+| :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| EfficientAT or DyMN 32 kHz log-mel checkpoints        | `efficientat_32k_10s_logmel128`, `dymn_32k_10s_logmel128`, or `dcase2025_task1_{efficientat,dymn}_32k_1s` (+ EfficientAT-only 10 s pads). |
+| PaSST 32 kHz 128-mel checkpoints with Patchout        | `passt_32k_10s_logmel128` or `dcase2025_task1_passt_32k_1s` (+ 10 s zero/repeat pad variants).                                            |
+| AST 16 kHz Kaldi fbank checkpoints (`YuanGongND/ast`) | `ast_audioset_16k_10s_fbank128`, `ast_esc50_16k_5s_fbank128`, `ast_speechcommands_16k_1s_fbank128`.                                       |
+| CED 16 kHz 64-mel Hugging Face checkpoints            | `ced_{tiny,mini,small,base}_16k_logmel64`, `dcase2025_task1_ced_16k_1s`.                                                                  |
+| PANNs Cnn14 16/32 kHz 64-mel (`slaney`) checkpoints   | `panns_cnn14_16k_10s_logmel64`, `panns_cnn14_32k_10s_logmel64`.                                                                           |
+| Generic waveform or log-mel experiments               | `audio_default_16k_waveform`, `audio_default_32k_logmel64`, `audio_default_32k_logmel128`, `audioset_*`, `dcase2025_task1_native_44k_1s`. |
+
+Inspect a preset and load a `PipelineBundle`:
+
+```python
+import justdata
+import justdata.acoustic  # registers all 27 acoustic presets and URI source loaders
+from justdata.acoustic import AudioPreset
+from justdata.core import LoaderOptions
+
+spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+print(
+    spec.preset_hash()
+)  # 64-char SHA-256 hex of "justdata.preset.v2:" + canonical JSON
+
+bundle = justdata.load(
+    "dcase2025_task1",
+    "dev_train_25",
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=64,
+        mode="train",
+        seed=0,
+        metadata_mode="numeric_only",
+    ),
+    data_dir="/path/to/dcase",
+)
+
+with bundle.iter_ready(epoch=0) as batches:
+    batch = next(iter(batches))
+    features = batch["features"]
+    labels = batch["label"]
+    padding_mask = batch["padding_mask"]
+```
+
+AST presets compile directly through `AudioPreset` (the v1 `ast_pipeline` helper is removed):
+
+```python
+import justdata
+import justdata.acoustic
+from justdata.acoustic import AudioPreset
+from justdata.core import LoaderOptions
+
+ast_spec = AudioPreset.from_preset("ast_audioset_16k_10s_fbank128")
+bundle = justdata.load(
+    "hf_audio:my-org/audioset",
+    "validation",
+    ast_spec,
+    loader_options=LoaderOptions(global_batch_size=16, mode="eval"),
+)
+# Output batch["features"] has static shape (16, 1024, 128), batch["label"] has shape (16, 527).
+```
+
+For operation-exact AST waveform mixup, supply `AST_MIX_WAVEFORM`, `AST_MIX_LABEL`, and `AST_MIX_LAMBDA` fields in input
+samples; `AudioPreset.compile("train")` orders `ASTMixWaveformsOp` -> `ASTKaldiFbankOp` -> `ASTPadOrCropFbankOp`
+(`cutpoint="device_frontend"`) -> `ASTSpecAugmentOp` -> `ASTNormalizeFbankOp` -> `ASTAddNoiseAndRollOp` ->
+`ConvertAudioLayoutOp` -> optional `CastAudioDtypeOp` -> optional `PrepareAudioLabelsOp`. AST presets take device
+augmentations only from the `train_augment["ast"]` keys `freqm`, `timem`, `noise`, and `mixup`; compiling one that also
+carries generic spectrogram or batch augmentation specs (`spec_augment`, `patchout`, `mixup`, `wavmix`, ...) raises
+`ValueError` in either mode, as does a `raw_waveform` preset carrying spectrogram augmentation specs.
+
+All 12 frozen augmentation config dataclasses (`RandomGainConfig`, `RandomTimeShiftConfig`, `AdditiveNoiseConfig`,
+`RandomClippingConfig`, `DynamicRangeCompressionConfig`, `RIRConvolutionConfig`, `SpeedPerturbConfig`,
+`CodecSimulationConfig`, `AudioMixupConfig`, `AudioWavMixConfig`, `AudioCutMixSpecConfig`, `AudioBatchMixStyleConfig`)
+live in `justdata.acoustic.configs` and are re-exported from `justdata.acoustic`. `RIRConvolutionConfig` rejects a
+non-`None` `rir_dataset` at construction because dataset loading is not implemented; pass explicit impulse responses to
+`RIRConvolution(rir=...)`.
+
+### Configuring augmentations (`train_augment`)
+
+`AudioPreset.train_augment` is a mapping that `spec.compile(mode)` reads. Augmentations compile only when
+`mode == "train"` or `AudioPreset.augment_eval=True`, and never under a multi-crop view axis. Eval mode with the default
+`augment_eval=False` ignores them.
+
+| Group                    | Names (aliases)                                                                                                                                                                                                                   | Where it runs                                                                   |
+| :----------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
+| `waveform` (host)        | `random_gain`, `time_shift` (`random_time_shift`), `random_crop`, `additive_noise`, `colored_noise`, `polarity_inversion`, `random_clipping`, `dynamic_range_compression`, `rir_convolution`, `speed_perturb`, `codec_simulation` | `HostStage.augment`, before segmentation                                        |
+| `spectrogram` (device)   | `spec_augment` (`specaugment`), `frequency_mask`, `time_mask`, `spectrogram_time_roll`, `mel_bin_shift`, `time_frequency_erasing`, `random_eq`, `patchout` (`passt_patchout`)                                                     | After `FeatureNormalizationOp`; `patchout` after `ConvertAudioLayoutOp`         |
+| `batch` (device)         | `wavmix`, `mixup`, `cutmix` (`cutmix_spec`), `batch_mixstyle` (`mixstyle`), `frequency_mixstyle`                                                                                                                                  | `wavmix` before the frontend; the others after layout conversion and `Patchout` |
+| `ast` (AST presets only) | `freqm`, `timem`, `noise`, `mixup`                                                                                                                                                                                                | `ASTMixWaveformsOp`, `ASTSpecAugmentOp`, `ASTAddNoiseAndRollOp`                 |
+
+Write each augmentation as a top-level key whose value is one of:
+
+- a mapping of keyword arguments;
+- `True`, for the defaults;
+- `None` or `False`, to disable it;
+- a config dataclass such as `RandomGainConfig(prob=0.3)`.
+
+Alternatively, group them under `"waveform"`, `"spectrogram"`, or `"batch"`, as a mapping or as a list of
+`{"name": ..., **kwargs}` dicts. A group key replaces the top-level keys of that group. Top-level keys that match no
+name are ignored. Inside a group key, an unknown name raises `ValueError`.
+
+```python
+from justdata.acoustic import AudioPreset
+
+spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s").replace(
+    train_augment={
+        "random_gain": {"prob": 0.5, "min_db": -6.0, "max_db": 6.0},
+        "time_shift": {"prob": 0.5},
+        "spec_augment": {"freq_mask_max_width": 16, "time_mask_max_width": 20},
+        "mixup": {"alpha": 0.3, "prob": 0.5},
+        "frequency_mixstyle": {"alpha": 0.4, "prob": 0.4},
+    },
+)
+plan = spec.compile("train")
+# Host augment: RandomGain -> RandomTimeShift -> SegmentWaveformTransform
+# Device: EfficientATLogMelOp -> FeatureNormalizationOp -> SpecAugment -> ConvertAudioLayoutOp
+#         -> AudioMixup -> BatchMixStyle
+```
+
+### Record sources and manifest formats
+
+`justdata.load(source, split, spec, ...)` takes a URI string or any `RecordSource`. Importing `justdata.acoustic`
+registers these acoustic URI loaders:
+
+- **`hf_audio:<repo>[?audio_column=<col>&label_column=<col>]`**
+  - Needs the `[hf]` extra.
+  - Loads each split with `datasets.load_dataset(repo, split=split, cache_dir=...)`. The cache directory is
+    `<data_dir>/hf/acoustic`, or `~/.cache/justdata/hf/acoustic` without `data_dir`.
+  - The split must have an `audio` and a `label` column, or the loader raises `ValueError` listing the columns it found.
+  - The `audio_column` and `label_column` URI options rename the columns, e.g.
+    `"hf_audio:my-org/clips?audio_column=wav&label_column=scene"`. An unknown, duplicate, or empty option raises
+    `ValueError`.
+  - Other loader arguments have no URI option: `label_column=None` for unlabeled data, `target_sample_rate`,
+    `hf_audio_sampling_rate`, `max_samples`, and `allow_ffmpeg`. For those, call
+    `justdata.acoustic.host.sources.load_huggingface_audio_splits` directly and pass the source to `justdata.load`:
+
+```python
+import justdata
+from justdata.acoustic import AudioPreset
+from justdata.acoustic.host.sources import load_huggingface_audio_splits
+from justdata.core import LoaderOptions
+
+(source,) = load_huggingface_audio_splits(
+    "hf_audio:my-org/clips",
+    ["train"],
+    audio_column="wav",
+    label_column="scene",
+    target_sample_rate=32000,
+    max_samples=32000 * 60,
+)
+bundle = justdata.load(
+    source,
+    None,
+    AudioPreset.from_preset("audio_default_32k_logmel64"),
+    loader_options=LoaderOptions(global_batch_size=32, mode="eval"),
+)
+```
+
+- **`local_audio:<manifest-or-directory>`**
+  - Reads a `.csv`, `.tsv`/`.tab`, or `.jsonl` manifest.
+  - A directory resolves to the first existing file among `manifest.csv`, `manifest.jsonl`, `metadata.csv`, and
+    `metadata.jsonl`.
+  - Relative manifest paths look under `data_dir` first. An empty `local_audio:` uses `data_dir` itself and raises
+    `ValueError` without one.
+  - The header must contain `path`, `label`, `split`, `clip_id`, `source_id`, `start_time`, and `end_time`, or loading
+    raises `ValueError` naming the missing columns. Cells may be empty.
+  - Every row needs an audio path (`path`, `audio_path`, `filename`, or `file`) and a label (`label`, `scene_label`,
+    `event_label`, or `target`). Relative audio paths resolve against the manifest's directory, then `data_dir`.
+  - Integer-looking labels become `int64` class indices. If any label is not an integer, every label stays a string,
+    which the numeric label transforms cannot consume.
+  - `start_time` / `end_time` in seconds slice the decoded file when `end_time > start_time`. Empty values keep the
+    whole file.
+  - The dataset name in metadata is the manifest file stem.
 
 ```text
-fetch_ds -> adapter -> preprocess -> cache -> augment -> shuffle -> postprocess -> batch -> late_augment -> pad -> prefetch
+path,label,split,clip_id,source_id,start_time,end_time
+audio/dog_001.wav,0,train,dog_001,rec_17,,
+audio/cat_004.wav,1,train,cat_004,rec_21,0.0,4.0
+audio/dog_009.wav,0,test,dog_009,rec_30,,
 ```
 
-`cache_dataset/cache_path` controls the pre-augment cache. It is disabled by default: set `cache_dataset=True` with an
-empty path for an intentional memory cache, or provide a nonempty filesystem path. Large datasets should use an explicit
-disk path or remain uncached. This choice affects performance, not output values, and is separate from source-owned
-download caches under `data_dir`. `cache_model_inputs` can additionally cache deterministic postprocess outputs before
-batching; train use requires `allow_train_model_input_cache=True` because stochastic training views are materialized on
-first fill. The same opt-in is required when `augment_eval=True`.
-
-For acoustic data the stages are:
-
-| Stage          | Acoustic responsibility                                                                                                                                    |
-| :------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preprocess`   | Decode or accept waveform, cast to float32, standardize layout, resample, fold channels, normalize waveform, and attach base metadata.                     |
-| `augment`      | Training-only per-sample segmentation plus waveform or spectrogram augmentations. Evaluation uses deterministic segmentation unless `augment_eval=True`.   |
-| `postprocess`  | Evaluation segmentation, frontend computation, layout conversion, dtype cast, static shape assignment, and label transform.                                |
-| `late_augment` | Batch transforms such as Mixup, CutMixSpec, WavMix, and MixStyle. They run during training by default and during evaluation only when `augment_eval=True`. |
-
-### Segmentation contract
-
-`SegmentStrategyConfig.pad_position` controls where short waveforms are padded: `right` preserves the existing behavior,
-`center` splits the deficit with an extra sample on the right, and `random` chooses the split statelessly from the
-sample seed. The position applies consistently to zero, repeat, and reflect padding.
-
-Evaluation `multi_crop` produces a fixed leading view axis `[V, ...]` through raw-waveform and feature frontends.
-Batching therefore produces `[B, V, ...]`, and `duration` describes one emitted view. View start/end times remain
-vectors in metadata. `sliding` has a data-dependent view count and is supported only by the direct
-segmentation/evaluation-view helpers; model-input static shaping and batching reject it with a clear error.
-
-`drop_short=True` and non-`None` `min_duration` are rejected during config validation. They require dataset-level
-filtering, including an explicit cardinality and label contract, which is not implemented.
-
-## 4. How to choose a preset
-
-Choose the preset that matches the model frontend contract first, then the dataset duration policy:
-
-| Use case                                                         | Prefer                                                                                                                                                    |
-| :--------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| EfficientAT or DyMN checkpoints trained on 32 kHz log-mel inputs | `efficientat_32k_10s_logmel128`, `dymn_32k_10s_logmel128`, or the DCASE 1 s variants.                                                                     |
-| PaSST checkpoints with 128-bin 32 kHz log-mel input and patchout | `passt_32k_10s_logmel128` or the DCASE 1 s variants.                                                                                                      |
-| AST checkpoints from YuanGongND/ast                              | `ast_audioset_16k_10s_fbank128`, `ast_esc50_16k_5s_fbank128`, or `ast_speechcommands_16k_1s_fbank128` with `pipeline_name="acoustic/ast_classification"`. |
-| CED checkpoints using 16 kHz Kaldi-style fbank features          | `ced_tiny_16k_logmel64`, `ced_mini_16k_logmel64`, `ced_small_16k_logmel64`, `ced_base_16k_logmel64`, or `dcase2025_task1_ced_16k_1s`.                     |
-| Generic waveform experiments                                     | `audio_default_16k_waveform`.                                                                                                                             |
-| Generic log-mel experiments                                      | `audio_default_32k_logmel64` or `audio_default_32k_logmel128`.                                                                                            |
-
-Use `justdata.acoustic.presets.get_resolved_preset(name).hash()` in experiment metadata. A changed hash means the
-frontend or pipeline contract changed.
-
-### Usage Examples
-
-Inspect a preset before wiring it into an experiment:
-
 ```python
-import justdata.acoustic  # registers acoustic presets and pipelines
-from justdata.acoustic.presets import get_resolved_preset
-
-preset = get_resolved_preset("efficientat_32k_10s_logmel128")
-
-print(preset.hash())
-print(preset["target_sample_rate"])
-print(preset["frontend"]["name"])
-print(preset["layout"])
+bundle = justdata.load(
+    "local_audio:manifest.csv",
+    "train",
+    AudioPreset.from_preset("audio_default_32k_logmel64"),
+    loader_options=LoaderOptions(global_batch_size=32, mode="train", seed=0),
+    data_dir="/path/to/dataset",
+)
 ```
 
-Use a model preset with `load_ds` by resolving the matching acoustic pipeline and passing the resulting `DataPipeline`
-to the loader:
+- **`dcase2025:<path>` and `dcase2025_task1`:** DCASE 2025 Task 1 manifests. See
+  [docs/dcase2025.md](dcase2025.md#manifest-format) for discovery rules and columns.
+
+All three manifest loaders reject manifests that mix rows with and without a `split` / `subset` / `partition` value.
+
+### Dataset catalog (`DATASET_REGISTRY`)
+
+`justdata.acoustic` also registers four `DatasetInfo` entries in `justdata.core.DATASET_REGISTRY`:
+
+| Name              | Task type                           | Default preset                  |
+| :---------------- | :---------------------------------- | :------------------------------ |
+| `esc50`           | `audio_classification_single_label` | `audio_default_32k_logmel128`   |
+| `speech_commands` | `audio_classification_single_label` | `audio_default_16k_waveform`    |
+| `audioset`        | `audio_classification_multi_label`  | `audioset_32k_10s_logmel128`    |
+| `dcase2025_task1` | `audio_classification_single_label` | `dcase2025_task1_native_44k_1s` |
+
+The registry is a metadata catalog, and `justdata.load()` never reads it. Names resolve only through registered URI
+source loaders. `"dcase2025_task1"` loads because it is also a source-loader name. `"esc50"`, `"speech_commands"`, and
+`"audioset"` raise `ValueError`, so load those through `hf_audio:` or `local_audio:`.
+
+______________________________________________________________________
+
+## 5. DCASE 2025 split safety and feature statistics
+
+DCASE 2025 Task 1 helpers in `justdata.acoustic.dcase2025` separate source training splits (`dev_train_25`) from target
+evaluation splits (`dev_test`, `eval`). `justdata.acoustic.stats.compute_feature_stats` requires a single-host
+(`process_count == 1`), eval-mode (`mode="eval"`) `PipelineBundle`, checks split safety via `assert_stats_allowed`, and
+defaults to `feature_key="features"`, `axes=("time",)`, `groupby="device"`, and `cutpoint="device_frontend"`.
+
+- **Return value:** a dict keyed by group value (`"all"` when `groupby=None`). Each value is
+  `{"mean", "std", "count", "axes", "feature_key"}`, with `float32` `mean`/`std`.
+- **Shape at the default cutpoint:** at `cutpoint="device_frontend"` the features are canonical `[B, T, F, C]`, so
+  reducing over time gives `[F, C]`, e.g. `(128, 1)` for EfficientAT.
+- **`groupby` on non-DCASE sources:** the default `groupby="device"` raises `KeyError` when the source metadata has no
+  `device` key, as with `hf_audio:` and `local_audio:`. Pass `groupby=None` or a key the source provides.
+- **`make_source_dataset` split checks:** it defaults to `allow_stats=True`, which runs `assert_stats_allowed(split)`.
+  On `dev_test` / `eval` that raises `SplitLeakageError`, and on a split name outside the DCASE table (e.g. `"train"`)
+  it raises `ValueError`. Pass `allow_stats=False` for non-DCASE splits.
+
+See [docs/dcase2025.md](dcase2025.md) for complete examples.
+
+______________________________________________________________________
+
+## 6. Metadata modes and sidecars
+
+`LoaderOptions.metadata_mode` is shared across vision and acoustic (default `"numeric_only"`):
+
+| Mode           | Behavior                                                                                                              |
+| :------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| `numeric_only` | Default. Keeps numeric metadata plus `row_id` and `view_id` (`int64`); omits strings so batches transfer cleanly H2D. |
+| `none`         | Drops `metadata` from emitted batches.                                                                                |
+| `full`         | Supported on `bundle.iter_host(metadata_mode="full")` only (raises `ValueError` on `iter_device` / `iter_ready`).     |
+
+Pass `sidecar=MetadataSidecar(path="metadata.jsonl", policy="resume")` (single-host, buffered in main-process RAM and
+flushed atomically on iterator `.close()`) or an immutable `MetadataSidecar.from_inventory(admitted)` /
+`MetadataSidecar.from_metadata(records)` (required when `topology.process_count > 1` or under `load_replay_epoch`). Join
+`(row_id, view_id)` to `sidecar.records` and `sidecar.view_records` only where `padding_mask` is `True`. `view_id` is
+reserved in record metadata: it always comes from `PipelinePlan.view_descriptors`, and a record that carries a `view_id`
+key raises `ValueError` under `metadata_mode="numeric_only"`.
+
+______________________________________________________________________
+
+## 7. Golden compatibility tests
+
+All 23 acoustic golden tests (17 frontend + 6 fixture-policy, covering `AST`, `EfficientAT / DyMN`, `PaSST`,
+`CED Hugging Face`, and `PANNs Cnn14`) run in pure JAX (`Precision.HIGHEST`) against the unmodified external-oracle
+fixtures under `tests/acoustic/golden/`. See [docs/golden_tests.md](golden_tests.md) for the opt-in
+`uv sync --extra golden` workflow and 26-test report guard.
+
+______________________________________________________________________
+
+## 8. Audio corruption benchmark
+
+All 18 per-sample audio corruption operators live once in pure NumPy under `justdata.acoustic.host.corruptions` (zero
+`scipy`, zero JAX duplication), whose operator submodules register them. `justdata.acoustic.corruptions` (and lazily
+`justdata.acoustic`) re-exports the registry helpers (`apply_audio_corruption`, `get_audio_corruption`,
+`has_audio_corruption`, `list_audio_corruptions`, `list_audio_corruption_versions`, `register_audio_corruption`)
+alongside `create_audio_corruption_datasets`, but no operator function.
+
+The 18 built-ins are all version `2.0.0` and take integer severities `1..5` (`ValueError` otherwise). "Random" means
+`corruption_uses_randomness(name)` is `True`: the corruption draws from the record-addressed host RNG. "Any rank" means
+`corruption_max_input_rank(name)` is `None`. The other operators accept only per-example `[T]` or `[T, C]` inputs, a max
+rank of `2`.
+
+| Module (`host.corruptions.*`) | Corruption                  | Random | Input rank |
+| :---------------------------- | :-------------------------- | :----: | :--------- |
+| `codec`                       | `codec_compression`         |   no   | any        |
+| `codec`                       | `resampling_degradation`    |   no   | `<= 2`     |
+| `device`                      | `device_ir`                 |   no   | `<= 2`     |
+| `dynamics`                    | `clipping`                  |   no   | any        |
+| `dynamics`                    | `dynamic_range_compression` |   no   | any        |
+| `filters`                     | `band_pass`                 |   no   | `<= 2`     |
+| `filters`                     | `equalization_tilt`         |   no   | `<= 2`     |
+| `filters`                     | `high_pass`                 |   no   | `<= 2`     |
+| `filters`                     | `low_pass`                  |   no   | `<= 2`     |
+| `noise`                       | `additive_white_noise`      |  yes   | any        |
+| `noise`                       | `additive_pink_noise`       |  yes   | `<= 2`     |
+| `noise`                       | `additive_brown_noise`      |  yes   | `<= 2`     |
+| `noise`                       | `background_noise`          |  yes   | `<= 2`     |
+| `reverb`                      | `reverb_rir`                |  yes   | `<= 2`     |
+| `timefreq`                    | `packet_dropout_gaps`       |  yes   | `<= 2`     |
+| `timefreq`                    | `pitch_shift`               |   no   | `<= 2`     |
+| `timefreq`                    | `time_stretch`              |   no   | `<= 2`     |
+| `registry`                    | `identity`                  |   no   | any        |
+
+`create_audio_corruption_datasets` returns one `PipelineBundle` for a single corruption name and a list in input order
+for a sequence. It supports two domains:
+
+- `corruption_domain="waveform"` (default): injects `AudioCorruptionTransform` into `HostStage.augment` before
+  segmentation and device frontends. Every per-corruption `load()` shares one corruption-independent base
+  `cache: CachePolicy`: `cutpoint="auto"` resolves to `"host_preprocessed"`, and an explicit `"host_ready"` or
+  `"device_frontend"` raises `ValueError`.
+- `corruption_domain="spectrogram"`: requires `loader_options.mode == "eval"`, `topology.process_count == 1`, and
+  exactly one of `cache: CachePolicy` or `cache_dir: str | os.PathLike[str]` (defaulting `cache_dir` to a 32 GiB /
+  1M-example `CachePolicy` at `Path(cache_dir) / "spectrogram_base"`); a caller `cache` must use `cutpoint="auto"`
+  (`ValueError` otherwise) because the base always stores the full deterministic eval output. It materializes the full
+  deterministic eval `DeviceStage` once via `justdata.jax.etl`, applies host NumPy `apply_audio_corruption` to the
+  spectrogram feature key, and attaches an empty `DeviceStage(())` to each returned `PipelineBundle`. Before
+  materializing, it raises `ValueError` when the compiled eval device schema lacks the feature key or when a
+  corruption's `corruption_max_input_rank` (exported by `justdata.acoustic.host.corruptions`) is below the per-example
+  feature rank: `identity`, `clipping`, `dynamic_range_compression`, `codec_compression`, and `additive_white_noise`
+  accept any rank, while the other 13 built-ins accept only `[T]` or `[T, C]`, as does any operator registered without
+  `register_audio_corruption(..., max_input_rank=...)` (default `2`), so they reject rank-3 features such as `bcft` and
+  `btfc` layouts.
 
 ```python
+import justdata
 import justdata.acoustic
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.acoustic import AudioPreset
+from justdata.acoustic.corruptions import create_audio_corruption_datasets
+from justdata.core import LoaderOptions
 
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-)
-
-ds, n = load_ds(
-    dataset_names_arg=["dcase2025:task1"],
-    splits_arg={"dcase2025:task1": ["dev_train_25"]},
-    dataset_type="train",
-    batch_size=64,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    cache_dataset=False,
-    data_dir="/path/to/dcase",
-    metadata_mode="numeric_only",
-    as_numpy=True,
-)
-
-batch = next(iter(ds))
-inputs = batch["features"]
-labels = batch["label"]
-padding_mask = batch["padding_mask"]
-```
-
-For an admitted immutable inventory, the shared [`load_replay_epoch`](inventory.md#deterministic-epoch-replay) route
-resumes at the next committed batch. `count_real_examples(batch)` counts true `padding_mask` rows, including a final
-partial evaluation batch.
-
-AST presets use a dedicated pipeline because the original recipe applies fbank padding/cropping, SpecAugment,
-normalization, and optional waveform mixup in a specific order:
-
-```python
-import tensorflow as tf
-
-import justdata.acoustic
-from justdata.core.registry import get_pipeline
-
-pipeline = get_pipeline(
-    dataset="audioset",
-    preset="ast_audioset_16k_10s_fbank128",
-    pipeline_name="acoustic/ast_classification",
-)
-
-preprocess, augment, late_augment, postprocess = pipeline.build(is_training=False)
-sample = {
-    "waveform": tf.zeros([160000, 1], dtype=tf.float32),
-    "sample_rate": tf.constant(16000, dtype=tf.int32),
-    "label": tf.constant([0, 137], dtype=tf.int64),
-}
-
-model_sample = postprocess(preprocess(sample), num_classes=527)
-
-assert model_sample["features"].shape == (1024, 128)
-assert model_sample["label"].shape == (527,)
-```
-
-## 5. EfficientAT/DyMN, PaSST, CED, AST preset contracts
-
-EfficientAT and DyMN DCASE presets use 32 kHz mono audio, 128 mel bins, HTK mel scale, Kaldi-compatible filterbanks, log
-compression, `bcft` layout, 10 DCASE Task 1 scene labels, and deterministic center evaluation. DCASE variants either
-keep the 1 second source view or pad/repeat to a 10 second model duration.
-
-PaSST presets use 32 kHz mono audio, 128 mel bins, Slaney mel normalization, `bcft` layout, and patchout train
-augmentation metadata. The DCASE variants share the DCASE 10-class label contract.
-
-CED presets use 16 kHz mono audio, Kaldi-style fbank features with 64 mel bins, Povey windowing, `btf` layout, and DCASE
-or AudioSet label contracts depending on the preset.
-
-AST presets use 16 kHz mono audio, the official AST Torchaudio/Kaldi fbank recipe with 128 mel bins, `btf` layout,
-target-frame right padding/front cropping, and AST normalization `(x - mean) / (std * 2)`. Use the dedicated
-`acoustic/ast_classification` pipeline so training SpecAugment runs after fbank padding/cropping and before
-normalization. Operation-exact waveform mixup is available when samples include explicit `ast_mix_waveform`,
-`ast_mix_label`, and `ast_mix_lambda` fields; the pipeline does not reproduce AST's Python, NumPy, and Torch RNG stream.
-
-## 6. DCASE split safety
-
-DCASE 2025 Task 1 helpers distinguish source statistics from target evaluation. Statistics are allowed on `dev_train_25`
-and blocked on `dev_test` and `eval` unless `allow_override=True` is passed explicitly.
-
-```python
-from justdata.acoustic.dcase2025 import make_source_dataset, make_target_dataset
-
-source_ds, source_n = make_source_dataset(
-    split="dev_train_25",
-    data_dir="/path/to/dcase",
-)
-target_ds, target_n = make_target_dataset(
-    split="dev_test",
-    data_dir="/path/to/dcase",
-)
-```
-
-Use source-domain filters such as `source_domain={"device": "A"}` only on source splits. Treat target splits as
-evaluation-only unless a benchmark protocol explicitly allows otherwise.
-
-## 7. Metadata modes for JAX
-
-`load_ds(..., metadata_mode=...)` is shared by vision and acoustic:
-
-| Mode           | Behavior                                                                                                                   |
-| :------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `full`         | Keep all metadata, including strings.                                                                                      |
-| `numeric_only` | Keep numeric metadata and remove strings from batches. This is the default acoustic preset policy for JAX-friendly arrays. |
-| `none`         | Drop metadata from output batches.                                                                                         |
-
-When string metadata is needed for later joins, pass `sidecar_metadata_path="metadata.jsonl"` with
-`metadata_mode="numeric_only"`. The loader adds numeric `metadata.row_id` and `metadata.row_fingerprint` to each real
-row. The key joins to complete static source metadata; the fingerprint detects stale cache entries while batches remain
-NumPy/JAX friendly. Filter by `padding_mask` before joining; a padded row has no source identity. For a complete,
-replayable mapping, build `MetadataSidecar.from_metadata` before iteration and pass it as `metadata_sidecar=`. This
-accepts records with an integer/string `example_id` or the composite `dataset`, `split`, `clip_id`. The same source can
-have different per-view numeric times and indices in each batch without changing its sidecar entry.
-
-String view descriptors, such as a corruption name, are stored separately in `sidecar.view_records[(row_id, view_id)]`;
-emitted batches carry numeric `metadata.view_id` and `metadata.view_fingerprint`. A zero `view_id` means the view has no
-separate string record. Numeric timing metadata remains in the batch.
-
-For an immutable sidecar, add known string view descriptors with `sidecar.add_view_metadata(row_id, view_metadata)`
-before loading. An unknown string view fails rather than changing the immutable mapping during iteration.
-
-An existing streaming sidecar resumes by default and is never cleared by a new iterator.
-`sidecar_metadata_policy="create"` requires a new path; `"overwrite"` replaces it explicitly. Identical records
-deduplicate and conflicting identities or metadata fail. Each accepted JSONL update is atomically replaced. A stream
-consumed only in part can leave an incomplete mapping; use a precomputed sidecar when a complete inventory is required.
-Use one writer process per sidecar path.
-
-## 8. Golden compatibility tests
-
-Golden tests live under `tests/acoustic/test_golden_*`. They are marked `golden` and excluded from default CI. AST
-golden tests run when `tests/acoustic/golden/ast/*.npz` fixtures have been generated with the Python 3.12-compatible
-Torch/Torchaudio stack in the `golden` extra. Run them only when reference packages, fixtures, or converted checkpoints
-are available:
-
-```bash
-uv sync --extra golden
-uv run pytest -m golden
-```
-
-Golden tests should compare exact frontend tensors or checkpoint logits against external reference implementations.
-Non-golden tests should keep using local synthetic data and must not depend on external checkpoints.
-
-## 9. Audio corruption benchmark
-
-`create_audio_corruption_datasets` mirrors the vision Mini-C helper. It forks a raw preprocessed dataset, applies
-deterministic severity 1-5 waveform or spectrogram corruptions, runs postprocessing, batches, and preserves
-`padding_mask`.
-
-```python
-import justdata.acoustic
-from justdata.acoustic.corruptions.datasets import create_audio_corruption_datasets
-from justdata.core.registry import get_pipeline
-
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-)
-
-datasets, n = create_audio_corruption_datasets(
+spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+bundles = create_audio_corruption_datasets(
+    "dcase2025_task1",
+    "dev_test",
+    spec,
     corruption_types=["additive_white_noise", "clipping"],
     severity=3,
-    base_dataset="dcase2025:task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-    split="dev_test",
-    pipeline=pipeline,
-    batch_size=64,
-    seed=0,
-    num_classes=10,
-    metadata_mode="numeric_only",
+    loader_options=LoaderOptions(global_batch_size=64, mode="eval", seed=0),
+    data_dir="/path/to/dcase",
 )
 ```
 
-## 10. Vision/acoustic parity guarantees
+______________________________________________________________________
 
-The parity harness in `tests/test_cross_modal_parity.py` checks that the final release surface does not drift between
-modalities.
+## 9. Vision/acoustic parity guarantees
 
-| Capability                      |   Vision | Acoustic |
-| ------------------------------- | -------: | -------: |
-| Hashable presets                | required | required |
-| Metadata propagation            | required | required |
-| Deterministic eval views        | required | required |
-| Stateless stochastic transforms | required | required |
-| Corruption datasets             | required | required |
-| JAX-friendly numeric metadata   | required | required |
-| Golden preprocessing tests      | required | required |
+The cross-modal parity suite in `tests/test_cross_modal_parity.py` enforces identical core contracts across both
+modalities:
 
-Shared guarantees are implemented in `justdata.core` where possible: `metadata_mode`, `as_numpy`, padding masks, seeded
-execution, and preset hashing. Modality packages own schema-specific stages, registries, corruptions, and frontend
-contracts.
+| Capability                                       |            Vision |                                Acoustic |
+| :----------------------------------------------- | ----------------: | --------------------------------------: |
+| Acyclic `justdata.jax -> justdata.core` firewall |          required |                                required |
+| `justdata.preset.v2:` hashable `PipelineSpec`s   |          required |                                required |
+| Metadata propagation & `MetadataSidecar` views   |          required |                                required |
+| Deterministic eval views & `padding_mask`        |          required |                                required |
+| Record-/coordinate-addressed deterministic RNG   |          required |                                required |
+| Zero-collective `[D, B_local]` `per_device` mix  |          required |                                required |
+| Auto-gated stage-typed Arrow IPC v2 caching      |          required |                                required |
+| Committed-batch `ReplayState` v2 resume          |          required |                                required |
+| Corruption `PipelineBundle` builders             |          required |                                required |
+| External-oracle golden certification             | Poisson (3 tests) | 5 frontend families + policy (23 tests) |

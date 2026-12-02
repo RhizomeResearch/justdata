@@ -1,19 +1,22 @@
 """Real-format archive fixtures for the local LaRS inventory example."""
 
+from __future__ import annotations
+
+import io
 import json
+from pathlib import Path
 import runpy
 import stat
 import subprocess
 import sys
-from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 import numpy as np
+from PIL import Image
 import pytest
-import tensorflow as tf
 
-from justdata.core import MetadataSidecar, open_inventory
-
+from justdata import open_inventory
+from justdata.core.metadata import MetadataSidecar
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "vision"
 INVENTORY_EXAMPLE = EXAMPLES / "lars_local_inventory.py"
@@ -23,6 +26,21 @@ build_inventory = runpy.run_path(str(INVENTORY_EXAMPLE))["build_inventory"]
 def _plot_module():
     """Load the plotting example lazily; it imports matplotlib."""
     return runpy.run_path(str(EXAMPLES / "lars_segmentation_presets_plot.py"))
+
+
+def _encode_jpeg(rgb: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
+
+
+def _encode_png(array: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    if array.ndim == 2:
+        Image.fromarray(array, mode="L").save(buf, format="PNG")
+    else:
+        Image.fromarray(array, mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def _run_example(images, annotations, output, *arguments):
@@ -72,7 +90,7 @@ def _archives(
             panoptic_images = []
             panoptic_annotations = []
             for image_id, stem in enumerate(stems, 1):
-                image = tf.fill([4, 6, 3], tf.constant(image_id * 30, tf.uint8))
+                image = np.full((4, 6, 3), (image_id * 30) % 256, dtype=np.uint8)
                 mask = np.asarray(
                     [[0, 1, 2, 255, 0, 1]] * 4,
                     dtype=np.uint8,
@@ -94,18 +112,13 @@ def _archives(
                 encoded_mask = (
                     np.repeat(mask[..., None], 3, axis=-1)
                     if rgb_mask and stem == "val_0001"
-                    else mask[..., None]
+                    else mask
                 )
                 image_name = f"{stem}.jpg"
-                images.writestr(
-                    f"{split}/images/{image_name}", tf.io.encode_jpeg(image).numpy()
-                )
+                images.writestr(f"{split}/images/{image_name}", _encode_jpeg(image))
                 for folder, content in (
-                    ("semantic_masks", tf.io.encode_png(encoded_mask).numpy()),
-                    (
-                        "panoptic_masks",
-                        tf.io.encode_png(panoptic_rgb).numpy(),
-                    ),
+                    ("semantic_masks", _encode_png(encoded_mask)),
+                    ("panoptic_masks", _encode_png(panoptic_rgb)),
                 ):
                     name = f"{split}/{folder}/{stem}.png"
                     if name != missing:
@@ -188,11 +201,13 @@ def test_example_admits_only_requested_split_and_preserves_annotations(tmp_path)
     output = tmp_path / "admitted"
     admitted = build_inventory(images, annotations, "val", output)
     assert admitted.report["requested_count"] == 1
-    reopened = open_inventory(output / "snapshot")
-    sample = next(reopened.dataset.as_numpy_iterator())
-    assert sample["metadata"]["example_id"] == b"lars/v1.0.0/val/val_0001"
-    assert sample["image"].shape == (4, 6, 3)
-    np.testing.assert_array_equal(sample["mask"][0], [0, 1, 2, 255, 0, 1])
+    with open_inventory(output / "snapshot") as reopened:
+        sample = reopened[0]
+        assert sample["metadata"]["example_id"] == "lars/v1.0.0/val/val_0001"
+        assert sample["image"].shape == (4, 6, 3)
+        np.testing.assert_array_equal(sample["mask"][0], [0, 1, 2, 255, 0, 1])
+        meta = reopened.get_record_metadata(0)
+        assert (meta["height"], meta["width"]) == (4, 6)
 
     sidecar = MetadataSidecar.read_jsonl(str(output / "metadata.jsonl"))
     source = next(iter(sidecar.records.values()))["source_record"]
@@ -292,9 +307,9 @@ def test_panoptic_plot_distinguishes_same_class_instances_without_black_edges():
     plot_example = _plot_module()
     mask = np.tile(np.asarray([11, 11, 22, 22, 0, 0]), (4, 1))
     segments = {
-        "segment_ids": tf.constant([11, 22], tf.int64),
-        "category_ids": tf.constant([7, 7], tf.int32),
-        "valid_mask": tf.constant([True, True]),
+        "segment_ids": np.asarray([11, 22], dtype=np.int64),
+        "category_ids": np.asarray([7, 7], dtype=np.int32),
+        "valid_mask": np.asarray([True, True], dtype=np.bool_),
     }
     rgb = plot_example["_panoptic_rgb"](mask, segments, {7: (100, 120, 180)})
     assert not np.array_equal(rgb[0, 0], rgb[0, 2])
@@ -374,12 +389,48 @@ def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
     assert printed["category_ids"] == [1, 3, 5, 11]
     assert printed["valid_pixels"] == [19]
     assert json.loads((output / "source.json").read_text())["max_segments"] == 5
-    sample = next(open_inventory(output / "snapshot").dataset.as_numpy_iterator())
-    assert sorted(np.unique(sample["panoptic_mask"]).tolist()) == [
-        0,
-        1,
-        3,
-        5,
-        65547,
-        131083,
-    ]
+    with open_inventory(output / "snapshot") as reopened:
+        sample = reopened[0]
+        assert sorted(np.unique(sample["panoptic_mask"]).tolist()) == [
+            0,
+            1,
+            3,
+            5,
+            65547,
+            131083,
+        ]
+
+
+def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
+    from justdata.core.specs import LoaderOptions, TopologySpec
+    import justdata.vision as jv
+    from justdata.vision.specs import VisionSegmentationSpec
+
+    images, annotations = _archives(tmp_path / "bucket-archives")
+    output = tmp_path / "bucket-admitted"
+    admitted = build_inventory(images, annotations, "val", output)
+    preset = VisionSegmentationSpec.from_preset("segmentation_a2")
+    assert preset.geometry is not None
+    spec = preset.replace(
+        geometry=preset.geometry.replace(
+            class_values=(0, 1, 2),
+            ignore_value=255,
+            eval_long_side=32,
+            patch_size=16,
+        )
+    )
+    bundles = jv.load_bucketed_eval(
+        admitted,
+        None,
+        spec,
+        loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
+        buckets=[(16, 32), (32, 16)],
+        topology=TopologySpec(),
+    )
+    assert [canvas for canvas, _ in bundles] == [(16, 32)]
+    _, bundle = bundles[0]
+    with bundle.iter_ready() as it:
+        batch = next(iter(it))
+    assert batch["image"].shape == (1, 3, 16, 32)
+    assert batch["targets"]["masks"].shape == (1, 3, 16, 32)
+    assert int(np.sum(np.asarray(batch["pixel_valid_mask"]))) == 20

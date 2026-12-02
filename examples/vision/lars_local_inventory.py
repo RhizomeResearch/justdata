@@ -8,32 +8,36 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import random
 import re
 import shutil
 import stat
-from pathlib import Path, PurePosixPath, PureWindowsPath
 from zipfile import ZipFile, ZipInfo
 
-import tensorflow as tf
+import numpy as np
+from PIL import Image
 
-import justdata.vision  # noqa: F401
-from justdata.core import (
+from justdata import admit_inventory, load_inventory
+from justdata.core.inventory import (
     InventoryAsset,
     InventoryRecord,
     InventorySource,
-    MetadataSidecar,
-    admit_inventory,
-    get_pipeline,
-    load_inventory,
 )
-from justdata.vision.encodings import (
+from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+from justdata.core.protocols import ArraySpec
+from justdata.core.specs import LoaderOptions, TopologySpec
+import justdata.vision  # noqa: F401
+from justdata.vision.host.decode import decode_mask_png, decode_rgb_bytes
+from justdata.vision.host.geometry import PanopticGeometryConfig
+from justdata.vision.host.panoptic_targets import (
     decode_panoptic_rgb,
     panoptic_map_to_semantic,
     validate_panoptic_sample,
 )
-
+from justdata.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
 
 _MAX_MEMBERS = 100_000
 _MAX_EXPANDED_BYTES = 100 * 1024**3
@@ -46,7 +50,7 @@ _IGNORE = 255
 
 def _archive_members(archive: ZipFile) -> dict[str, ZipInfo]:
     """Reject ambiguous or unsafe members before reading any payload."""
-    members = {}
+    members: dict[str, ZipInfo] = {}
     expanded_bytes = 0
     for member in archive.infolist():
         name = member.filename
@@ -128,6 +132,16 @@ def _png_size(payload: bytes, *, grayscale: bool) -> tuple[int, int]:
     return height, width
 
 
+def _jpeg_size(payload: bytes) -> tuple[int, int, str]:
+    try:
+        with Image.open(io.BytesIO(payload)) as img:
+            width, height = img.size
+            mode = img.mode
+    except OSError as exc:
+        raise ValueError("Invalid LaRS JPEG header") from exc
+    return int(height), int(width), str(mode)
+
+
 def _category_contract(categories):
     if not isinstance(categories, list) or not categories:
         raise ValueError("LaRS panoptic categories must be a nonempty list")
@@ -149,15 +163,15 @@ def _read_pair(
     payloads: dict[str, bytes],
     metadata: dict,
     *,
-    labels="semantic",
-    class_values=(),
-    thing_class_values=(),
-    semantic_values=(),
-    max_segments=1,
+    labels: str = "semantic",
+    class_values: tuple[int, ...] = (),
+    thing_class_values: tuple[int, ...] = (),
+    semantic_values: tuple[int, ...] = (),
+    max_segments: int = 1,
 ) -> dict:
     expected_size = (metadata["height"], metadata["width"])
-    jpeg_shape = tf.io.extract_jpeg_shape(payloads["image"]).numpy()
-    if tuple(jpeg_shape[:2]) != expected_size or int(jpeg_shape[2]) not in (1, 3):
+    jpeg_h, jpeg_w, jpeg_mode = _jpeg_size(payloads["image"])
+    if (jpeg_h, jpeg_w) != expected_size or jpeg_mode not in ("L", "RGB"):
         raise ValueError("LaRS image dimensions disagree with annotations")
     if not 0 < expected_size[0] * expected_size[1] <= _MAX_PIXELS:
         raise ValueError("LaRS image dimensions exceed the pixel budget")
@@ -166,16 +180,24 @@ def _read_pair(
     if _png_size(payloads["panoptic"], grayscale=False) != expected_size:
         raise ValueError("LaRS panoptic mask dimensions disagree with image")
 
-    image = tf.io.decode_jpeg(payloads["image"], channels=3)
-    mask = tf.squeeze(tf.io.decode_png(payloads["semantic"], channels=1), -1)
-    panoptic = tf.io.decode_png(payloads["panoptic"], channels=3)
+    image = decode_rgb_bytes(payloads["image"], max_pixels=_MAX_PIXELS)
+    mask = decode_mask_png(
+        payloads["semantic"], dtype=np.uint8, max_pixels=_MAX_PIXELS
+    )[:, :, 0]
+    panoptic = decode_rgb_bytes(payloads["panoptic"], max_pixels=_MAX_PIXELS)
     if tuple(panoptic.shape[:2]) != expected_size:
         raise ValueError("LaRS panoptic mask dimensions disagree with image")
-    allowed = tf.constant((*_CLASSES, _IGNORE), dtype=mask.dtype)
-    if not bool(tf.reduce_all(tf.reduce_any(mask[..., None] == allowed, -1))):
+    allowed = np.asarray((*_CLASSES, _IGNORE), dtype=mask.dtype)
+    if not bool(np.all(np.isin(mask, allowed))):
         raise ValueError("LaRS semantic mask contains an unknown class")
+
+    record_meta = {
+        "height": np.int32(expected_size[0]),
+        "width": np.int32(expected_size[1]),
+    }
     if labels == "semantic":
-        return {"image": image, "mask": mask}
+        return {"image": image, "mask": mask, "metadata": record_meta}
+
     panoptic_mask = decode_panoptic_rgb(panoptic)
     rows = metadata["panoptic_segments"]
     if any(
@@ -191,15 +213,16 @@ def _read_pair(
             "image": image,
             "panoptic_mask": panoptic_mask,
             "segments": {
-                "segment_ids": tf.constant([row["id"] for row in rows], tf.int64),
-                "category_ids": tf.constant(
-                    [row["category_id"] for row in rows], tf.int32
+                "segment_ids": np.asarray([row["id"] for row in rows], dtype=np.int64),
+                "category_ids": np.asarray(
+                    [row["category_id"] for row in rows], dtype=np.int32
                 ),
-                "is_crowd": tf.constant(
-                    [bool(row["iscrowd"]) for row in rows], tf.bool
+                "is_crowd": np.asarray(
+                    [bool(row["iscrowd"]) for row in rows], dtype=np.bool_
                 ),
-                "valid_mask": tf.ones([len(rows)], tf.bool),
+                "valid_mask": np.ones((len(rows),), dtype=np.bool_),
             },
+            "metadata": record_meta,
         },
         class_values=class_values,
         thing_class_values=thing_class_values,
@@ -213,7 +236,7 @@ def _read_pair(
         semantic_values=semantic_values,
         max_segments=max_segments,
     )
-    if not bool(tf.reduce_all(projected == tf.cast(mask, tf.int32))):
+    if not np.array_equal(projected, mask.astype(np.int32)):
         raise ValueError("LaRS panoptic and semantic annotations disagree")
     return sample
 
@@ -233,7 +256,7 @@ def build_inventory(
     labels: str = "semantic",
     sample_seed: int | None = None,
 ):
-    """Create one strict, self-contained snapshot for train or validation."""
+    """Create one strict, self-contained v2 Arrow IPC snapshot for train or validation."""
     if split not in {"train", "val"}:
         raise ValueError("LaRS annotations are available for train and val")
     if labels not in {"semantic", "panoptic"}:
@@ -411,21 +434,27 @@ def build_inventory(
                     max_segments=max_segments,
                 )
 
+            meta_sig = {
+                "height": ArraySpec((), "int32"),
+                "width": ArraySpec((), "int32"),
+            }
             signature = (
                 {
-                    "image": tf.TensorSpec([None, None, 3], tf.uint8),
-                    "mask": tf.TensorSpec([None, None], tf.uint8),
+                    "image": ArraySpec((None, None, 3), "uint8"),
+                    "mask": ArraySpec((None, None), "uint8"),
+                    "metadata": meta_sig,
                 }
                 if labels == "semantic"
                 else {
-                    "image": tf.TensorSpec([None, None, 3], tf.uint8),
-                    "panoptic_mask": tf.TensorSpec([None, None], tf.int64),
+                    "image": ArraySpec((None, None, 3), "uint8"),
+                    "panoptic_mask": ArraySpec((None, None), "int64"),
                     "segments": {
-                        "segment_ids": tf.TensorSpec([max_segments], tf.int64),
-                        "category_ids": tf.TensorSpec([max_segments], tf.int32),
-                        "is_crowd": tf.TensorSpec([max_segments], tf.bool),
-                        "valid_mask": tf.TensorSpec([max_segments], tf.bool),
+                        "segment_ids": ArraySpec((max_segments,), "int64"),
+                        "category_ids": ArraySpec((max_segments,), "int32"),
+                        "is_crowd": ArraySpec((max_segments,), "bool"),
+                        "valid_mask": ArraySpec((max_segments,), "bool"),
                     },
+                    "metadata": meta_sig,
                 }
             )
             admitted = admit_inventory(
@@ -448,7 +477,7 @@ def build_inventory(
                 "categories": panoptic.get("categories"),
                 "labels": labels,
                 "max_segments": max_segments,
-                "semantic_values": semantic_values,
+                "semantic_values": list(semantic_values),
             }
             if sample_seed is not None:
                 source_record["sample_seed"] = sample_seed
@@ -469,6 +498,50 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _build_lars_spec(
+    preset_name: str,
+    labels: str,
+    source_info: dict,
+):
+    preset = VisionSegmentationSpec.from_preset(preset_name)
+    assert preset.geometry is not None
+    if labels == "semantic":
+        return preset.replace(
+            geometry=preset.geometry.replace(
+                class_values=_CLASSES,
+                ignore_value=_IGNORE,
+            ),
+            emit_semantic_targets=True,
+            keep_original_mask=False,
+        )
+
+    class_values, thing_class_values, _ = _category_contract(source_info["categories"])
+    geom = preset.geometry
+    panoptic_geom = PanopticGeometryConfig(
+        train_crop_size=geom.train_crop_size,
+        train_resize_range=geom.train_resize_range,
+        train_scale_range=geom.train_scale_range,
+        horizontal_flip_probability=geom.horizontal_flip_probability,
+        eval_long_side=geom.eval_long_side,
+        eval_upscale=geom.eval_upscale,
+        eval_canvas=geom.eval_canvas,
+        patch_size=geom.patch_size,
+        image_pad_mode=geom.image_pad_mode,
+        image_pad_value=geom.image_pad_value,
+        image_antialias=geom.image_antialias,
+    )
+    return VisionPanopticSpec(
+        geometry=panoptic_geom,
+        class_values=class_values,
+        thing_class_values=thing_class_values,
+        void_value=0,
+        max_segments=source_info["max_segments"],
+        photometric=preset.photometric,
+        emit_panoptic_targets=True,
+        keep_original_annotations=False,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--images-archive", type=Path, required=True)
@@ -487,9 +560,6 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    # Configure TensorFlow before constructing any dataset. A process that also
-    # runs JAX on the GPU must initialize JAX before importing TensorFlow.
-    tf.config.set_visible_devices([], "GPU")
     admitted = build_inventory(
         args.images_archive,
         args.annotations_archive,
@@ -500,90 +570,63 @@ def main() -> None:
         sample_seed=args.sample_seed,
     )
     source_info = json.loads((args.output_dir / "source.json").read_text())
-    class_values, thing_class_values, _ = _category_contract(source_info["categories"])
-    options = (
-        {
-            "geometry_kwargs": {
-                "class_values": _CLASSES,
-                "ignore_value": _IGNORE,
-            },
-            "keep_original_mask": args.split != "train",
-            "postproc_kwargs": {
-                "emit_semantic_targets": True,
-            },
-        }
-        if args.labels == "semantic"
-        else {
-            "panoptic_kwargs": {
-                "class_values": class_values,
-                "thing_class_values": thing_class_values,
-                "max_segments": source_info["max_segments"],
-            },
-            "keep_original_annotations": args.split != "train",
-            "postproc_kwargs": {
-                "emit_panoptic_targets": True,
-            },
-        }
-    )
-    pipeline = get_pipeline(
-        "vision/segmentation"
-        if args.labels == "semantic"
-        else "vision/panoptic_segmentation",
-        preset=args.preset,
-        overrides=options,
-    )
-    sidecar = MetadataSidecar.read_jsonl(str(args.output_dir / "metadata.jsonl"))
-    batches, count, config = load_inventory(
+    spec = _build_lars_spec(args.preset, args.labels, source_info)
+    sidecar = MetadataSidecar.from_inventory(admitted)
+    bundle = load_inventory(
         admitted,
-        "train" if args.split == "train" else "validation",
-        2 if args.split == "train" else 1,
-        17,
-        pipeline=pipeline,
-        metadata_mode="numeric_only",
-        metadata_sidecar=sidecar,
-        map_parallel_calls=1,
-        private_threadpool_size=1,
-        max_intra_op_parallelism=1,
-        prefetch=1,
-        return_config=True,
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=2 if args.split == "train" else 1,
+            mode="train" if args.split == "train" else "eval",
+            seed=17,
+            num_workers=0,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+        sidecar=sidecar,
     )
-    encoded = config.to_bytes()
+    encoded = bundle.config.to_bytes()
     (args.output_dir / "executed_config.json").write_bytes(encoded)
-    first = next(iter(batches))
-    real = first["padding_mask"].numpy()
-    row_ids = first["metadata"]["row_id"].numpy()[real]
+
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+
+    real = np.asarray(first["padding_mask"], dtype=bool)
+    record_indices = np.asarray(first["global_record_index"])[real]
+    mask_key = "mask" if args.labels == "semantic" else "panoptic_mask"
+    target_valid = np.asarray(first["targets"]["target_valid_mask"])[real][0]
+    class_ids = np.asarray(first["targets"]["class_ids"])[real][0][target_valid]
+    with admitted:
+        first_batch_ids = [
+            sidecar.records[
+                stable_int64_hash(
+                    admitted.get_record_metadata(int(record_idx))["example_id"]
+                )
+            ]["source_record"]["record_id"]
+            for record_idx in record_indices
+        ]
     print(
         json.dumps(
             {
                 "retained": admitted.report["retained_count"],
-                "batches": count,
-                "first_batch_ids": [
-                    sidecar.records[int(row_id)]["source_record"]["record_id"]
-                    for row_id in row_ids
-                ],
-                "image_shape": first["image"].shape.as_list(),
+                "batches": bundle.cardinality,
+                "first_batch_ids": first_batch_ids,
+                "image_shape": list(first["image"].shape),
                 "labels": args.labels,
                 "preset": args.preset,
-                "mask_shape": first[
-                    "mask" if args.labels == "semantic" else "panoptic_mask"
-                ].shape.as_list(),
-                "target_shape": first["targets"]["masks"].shape.as_list(),
-                "category_ids": first["targets"]["class_ids"]
-                .numpy()[real][0][
-                    first["targets"]["target_valid_mask"].numpy()[real][0]
-                ]
-                .tolist(),
-                "present_targets": first["targets"]["num_targets"]
-                .numpy()[real]
-                .tolist(),
-                "valid_pixels": tf.reduce_sum(
-                    tf.cast(first["pixel_valid_mask"], tf.int32), axis=(1, 2)
-                )
-                .numpy()[real]
-                .tolist(),
-                "original_sizes": first["geometry"]["original_size"]
-                .numpy()[real]
-                .tolist(),
+                "mask_shape": list(first[mask_key].shape),
+                "target_shape": list(first["targets"]["masks"].shape),
+                "category_ids": class_ids.tolist(),
+                "present_targets": np.asarray(first["targets"]["num_targets"])[
+                    real
+                ].tolist(),
+                "valid_pixels": np.sum(
+                    np.asarray(first["pixel_valid_mask"], dtype=np.int32),
+                    axis=(1, 2),
+                )[real].tolist(),
+                "original_sizes": np.asarray(first["geometry"]["original_size"])[
+                    real
+                ].tolist(),
                 "executed_config_sha256": hashlib.sha256(encoded).hexdigest(),
                 "output_dir": str(args.output_dir.absolute()),
             },

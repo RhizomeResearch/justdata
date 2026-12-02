@@ -1,35 +1,30 @@
 import numpy as np
-import tensorflow as tf
 
-import justdata.acoustic.corruptions  # noqa: F401
-from justdata.acoustic.corruptions.dynamics import CLIPPING_THRESHOLD
-from justdata.acoustic.corruptions.registry import apply_audio_corruption
-
+from justdata.acoustic.corruptions import apply_audio_corruption
+from justdata.acoustic.host.corruptions.dynamics import CLIPPING_THRESHOLD
 
 SAMPLE_RATE = 32000
-SEED = tf.constant([11, 29], dtype=tf.int32)
+SEED = (11, 29)
 
 
-def _sine(freq_hz: float, n: int = 4096) -> tf.Tensor:
-    t = tf.range(n, dtype=tf.float32) / float(SAMPLE_RATE)
-    return tf.sin(2.0 * np.pi * freq_hz * t)[:, tf.newaxis]
+def _sine(freq_hz: float, n: int = 4096) -> np.ndarray:
+    t = np.arange(n, dtype=np.float32) / float(SAMPLE_RATE)
+    return np.sin(2.0 * np.pi * freq_hz * t).astype(np.float32)[:, np.newaxis]
 
 
-def _snr_db(reference: tf.Tensor, corrupted: tf.Tensor) -> float:
-    noise = tf.cast(corrupted - reference, tf.float32)
-    signal_power = tf.reduce_mean(tf.square(reference))
-    noise_power = tf.reduce_mean(tf.square(noise))
-    return float(
-        (10.0 * tf.math.log(signal_power / noise_power) / tf.math.log(10.0)).numpy()
-    )
+def _snr_db(reference: np.ndarray, corrupted: np.ndarray) -> float:
+    noise = (corrupted - reference).astype(np.float32)
+    signal_power = float(np.mean(np.square(reference)))
+    noise_power = float(np.mean(np.square(noise)))
+    return float(10.0 * np.log10(signal_power / noise_power))
 
 
-def _band_energy(x: tf.Tensor, low_hz: float, high_hz: float) -> float:
-    x = tf.squeeze(tf.cast(x, tf.float32), axis=-1)
-    spectrum = tf.abs(tf.signal.rfft(x))
-    freqs = tf.linspace(0.0, SAMPLE_RATE / 2.0, tf.shape(spectrum)[0])
-    mask = tf.logical_and(freqs >= low_hz, freqs <= high_hz)
-    return float(tf.reduce_sum(tf.boolean_mask(tf.square(spectrum), mask)).numpy())
+def _band_energy(x: np.ndarray, low_hz: float, high_hz: float) -> float:
+    mono = np.squeeze(x.astype(np.float32), axis=-1)
+    spectrum = np.abs(np.fft.rfft(mono))
+    freqs = np.linspace(0.0, SAMPLE_RATE / 2.0, spectrum.shape[0])
+    mask = (freqs >= low_hz) & (freqs <= high_hz)
+    return float(np.sum(np.square(spectrum[mask])))
 
 
 def test_white_noise_snr_decreases_with_severity():
@@ -47,7 +42,7 @@ def test_pink_noise_not_equal_white_noise():
     white = apply_audio_corruption(audio, "additive_white_noise", 3, SEED)
     pink = apply_audio_corruption(audio, "additive_pink_noise", 3, SEED)
 
-    assert not np.allclose(white.numpy(), pink.numpy())
+    assert not np.allclose(white, pink)
 
 
 def test_lowpass_reduces_high_frequency_energy():
@@ -85,29 +80,25 @@ def test_highpass_reduces_low_frequency_energy():
 
 
 def test_clipping_threshold_decreases_with_severity():
-    audio = tf.linspace(-1.0, 1.0, 1024)[:, tf.newaxis]
+    audio = np.linspace(-1.0, 1.0, 1024, dtype=np.float32)[:, np.newaxis]
 
     mild = apply_audio_corruption(audio, "clipping", 1, SEED)
     severe = apply_audio_corruption(audio, "clipping", 5, SEED)
 
     assert CLIPPING_THRESHOLD[5] < CLIPPING_THRESHOLD[1]
-    assert float(tf.reduce_max(tf.abs(severe)).numpy()) < float(
-        tf.reduce_max(tf.abs(mild)).numpy()
-    )
+    assert float(np.max(np.abs(severe))) < float(np.max(np.abs(mild)))
 
 
 def test_drc_reduces_dynamic_range():
-    audio = tf.linspace(-1.0, 1.0, 4096)[:, tf.newaxis]
+    audio = np.linspace(-1.0, 1.0, 4096, dtype=np.float32)[:, np.newaxis]
 
     compressed = apply_audio_corruption(audio, "dynamic_range_compression", 5, SEED)
 
-    assert float(tf.reduce_max(tf.abs(compressed)).numpy()) < float(
-        tf.reduce_max(tf.abs(audio)).numpy()
-    )
+    assert float(np.max(np.abs(compressed))) < float(np.max(np.abs(audio)))
 
 
 def test_packet_dropout_inserts_gaps():
-    audio = tf.ones([SAMPLE_RATE, 1], dtype=tf.float32)
+    audio = np.ones((SAMPLE_RATE, 1), dtype=np.float32)
 
     corrupted = apply_audio_corruption(
         audio,
@@ -117,18 +108,13 @@ def test_packet_dropout_inserts_gaps():
         config={"sample_rate": SAMPLE_RATE},
     )
 
-    assert int(tf.reduce_sum(tf.cast(tf.equal(corrupted, 0.0), tf.int32)).numpy()) > 0
+    assert int(np.sum(corrupted == 0.0)) > 0
 
 
 def test_corruption_different_seed_can_change_output():
     audio = _sine(1000.0)
 
     first = apply_audio_corruption(audio, "additive_white_noise", 3, SEED)
-    second = apply_audio_corruption(
-        audio,
-        "additive_white_noise",
-        3,
-        tf.constant([11, 30], dtype=tf.int32),
-    )
+    second = apply_audio_corruption(audio, "additive_white_noise", 3, (11, 30))
 
-    assert not np.allclose(first.numpy(), second.numpy())
+    assert not np.allclose(first, second)

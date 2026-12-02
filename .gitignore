@@ -228,6 +228,10 @@ devenv.local.nix
 # checkpoints
 .ckpt/
 
+# Drift reports
+*_DRIFT_REPORT.md
+DRIFT_REPORT.md
+
 # Sandbox mount placeholders
 #   Sandboxed agent tools mount over these paths and leave empty files behind.
 #   Trailing-slash negations keep real directories with these names visible.

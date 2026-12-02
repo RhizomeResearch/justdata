@@ -1,18 +1,45 @@
+"""Load a Hugging Face audio dataset using the hf_audio: URI source."""
+
+from __future__ import annotations
+
+import argparse
+
+import justdata
 import justdata.acoustic  # noqa: F401
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.acoustic.configs import AudioPreset
+from justdata.core.specs import LoaderOptions
 
 
-pipeline = get_pipeline(dataset="speech_commands")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-ds, n = load_ds(
-    dataset_names_arg=["hf_audio:speech_commands"],
-    splits_arg={"hf_audio:speech_commands": ["train"]},
-    dataset_type="train",
-    batch_size=32,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=35,
-    cache_dataset=False,
-    metadata_mode="numeric_only",
-)
+    spec = AudioPreset.from_preset("audio_default_16k_waveform")
+    spec = spec.replace(
+        label_transform=spec.label_transform.replace(num_classes=35),
+    )
+    bundle = justdata.load(
+        "hf_audio:speech_commands",
+        "train",
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="train",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+    )
+    print(bundle.describe())
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+    print(
+        f"batches={bundle.cardinality} waveform={tuple(first['waveform'].shape)} "
+        f"label={tuple(first['label'].shape)}"
+    )
+
+
+if __name__ == "__main__":
+    main()

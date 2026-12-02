@@ -1,30 +1,20 @@
+"""PRESET_REGISTRY contracts for all 16 vision classification/SSL presets and 5 aliases."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
 import numpy as np
 import pytest
-import tensorflow as tf
 
+import justdata
+from justdata.core.registry import PRESET_REGISTRY
+from justdata.core.specs import LoaderOptions, TopologySpec
 import justdata.vision  # noqa: F401
-from justdata.core.registry import get_pipeline
-from justdata.vision.presets import get_dataset_presets, get_resolved_preset
-
-
-EXPECTED_HASHES = {
-    "cifar10": "27ea941b3a5d2604",
-    "cifar100": "b3500b7104e5af73",
-    "dinov2": "c346275bdd4b3906",
-    "imagenet": "5366c87112cd2682",
-    "imagenet_a1": "295a30e69b79c069",
-    "imagenet_a2": "70f66a6fe3989e0d",
-    "imagenet_a3": "0067216f95ff9557",
-    "imagenet_resnet": "aba3867d4392cadf",
-    "wilds:camelyon17": "f1b68d55baea105f",
-    "wilds:camelyon17_strong": "212f1d01e33a9fac",
-    "wilds:fmow": "2da092187b08c556",
-    "wilds:fmow_strong": "d9d7c85bdded7418",
-    "wilds:iwildcam": "5c4ac991be450aea",
-    "wilds:iwildcam_strong": "44898930bce2bc62",
-    "wilds:rxrx1": "38abee4af0d7aca2",
-    "wilds:rxrx1_strong": "3c5a5609bff35f09",
-}
+from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
+from loader_harness import InMemoryRecordSource
 
 EXPECTED_CONTRACTS = {
     "cifar10": {
@@ -173,168 +163,251 @@ EXPECTED_CONTRACTS = {
     },
 }
 
+V2_EXPECTED_CANONICAL_PRESETS = (
+    "_default",
+    "cifar",
+    "cifar100",
+    "imagenet_resnet",
+    "imagenet_a1",
+    "imagenet_a2",
+    "imagenet_a3",
+    "dinov2",
+    "wilds:camelyon17",
+    "wilds:fmow",
+    "wilds:iwildcam",
+    "wilds:rxrx1",
+    "wilds:camelyon17_strong",
+    "wilds:fmow_strong",
+    "wilds:iwildcam_strong",
+    "wilds:rxrx1_strong",
+)
 
-_TIMM_MIXING = {
-    "laug_kwargs.random_erasing_prob": 0.25,
-    "laug_kwargs.mixup_alpha": 0.8,
-    "laug_kwargs.cutmix_alpha": 1.0,
+V2_EXPECTED_ALIASES = {
+    "cifar10": "cifar",
+    "imagenet": "_default",
+    "imagenette": "_default",
+    "stanford_dogs": "_default",
+    "zenodo": "_default",
 }
 
-# Published recipe values beyond EXPECTED_CONTRACTS, keyed by dotted preset path.
-RECIPE_VALUES = {
-    # RandomCrop(32, padding=4, zeros), TrivialAugmentWide, timm mixing defaults.
-    "cifar10": {
-        "aug_kwargs.pad_mode": "CONSTANT",
-        "aug_kwargs.augment_type": "trivial_augment_wide",
-        "laug_kwargs.switch_prob": 0.5,
-        "model_input.output_key": "image",
-        "model_input.dtype": "float32",
-        "model_input.normalization.kind": "mean_std",
-        **_TIMM_MIXING,
-    },
-    "cifar100": {"aug_kwargs.pad_mode": "CONSTANT"},
-    # ViT/ConvNeXt: bicubic RandomResizedCrop and RandAugment(n=2, m=9).
-    "imagenet": {
-        "aug_kwargs.augment_type": "rand_augment",
-        "aug_kwargs.interpolation": "bicubic",
-        "aug_kwargs.ra_kwargs.num_layers": 2,
-        "aug_kwargs.ra_kwargs.magnitude": 9.0,
-        **_TIMM_MIXING,
-    },
-    # ResNet legacy: ColorJitter(0.4, 0.4, 0.4, 0.1).
-    "imagenet_resnet": {
-        "aug_kwargs.augment_type": "color_jitter",
-        "aug_kwargs.cj_kwargs.brightness": 0.4,
-        "aug_kwargs.cj_kwargs.contrast": 0.4,
-        "aug_kwargs.cj_kwargs.saturation": 0.4,
-        "aug_kwargs.cj_kwargs.hue": 0.1,
-        "laug_kwargs.mixup_alpha": 0.2,
-    },
-    # ResNet Strikes Back A1/A2/A3; A3 trains at 160 px (FixRes).
-    "imagenet_a1": {
-        "aug_kwargs.ra_kwargs.num_layers": 2,
-        "aug_kwargs.ra_kwargs.magnitude": 7.0,
-        "laug_kwargs.random_erasing_prob": 0.35,
-        "laug_kwargs.mixup_alpha": 0.2,
-        "laug_kwargs.cutmix_alpha": 1.0,
-    },
-    "imagenet_a2": {
-        "aug_kwargs.ra_kwargs.magnitude": 6.0,
-        "laug_kwargs.random_erasing_prob": 0.25,
-        "laug_kwargs.mixup_alpha": 0.2,
-    },
-    "imagenet_a3": {
-        "aug_kwargs.image_size": 160,
-        "aug_kwargs.ra_kwargs.magnitude": 6.0,
-        "laug_kwargs.random_erasing_prob": 0.0,
-        "laug_kwargs.mixup_alpha": 0.1,
-    },
-    # DINOv2 asymmetric multi-crop.
-    "dinov2": {
-        "aug_kwargs.gc_kwargs.p_gaussian_blur": (1.0, 0.1),
-        "aug_kwargs.gc_kwargs.p_solarize": (0.0, 0.2),
-        "aug_kwargs.gc_kwargs.p_color_jitter": 0.8,
-        "aug_kwargs.gc_kwargs.brightness": 0.4,
-        "aug_kwargs.gc_kwargs.contrast": 0.4,
-        "aug_kwargs.gc_kwargs.saturation": 0.2,
-        "aug_kwargs.gc_kwargs.hue": 0.1,
-        "aug_kwargs.gc_kwargs.p_grayscale": 0.2,
-        "aug_kwargs.lc_kwargs.size": 96,
-        "aug_kwargs.lc_kwargs.scale": (0.05, 0.32),
-        "aug_kwargs.lc_kwargs.p_gaussian_blur": 0.5,
-        "aug_kwargs.lc_kwargs.p_solarize": 0.0,
-    },
-    # WILDS reference recipes; strong variants are explicit opt-ins.
-    "wilds:camelyon17": {"laug_kwargs.enable": False},
-    "wilds:fmow": {"laug_kwargs.enable": False},
-    "wilds:iwildcam": {"laug_kwargs.enable": False},
-    "wilds:rxrx1": {"aug_kwargs.enable": True, "laug_kwargs.enable": False},
-    "wilds:camelyon17_strong": {"aug_kwargs.augment_type": "color_jitter"},
-    "wilds:fmow_strong": {"aug_kwargs.ra_kwargs.magnitude": 9.0},
-    "wilds:iwildcam_strong": {
-        "aug_kwargs.image_size": 448,
-        "aug_kwargs.ra_kwargs.translate_const": 203.0,
-    },
-    "wilds:rxrx1_strong": {
-        "laug_kwargs.random_erasing_prob": 0.25,
-        "laug_kwargs.mixup_alpha": 0.0,
-        "laug_kwargs.cutmix_alpha": 0.0,
-    },
+# Frozen `preset_hash()` values: any change here is a preset contract change.
+V2_PINNED_PRESET_HASHES = {
+    "_default": "ad7d3233f99bdf973aa224821ce19c9d993ba0170f3b08b033f79ca8f220dce9",
+    "cifar": "26269997b6c57a449d919f927603236e3963d950ba1fae470633da739028798a",
+    "cifar100": "0702e3520b8bc0c16577bc3040ba13388de1fb8f309f0324ae3ba0c0e35c6d12",
+    "dinov2": "e64beb3835e6db5072c455ece6e9e3c2f6f21958f26d45d7861d390119d95cb1",
+    "imagenet_a1": "4ce7f6a6e34dc922518cbb00d2e1ee28a434ba24cc7ac28757e60c0742d09fc2",
+    "imagenet_a2": "efb206e33b9b93d36c363e2ec4c7c6346c1680a52dbb70de68c2f353da2fe790",
+    "imagenet_a3": "c53742dbec1654b4828dca0c269307a62fcea32afbc2027bcfe258051a02d808",
+    "imagenet_resnet": "57891e032c6a42af5428daa8329f98ba7a642d8bcdc29cbee3d8a5952ebbef9e",
+    "kitti_road": "ea93900561bbbcf04c4e2a555fa8e2e4cf021751193d9ea45cd3536f97618477",
+    "segmentation_a1": "c173bed7f1c70929fedea0f28cac47823e54e7552cd9e81f2e2f71c8ef129056",
+    "segmentation_a2": "ee568f506c96ff2b7a3703a95123a5b6914cca4aee0784f939c8cf6cd2978011",
+    "segmentation_a3": "8deccd2ec21b19ef1790cc6e8b3f4e9777485fecd6851a375b74ad25e5c8c4eb",
+    "wilds:camelyon17": "21b02e5cebf1d8abd4572c212ef147572a6428c85f789c7b495ab6bd9d8918dd",
+    "wilds:camelyon17_strong": "7d642d147d4532820ebaa8ffb5d81dcffce3452a4291f21e2b8e2df5680a5a85",
+    "wilds:fmow": "20f5936fd9f2a890f748e5e3aa18921cd81f07c731039b80fad2636e8e8b1cf9",
+    "wilds:fmow_strong": "b6078c6cc2b32223f1d82ff2478752493a22334cdd11f2fba91c8d8f070c3192",
+    "wilds:iwildcam": "304184c4983a16c6d51de53bfcf3d68043cd848fa776354bb21b85b8237a4e13",
+    "wilds:iwildcam_strong": "bc90f73fdc6454cb45c0b650084e20957fe9cdaa65652576fdbb7ed232bc583b",
+    "wilds:rxrx1": "def7c88bcaecb51583abc9e5afdb2ec8321a9b28d254956988697abcb824ddbc",
+    "wilds:rxrx1_strong": "d7b3cc477221d874fe0826ed0d038a4d3704034923c46c0dd4cce10c2951fe87",
 }
 
 
-def _preset_value(preset, path):
-    for key in path.split("."):
-        preset = preset[key]
-    return preset
-
-
-@pytest.mark.parametrize("name", sorted(RECIPE_VALUES))
-def test_vision_presets_match_recipe_values(name):
-    preset = get_dataset_presets(name)
-    for path, expected in RECIPE_VALUES[name].items():
-        actual = _preset_value(preset, path)
-        if isinstance(expected, bool):
-            assert actual is expected, path
-        else:
-            assert actual == expected, path
-
-
-@pytest.mark.parametrize("name", sorted(EXPECTED_HASHES))
-def test_vision_preset_contract_fields_and_hash(name):
-    preset = get_dataset_presets(name)
-    expected = EXPECTED_CONTRACTS[name]
-    postproc = preset["postproc_kwargs"]
-    aug = preset["aug_kwargs"]
-    model_input = preset["model_input"]
-
-    assert get_resolved_preset(name).hash() == EXPECTED_HASHES[name]
-    assert postproc["image_size"] == expected["image_size"]
-    assert postproc.get("train_image_size") == expected["train_image_size"]
-    assert postproc.get("val_resize_size", "auto") == expected["val_resize_size"]
-    if expected["normalization"] == "per_image":
-        assert postproc["normalization_mode"] == "per_image"
-        assert model_input["normalization"]["kind"] == "per_image"
-        assert model_input["normalization"]["per_channel"] is True
-    else:
-        assert postproc["normalization_params"] == expected["normalization"]
-        assert model_input["normalization"]["mean"] == expected["normalization"][0]
-        assert model_input["normalization"]["std"] == expected["normalization"][1]
-    assert model_input["layout"] == "bchw"
-    assert model_input["static_shape"] == (
-        3,
-        expected["image_size"],
-        expected["image_size"],
+def _builtin_preset_names(modality_module: str) -> set[str]:
+    """List built-in presets from a fresh interpreter, free of test-registered presets."""
+    code = (
+        f"import json, {modality_module}\n"
+        "from justdata.core.registry import PRESET_REGISTRY\n"
+        "print(json.dumps(PRESET_REGISTRY.list()))"
     )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    return set(json.loads(result.stdout))
+
+
+def test_v2_preset_registry_contains_all_16_presets_and_5_aliases() -> None:
+    registered = set(PRESET_REGISTRY.list())
+    assert set(V2_EXPECTED_CANONICAL_PRESETS).issubset(registered)
+
+    hashes = {
+        PRESET_REGISTRY.get(name).preset_hash()
+        for name in V2_EXPECTED_CANONICAL_PRESETS
+    }
+    assert len(hashes) == len(V2_EXPECTED_CANONICAL_PRESETS)
+
+    aliases = PRESET_REGISTRY.aliases()
+    for alias, target in V2_EXPECTED_ALIASES.items():
+        assert aliases[alias] == target
+        assert PRESET_REGISTRY.resolve_name(alias) == target
+        assert VisionClassificationSpec.from_preset(alias) == (
+            VisionClassificationSpec.from_preset(target)
+        )
+
+    with pytest.raises(TypeError, match="VisionDINOv2Spec"):
+        VisionClassificationSpec.from_preset("dinov2")
+    with pytest.raises(TypeError, match="VisionClassificationSpec"):
+        VisionDINOv2Spec.from_preset("cifar")
+
+
+def test_every_builtin_vision_preset_hash_is_pinned() -> None:
+    assert _builtin_preset_names("justdata.vision") == set(V2_PINNED_PRESET_HASHES)
+
+
+@pytest.mark.parametrize("name", sorted(V2_PINNED_PRESET_HASHES))
+def test_vision_preset_hash_matches_pinned_value(name: str) -> None:
+    assert PRESET_REGISTRY.get(name).preset_hash() == V2_PINNED_PRESET_HASHES[name]
+
+
+@pytest.mark.parametrize("name", V2_EXPECTED_CANONICAL_PRESETS)
+def test_v2_preset_roundtrip_hash_and_contract_parity(name: str) -> None:
+    spec = PRESET_REGISTRY.get(name)
+    digest = spec.preset_hash()
+    assert len(digest) == 64
+    assert all(ch in "0123456789abcdef" for ch in digest)
+    assert type(spec).from_json(spec.to_json()) == spec
+    assert type(spec).from_dict(spec.to_dict()).preset_hash() == digest
+
+    contract_key = {"cifar": "cifar10", "_default": "imagenet"}.get(name, name)
+    expected = EXPECTED_CONTRACTS[contract_key]
+
+    if name == "dinov2":
+        assert isinstance(spec, VisionDINOv2Spec)
+        assert spec.global_crop_size == 224
+        assert spec.local_crop_size == 96
+        assert spec.n_global_crops == 2
+        assert spec.n_local_crops == 8
+        assert spec.global_crop_scale == (0.32, 1.0)
+        assert spec.local_crop_scale == (0.05, 0.32)
+        assert spec.color_jitter.brightness == 0.4
+        assert spec.color_jitter.contrast == 0.4
+        assert spec.color_jitter.saturation == 0.2
+        assert spec.color_jitter.hue == 0.1
+        assert spec.color_jitter.probability == 0.8
+        assert spec.grayscale_prob == 0.2
+        assert spec.global_blur_probs == (1.0, 0.1)
+        assert spec.local_blur_prob == 0.5
+        assert spec.global_solarize_probs == (0.0, 0.2)
+        assert spec.local_solarize_prob == 0.0
+        assert spec.normalization_params == expected["normalization"]
+        assert spec.permute_image is True
+        return
+
+    assert isinstance(spec, VisionClassificationSpec)
+    assert spec.image_size == expected["image_size"]
+    assert spec.train_image_size == expected["train_image_size"]
+    assert spec.val_resize_size == expected["val_resize_size"]
+    assert spec.permute_image is True
+    assert spec.num_repeats == 1
+
+    if expected["normalization"] == "per_image":
+        assert spec.normalization_mode == "per_image"
+        assert spec.normalization_params is None
+    else:
+        assert spec.normalization_mode == "mean_std"
+        assert spec.normalization_params == expected["normalization"]
 
     if expected["train_crop"] == "disabled":
-        assert aug["enable"] is False
-    elif expected["train_crop"] == "ssl_multi_crop":
-        assert aug["mode"] == "ssl"
-        assert aug["n_global_crops"] == 2
-        assert aug["n_local_crops"] == 8
+        assert spec.crop_type == "none"
+        assert spec.augment_type == "none"
     else:
-        assert aug.get("crop_type", "random_resized") == expected["train_crop"]
-        assert aug.get("padding", 4) == expected["padding"]
+        assert spec.crop_type == expected["train_crop"]
 
 
-@pytest.mark.parametrize("name", sorted(EXPECTED_HASHES))
-def test_vision_validation_postprocessing_is_deterministic(name):
-    num_classes = EXPECTED_CONTRACTS[name]["num_classes"]
-    pipeline = get_pipeline(
-        pipeline_name="vision/classification",
-        preset=name,
-        modality="vision",
-        apply_presets=True,
+def test_v2_preset_recipe_details() -> None:
+    default = VisionClassificationSpec.from_preset("_default")
+    assert default.augment_type == "rand_augment"
+    assert default.ra_config is not None
+    assert (default.ra_config.num_layers, default.ra_config.magnitude) == (2, 9.0)
+    assert default.ra_config.translate_const == 101.0
+    assert (default.mixup_alpha, default.cutmix_alpha, default.random_erasing_prob) == (
+        0.8,
+        1.0,
+        0.25,
     )
-    preproc, _aug, _late_aug, postproc = pipeline.build(is_training=False)
-    image = tf.reshape(
-        tf.cast(tf.range(300 * 320 * 3) % 256, tf.uint8),
-        [300, 320, 3],
+
+    cifar = VisionClassificationSpec.from_preset("cifar")
+    assert cifar.padding == 4
+    assert cifar.pad_mode == "CONSTANT"
+    assert cifar.augment_type == "trivial_augment_wide"
+    assert cifar.ta_config is not None and cifar.ta_config.wide is True
+
+    resnet = VisionClassificationSpec.from_preset("imagenet_resnet")
+    assert resnet.augment_type == "color_jitter"
+    assert resnet.color_jitter is not None
+    assert (
+        resnet.color_jitter.brightness,
+        resnet.color_jitter.contrast,
+        resnet.color_jitter.saturation,
+        resnet.color_jitter.hue,
+    ) == (0.4, 0.4, 0.4, 0.1)
+    assert resnet.mixup_alpha == 0.2
+
+    a1 = VisionClassificationSpec.from_preset("imagenet_a1")
+    assert a1.ra_config is not None and a1.ra_config.magnitude == 7.0
+    assert (a1.mixup_alpha, a1.cutmix_alpha, a1.random_erasing_prob) == (0.2, 1.0, 0.35)
+
+    a2 = VisionClassificationSpec.from_preset("imagenet_a2")
+    assert a2.ra_config is not None and a2.ra_config.magnitude == 6.0
+    assert (a2.mixup_alpha, a2.cutmix_alpha, a2.random_erasing_prob) == (0.2, 1.0, 0.25)
+
+    a3 = VisionClassificationSpec.from_preset("imagenet_a3")
+    assert (a3.image_size, a3.train_image_size, a3.val_resize_size) == (224, 160, 236)
+    assert a3.ra_config is not None and a3.ra_config.translate_const == 72.0
+    assert (a3.mixup_alpha, a3.cutmix_alpha, a3.random_erasing_prob) == (0.1, 1.0, 0.0)
+
+    iwild_s = VisionClassificationSpec.from_preset("wilds:iwildcam_strong")
+    assert iwild_s.ra_config is not None and iwild_s.ra_config.translate_const == 203.0
+    assert (iwild_s.mixup_alpha, iwild_s.cutmix_alpha) == (0.0, 0.0)
+
+    rx_s = VisionClassificationSpec.from_preset("wilds:rxrx1_strong")
+    assert rx_s.random_erasing_prob == 0.25
+    assert (rx_s.mixup_alpha, rx_s.cutmix_alpha) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("name", V2_EXPECTED_CANONICAL_PRESETS)
+def test_v2_preset_deterministic_eval_end_to_end(name: str) -> None:
+    spec = PRESET_REGISTRY.get(name)
+    if hasattr(spec, "image_size"):
+        run_spec = spec.replace(
+            image_size=min(spec.image_size, 64),
+            val_resize_size=(
+                "auto"
+                if spec.val_resize_size == "auto"
+                else (None if spec.val_resize_size is None else 72)
+            ),
+        )
+        expected_size = min(spec.image_size, 64)
+    else:
+        run_spec = spec.replace(global_crop_size=64, local_crop_size=32)
+        expected_size = 64
+
+    image = (
+        (np.arange(80 * 96 * 3, dtype=np.uint32) % 256)
+        .astype(np.uint8)
+        .reshape(80, 96, 3)
     )
-    sample = {"image": image, "label": tf.constant(3, dtype=tf.int64)}
+    source = InMemoryRecordSource(
+        records=(
+            {"image": image, "label": np.int64(1), "metadata": {"example_id": "e0"}},
+            {"image": image, "label": np.int64(2), "metadata": {"example_id": "e1"}},
+        ),
+        name=f"preset-eval-{name}",
+    )
+    opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
+    b1 = justdata.load(
+        source, None, run_spec, loader_options=opts, topology=TopologySpec()
+    )
+    b2 = justdata.load(
+        source, None, run_spec, loader_options=opts, topology=TopologySpec()
+    )
+    assert b1.device_transform.is_stochastic is False
 
-    first = postproc(preproc(sample), num_classes=num_classes)
-    second = postproc(preproc(sample), num_classes=num_classes)
+    with b1.iter_ready() as it1, b2.iter_ready() as it2:
+        out1 = next(iter(it1))
+        out2 = next(iter(it2))
 
-    np.testing.assert_allclose(first["image"].numpy(), second["image"].numpy())
+    assert out1["image"].shape == (2, 3, expected_size, expected_size)
+    np.testing.assert_array_equal(np.asarray(out1["image"]), np.asarray(out2["image"]))

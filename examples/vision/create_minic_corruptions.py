@@ -1,19 +1,46 @@
+"""Build corrupted CIFAR-10 evaluation bundles with Mini-C corruptions."""
+
+from __future__ import annotations
+
+import argparse
+
+from justdata.core.specs import LoaderOptions
 import justdata.vision  # noqa: F401
-from justdata.core.registry import get_pipeline
 from justdata.vision.minic import create_minic_datasets
+from justdata.vision.specs import VisionClassificationSpec
 
 
-pipeline = get_pipeline(dataset="cifar10")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--severity", type=int, default=3)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-corrupted_datasets, n = create_minic_datasets(
-    corruption_types=["noise", "blur"],
-    severity=3,
-    dataset_names_arg=["cifar10"],
-    splits_arg={"cifar10": ["test"]},
-    dataset_type="validation",
-    batch_size=128,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    metadata_mode="numeric_only",
-)
+    spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
+    corruption_types = ["noise", "blur"]
+    corrupted_bundles = create_minic_datasets(
+        "hf:cifar10?image_column=img",
+        "test",
+        spec,
+        corruption_types=corruption_types,
+        severity=args.severity,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="eval",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+    )
+    for name, bundle in zip(corruption_types, corrupted_bundles, strict=True):
+        with bundle.iter_ready() as batches:
+            first = next(iter(batches))
+        print(
+            f"corruption={name} batches={bundle.cardinality} "
+            f"image={tuple(first['image'].shape)}"
+        )
+
+
+if __name__ == "__main__":
+    main()

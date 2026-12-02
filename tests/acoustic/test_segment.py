@@ -1,10 +1,14 @@
 import numpy as np
 import pytest
-import tensorflow as tf
 
 from justdata.acoustic.configs import SegmentStrategyConfig
-from justdata.acoustic.segment import pad_waveform, segment_waveform
-from justdata.acoustic.stages import make_segment_stage
+from justdata.acoustic.host.segment import (
+    SegmentWaveformTransform,
+    ast_waveform_buffer_length,
+    ensure_min_reflect_length,
+    pad_waveform,
+    segment_waveform,
+)
 
 
 def _config(**overrides):
@@ -20,79 +24,80 @@ def _config(**overrides):
 
 
 def test_segment_random_crop_same_seed_same_crop():
-    audio = tf.reshape(tf.range(20, dtype=tf.float32), [20, 1])
+    audio = np.arange(20, dtype=np.float32).reshape(20, 1)
     config = _config(clip_duration=0.5)
 
     first = segment_waveform(audio, 10, config, is_training=True, seed=[123, 0])
     second = segment_waveform(audio, 10, config, is_training=True, seed=[123, 0])
 
-    np.testing.assert_allclose(first["audio"].numpy(), second["audio"].numpy())
+    np.testing.assert_allclose(first["audio"], second["audio"])
+    assert int(first["waveform_length"]) == 5
 
 
 def test_segment_random_crop_different_seed_different_crop():
-    audio = tf.reshape(tf.range(100, dtype=tf.float32), [100, 1])
+    audio = np.arange(100, dtype=np.float32).reshape(100, 1)
     config = _config(clip_duration=1.0)
 
     first = segment_waveform(audio, 10, config, is_training=True, seed=[1, 0])
     second = segment_waveform(audio, 10, config, is_training=True, seed=[999, 0])
 
-    assert not np.array_equal(first["audio"].numpy(), second["audio"].numpy())
+    assert not np.array_equal(first["audio"], second["audio"])
 
 
 def test_segment_eval_center_crop_deterministic():
-    audio = tf.reshape(tf.range(10, dtype=tf.float32), [10, 1])
+    audio = np.arange(10, dtype=np.float32).reshape(10, 1)
     config = _config(clip_duration=0.4, eval_mode="center_crop")
 
     first = segment_waveform(audio, 10, config, is_training=False, seed=None)
     second = segment_waveform(audio, 10, config, is_training=False, seed=[99, 1])
 
-    np.testing.assert_allclose(first["audio"].numpy(), second["audio"].numpy())
-    np.testing.assert_allclose(first["audio"].numpy()[:, 0], [3.0, 4.0, 5.0, 6.0])
+    np.testing.assert_allclose(first["audio"], second["audio"])
+    np.testing.assert_allclose(first["audio"][:, 0], [3.0, 4.0, 5.0, 6.0])
 
 
 def test_segment_eval_multi_crop_start_times_evenly_spaced():
-    audio = tf.zeros([100, 1], dtype=tf.float32)
+    audio = np.zeros((100, 1), dtype=np.float32)
     config = _config(clip_duration=2.0, eval_mode="multi_crop", num_views=5)
 
     result = segment_waveform(audio, 10, config, is_training=False, seed=None)
 
     np.testing.assert_allclose(
-        result["metadata"]["view_start_time"].numpy(),
+        result["metadata"]["view_start_time"],
         [0.0, 2.0, 4.0, 6.0, 8.0],
     )
     assert result["audio"].shape == (5, 20, 1)
 
 
 def test_pad_zero():
-    audio = tf.constant([[1.0], [2.0]], dtype=tf.float32)
+    audio = np.array([[1.0], [2.0]], dtype=np.float32)
 
-    result = pad_waveform(audio, tf.constant(5), "zero")
+    result = pad_waveform(audio, 5, "zero")
 
-    np.testing.assert_allclose(result.numpy()[:, 0], [1.0, 2.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(result[:, 0], [1.0, 2.0, 0.0, 0.0, 0.0])
 
 
 def test_pad_repeat():
-    audio = tf.constant([[1.0], [2.0]], dtype=tf.float32)
+    audio = np.array([[1.0], [2.0]], dtype=np.float32)
 
-    result = pad_waveform(audio, tf.constant(5), "repeat")
+    result = pad_waveform(audio, 5, "repeat")
 
-    np.testing.assert_allclose(result.numpy()[:, 0], [1.0, 2.0, 1.0, 2.0, 1.0])
+    np.testing.assert_allclose(result[:, 0], [1.0, 2.0, 1.0, 2.0, 1.0])
 
 
 def test_pad_reflect():
-    audio = tf.constant([[1.0], [2.0], [3.0]], dtype=tf.float32)
+    audio = np.array([[1.0], [2.0], [3.0]], dtype=np.float32)
 
-    result = pad_waveform(audio, tf.constant(6), "reflect")
+    result = pad_waveform(audio, 6, "reflect")
 
-    np.testing.assert_allclose(result.numpy()[:, 0], [1.0, 2.0, 3.0, 2.0, 1.0, 2.0])
+    np.testing.assert_allclose(result[:, 0], [1.0, 2.0, 3.0, 2.0, 1.0, 2.0])
 
 
 def test_pad_reflect_single_sample_zero_pads():
-    audio = tf.constant([[1.0]], dtype=tf.float32)
+    audio = np.array([[1.0]], dtype=np.float32)
 
-    result = pad_waveform(audio, tf.constant(4), "reflect")
+    result = pad_waveform(audio, 4, "reflect")
 
-    np.testing.assert_allclose(result.numpy()[:, 0], [1.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(result[:, 0], [1.0, 0.0, 0.0, 0.0])
 
 
 @pytest.mark.parametrize(
@@ -107,49 +112,62 @@ def test_pad_reflect_single_sample_zero_pads():
     ],
 )
 def test_pad_position_exact_samples(pad_mode, pad_position, expected):
-    audio = tf.constant([[1.0], [2.0]])
+    audio = np.array([[1.0], [2.0]], dtype=np.float32)
 
     result = pad_waveform(
         audio,
-        tf.constant(5),
+        5,
         pad_mode,
         pad_position=pad_position,
         seed=[7, 0],
     )
 
-    np.testing.assert_allclose(result.numpy()[:, 0], expected)
+    np.testing.assert_allclose(result[:, 0], expected)
 
 
 @pytest.mark.parametrize("pad_mode", ["zero", "repeat", "reflect"])
 @pytest.mark.parametrize("pad_position", ["right", "center", "random"])
 def test_pad_empty_waveform_has_target_shape(pad_mode, pad_position):
     result = pad_waveform(
-        tf.zeros([0, 1]),
-        tf.constant(4),
+        np.zeros((0, 1), dtype=np.float32),
+        4,
         pad_mode,
         pad_position=pad_position,
         seed=[7, 0],
     )
 
     assert result.shape == (4, 1)
-    np.testing.assert_allclose(result.numpy(), 0.0)
+    np.testing.assert_allclose(result, 0.0)
 
 
 def test_random_pad_position_is_stateless_and_seeded():
-    audio = tf.constant([[1.0], [2.0]])
+    audio = np.array([[1.0], [2.0]], dtype=np.float32)
 
-    first = pad_waveform(
-        audio, tf.constant(20), "zero", pad_position="random", seed=[3, 0]
-    )
-    second = pad_waveform(
-        audio, tf.constant(20), "zero", pad_position="random", seed=[3, 0]
-    )
-    different = pad_waveform(
-        audio, tf.constant(20), "zero", pad_position="random", seed=[4, 0]
-    )
+    first = pad_waveform(audio, 20, "zero", pad_position="random", seed=[3, 0])
+    second = pad_waveform(audio, 20, "zero", pad_position="random", seed=[3, 0])
+    different = pad_waveform(audio, 20, "zero", pad_position="random", seed=[4, 0])
 
-    np.testing.assert_array_equal(first.numpy(), second.numpy())
-    assert not np.array_equal(first.numpy(), different.numpy())
+    np.testing.assert_array_equal(first, second)
+    assert not np.array_equal(first, different)
+
+
+def test_random_draws_require_rng_or_seed():
+    with pytest.raises(ValueError, match="pad_waveform is stochastic"):
+        pad_waveform(np.ones((2, 1)), 8, "zero", pad_position="random")
+    with pytest.raises(ValueError, match="segment_waveform is stochastic"):
+        segment_waveform(
+            np.ones((100, 1)), 10, {"clip_duration": 1.0}, is_training=True
+        )
+
+    padded = pad_waveform(np.ones((2, 1)), 4, "zero", pad_position="right")
+    np.testing.assert_array_equal(padded[:, 0], [1.0, 1.0, 0.0, 0.0])
+    cropped = segment_waveform(
+        np.arange(100, dtype=np.float32).reshape(100, 1),
+        10,
+        {"clip_duration": 1.0},
+        is_training=False,
+    )
+    np.testing.assert_array_equal(cropped["audio"][:, 0], np.arange(45, 55))
 
 
 @pytest.mark.parametrize(
@@ -163,7 +181,7 @@ def test_unsupported_short_clip_controls_fail_fast(overrides, field):
 
 def test_dcase_keep_1s_does_not_tile():
     sample_rate = 44100
-    audio = tf.ones([sample_rate, 1], dtype=tf.float32)
+    audio = np.ones((sample_rate, 1), dtype=np.float32)
     config = _config(
         clip_duration=10.0,
         eval_mode="center_crop",
@@ -178,7 +196,7 @@ def test_dcase_keep_1s_does_not_tile():
 
 def test_dcase_tile_policy_must_be_explicit():
     sample_rate = 4
-    audio = tf.reshape(tf.range(4, dtype=tf.float32), [4, 1])
+    audio = np.arange(4, dtype=np.float32).reshape(4, 1)
     implicit = _config(
         clip_duration=2.0,
         eval_mode="center_crop",
@@ -196,18 +214,18 @@ def test_dcase_tile_policy_must_be_explicit():
     tiled = segment_waveform(audio, sample_rate, explicit, is_training=False, seed=None)
 
     assert kept["audio"].shape == (4, 1)
-    np.testing.assert_allclose(tiled["audio"].numpy()[:, 0], [0, 1, 2, 3, 0, 1, 2, 3])
+    np.testing.assert_allclose(tiled["audio"][:, 0], [0, 1, 2, 3, 0, 1, 2, 3])
 
 
 def test_view_metadata_start_end_times():
-    audio = tf.reshape(tf.range(10, dtype=tf.float32), [10, 1])
+    audio = np.arange(10, dtype=np.float32).reshape(10, 1)
     config = _config(clip_duration=2.0, eval_mode="center_crop")
 
     result = segment_waveform(audio, 2, config, is_training=False, seed=None)
 
-    np.testing.assert_allclose(result["metadata"]["view_start_time"].numpy(), [1.5])
-    np.testing.assert_allclose(result["metadata"]["view_end_time"].numpy(), [3.5])
-    np.testing.assert_array_equal(result["metadata"]["view_index"].numpy(), [0])
+    np.testing.assert_allclose(result["metadata"]["view_start_time"], [1.5])
+    np.testing.assert_allclose(result["metadata"]["view_end_time"], [3.5])
+    np.testing.assert_array_equal(result["metadata"]["view_index"], [0])
 
 
 @pytest.mark.parametrize(
@@ -219,23 +237,59 @@ def test_view_metadata_start_end_times():
         ("multi_crop", 8, 1.0),
     ],
 )
-def test_segment_stage_refreshes_duration(eval_mode, samples, expected_duration):
+def test_segment_transform_refreshes_duration(eval_mode, samples, expected_duration):
     sample = {
-        "waveform": tf.ones([samples, 1]),
-        "sample_rate": tf.constant(2),
-        "duration": tf.constant(samples / 2),
+        "waveform": np.ones((samples, 1), dtype=np.float32),
+        "sample_rate": np.int32(2),
+        "duration": np.float32(samples / 2),
         "metadata": {
-            "duration": tf.constant(samples / 2),
-            "original_duration": tf.constant(9.0),
+            "duration": np.float32(samples / 2),
+            "original_duration": np.float32(9.0),
         },
     }
-    stage = make_segment_stage(
+    stage = SegmentWaveformTransform.from_config(
         _config(clip_duration=1.0, eval_mode=eval_mode, num_views=3),
         is_training=False,
     )
 
     result = stage(sample)
 
-    assert float(result["duration"].numpy()) == expected_duration
-    assert float(result["metadata"]["duration"].numpy()) == expected_duration
-    assert float(result["metadata"]["original_duration"].numpy()) == 9.0
+    assert float(result["duration"]) == expected_duration
+    assert float(result["metadata"]["duration"]) == expected_duration
+    assert float(result["metadata"]["original_duration"]) == 9.0
+    assert result["waveform_length"].dtype == np.int32
+
+
+def test_short_clip_padded_for_center_reflect_stft_and_ast_buffer_sizing():
+    short = np.ones((100, 1), dtype=np.float32)
+    padded = ensure_min_reflect_length(short, n_fft=512)
+    assert padded.shape == (257, 1)
+
+    buf_len = ast_waveform_buffer_length(
+        10.0, 16000, target_length=1024, hop_length=160, win_length=400
+    )
+    assert buf_len == max(160000, 1023 * 160 + 400)
+
+    with pytest.raises(ValueError, match="sliding"):
+        SegmentWaveformTransform.from_config(
+            _config(eval_mode="sliding"), is_training=False
+        )
+
+
+@pytest.mark.parametrize("train_mode", ["full", "pad_or_crop"])
+@pytest.mark.parametrize(
+    ("pad_mode", "expected_length"),
+    [("zero", 100), ("repeat", 160), ("reflect", 160)],
+)
+def test_static_length_waveform_length_follows_pad_mode(
+    train_mode, pad_mode, expected_length
+):
+    audio = np.ones((100, 1), dtype=np.float32)
+    config = _config(clip_duration=0.16, train_mode=train_mode, pad_mode=pad_mode)
+
+    result = segment_waveform(
+        audio, 1000, config, is_training=True, seed=[0, 0], static_length=160
+    )
+
+    assert result["audio"].shape == (160, 1)
+    assert int(result["waveform_length"]) == expected_length

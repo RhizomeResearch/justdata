@@ -1,123 +1,134 @@
-from collections.abc import Mapping
-from typing import Union
+"""Vision corruption dataset builder returning PipelineBundle instances."""
 
-import tensorflow as tf
+from __future__ import annotations
 
-from justdata.core.loader import load_ds
-from justdata.vision.corruptions.registry import (
-    _metadata_with_corruption,
-    apply_corruption,
-    get_corruption_descriptor,
-    list_corruption_versions,
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+import os
+from typing import TYPE_CHECKING, Any, Self, overload
+
+from justdata.core.protocols import MixingScope, PipelineMode
+from justdata.core.specs import (
+    HostStage,
+    LoaderOptions,
+    PipelinePlan,
+    PipelineSpec,
+    TopologySpec,
+    _WrappedPipelineSpecMixin,
+)
+from justdata.vision.host.corruptions.registry import (
+    _MINIC_VERSIONS as _LEGACY_MINIC_VERSIONS,
 )
 
-
-_MAX_SEED = 2**31 - 1
-_LEGACY_MINIC_VERSIONS = {
-    "blur": "1.0.0",
-    "digital": "1.0.0",
-    "noise": "1.0.0",
-    "weather": "1.0.0",
-}
+if TYPE_CHECKING:
+    from justdata.core.cache import CachePolicy
+    from justdata.core.filters import MetadataFilter
+    from justdata.core.metadata import MetadataSidecar
+    from justdata.core.protocols import RecordSource
+    from justdata.jax.loader import PipelineBundle
 
 
-def create_minic_datasets(
-    corruption_types: Union[str, list[str]],
-    severity: int = 3,
-    *,
-    corruption_versions: Mapping[str, str] | None = None,
-    **load_ds_kwargs,
-) -> Union[tuple[tf.data.Dataset, int], tuple[list[tf.data.Dataset], int]]:
-    """
-    Create finalized corruption datasets from a preprocessed base dataset.
+@dataclass(frozen=True)
+class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
+    """Frozen, serializable ``PipelineSpec`` wrapping a vision spec with one corruption."""
 
-    The legacy Mini-C names stay pinned to version 1.0.0. Other names must have
-    exactly one registered version unless ``corruption_versions`` selects one.
-    Dataset-derived seeds retain the historical list-position salt; callers
-    with scientific seed lineages should use ``apply_corruption`` directly.
-    """
+    base_spec: PipelineSpec
+    corruption_name: str
+    corruption_version: str
+    corruption_identity: str
+    severity: int
+    corruption_domain: str = "image"
 
-    return_list = isinstance(corruption_types, list)
-    c_list = corruption_types if return_list else [corruption_types]
-    resolved_corruptions = [
-        (
-            name,
-            _resolve_corruption_version(name, corruption_versions),
-        )
-        for name in c_list
-    ]
-    descriptors = [
-        get_corruption_descriptor(name, version)
-        for name, version in resolved_corruptions
-    ]
-    for descriptor in descriptors:
-        if int(severity) not in descriptor.severity_values:
-            raise ValueError(
-                f"Corruption '{descriptor.name}@{descriptor.version}' severity "
-                f"must be one of {descriptor.severity_values}."
+    def validate(self) -> Self:
+        if not isinstance(self.base_spec, PipelineSpec):
+            raise TypeError(
+                f"base_spec must be a PipelineSpec; got {type(self.base_spec).__name__}."
             )
-
-    load_ds_kwargs["return_raw_ds"] = True
-
-    ds, tools = load_ds(**load_ds_kwargs)
-
-    finalize_fn = tools["finalize_fn"]
-    seed = load_ds_kwargs.get("seed", 0)
-
-    datasets_out = []
-
-    for c_index, descriptor in enumerate(descriptors):
-
-        def corrupt_fn(
-            index,
-            sample,
-            descriptor=descriptor,
-            c_index=c_index,
+        if not isinstance(self.corruption_name, str) or not self.corruption_name:
+            raise ValueError("corruption_name must be a non-empty string.")
+        if not isinstance(self.corruption_version, str) or not self.corruption_version:
+            raise ValueError("corruption_version must be a non-empty string.")
+        if (
+            not isinstance(self.corruption_identity, str)
+            or not self.corruption_identity
         ):
-            s_seed = _seed_from_index(seed, index, salt=c_index * 1_000_003)
-            img = sample["image"]
-            img_corrupted = apply_corruption(
-                img,
-                name=descriptor.name,
-                version=descriptor.version,
-                severity=severity,
-                seed=s_seed,
-            )
-            return _metadata_with_corruption(
-                sample | {"image": img_corrupted},
-                descriptor=descriptor,
-                severity=severity,
-                domain="image",
-            )
+            raise ValueError("corruption_identity must be a non-empty string.")
+        if isinstance(self.severity, bool) or not isinstance(self.severity, int):
+            raise TypeError("severity must be an integer.")
+        if not isinstance(self.corruption_domain, str) or not self.corruption_domain:
+            raise ValueError("corruption_domain must be a non-empty string.")
+        return self
 
-        ds_c = ds.enumerate().map(
-            corrupt_fn,
-            num_parallel_calls=tf.data.AUTOTUNE,
-            deterministic=True,
+    def compile(
+        self,
+        mode: PipelineMode,
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        import justdata.vision.host.corruptions as host_corruptions
+
+        descriptor = host_corruptions.get_corruption_descriptor(
+            self.corruption_name, self.corruption_version
         )
-        ds_c, n_batches = finalize_fn(ds_c)
-        datasets_out.append(ds_c)
+        transform = host_corruptions.VisionCorruptionTransform(
+            name=self.corruption_name,
+            version=self.corruption_version,
+            severity=self.severity,
+            domain=self.corruption_domain,
+        )
+        base_plan = self.base_spec.compile(
+            mode,
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
+        )
+        view_desc = host_corruptions.corruption_view_descriptor(
+            descriptor,
+            severity=self.severity,
+            domain=self.corruption_domain,
+        )
+        if base_plan.view_descriptors:
+            view_descriptors: tuple[Mapping[str, Any], ...] = tuple(
+                dict(existing) | view_desc for existing in base_plan.view_descriptors
+            )
+        else:
+            view_descriptors = (view_desc,)
 
-    if not datasets_out:
-        n_batches = 0
-
-    if return_list:
-        return datasets_out, n_batches
-    return datasets_out[0], n_batches
+        if start_cutpoint == "host_ready":
+            host = base_plan.host
+        else:
+            host = HostStage(
+                preprocess=base_plan.host.preprocess,
+                augment=(transform, *base_plan.host.augment),
+            )
+        return PipelinePlan(
+            host=host,
+            device=base_plan.device,
+            host_schema=base_plan.host_schema,
+            device_schema=base_plan.device_schema,
+            num_repeats=base_plan.num_repeats,
+            supported_cutpoints=base_plan.supported_cutpoints,
+            view_descriptors=view_descriptors,
+            layout=base_plan.layout,
+        )
 
 
 def _resolve_corruption_version(
     name: str,
     requested: Mapping[str, str] | None,
 ) -> str:
+    import justdata.vision.host.corruptions as host_corruptions
+
     if requested is not None and name in requested:
         version = requested[name]
-        get_corruption_descriptor(name, version)
+        host_corruptions.get_corruption_descriptor(name, version)
         return version
     if name in _LEGACY_MINIC_VERSIONS:
         return _LEGACY_MINIC_VERSIONS[name]
 
-    versions = list_corruption_versions(name)
+    versions = host_corruptions.list_corruption_versions(name)
     if len(versions) == 1:
         return versions[0]
     if not versions:
@@ -128,10 +139,141 @@ def _resolve_corruption_version(
     )
 
 
-def _seed_from_index(
-    seed: int | tf.Tensor, index: tf.Tensor, salt: int = 0
-) -> tf.Tensor:
-    base = tf.cast(seed, tf.int64)
-    idx = tf.cast(index, tf.int64)
-    salted = tf.math.floormod(base * 1_103_515_245 + idx + salt, _MAX_SEED)
-    return tf.cast(tf.stack([tf.math.floormod(base, _MAX_SEED), salted]), tf.int32)
+@overload
+def create_minic_datasets(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    corruption_types: str,
+    severity: int = 3,
+    loader_options: LoaderOptions,
+    corruption_versions: Mapping[str, str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: CachePolicy | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> PipelineBundle: ...
+
+
+@overload
+def create_minic_datasets(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    corruption_types: Sequence[str],
+    severity: int = 3,
+    loader_options: LoaderOptions,
+    corruption_versions: Mapping[str, str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: CachePolicy | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> list[PipelineBundle]: ...
+
+
+def create_minic_datasets(
+    source: str | RecordSource | Sequence[str | RecordSource],
+    split: str | Sequence[str] | None,
+    spec: PipelineSpec,
+    *,
+    corruption_types: str | Sequence[str],
+    severity: int = 3,
+    loader_options: LoaderOptions,
+    corruption_versions: Mapping[str, str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: CachePolicy | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> PipelineBundle | list[PipelineBundle]:
+    """Create corrupted vision ``PipelineBundle``(s) for one or more corruption names.
+
+    Returns a single ``PipelineBundle`` when ``corruption_types`` is a ``str`` or a
+    ``list[PipelineBundle]`` for a sequence. Default Mini-C families resolve to
+    version ``"2.0.0"``.
+    """
+    from justdata.core.cache import _corruption_base_cache
+    from justdata.jax.loader import load
+    import justdata.vision.host.corruptions as host_corruptions
+
+    if not isinstance(spec, PipelineSpec):
+        raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
+    if not isinstance(loader_options, LoaderOptions):
+        raise TypeError(
+            f"`loader_options` must be a LoaderOptions, got {type(loader_options).__name__}."
+        )
+    if isinstance(severity, bool) or not isinstance(severity, int):
+        raise TypeError(
+            f"`severity` must be an integer, got {type(severity).__name__}."
+        )
+
+    if isinstance(corruption_types, str):
+        return_single = True
+        c_list = [corruption_types]
+    elif isinstance(corruption_types, bytes) or not isinstance(
+        corruption_types, Sequence
+    ):
+        raise TypeError(
+            "`corruption_types` must be a corruption name string or sequence of strings."
+        )
+    else:
+        return_single = False
+        c_list = list(corruption_types)
+        for item in c_list:
+            if not isinstance(item, str) or not item:
+                raise ValueError(
+                    f"Each corruption type must be a non-empty string; got {item!r}."
+                )
+
+    descriptors = [
+        host_corruptions.get_corruption_descriptor(
+            name,
+            _resolve_corruption_version(name, corruption_versions),
+        )
+        for name in c_list
+    ]
+    for descriptor in descriptors:
+        if severity not in descriptor.severity_values:
+            raise ValueError(
+                f"Corruption '{descriptor.name}@{descriptor.version}' severity "
+                f"must be one of {descriptor.severity_values}."
+            )
+
+    base_cache = _corruption_base_cache(cache)
+    bundles: list[PipelineBundle] = []
+    for descriptor in descriptors:
+        wrapped_spec = CorruptedVisionSpec(
+            base_spec=spec,
+            corruption_name=descriptor.name,
+            corruption_version=descriptor.version,
+            corruption_identity=descriptor.identity,
+            severity=severity,
+            corruption_domain="image",
+        )
+        bundles.append(
+            load(
+                source,
+                split,
+                wrapped_spec,
+                loader_options=loader_options,
+                data_dir=data_dir,
+                topology=topology,
+                cache=base_cache,
+                sidecar=sidecar,
+                pre_filter=pre_filter,
+            )
+        )
+
+    if return_single:
+        return bundles[0]
+    return bundles
+
+
+__all__ = [
+    "CorruptedVisionSpec",
+    "create_minic_datasets",
+]

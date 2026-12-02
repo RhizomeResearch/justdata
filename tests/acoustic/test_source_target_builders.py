@@ -2,64 +2,99 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import tensorflow as tf
 
 from justdata.acoustic import dcase2025
+from justdata.acoustic.configs import (
+    AudioPreprocessConfig,
+    AudioPreset,
+    FrontendConfig,
+    LabelTransformConfig,
+    SegmentStrategyConfig,
+)
+from justdata.acoustic.host.decoding import AudioDecoder
+from justdata.core.filters import filter_by_metadata
+from justdata.core.specs import LoaderOptions
 
 
-class _IdentityPipeline:
-    kwargs = {}
-
-    def build(self, *, is_training):
-        del is_training
-
-        def identity(sample, *args, **kwargs):
-            del args, kwargs
-            return sample
-
-        return identity, identity, identity, identity
+def _tiny_preset() -> AudioPreset:
+    return AudioPreset(
+        name="unit_dcase_wave",
+        input_duration=0.001,
+        target_sample_rate=8000,
+        preprocess=AudioPreprocessConfig(target_sample_rate=8000, resampler="identity"),
+        segment=SegmentStrategyConfig(
+            clip_duration=0.001,
+            train_mode="pad_or_crop",
+            eval_mode="center_crop",
+            pad_mode="zero",
+            pad_position="right",
+        ),
+        frontend=FrontendConfig(name="raw_waveform"),
+        label_transform=LabelTransformConfig(mode="index", num_classes=10),
+        layout="bt",
+    )
 
 
 def test_make_source_dataset_uses_dev_train_25(monkeypatch):
     calls = {}
 
-    def fake_load_ds(dataset, split, dataset_type, batch_size, seed, **kwargs):
+    def fake_load(source, split, spec, *, loader_options, **kwargs):
         calls.update(
             {
-                "dataset": dataset,
+                "source": source,
                 "split": split,
-                "dataset_type": dataset_type,
-                "batch_size": batch_size,
-                "seed": seed,
+                "spec": spec,
+                "loader_options": loader_options,
                 "kwargs": kwargs,
             }
         )
-        return tf.data.Dataset.from_tensors({"x": 1}), tf.constant(1)
+        return "bundle"
 
-    monkeypatch.setattr(dcase2025, "load_ds", fake_load_ds)
+    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
 
-    dcase2025.make_source_dataset(batch_size=8, seed=123)
+    result = dcase2025.make_source_dataset(global_batch_size=8)
 
-    assert calls["dataset"] == "dcase2025_task1"
+    assert result == "bundle"
+    assert calls["source"] == "dcase2025_task1"
     assert calls["split"] == "dev_train_25"
-    assert calls["dataset_type"] == "train"
-    assert calls["batch_size"] == 8
-    assert calls["seed"] == 123
+    assert calls["loader_options"].mode == "train"
+    assert calls["loader_options"].global_batch_size == 8
+    assert calls["spec"].name == "dcase2025_task1_efficientat_32k_1s"
 
 
-def test_make_target_dataset_default_disallows_stats(monkeypatch):
+def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
     calls = {}
 
-    def fake_load_ds(dataset, split, dataset_type, batch_size, seed, **kwargs):
+    def fake_load(source, split, spec, *, loader_options, **kwargs):
+        del source, spec, kwargs
         calls["split"] = split
-        calls["dataset_type"] = dataset_type
-        return tf.data.Dataset.from_tensors({"x": 1}), tf.constant(1)
+        calls["mode"] = loader_options.mode
+        return "bundle"
 
-    monkeypatch.setattr(dcase2025, "load_ds", fake_load_ds)
+    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
 
     dcase2025.make_target_dataset()
 
-    assert calls == {"split": "dev_test", "dataset_type": "validation"}
+    assert calls == {"split": "dev_test", "mode": "eval"}
+
+    with pytest.raises(dcase2025.SplitLeakageError):
+        dcase2025.make_target_dataset(allow_stats=True)
+
+
+def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
+    calls = {}
+
+    def fake_load(source, split, spec, *, loader_options, **kwargs):
+        del source, split, spec, kwargs
+        calls["mode"] = loader_options.mode
+        return "bundle"
+
+    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+
+    dcase2025.make_source_dataset(
+        loader_options=LoaderOptions(global_batch_size=4, mode="eval")
+    )
+    assert calls["mode"] == "eval"
 
 
 @pytest.mark.parametrize(
@@ -69,50 +104,26 @@ def test_make_target_dataset_default_disallows_stats(monkeypatch):
         (dcase2025.make_target_dataset, "target_domain", {"device": "B"}),
     ],
 )
-def test_domain_and_caller_filters_use_independent_hooks(
+def test_domain_and_caller_pre_filter_compose_with_and(
     monkeypatch, builder, domain_arg, domain
 ):
     calls = {}
+    extra_filter = filter_by_metadata(split="selected")
 
-    def source_filter_fn(sample):
-        return tf.equal(sample["split"], "selected")
-
-    def filter_fn(sample):
-        return tf.equal(sample["features"], 1)
-
-    def fake_load_ds(dataset, split, dataset_type, batch_size, seed, **kwargs):
-        del dataset, split, dataset_type, batch_size, seed
+    def fake_load(source, split, spec, *, loader_options, **kwargs):
+        del source, split, spec, loader_options
         calls.update(kwargs)
-        return tf.data.Dataset.from_tensors({"x": 1}), tf.constant(1)
+        return "bundle"
 
-    monkeypatch.setattr(dcase2025, "load_ds", fake_load_ds)
+    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
 
-    builder(
-        **{
-            domain_arg: domain,
-            "source_filter_fn": source_filter_fn,
-            "filter_fn": filter_fn,
-        }
-    )
+    builder(**{domain_arg: domain, "pre_filter": extra_filter})
 
-    assert calls["filter_fn"] is filter_fn
-    combined_source_filter = calls["source_filter_fn"]
+    combined = calls["pre_filter"]
     expected_device = domain["device"]
-    assert bool(
-        combined_source_filter(
-            {"split": tf.constant("selected"), "device": tf.constant(expected_device)}
-        ).numpy()
-    )
-    assert not bool(
-        combined_source_filter(
-            {"split": tf.constant("other"), "device": tf.constant(expected_device)}
-        ).numpy()
-    )
-    assert not bool(
-        combined_source_filter(
-            {"split": tf.constant("selected"), "device": tf.constant("other")}
-        ).numpy()
-    )
+    assert combined.matches({"split": "selected", "device": expected_device}) is True
+    assert combined.matches({"split": "other", "device": expected_device}) is False
+    assert combined.matches({"split": "selected", "device": "other"}) is False
 
 
 @pytest.mark.parametrize(
@@ -130,7 +141,7 @@ def test_domain_filter_skips_rejected_wav_decoding(
     retained_paths = [audio_dir / "airport-A.wav", audio_dir / "bus-A.wav"]
     rejected_path = audio_dir / "park-B.wav"
     for path in [*retained_paths, rejected_path]:
-        write_wav_file(path, np.arange(8, dtype=np.int16))
+        write_wav_file(path, np.arange(8, dtype=np.int16), sample_rate=8000)
 
     manifest = tmp_path / "manifest.csv"
     manifest.write_text(
@@ -141,50 +152,38 @@ def test_domain_filter_skips_rejected_wav_decoding(
         encoding="utf-8",
     )
 
-    decoded_paths = []
+    decoded_paths: list[Path] = []
+    original_decode = AudioDecoder.decode_file
 
-    def counted_decode(path):
-        def open_file(path_value):
-            decoded_path = Path(path_value.numpy().decode("utf-8"))
-            decoded_path.read_bytes()
-            decoded_paths.append(decoded_path)
-            return np.zeros((8, 1), dtype=np.float32), np.int32(8000)
+    def counted_decode(self, path):
+        decoded_paths.append(Path(path))
+        return original_decode(self, path)
 
-        waveform, sample_rate = tf.py_function(
-            open_file, [path], Tout=[tf.float32, tf.int32]
-        )
-        waveform.set_shape([None, 1])
-        sample_rate.set_shape([])
-        return waveform, sample_rate
-
-    monkeypatch.setattr("justdata.acoustic.adapters.decode_audio_file", counted_decode)
+    monkeypatch.setattr(AudioDecoder, "decode_file", counted_decode)
 
     domain_kwargs = (
         {"source_domain": {"device": "A"}}
         if builder is dcase2025.make_source_dataset
         else {"target_domain": {"device": "A"}}
     )
-    ds, _tools = builder(
+    bundle = builder(
         dataset="dcase2025_task1",
         split=split,
+        spec=_tiny_preset(),
         data_dir=tmp_path,
-        pipeline=_IdentityPipeline(),
-        batch_size=2,
-        cache_dataset=True,
-        return_raw_ds=True,
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            num_workers=0,
+            metadata_mode="full",
+        ),
         **domain_kwargs,
     )
 
-    def snapshot():
-        return [
-            (
-                sample["metadata"]["example_id"].numpy().decode("utf-8"),
-                int(sample["label"].numpy()),
-            )
-            for sample in ds
-        ]
+    with bundle.iter_host(metadata_mode="full") as it:
+        batch = next(it)
 
-    assert snapshot() == [("first", 0), ("last", 7)]
-    assert snapshot() == [("first", 0), ("last", 7)]
-    assert len(decoded_paths) == 2
+    assert list(batch["metadata"]["example_id"]) == ["first", "last"]
+    assert list(batch["label"]) == [0, 7]
     assert set(decoded_paths) == set(retained_paths)
+    assert rejected_path not in decoded_paths

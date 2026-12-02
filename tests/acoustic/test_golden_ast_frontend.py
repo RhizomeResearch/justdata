@@ -1,23 +1,34 @@
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
-import tensorflow as tf
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.compat.ast import (
-    ast_frontend,
+from justdata.acoustic.device.compat.ast import (
     ast_normalize_fbank,
     ast_pad_or_crop_fbank,
 )
-from justdata.acoustic.frontends.ast import ast_kaldi_fbank
-from justdata.core.registry import get_pipeline
-
+from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
+from justdata.acoustic.presets import (
+    ast_audioset_16k_10s_fbank128,
+    ast_esc50_16k_5s_fbank128,
+    ast_frontend,
+    ast_speechcommands_16k_1s_fbank128,
+)
+from justdata.core.specs import LoaderOptions
+from justdata.jax.loader import load
+from loader_harness import InMemoryRecordSource
 
 pytestmark = pytest.mark.golden
 
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "ast"
+
+_AST_PRESET_BUILDERS = {
+    "ast_audioset_16k_10s_fbank128": ast_audioset_16k_10s_fbank128,
+    "ast_esc50_16k_5s_fbank128": ast_esc50_16k_5s_fbank128,
+    "ast_speechcommands_16k_1s_fbank128": ast_speechcommands_16k_1s_fbank128,
+}
 
 
 @pytest.mark.parametrize(
@@ -36,17 +47,17 @@ def test_ast_eval_frontend_matches_torchaudio_ast_fixture(
 ):
     fixture_path = GOLDEN_DIR / fixture_name
     fixture = np.load(fixture_path)
-    waveform = tf.constant(fixture["waveform"], dtype=tf.float32)
+    waveform = jnp.asarray(fixture["waveform"], dtype=jnp.float32)
     expected = fixture["features"]
 
     actual = ast_kaldi_fbank(waveform, ast_frontend())
     actual = ast_pad_or_crop_fbank(actual, target_length)
     actual = ast_normalize_fbank(actual, mean, std)
 
-    # TensorFlow and Torch use different FFT/filterbank kernels; this keeps the
+    # Pure-JAX and Torch use different FFT/filterbank kernels; this keeps the
     # comparison tight while allowing sub-milliscale floating-point drift.
     np.testing.assert_allclose(
-        np.squeeze(actual.numpy(), axis=-1), expected, rtol=5e-4, atol=5e-4
+        np.squeeze(np.asarray(actual), axis=-1), expected, rtol=5e-4, atol=5e-4
     )
 
 
@@ -61,22 +72,32 @@ def test_ast_eval_frontend_matches_torchaudio_ast_fixture(
 def test_ast_eval_pipeline_matches_torchaudio_ast_fixture(preset, fixture_name):
     fixture_path = GOLDEN_DIR / fixture_name
     fixture = np.load(fixture_path)
-    pipeline = get_pipeline(
-        dataset="audioset",
-        preset=preset,
-        pipeline_name="acoustic/ast_classification",
+    spec = _AST_PRESET_BUILDERS[preset]()
+    source = InMemoryRecordSource(
+        records=(
+            {
+                "waveform": np.asarray(fixture["waveform"], dtype=np.float32),
+                "sample_rate": np.int32(16000),
+                "label": np.int64(0),
+            },
+        ),
+        name=f"golden_{preset}",
     )
-    preprocess, _augment, _late_augment, postprocess = pipeline.build(is_training=False)
-
-    sample = preprocess(
-        {
-            "waveform": tf.constant(fixture["waveform"], dtype=tf.float32),
-            "sample_rate": tf.constant(16000, dtype=tf.int32),
-            "label": tf.constant([0], dtype=tf.int64),
-        }
+    bundle = load(
+        source,
+        None,
+        spec,
+        loader_options=LoaderOptions(
+            mode="eval",
+            global_batch_size=1,
+            drop_remainder=False,
+            num_workers=0,
+            metadata_mode="none",
+        ),
     )
-    result = postprocess(sample)
+    with bundle.iter_ready() as it:
+        result = next(it)
 
     np.testing.assert_allclose(
-        result["features"].numpy(), fixture["features"], rtol=5e-4, atol=5e-4
+        np.asarray(result["features"][0]), fixture["features"], rtol=5e-4, atol=5e-4
     )

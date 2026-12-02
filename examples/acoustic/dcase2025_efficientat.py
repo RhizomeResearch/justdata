@@ -1,22 +1,51 @@
+"""Load DCASE 2025 Task 1 with the EfficientAT 32 kHz 1 s preset."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import justdata
 import justdata.acoustic  # noqa: F401
-from justdata.core.loader import load_ds
-from justdata.core.registry import get_pipeline
+from justdata.acoustic.configs import AudioPreset
+from justdata.core.specs import LoaderOptions
 
 
-pipeline = get_pipeline(
-    dataset="dcase2025_task1",
-    preset="dcase2025_task1_efficientat_32k_1s",
-)
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path("/path/to/dcase"),
+        help="Path to the local DCASE 2025 Task 1 dataset directory.",
+    )
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--num-workers", type=int, default=4)
+    args = parser.parse_args()
 
-ds, n = load_ds(
-    dataset_names_arg=["dcase2025:task1"],
-    splits_arg={"dcase2025:task1": ["dev_train_25"]},
-    dataset_type="train",
-    batch_size=64,
-    seed=0,
-    pipeline=pipeline,
-    num_classes=10,
-    cache_dataset=False,
-    metadata_mode="numeric_only",
-    as_numpy=True,
-)
+    spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
+    bundle = justdata.load(
+        "dcase2025_task1",
+        "dev_train_25",
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=args.batch_size,
+            mode="train",
+            seed=0,
+            num_workers=args.num_workers,
+            metadata_mode="numeric_only",
+        ),
+        data_dir=args.data_dir,
+    )
+    print(bundle.describe())
+    with bundle.iter_ready() as batches:
+        first = next(iter(batches))
+    feature_key = spec.output_key or "features"
+    print(
+        f"batches={bundle.cardinality} {feature_key}={tuple(first[feature_key].shape)} "
+        f"label={tuple(first['label'].shape)}"
+    )
+
+
+if __name__ == "__main__":
+    main()

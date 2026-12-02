@@ -1,57 +1,104 @@
-import tensorflow as tf
-
-from justdata.acoustic.filters import (
-    filter_by_metadata,
-    groupby_metadata,
-    metadata_filter_predicate,
-)
+from justdata.acoustic import filter_by_metadata, groupby_metadata
 
 
-def _dataset():
-    return tf.data.Dataset.from_tensor_slices(
-        {
-            "x": [1, 2, 3, 4],
-            "metadata": {
-                "device": ["A", "B", "S1", "A"],
-                "device_type": ["real", "real", "simulated", "real"],
-                "is_known_device": [True, True, True, True],
-                "scene_label": ["airport", "airport", "bus", "bus"],
-                "city": ["Paris", "London", "Paris", "Rome"],
+class _DCASEFilterSource:
+    def __init__(self) -> None:
+        self._records = [
+            {
+                "x": 1,
+                "metadata": {
+                    "device": "A",
+                    "device_type": "real",
+                    "is_known_device": True,
+                    "scene_label": "airport",
+                    "city": "Paris",
+                },
             },
-        }
-    )
+            {
+                "x": 2,
+                "metadata": {
+                    "device": "B",
+                    "device_type": "real",
+                    "is_known_device": True,
+                    "scene_label": "airport",
+                    "city": "London",
+                },
+            },
+            {
+                "x": 3,
+                "metadata": {
+                    "device": "S1",
+                    "device_type": "simulated",
+                    "is_known_device": True,
+                    "scene_label": "bus",
+                    "city": "Paris",
+                },
+            },
+            {
+                "x": 4,
+                "metadata": {
+                    "device": "A",
+                    "device_type": "real",
+                    "is_known_device": True,
+                    "scene_label": "bus",
+                    "city": "Rome",
+                },
+            },
+        ]
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    def get_record_metadata(self, index: int) -> dict:
+        return dict(self._records[index]["metadata"])
+
+    def __getitem__(self, index: int) -> dict:
+        return dict(self._records[index])
+
+    def source_digest(self) -> str:
+        return "dcase-filter-source-4"
 
 
-def _values(ds):
-    return [int(sample["x"].numpy()) for sample in ds]
+def _selected_values(source: _DCASEFilterSource, mf) -> list[int]:
+    return [source[int(i)]["x"] for i in mf.select_indices(source)]
 
 
 def test_filter_device():
-    assert _values(filter_by_metadata(_dataset(), device="A")) == [1, 4]
+    source = _DCASEFilterSource()
+    assert _selected_values(source, filter_by_metadata(device="A")) == [1, 4]
 
 
 def test_filter_device_in():
-    assert _values(filter_by_metadata(_dataset(), device_in=["B", "S1"])) == [2, 3]
+    source = _DCASEFilterSource()
+    assert _selected_values(source, filter_by_metadata(device_in=["B", "S1"])) == [2, 3]
 
 
 def test_filter_device_type():
-    assert _values(filter_by_metadata(_dataset(), device_type="simulated")) == [3]
+    source = _DCASEFilterSource()
+    assert _selected_values(source, filter_by_metadata(device_type="simulated")) == [3]
 
 
 def test_filter_known_device():
-    assert _values(filter_by_metadata(_dataset(), is_known_device=True)) == [1, 2, 3, 4]
+    source = _DCASEFilterSource()
+    assert _selected_values(source, filter_by_metadata(is_known_device=True)) == [
+        1,
+        2,
+        3,
+        4,
+    ]
 
 
 def test_metadata_filter_missing_raw_field_is_false():
-    predicate = metadata_filter_predicate(device="A")
+    mf = filter_by_metadata(device="A")
 
-    assert not bool(predicate({"filename": tf.constant("clip.wav")}).numpy())
+    assert mf.matches({"filename": "clip.wav"}) is False
 
 
 def test_groupby_device_counts():
-    groups = groupby_metadata(_dataset(), "device")
+    source = _DCASEFilterSource()
+    groups = groupby_metadata(source, "device")
 
-    assert {key: len(_values(ds)) for key, ds in groups.items()} == {
+    assert {key: len(mf.select_indices(source)) for key, mf in groups.items()} == {
         "A": 2,
         "B": 1,
         "S1": 1,
@@ -59,9 +106,10 @@ def test_groupby_device_counts():
 
 
 def test_groupby_device_scene_counts():
-    groups = groupby_metadata(_dataset(), ["device", "scene_label"])
+    source = _DCASEFilterSource()
+    groups = groupby_metadata(source, ["device", "scene_label"])
 
-    assert {key: len(_values(ds)) for key, ds in groups.items()} == {
+    assert {key: len(mf.select_indices(source)) for key, mf in groups.items()} == {
         ("A", "airport"): 1,
         ("B", "airport"): 1,
         ("S1", "bus"): 1,

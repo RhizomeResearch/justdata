@@ -1,25 +1,37 @@
 import copy
 from dataclasses import dataclass
+from typing import get_args
 
 import numpy as np
 import pytest
-import tensorflow as tf
 
-from justdata.acoustic.augment.batch import audio_mixup, normalize_batch_augment_specs
-from justdata.acoustic.augment.spectrogram import (
-    frequency_mask,
-    normalize_spectrogram_augment_specs,
+from justdata.acoustic import configs
+from justdata.acoustic.configs import (
+    RandomGainConfig,
+    WaveformAugmentName,
+    _normalize_aug_specs,
 )
-from justdata.acoustic.augment.waveform import (
+from justdata.acoustic.host.waveform_augment import (
+    _WAVEFORM_AUGMENT_FNS,
     normalize_waveform_augment_specs,
     random_gain,
 )
 
 
+def _normalize_spec_specs(raw):
+    return _normalize_aug_specs(raw, canonical={"patchout": "passt_patchout"})
+
+
+def _normalize_batch_specs(raw):
+    return _normalize_aug_specs(
+        raw, canonical={"cutmix": "cutmix_spec", "mixstyle": "batch_mixstyle"}
+    )
+
+
 NORMALIZERS = (
     normalize_waveform_augment_specs,
-    normalize_spectrogram_augment_specs,
-    normalize_batch_augment_specs,
+    _normalize_spec_specs,
+    _normalize_batch_specs,
 )
 
 
@@ -59,30 +71,59 @@ def test_explicit_spec_is_copied(normalize):
     assert source["prob"] == 0.5
 
 
+def test_waveform_augment_names_match_literal_alias():
+    names = {
+        "random_gain",
+        "time_shift",
+        "random_time_shift",
+        "random_crop",
+        "additive_noise",
+        "colored_noise",
+        "polarity_inversion",
+        "random_clipping",
+        "dynamic_range_compression",
+        "rir_convolution",
+        "speed_perturb",
+        "codec_simulation",
+    }
+    assert set(get_args(WaveformAugmentName)) == names
+    assert set(_WAVEFORM_AUGMENT_FNS) == names
+    assert configs._WAVEFORM_AUG_NAMES == names
+
+
 @pytest.mark.parametrize("name", ["cutmix", "mixstyle", "patchout"])
 def test_waveform_does_not_resolve_other_stage_aliases(name):
     for source in (name, {"name": name}, {name: True}):
         assert normalize_waveform_augment_specs(source) == [{"name": name}]
 
 
-def test_patchout_alias_applies_only_to_mapping_keys():
-    normalize = normalize_spectrogram_augment_specs
-    assert normalize("patchout") == [{"name": "patchout"}]
-    assert normalize({"name": "patchout"}) == [{"name": "patchout"}]
-    assert normalize({"patchout": True}) == [{"name": "passt_patchout"}]
-    assert normalize({"patchout": {"name": "patchout"}}) == [{"name": "patchout"}]
+def test_waveform_random_time_shift_alias_normalizes_to_time_shift():
+    for source in (
+        "random_time_shift",
+        {"name": "random_time_shift"},
+        {"random_time_shift": True},
+    ):
+        assert normalize_waveform_augment_specs(source) == [{"name": "time_shift"}]
+
+    assert normalize_waveform_augment_specs(
+        {"random_time_shift": {"prob": 1.0, "mode": "zero"}}
+    ) == [{"name": "time_shift", "prob": 1.0, "mode": "zero"}]
+    assert normalize_waveform_augment_specs({"colored_noise": {"prob": 0.5}}) == [
+        {"name": "colored_noise", "prob": 0.5}
+    ]
+
+
+def test_patchout_alias_maps_to_passt_patchout():
+    assert _normalize_spec_specs({"patchout": True}) == [{"name": "passt_patchout"}]
+    assert _normalize_spec_specs("patchout") == [{"name": "passt_patchout"}]
 
 
 @pytest.mark.parametrize(
     "alias,canonical", [("cutmix", "cutmix_spec"), ("mixstyle", "batch_mixstyle")]
 )
-def test_batch_aliases_and_embedded_name_normalization(alias, canonical):
-    normalize = normalize_batch_augment_specs
+def test_batch_aliases_normalize_canonically(alias, canonical):
     for source in (alias, {"name": alias}, {alias: True}):
-        assert normalize(source) == [{"name": canonical}]
-    first_pass = normalize({"outer": {"name": alias}})
-    assert first_pass == [{"name": alias}]
-    assert normalize(first_pass) == [{"name": canonical}]
+        assert _normalize_batch_specs(source) == [{"name": canonical}]
 
 
 @dataclass
@@ -90,39 +131,29 @@ class GateConfig:
     prob: float = 0.0
 
 
-@pytest.mark.parametrize("config", [{"prob": 0.0}, GateConfig()])
-@pytest.mark.parametrize("kind", ["waveform", "spectrogram", "batch"])
-def test_augmentation_overrides_win_over_mapping_and_dataclass_configs(kind, config):
-    x = tf.reshape(tf.range(32, dtype=tf.float32), [4, 8])
-    labels = tf.constant([0, 1, 0, 1])
+@pytest.mark.parametrize(
+    "config", [{"prob": 0.0}, GateConfig(), RandomGainConfig(prob=0.0)]
+)
+def test_waveform_augmentation_overrides_win_over_mapping_and_dataclass_configs(config):
+    x = np.arange(32, dtype=np.float32).reshape(4, 8)
     original = copy.deepcopy(config)
 
-    def apply(config, prob):
-        kwargs = {"config": config, "prob": prob, "seed": [7, 13]}
-        if kind == "waveform":
-            return random_gain(x, min_db=6.0, max_db=6.0, **kwargs)
-        if kind == "spectrogram":
-            return frequency_mask(x, max_width=8, **kwargs)
-        return audio_mixup(x, labels, num_classes=2, **kwargs)
-
-    disabled = tf.nest.flatten(apply(config, None))[0]
+    disabled = random_gain(
+        x, min_db=6.0, max_db=6.0, config=config, prob=None, seed=[7, 13]
+    )
     np.testing.assert_array_equal(disabled, x)
-    actual = tf.nest.flatten(apply(config, 1.0))
-    expected = tf.nest.flatten(apply(None, 1.0))
-    for value, reference in zip(actual, expected, strict=True):
-        np.testing.assert_array_equal(value, reference)
-    assert not np.array_equal(actual[0], x)
+
+    actual = random_gain(
+        x, min_db=6.0, max_db=6.0, config=config, prob=1.0, seed=[7, 13]
+    )
+    expected = random_gain(
+        x, min_db=6.0, max_db=6.0, config=None, prob=1.0, seed=[7, 13]
+    )
+    np.testing.assert_array_equal(actual, expected)
+    assert not np.array_equal(actual, x)
     assert config == original
 
 
-@pytest.mark.parametrize(
-    "augment,args,error",
-    [
-        (random_gain, (tf.ones([4, 1]),), "RandomGainConfig"),
-        (frequency_mask, (tf.ones([4, 2]),), "dataclass"),
-        (audio_mixup, (tf.ones([2, 4]), tf.constant([0, 1])), "AudioMixupConfig"),
-    ],
-)
-def test_invalid_augmentation_configs_keep_their_error(augment, args, error):
-    with pytest.raises(TypeError, match=f"config must be a {error}, mapping, or None"):
-        augment(*args, config=object())
+def test_invalid_waveform_augmentation_config_raises_type_error():
+    with pytest.raises(TypeError, match="config must be a"):
+        random_gain(np.ones((4, 1), dtype=np.float32), config=object())

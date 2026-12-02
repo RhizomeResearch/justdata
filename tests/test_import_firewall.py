@@ -1,4 +1,4 @@
-"""Host/device import firewall tests (zero TF/torch/torchcodec, TID251, subprocess & worker isolation)."""
+"""Host/device import firewall tests (zero TF/torch/torchcodec, AST, subprocess & worker isolation)."""
 
 from __future__ import annotations
 
@@ -503,7 +503,7 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
     assert jax_imports_core
 
 
-def test_static_ast_and_ruff_tid251_host_firewall() -> None:
+def test_static_ast_host_firewall() -> None:
     """Host and eager modality modules never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
     host_dirs = [
         CORE_DIR,
@@ -543,73 +543,6 @@ def test_static_ast_and_ruff_tid251_host_firewall() -> None:
             assert "grain" not in all_roots, (
                 f"{path} must not import grain; only justdata.core.engine may import grain."
             )
-
-    # Verify Ruff TID251 passes on all host packages and eager JAX-free modality modules.
-    tid251_targets = [
-        "src/justdata/core/",
-        "src/justdata/vision/host/",
-        "src/justdata/acoustic/host/",
-        *(path.relative_to(REPO_ROOT).as_posix() for path in eager_modality_files),
-    ]
-    ruff_ok = subprocess.run(
-        ["ruff", "check", "--select", "TID251", *tid251_targets],
-        cwd=os.fspath(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert ruff_ok.returncode == 0, ruff_ok.stdout + ruff_ok.stderr
-
-    for host_probe in (
-        "src/justdata/core/_firewall_probe.py",
-        "src/justdata/vision/host/_firewall_probe.py",
-        "src/justdata/acoustic/host/_firewall_probe.py",
-        "src/justdata/vision/specs.py",
-        "src/justdata/acoustic/configs.py",
-    ):
-        rejected = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--select",
-                "TID251",
-                "--stdin-filename",
-                host_probe,
-                "-",
-            ],
-            input="import jax\nimport jaxlib\nimport scipy\n",
-            cwd=os.fspath(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert rejected.returncode == 1, f"Expected TID251 rejection for {host_probe}"
-        assert "TID251" in rejected.stdout
-
-    for device_probe in (
-        "src/justdata/jax/_firewall_probe.py",
-        "src/justdata/vision/device/_firewall_probe.py",
-        "src/justdata/acoustic/device/_firewall_probe.py",
-    ):
-        allowed = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--select",
-                "TID251",
-                "--stdin-filename",
-                device_probe,
-                "-",
-            ],
-            input="import jax\n",
-            cwd=os.fspath(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert allowed.returncode == 0, (
-            f"Expected TID251 exemption for {device_probe}: {allowed.stdout}"
-        )
 
 
 @pytest.mark.parametrize(

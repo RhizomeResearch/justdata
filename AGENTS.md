@@ -38,6 +38,8 @@ Non-obvious tooling and verification traps:
   `UVX=$(devenv shell -- sh -c 'command -v uvx' | tail -1)`, `jj restore uv.lock`, `"$UVX" uv@0.11.16 lock`.
 - **`devenv.lock` and CI CLI sync:** When updating `devenv.lock`, update the `devenv` commit in `.gitlab-ci.yml`
   (`nix profile install`) to the matching release so CI Nix-store evaluation does not deadlock.
+- **Ruff import firewall:** Keep `TID251` probes in `tests/doctor/test_lint.sh`, not pytest. The PyPI Ruff binary needs
+  the standard Linux dynamic loader provided by the lint image but absent from the Nix test image.
 - **Markdown lint (`test_lint.sh`):** `mdformat --check --wrap 120` checks `./*.md` and Markdown under `benchmarks`,
   `docs`, `examples`, `src`, and `tests`, including untracked/gitignored files (e.g. `*_DRIFT_REPORT.md`). Format edited
   Markdown with `uv run --locked --only-group lint mdformat --wrap 120 <paths>` or remove scratch `.md` files first.

@@ -148,5 +148,5 @@ flowchart TD
 - Import firewall, core/modality contracts, and cross-modal parity:
   `uv run pytest tests/test_import_firewall.py tests/test_modalities.py tests/test_cross_modal_parity.py tests/test_release_version.py`
 - Full default test suite: `uv run pytest`
-- Lint, formatting, Markdown check, and type check:
-  `uv run ruff check . && uv run ruff format --check . && uv run ty check src/ && sh tests/doctor/test_lint.sh`
+- CI lint: Ruff lint and formatting, `TID251` firewall probes, Markdown formatting, and ty:
+  `sh tests/doctor/test_lint.sh`

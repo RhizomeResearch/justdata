@@ -8,7 +8,7 @@ or ``wilds``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -373,7 +373,7 @@ def _is_fmow_timestamp_arg(value: Any) -> bool:
 
 
 @contextmanager
-def _wilds_fmow_datetime_compat(enabled: bool) -> Iterator[None]:
+def _wilds_fmow_datetime_compat(enabled: bool) -> Generator[None, None, None]:
     if not enabled:
         yield
         return

@@ -87,11 +87,16 @@ def _merge_view_descriptors(
 class _CorruptedAudioSpecBase(_WrappedPipelineSpecMixin):
     """Zero-field shared validation and serialization for audio corruption spec wrappers."""
 
-    base_spec: PipelineSpec
-    corruption_name: str
-    severity: int
-    corruption_config: tuple[tuple[str, Any], ...] | None
-    corruption_version: str
+    if TYPE_CHECKING:
+
+        @property
+        def corruption_name(self) -> str: ...
+        @property
+        def severity(self) -> int: ...
+        @property
+        def corruption_config(self) -> tuple[tuple[str, Any], ...] | None: ...
+        @property
+        def corruption_version(self) -> str: ...
 
     def __post_init__(self) -> None:
         if isinstance(self.corruption_config, Mapping):

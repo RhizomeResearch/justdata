@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image, ImageEnhance, ImageOps
@@ -395,11 +395,18 @@ def apply_trivial_augment(
 class _AutoAugmentTransformMixin:
     """Zero-field mixin sharing host-transform validation and mask-synced invocation."""
 
-    exclude_ops: tuple[str, ...]
-    image_key: str
-    apply_to_mask: bool
-    mask_key: str
-    mask_fill_value: int | None
+    if TYPE_CHECKING:
+
+        @property
+        def exclude_ops(self) -> tuple[str, ...]: ...
+        @property
+        def image_key(self) -> str: ...
+        @property
+        def apply_to_mask(self) -> bool: ...
+        @property
+        def mask_key(self) -> str: ...
+        @property
+        def mask_fill_value(self) -> int | None: ...
 
     def _validate_common_fields(self) -> None:
         normalized_exclude = tuple(self.exclude_ops)

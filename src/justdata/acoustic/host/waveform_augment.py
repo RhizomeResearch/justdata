@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Self, cast, get_args
+from typing import TYPE_CHECKING, Any, Self, cast, get_args
 
 import numpy as np
 
@@ -723,8 +723,12 @@ def _update_sample_waveform(
 class _WaveformAugmentTransformMixin:
     """Zero-field shared validation, config loading, and call plumbing for waveform transforms."""
 
-    prob: float
-    waveform_key: str
+    if TYPE_CHECKING:
+
+        @property
+        def prob(self) -> float: ...
+        @property
+        def waveform_key(self) -> str: ...
 
     def _validate_base(self) -> None:
         _ensure_probability("prob", self.prob)

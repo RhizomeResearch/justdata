@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import jax
 import jax.numpy as jnp
@@ -127,10 +127,16 @@ def _sample_row_starts(
 class _ScopedBatchMixMixin:
     """Zero-field validation and stochasticity mixin for acoustic batch mixers."""
 
-    alpha: float
-    prob: float
-    mixing_scope: MixingScope
-    data_shards: int
+    if TYPE_CHECKING:
+
+        @property
+        def alpha(self) -> float: ...
+        @property
+        def prob(self) -> float: ...
+        @property
+        def mixing_scope(self) -> MixingScope: ...
+        @property
+        def data_shards(self) -> int: ...
 
     @property
     def is_stochastic(self) -> bool:

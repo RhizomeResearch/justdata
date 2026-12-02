@@ -279,7 +279,8 @@ from justdata.core import (
 )
 
 admitted = justdata.open_inventory(snapshot_dir)
-saved_state = ReplayState.from_json(saved_checkpoint["data_state"])  # or None at epoch start
+# Use None at epoch start.
+saved_state = ReplayState.from_json(saved_checkpoint["data_state"])
 
 replay = justdata.load_replay_epoch(
     admitted,

@@ -623,20 +623,24 @@ from justdata.vision.host.horizon import Horizon
 
 boat = Instance(
     image=crop_rgb_uint8,  # [h, w, 3] uint8; bottom row is the waterline
-    alpha=crop_mask,       # [h, w] bool or float in [0, 1]
-    class_id=3,            # None makes a null paste
+    alpha=crop_mask,  # [h, w] bool or float in [0, 1]
+    class_id=3,  # None makes a null paste
     source_id="frame_0412/instance_7",
     anchor_row_fraction=0.71,
     source_horizon_offset_px=88.0,
     has_context=True,
-    source_illuminant=tuple(float(v) for v in estimate_illuminant(source_frame_uint8 / 255.0)),
+    source_illuminant=tuple(
+        float(v) for v in estimate_illuminant(source_frame_uint8 / 255.0)
+    ),
 )
 result = composite_instances(
     frame_uint8,
     class_map,
     [boat],
     allowed=water_map,
-    placement=PlacementRule(scale="horizon", max_scale=2.0, min_visible_pixels=64, border_margin_px=8),
+    placement=PlacementRule(
+        scale="horizon", max_scale=2.0, min_visible_pixels=64, border_margin_px=8
+    ),
     blending=BlendingRule(mix=(("hard", 1.0), ("soft_edge", 1.0), ("harmonized", 2.0))),
     seed=(frame_index, 3),
     horizon=Horizon(612.0, 640.0),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 import jax
 import jax.numpy as jnp
@@ -523,9 +523,14 @@ def _apply_per_sample_masked(
 class _PerSampleSpectrogramOpMixin:
     """Shared lifecycle helpers for per-sample spectrogram ``DeviceOp`` dataclasses."""
 
-    prob: float
-    feature_key: str
-    layout: SpectrogramLayout | None
+    if TYPE_CHECKING:
+
+        @property
+        def prob(self) -> float: ...
+        @property
+        def feature_key(self) -> str: ...
+        @property
+        def layout(self) -> SpectrogramLayout | None: ...
 
     @property
     def is_stochastic(self) -> bool:

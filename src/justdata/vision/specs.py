@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
-from typing import Any, Literal, Self, TypeVar, get_args
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, get_args
 
 import numpy as np
 
@@ -377,11 +377,18 @@ class TrivialAugmentConfig(_SerializableConfig):
 class _PhotometricConfigMixin(_SerializableConfig):
     """Zero-field mixin sharing 5-field photometric config validation."""
 
-    brightness: float
-    contrast: float
-    saturation: float
-    hue: float
-    probability: float
+    if TYPE_CHECKING:
+
+        @property
+        def brightness(self) -> float: ...
+        @property
+        def contrast(self) -> float: ...
+        @property
+        def saturation(self) -> float: ...
+        @property
+        def hue(self) -> float: ...
+        @property
+        def probability(self) -> float: ...
 
     def validate(self) -> Self:
         object.__setattr__(
@@ -615,9 +622,14 @@ def _build_recorded_dense_host_stage(
 class _VisionSpecMixin(PipelineSpec):
     """Zero-field mixin sharing layout, schema, backend version, and plan helpers."""
 
-    normalize_image: bool
-    normalization_params: Any
-    permute_image: bool
+    if TYPE_CHECKING:
+
+        @property
+        def normalize_image(self) -> bool: ...
+        @property
+        def normalization_params(self) -> Any: ...
+        @property
+        def permute_image(self) -> bool: ...
 
     def backend_versions(self) -> dict[str, str]:
         return _collect_vision_backend_versions()

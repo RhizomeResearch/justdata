@@ -356,7 +356,9 @@ class _WrappedPipelineSpecMixin(PipelineSpec):
     """Zero-field base for wrapper ``PipelineSpec`` classes serializing ``base_spec``."""
 
     if TYPE_CHECKING:
-        base_spec: PipelineSpec
+
+        @property
+        def base_spec(self) -> PipelineSpec: ...
 
     def to_dict(self) -> dict[str, Any]:
         base_cls = type(self.base_spec)

@@ -599,8 +599,12 @@ registry dicts are retired and consolidated onto existing TF-free primitives:
 ```python
 # In justdata.core.inventory (JAX-free; re-exported at top-level justdata):
 def open_inventory(
-    snapshot_dir: str | os.PathLike[str], *, mmap: bool = True, verify_sha256: bool = True
+    snapshot_dir: str | os.PathLike[str],
+    *,
+    mmap: bool = True,
+    verify_sha256: bool = True,
 ) -> AdmittedInventory: ...
+
 
 # In justdata.jax.loader and justdata.jax.stats (lazily re-exported at top-level justdata):
 def load(
@@ -610,21 +614,24 @@ def load(
     *,
     loader_options: LoaderOptions,
     data_dir: str | os.PathLike[str] | None = None,
-    topology: TopologySpec | None = None,      # None defaults to topology_from_jax()
+    topology: TopologySpec | None = None,  # None defaults to topology_from_jax()
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
-    pre_filter: MetadataFilter | None = None,  # rejects raw callables & AdmittedInventory inputs
+    # Rejects raw callables and AdmittedInventory inputs.
+    pre_filter: MetadataFilter | None = None,
 ) -> PipelineBundle: ...
+
 
 def load_inventory(
     admitted: AdmittedInventory,
     spec: PipelineSpec,
     *,
     loader_options: LoaderOptions,
-    topology: TopologySpec | None = None,      # None defaults to topology_from_jax()
+    topology: TopologySpec | None = None,  # None defaults to topology_from_jax()
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
-) -> PipelineBundle: ...                       # no pre_filter param (passing pre_filter raises TypeError)
+) -> PipelineBundle: ...  # no pre_filter param (passing pre_filter raises TypeError)
+
 
 def load_replay_epoch(
     source: str | RecordSource | Sequence[str | RecordSource],
@@ -636,57 +643,75 @@ def load_replay_epoch(
     state: ReplayState | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
-    cache: CachePolicy | None = None,          # unconditionally rejects allow_stochastic_freeze=True
-    sidecar: MetadataSidecar | None = None,    # immutable only; mutable raises "streaming_sidecar"
+    # Always rejects allow_stochastic_freeze=True.
+    cache: CachePolicy | None = None,
+    # Immutable only; mutable raises "streaming_sidecar".
+    sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,  # rejects AdmittedInventory inputs
 ) -> ReplayEpoch: ...
+
+
 # ReplayEpoch(bundle: PipelineBundle, state: ReplayState, remaining_batches: int, remaining_examples: int)
 
+
 def compute_feature_stats(
-    bundle: PipelineBundle,             # requires mode="eval" and bundle.topology.process_count == 1
+    bundle: PipelineBundle,  # requires mode="eval" and bundle.topology.process_count == 1
     *,
     feature_key: str,
     axes: Sequence[str | int],
     groupby: str | Sequence[str] | None = None,
-    cutpoint: str | None = None,        # None runs full eval DeviceStage; masks padding_mask == False
+    # None runs full eval DeviceStage; masks padding_mask == False.
+    cutpoint: str | None = None,
 ) -> dict[Any, dict[str, Any]]: ...
+
 
 @dataclass(frozen=True)
 class PipelineBundle:
     mode: PipelineMode
     spec: PipelineSpec
-    topology: TopologySpec              # resolved host/device sharding & DP process topology
-    config: ExecutedConfig              # schema_version=2 canonical JSON + sha256
-    cardinality: int                    # exact total global batch count for the epoch
-    run_key: jax.Array                  # fold_in(jax.random.key(loader_options.seed), loader_options.view)
-    host_schema: BatchSchema            # leading dim host_batch_size (global_batch_size // effective_dp_process_count)
-    device_schema: BatchSchema          # leading dim global_batch_size after H2D + DeviceStage
-    device_transform: DeviceTransform   # pure un-jitted (batch, key: jax.Array | None = None) -> batch (DeviceStage)
+    topology: TopologySpec  # resolved host/device sharding & DP process topology
+    config: ExecutedConfig  # schema_version=2 canonical JSON + sha256
+    cardinality: int  # exact total global batch count for the epoch
+    # fold_in(jax.random.key(loader_options.seed), loader_options.view)
+    run_key: jax.Array
+    # Leading dim host_batch_size (global_batch_size // effective_dp_process_count).
+    host_schema: BatchSchema
+    device_schema: BatchSchema  # leading dim global_batch_size after H2D + DeviceStage
+    # Pure un-jitted (batch, key: jax.Array | None = None) -> batch (DeviceStage).
+    device_transform: DeviceTransform
 
     def iter_host(
         self,
         *,
-        epoch: int | None = None,       # None -> 0 (or bound state.epoch on ReplayEpoch); stochastic-freeze caches accept only 0
+        # None means 0 (or the bound state.epoch on ReplayEpoch); stochastic-freeze caches accept only 0.
+        epoch: int | None = None,
         metadata_mode: MetadataMode | None = None,
-    ) -> HostBatchIterator: ...         # context-managed iterator with .close()
+    ) -> HostBatchIterator: ...  # context-managed iterator with .close()
+
+    # Context-managed H2D iterator with .close() (synchronous at prefetch=0).
     def iter_device(
         self,
         *,
         sharding: jax.sharding.Sharding | None = None,
-        prefetch: int | None = None,    # 0 when num_workers == 0, else 2
+        prefetch: int | None = None,  # 0 when num_workers == 0, else 2
         epoch: int | None = None,
         validate_every_batch: bool = False,
-    ) -> DeviceBatchIterator: ...       # context-managed H2D iterator with .close() (synchronous at prefetch=0)
+    ) -> DeviceBatchIterator: ...
+
+    # JIT-compiles device_transform when num_workers > 0; eager at 0.
     def iter_ready(
         self,
         *,
-        key: jax.Array | None = None,   # defaults to self.run_key if device_transform.is_stochastic
+        # Defaults to self.run_key if device_transform.is_stochastic.
+        key: jax.Array | None = None,
         sharding: jax.sharding.Sharding | None = None,
-        prefetch: int | None = None,    # 0 when num_workers == 0, else 2
+        prefetch: int | None = None,  # 0 when num_workers == 0, else 2
         epoch: int | None = None,
         validate_every_batch: bool = False,
-    ) -> ReadyBatchIterator: ...        # JIT-compiles device_transform when num_workers > 0; eager at 0
-    def describe(self) -> str: ...      # returns [Host/Grain] vs [Device/JAX] stages, dtypes, shapes
+    ) -> ReadyBatchIterator: ...
+
+    # Returns [Host/Grain] vs [Device/JAX] stages, dtypes, shapes.
+    def describe(self) -> str: ...
 ```
 
 Key ergonomics and safety rules:

@@ -43,6 +43,9 @@ Non-obvious tooling and verification traps:
 - **Markdown lint (`test_lint.sh`):** `mdformat --check --wrap 120` checks `./*.md` and Markdown under `benchmarks`,
   `docs`, `examples`, `src`, and `tests`, including untracked/gitignored files (e.g. `*_DRIFT_REPORT.md`). Format edited
   Markdown with `uv run --locked --only-group lint mdformat --wrap 120 <paths>` or remove scratch `.md` files first.
+  Ruff's formatter also checks fenced Python examples in Markdown.
+- **Frozen dataclass mixins:** Use getter-only properties inside `if TYPE_CHECKING:` for fields supplied by frozen
+  subclasses. Plain annotations promise writability to ty; runtime properties can become inherited dataclass defaults.
 - **Opt-in golden suite (`docs/golden_tests.md`):** Run only when changing golden-certified behavior, fixtures, or
   `[golden]` dependencies, then run `uv sync` afterward to remove `torch` and restore the zero-`torch` dev environment.
   Do not claim checkpoint or logits compatibility from frontend-only golden tests.

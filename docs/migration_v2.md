@@ -135,6 +135,7 @@ optional `BatchSchema`):
 
 # v2.0.0:
 from justdata.core import ArraySpec
+
 output_signature = {"image": ArraySpec((None, None, 3), "uint8")}
 ```
 
@@ -154,7 +155,9 @@ from justdata.core import MetadataFilter, filter_by_metadata, groupby_metadata
 f1 = filter_by_metadata(device="A", city_in=("vienna", "lyon"))
 
 # Custom named predicate:
-f2 = MetadataFilter("non_silent", "1.0", predicate=lambda meta: meta.get("rms", 1.0) > 0.01)
+f2 = MetadataFilter(
+    "non_silent", "1.0", predicate=lambda meta: meta.get("rms", 1.0) > 0.01
+)
 
 combined = f1 & f2  # passed as pre_filter=combined to load() or load_replay_epoch()
 ```

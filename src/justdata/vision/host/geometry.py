@@ -1268,11 +1268,18 @@ class ValidateDenseSample:
 class _RecordedGeometryTransformMixin:
     """Zero-field mixin sharing canvas and common init checks for dense geometry transforms."""
 
-    config: DenseGeometryConfig | PanopticGeometryConfig
-    is_training: bool
-    eval_canvas: tuple[int, int] | None
-    fixed_eval_canvas: bool
-    categorical_fields: tuple[tuple[str, int | bool], ...]
+    if TYPE_CHECKING:
+
+        @property
+        def config(self) -> DenseGeometryConfig | PanopticGeometryConfig: ...
+        @property
+        def is_training(self) -> bool: ...
+        @property
+        def eval_canvas(self) -> tuple[int, int] | None: ...
+        @property
+        def fixed_eval_canvas(self) -> bool: ...
+        @property
+        def categorical_fields(self) -> tuple[tuple[str, int | bool], ...]: ...
 
     def _validate_common_geometry_fields(self) -> None:
         if not isinstance(self.is_training, bool):

@@ -56,7 +56,8 @@ from justdata.vision import VisionClassificationSpec
 vision_spec = VisionClassificationSpec.from_preset("cifar10")
 audio_spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
-print(vision_spec.preset_hash())  # 64-char SHA-256 of "justdata.preset.v2:" + spec.to_json()
+# 64-char SHA-256 of "justdata.preset.v2:" + spec.to_json().
+print(vision_spec.preset_hash())
 print(audio_spec.preset_hash())
 ```
 

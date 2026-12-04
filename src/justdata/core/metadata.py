@@ -177,7 +177,11 @@ def _path_lock(path: Path) -> threading.Lock:
         return _path_locks.setdefault(path.resolve(), threading.Lock())
 
 
-_TRANSPORT_FIELDS = {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
+# Identity keys the loader derives per row/view; sources must never emit them.
+RESERVED_METADATA_KEYS: frozenset[str] = frozenset(
+    {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
+)
+_TRANSPORT_FIELDS = RESERVED_METADATA_KEYS
 
 
 class MetadataSidecar:
@@ -610,6 +614,7 @@ __all__ = [
     "VALID_METADATA_MODES",
     "MetadataMode",
     "MetadataSidecar",
+    "RESERVED_METADATA_KEYS",
     "SidecarPolicy",
     "apply_metadata_mode",
     "combined_view_metadata",

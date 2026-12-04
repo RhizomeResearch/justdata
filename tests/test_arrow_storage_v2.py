@@ -1015,6 +1015,223 @@ def test_arrow_vectorized_metadata_filter_and_groupby_parity_without_opening_rec
         assert empty_store._records_source is None
 
 
+class _TableMetadataSource:
+    """Columnar leaf streaming a ``pyarrow.Table`` as metadata, counting row reads."""
+
+    def __init__(self, table: Any, *, max_chunksize: int | None = None) -> None:
+        self._table = table
+        self._max_chunksize = max_chunksize
+        self.row_reads = 0
+        self.released = 0
+
+    def __len__(self) -> int:
+        return self._table.num_rows
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return {"metadata": dict(self.get_record_metadata(index))}
+
+    def source_digest(self) -> str:
+        return "table-source"
+
+    def get_record_metadata(self, index: int) -> dict[str, Any]:
+        self.row_reads += 1
+        return self._table.slice(index, 1).to_pylist()[0]
+
+    def metadata_column_paths(self) -> dict[str, tuple[str, ...]]:
+        return {name: (name,) for name in self._table.column_names}
+
+    def iter_metadata_batches(self, columns: Any) -> Any:
+        yield from self._table.select(list(columns)).to_batches(
+            max_chunksize=self._max_chunksize
+        )
+
+    def release_handles(self) -> None:
+        self.released += 1
+
+
+def _python_twin(columnar: _TableMetadataSource) -> InMemoryRecordSource:
+    rows = [columnar.get_record_metadata(i) for i in range(len(columnar))]
+    columnar.row_reads = 0
+    return _metadata_parity_source([{"metadata": row} for row in rows])
+
+
+def _typed_metadata_table() -> Any:
+    import pyarrow as pa
+
+    return pa.table(
+        {
+            "i8": pa.array([5, -128, 127, None, 5, 44], type=pa.int8()),
+            "u64": pa.array([0, (1 << 64) - 1, 7, 1 << 63, None, 7], type=pa.uint64()),
+            "f16": pa.array(np.array([0.5, 1.5, 0.5, 2.0, 0.25, 1.5], np.float16)),
+            "f32": pa.array(np.array([0.1, 0.2, 0.1, 0.3, 0.1, 0.5], np.float32)),
+            "dict": pa.array(["a", "b", "a", "c", None, "b"]).dictionary_encode(),
+            "sv": pa.array(["x", "y", "x", None, "z", "y"], type=pa.string_view()),
+            "nul": pa.nulls(6),
+            "flag": pa.array([True, False, None, True, False, True]),
+            "lst": pa.array([[1, 2], [3], [1, 2], [], None, [3]]),
+        }
+    )
+
+
+def test_columnar_filters_match_python_semantics_across_arrow_types() -> None:
+    """Streaming Arrow comparisons agree with per-record Python matching per type."""
+    f32_value = float(np.float32(0.1))
+    columnar = _TableMetadataSource(_typed_metadata_table(), max_chunksize=4)
+    plain = _python_twin(columnar)
+    vectorized_filters = [
+        filter_by_metadata(i8=5),
+        filter_by_metadata(i8=300),  # out of int8 range: no match, no Arrow overflow
+        filter_by_metadata(i8=-129),
+        filter_by_metadata(i8=127.0),
+        filter_by_metadata(i8_in=(5, 300, None)),
+        filter_by_metadata(u64=(1 << 64) - 1),
+        filter_by_metadata(u64=-1),
+        filter_by_metadata(u64=1 << 63),
+        filter_by_metadata(u64_in=(7, 1 << 65)),
+        filter_by_metadata(f16=0.5),
+        filter_by_metadata(f16=1),
+        filter_by_metadata(f32=f32_value),  # exact float32 value as a Python float
+        filter_by_metadata(f32=0.1),  # the float64 literal is not the stored value
+        filter_by_metadata(dict="b"),
+        filter_by_metadata(dict_in=("a", None)),
+        filter_by_metadata(sv="x"),
+        filter_by_metadata(sv_in=("y", "z")),
+        filter_by_metadata(nul=None),
+        filter_by_metadata(nul="a"),
+        filter_by_metadata(nul_in=("a", None)),
+        filter_by_metadata(flag=1),  # int never matches a bool column
+        filter_by_metadata(flag_in=(True, None)),
+        filter_by_metadata(i8=5) & filter_by_metadata(dict="a"),
+    ]
+    for flt in vectorized_filters:
+        expected = flt.select_indices(plain)
+        np.testing.assert_array_equal(flt.select_indices(columnar), expected)
+        assert columnar.row_reads == 0, flt.to_dict()
+
+    # List columns are not vectorized, so they read records only for remaining rows.
+    nested_flt = filter_by_metadata(lst=[1, 2]) & filter_by_metadata(i8=5)
+    np.testing.assert_array_equal(
+        nested_flt.select_indices(columnar), nested_flt.select_indices(plain)
+    )
+    assert columnar.row_reads == 2
+    assert columnar.released == len(vectorized_filters) + 1
+
+    columnar.row_reads = 0
+    for keys in ("i8", "u64", "f16", "f32", "dict", "sv", "nul", ["dict", "flag"]):
+        columnar_groups = groupby_metadata(columnar, keys)
+        plain_groups = groupby_metadata(plain, keys)
+        assert list(columnar_groups) == list(plain_groups)
+        for key, group in plain_groups.items():
+            assert columnar_groups[key].to_dict() == group.to_dict()
+    assert columnar.row_reads == 0
+    assert list(groupby_metadata(columnar, "lst")) == list(
+        groupby_metadata(plain, "lst")
+    )
+
+
+def test_metadata_filters_stream_concat_and_indexed_children() -> None:
+    """Concatenations evaluate each child's own schema; index views stream their parent."""
+    import pyarrow as pa
+
+    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+
+    left = _TableMetadataSource(
+        pa.table({"device": ["a", "b", "a"], "flag": [True, False, True]}),
+        max_chunksize=2,
+    )
+    middle = _metadata_parity_source(
+        [{"metadata": {"device": "b"}}, {"metadata": {"device": "a", "flag": None}}]
+    )
+    right = _TableMetadataSource(pa.table({"device": ["a", "c"]}))
+    concat = ConcatRecordSource([left, middle, right])
+    plain = _metadata_parity_source(
+        [{"metadata": dict(concat.get_record_metadata(i))} for i in range(len(concat))]
+    )
+    left.row_reads = right.row_reads = 0
+
+    for flt in (
+        filter_by_metadata(device="a"),
+        filter_by_metadata(flag=None),  # absent in `right`, explicit None in `middle`
+        filter_by_metadata(flag_in=(True, None)),
+    ):
+        np.testing.assert_array_equal(
+            flt.select_indices(concat), flt.select_indices(plain)
+        )
+    for keys in ("device", "flag", ["device", "flag"]):
+        assert list(groupby_metadata(concat, keys)) == list(
+            groupby_metadata(plain, keys)
+        )
+    assert left.row_reads == right.row_reads == 0
+
+    monotonic = IndexedRecordSource(
+        concat, np.array([0, 2, 2, 3, 6]), pre_filter_digest="d"
+    )
+    shuffled = IndexedRecordSource(concat, np.array([6, 0, 3]), pre_filter_digest="d")
+    for view in (monotonic, shuffled):
+        view_plain = _metadata_parity_source(
+            [{"metadata": dict(view.get_record_metadata(i))} for i in range(len(view))]
+        )
+        left.row_reads = right.row_reads = 0
+        flt = filter_by_metadata(device="a")
+        np.testing.assert_array_equal(
+            flt.select_indices(view), flt.select_indices(view_plain)
+        )
+        assert list(groupby_metadata(view, "device")) == list(
+            groupby_metadata(view_plain, "device")
+        )
+        if view is monotonic:
+            assert left.row_reads == right.row_reads == 0
+
+    clash = ConcatRecordSource(
+        [
+            _TableMetadataSource(pa.table({"k": [True]})),
+            _TableMetadataSource(pa.table({"k": [1]})),
+        ]
+    )
+    with pytest.raises(ValueError, match="both a boolean and an equal number"):
+        groupby_metadata(clash, "k")
+
+
+def test_arrow_record_store_source_hooks_and_non_destructive_release(
+    tmp_path: Path,
+) -> None:
+    """Store hooks describe columns and keys; released handles reopen lazily."""
+    from justdata.core.protocols import (
+        ColumnarMetadataSource,
+        SourceProvenance,
+        get_source_provenance,
+    )
+
+    samples = [
+        {"x": np.asarray(i, np.int32), "metadata": {"device": f"d{i}", "n": i}}
+        for i in range(3)
+    ]
+    store_dir = tmp_path / "hooks_store"
+    write_arrow_store(store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="a" * 64)
+    with ArrowRecordStore.open(store_dir) as store:
+        assert isinstance(store, ColumnarMetadataSource)
+        assert get_source_provenance(store) == SourceProvenance("verified", "a" * 64)
+        assert store.record_keys() == frozenset({"x", "metadata"})
+        paths = store.metadata_column_paths()
+        assert sorted(paths.values()) == [("device",), ("n",)]
+        device_id = next(name for name, path in paths.items() if path == ("device",))
+        batches = list(store.iter_metadata_batches([device_id]))
+        assert [b.column(0).to_pylist() for b in batches] == [["d0", "d1", "d2"]]
+        assert [b.num_rows for b in store.iter_metadata_batches([])] == [3]
+
+        assert int(store[1]["x"]) == 1
+        assert store._records_source is not None
+        store.release_handles()
+        assert store._records_source is None and store._metadata_source is None
+        assert int(store[2]["x"]) == 2
+
+        filter_by_metadata(device="d1").select_indices(store)
+        assert store._records_source is None and store._metadata_source is None
+
+    with pytest.raises(RuntimeError, match="closed"):
+        list(store.iter_metadata_batches([]))
+
+
 def test_materialize_host_cache_single_host_contention_and_froze_stochastic_validation(
     tmp_path: Path,
 ) -> None:

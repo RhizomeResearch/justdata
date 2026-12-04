@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
@@ -15,6 +15,8 @@ LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
 ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
 PipelineMode = Literal["train", "eval"]
 OpScope = Literal["per_sample", "per_batch"]
+# Ordered by dominance: a composed source takes the latest mode among its children.
+ProvenanceMode = Literal["verified", "user_fingerprint", "unverified"]
 
 # Kept in alias order: cutpoint="auto" falls back to the first supported cutpoint.
 HOST_CUTPOINTS: tuple[ResolvedCutpoint, ...] = tuple(
@@ -49,9 +51,143 @@ class RecordSource(Protocol):
 
     def __getitem__(self, index: int) -> dict[str, Any]: ...
 
-    def source_digest(self) -> str: ...
+    def source_digest(self) -> str | None: ...
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]: ...
+
+
+@runtime_checkable
+class ColumnarMetadataSource(Protocol):
+    """Optional ``RecordSource`` extension streaming metadata columns as Arrow batches.
+
+    ``metadata_column_paths()`` maps batch column names to logical metadata paths (the
+    nesting ``get_record_metadata`` returns), or ``None`` when a wrapper cannot stream
+    its child. ``iter_metadata_batches(columns)`` yields ``pyarrow.RecordBatch`` slices in
+    record order whose fields are ``columns`` in order, without reading payloads.
+    """
+
+    def metadata_column_paths(self) -> Mapping[str, tuple[str, ...]] | None: ...
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[Any]: ...
+
+
+@dataclass(frozen=True)
+class SourceProvenance:
+    """How a source's digest was established; ``digest`` is ``None`` iff unverified."""
+
+    mode: ProvenanceMode
+    digest: str | None
+
+    def __post_init__(self) -> None:
+        if self.mode not in get_args(ProvenanceMode):
+            raise ValueError(
+                f"SourceProvenance.mode must be one of {get_args(ProvenanceMode)}; "
+                f"got {self.mode!r}."
+            )
+        if self.mode == "unverified":
+            if self.digest is not None:
+                raise ValueError("Unverified SourceProvenance must have digest=None.")
+        elif not isinstance(self.digest, str) or not self.digest:
+            raise ValueError(
+                f"SourceProvenance(mode={self.mode!r}) requires a non-empty digest string."
+            )
+
+
+def dominant_provenance_mode(modes: Iterable[ProvenanceMode]) -> ProvenanceMode:
+    """Return the dominating mode (``unverified`` > ``user_fingerprint`` > ``verified``)."""
+    order = get_args(ProvenanceMode)
+    return max(modes, key=order.index, default=order[0])
+
+
+def get_source_provenance(source: RecordSource) -> SourceProvenance:
+    """Return ``source.provenance()`` or derive provenance from ``source_digest()``."""
+    provenance_fn = getattr(source, "provenance", None)
+    if callable(provenance_fn):
+        provenance = provenance_fn()
+        if not isinstance(provenance, SourceProvenance):
+            raise TypeError(
+                f"{type(source).__name__}.provenance() must return SourceProvenance; "
+                f"got {type(provenance).__name__}."
+            )
+        return provenance
+    digest = source.source_digest()
+    if digest is None:
+        return SourceProvenance("unverified", None)
+    if not isinstance(digest, str) or not digest:
+        raise ValueError(
+            f"{type(source).__name__}.source_digest() must return a non-empty string "
+            f"or None; got {digest!r}."
+        )
+    return SourceProvenance("verified", digest)
+
+
+def _child_sources(source: RecordSource) -> tuple[RecordSource, ...]:
+    child_fn = getattr(source, "child_sources", None)
+    if callable(child_fn):
+        return tuple(child_fn())
+    # Wrappers predating child_sources() expose children as `.sources` or `._source`.
+    children = getattr(source, "sources", None)
+    if isinstance(children, (tuple, list)) and all(
+        isinstance(child, RecordSource) for child in children
+    ):
+        return tuple(children)
+    inner = getattr(source, "_source", None)
+    if isinstance(inner, RecordSource):
+        return (inner,)
+    return ()
+
+
+def walk_record_sources(source: RecordSource) -> Iterator[RecordSource]:
+    """Yield ``source`` and every reachable child once, in pre-order."""
+    seen: set[int] = set()
+    stack: list[RecordSource] = [source]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        stack.extend(reversed(_child_sources(node)))
+
+
+def release_source_handles(source: RecordSource) -> None:
+    """Close lazily reopened OS handles across ``source``'s graph without closing it."""
+    for node in walk_record_sources(source):
+        release_fn = getattr(node, "release_handles", None)
+        if callable(release_fn):
+            release_fn()
+
+
+def describe_source_tree(source: RecordSource) -> dict[str, Any]:
+    """Return ``describe_source()`` (or a default descriptor) with nested ``children``."""
+    describe_fn = getattr(source, "describe_source", None)
+    if callable(describe_fn):
+        node = dict(describe_fn())
+    else:
+        node = {
+            "kind": type(source).__name__,
+            "num_examples": len(source),
+            "provenance": get_source_provenance(source).mode,
+        }
+    children = _child_sources(source)
+    if children:
+        node["children"] = [describe_source_tree(child) for child in children]
+    return node
+
+
+def get_record_keys(source: RecordSource) -> frozenset[str] | None:
+    """Return the static top-level keys ``source[idx]`` emits, or ``None`` if unknown."""
+    keys_fn = getattr(source, "record_keys", None)
+    if not callable(keys_fn):
+        return None
+    keys = keys_fn()
+    if keys is None:
+        return None
+    if not isinstance(keys, frozenset) or not all(isinstance(k, str) for k in keys):
+        raise TypeError(
+            f"{type(source).__name__}.record_keys() must return frozenset[str] or None."
+        )
+    return keys
 
 
 @runtime_checkable
@@ -327,12 +463,21 @@ __all__ = [
     "MixingScope",
     "OpScope",
     "PipelineMode",
+    "ProvenanceMode",
     "ResolvedCutpoint",
     "ArraySpec",
     "BatchSchema",
     "CANONICAL_ARRAY_DTYPES",
+    "ColumnarMetadataSource",
     "DeviceOp",
     "DeviceTransform",
     "HostTransform",
     "RecordSource",
+    "SourceProvenance",
+    "describe_source_tree",
+    "dominant_provenance_mode",
+    "get_record_keys",
+    "get_source_provenance",
+    "release_source_handles",
+    "walk_record_sources",
 ]

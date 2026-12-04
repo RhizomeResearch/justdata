@@ -17,7 +17,7 @@ from justdata.core.executed_config import (
     canonical_config_sha256,
     normalize_backend_versions,
 )
-from justdata.core.protocols import MixingScope
+from justdata.core.protocols import MixingScope, RecordSource, walk_record_sources
 
 REPLAY_SCHEMA_V2 = "justdata.replay.v2"
 _LEGACY_REPLAY_SCHEMA_V1 = "justdata.replay.v1"
@@ -106,6 +106,29 @@ def collect_backend_versions(
                 )
             versions[key] = val
     return dict(sorted(versions.items()))
+
+
+def collect_source_backend_versions(source: RecordSource) -> dict[str, str]:
+    """Merge optional ``backend_versions()`` across ``source``'s graph.
+
+    Raises ``ValueError`` when two sources report different versions for one key.
+    """
+    merged: dict[str, str] = {}
+    for node in walk_record_sources(source):
+        versions_fn = getattr(node, "backend_versions", None)
+        if not callable(versions_fn):
+            continue
+        reported = normalize_backend_versions(
+            versions_fn(), label=f"{type(node).__name__}.backend_versions()"
+        )
+        for key, val in reported.items():
+            existing = merged.setdefault(key, val)
+            if existing != val:
+                raise ValueError(
+                    f"Sources report conflicting backend version for {key!r}: "
+                    f"{existing!r} vs {val!r}."
+                )
+    return dict(sorted(merged.items()))
 
 
 @dataclass(frozen=True)
@@ -265,5 +288,6 @@ __all__ = [
     "ReplayState",
     "canonical_source_digest",
     "collect_backend_versions",
+    "collect_source_backend_versions",
     "count_real_examples",
 ]

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, get_args
 
 import jax
 from jax.sharding import Sharding
+from loguru import logger
 
 from justdata.core.executed_config import ExecutedConfig
 from justdata.core.filters import MetadataFilter, validate_metadata_filter
@@ -25,6 +26,7 @@ from justdata.core.protocols import (
     DeviceTransform,
     PipelineMode,
     RecordSource,
+    get_source_provenance,
 )
 from justdata.core.replay import (
     REPLAY_SCHEMA_V2,
@@ -160,7 +162,6 @@ def _resolve_sources(
     descriptor: dict[str, Any] = {
         "sources": source_labels,
         "splits": splits,
-        "source_digest": final_source.source_digest(),
         "num_examples": len(final_source),
         "is_admitted_inventory": has_admitted,
     }
@@ -529,7 +530,8 @@ def _build_bundle(
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
-) -> tuple[PipelineBundle, str, str | None, int, dict[str, str]]:
+    replay: bool = False,
+) -> tuple[PipelineBundle, str | None, str | None, int, dict[str, str]]:
     from justdata.core.engine import IndexedRecordSource
 
     if not isinstance(spec, PipelineSpec):
@@ -569,7 +571,31 @@ def _build_bundle(
             "apply selection filters during `admit_inventory()`."
         )
 
-    raw_source_digest = raw_source.source_digest()
+    provenance = get_source_provenance(raw_source)
+    raw_source_digest = provenance.digest
+    source_descriptor["source_digest"] = raw_source_digest
+    if raw_source_digest is None:
+        if replay:
+            raise ReplayError(
+                "unsupported_replay",
+                "unverified_source_provenance",
+                f"Source {source_name!r} has unverified provenance (no source digest); "
+                "replay needs a verified source or an explicit fingerprint.",
+            )
+        if cache is not None:
+            from justdata.core.cache import CacheError
+
+            raise CacheError(
+                "unverified_source_provenance",
+                getattr(cache, "path", ""),
+                f"Source {source_name!r} has unverified provenance (no source digest); "
+                "caching needs a verified source or an explicit fingerprint.",
+            )
+        logger.warning(
+            "Source {!r} has unverified provenance (no source digest); caching and "
+            "replay are unavailable for it.",
+            source_name,
+        )
     pre_filter_digest: str | None = None
     active_source: RecordSource = raw_source
     if validated_filter is not None:
@@ -589,7 +615,7 @@ def _build_bundle(
     cache_descriptor: dict[str, Any] | None = None
     bound_epoch: int | None = None
 
-    if cache is not None:
+    if cache is not None and raw_source_digest is not None:
         from justdata.core.cache import (
             CachePolicy,
             compute_cache_fingerprint,
@@ -815,8 +841,10 @@ def load_replay_epoch(
             cache=cache,
             sidecar=sidecar,
             pre_filter=pre_filter,
+            replay=True,
         )
     )
+    assert raw_source_digest is not None  # replay=True rejects unverified sources
 
     expected_state = ReplayState(
         schema=REPLAY_SCHEMA_V2,

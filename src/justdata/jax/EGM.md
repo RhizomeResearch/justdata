@@ -85,8 +85,11 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_build_bundle]` rejects `pre_filter` on
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
   `[loader.py:_check_sources_emit_host_keys]` fails fast when any `RecordSource.missing_record_keys()` overlaps
-  `host_schema`; `[loader.py:_build_bundle]` propagates `HostStage.op_index_offset` on `"host_preprocessed"` cache
-  tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds
+  `host_schema`; `[loader.py:_build_bundle]` evaluates `get_source_provenance(raw_source)` once (recording its digest,
+  possibly `None`, as `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")`
+  for unverified sources with a `CachePolicy` (`ReplayError("unsupported_replay", "unverified_source_provenance")` under
+  `load_replay_epoch`) and logs a warning otherwise, propagates `HostStage.op_index_offset` on `"host_preprocessed"`
+  cache tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds
   stochastic-freeze caches to `_bound_epoch = 0` (raising `ValueError` on `epoch != 0`); `[loader.py:load_replay_epoch]`
   forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies exact `ReplayState` parity, and
   rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:materialize_device_cache]`

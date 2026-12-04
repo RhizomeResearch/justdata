@@ -14,11 +14,14 @@ from contextlib import AbstractContextManager
 import hashlib
 import math
 import os
+import pickle
 import sys
 import threading
+from types import ModuleType
 from typing import Any, get_args
 import weakref
 
+from loguru import logger
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_sha256
@@ -35,6 +38,11 @@ from justdata.core.protocols import (
     BatchSchema,
     HostTransform,
     RecordSource,
+    SourceProvenance,
+    dominant_provenance_mode,
+    get_record_keys,
+    get_source_provenance,
+    release_source_handles,
 )
 from justdata.core.sources import normalize_record_index
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
@@ -47,6 +55,18 @@ _FORBIDDEN_WORKER_MODULES: tuple[str, ...] = (
     ".".join(("justdata", "vision", "device")),
     ".".join(("justdata", "acoustic", "device")),
 )
+# Frameworks whose import in a spawned worker brings unclamped threadpools, GPU
+# contexts, and hundreds of MiB RSS; device packages must stay main-process only.
+_BANNED_WORKER_MODULES: tuple[str, ...] = (
+    "tensorflow",
+    "torch",
+    "torchaudio",
+    "torchcodec",
+    "torchvision",
+    *_FORBIDDEN_WORKER_MODULES,
+)
+_WORKER_SPAWN_RAM_WARN_BYTES = 256 * 1024 * 1024
+_WORKER_SPAWN_RAM_WARN_FRACTION = 0.25
 _IN_GRAIN_WORKER = False
 _WORKER_INTRA_OP_THREADS: int | None = None
 _WORKER_THREADPOOL_LIMITERS: list[Any] = []
@@ -207,17 +227,45 @@ class ConcatRecordSource:
         src_idx, local_idx = self.locate(index)
         return self._sources[src_idx].get_record_metadata(local_idx)
 
-    def source_digest(self) -> str:
+    def child_sources(self) -> tuple[RecordSource, ...]:
+        return self._sources
+
+    def provenance(self) -> SourceProvenance:
+        child_provenance = [get_source_provenance(src) for src in self._sources]
+        mode = dominant_provenance_mode(p.mode for p in child_provenance)
+        if mode == "unverified":
+            return SourceProvenance("unverified", None)
         entries: list[dict[str, Any]] = []
-        for idx, src in enumerate(self._sources):
-            entry: dict[str, Any] = {
-                "digest": src.source_digest(),
-                "length": len(src),
-            }
+        for idx, (src, prov) in enumerate(
+            zip(self._sources, child_provenance, strict=True)
+        ):
+            entry: dict[str, Any] = {"digest": prov.digest, "length": len(src)}
             if self._split_names is not None:
                 entry["split"] = self._split_names[idx]
             entries.append(entry)
-        return canonical_config_sha256({"kind": "concat", "sources": entries})
+        return SourceProvenance(
+            mode, canonical_config_sha256({"kind": "concat", "sources": entries})
+        )
+
+    def source_digest(self) -> str | None:
+        return self.provenance().digest
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "concat",
+            "num_examples": self._total,
+            "provenance": self.provenance().mode,
+            "split_names": None
+            if self._split_names is None
+            else list(self._split_names),
+        }
+
+    def record_keys(self) -> frozenset[str] | None:
+        """Return the children's shared static keys, or ``None`` when they differ."""
+        child_keys = {get_record_keys(src) for src in self._sources}
+        if len(child_keys) != 1:
+            return None
+        return child_keys.pop()
 
 
 class IndexedRecordSource:
@@ -254,6 +302,8 @@ class IndexedRecordSource:
         self._source = source
         self._indices = arr
         self._pre_filter_digest = pre_filter_digest
+        # Monotonic subsets let metadata filters stream parent batches with a cursor.
+        self._is_monotonic = bool(arr.size < 2 or np.all(arr[1:] >= arr[:-1]))
 
     @property
     def source(self) -> RecordSource:
@@ -262,6 +312,10 @@ class IndexedRecordSource:
     @property
     def indices(self) -> np.ndarray:
         return self._indices
+
+    @property
+    def is_monotonic(self) -> bool:
+        return self._is_monotonic
 
     @property
     def pre_filter_digest(self) -> str:
@@ -278,15 +332,38 @@ class IndexedRecordSource:
         norm_idx = normalize_record_index(index, int(self._indices.shape[0]))
         return self._source.get_record_metadata(int(self._indices[norm_idx]))
 
-    def source_digest(self) -> str:
-        return canonical_config_sha256(
-            {
-                "kind": "indexed",
-                "source_digest": self._source.source_digest(),
-                "pre_filter_digest": self._pre_filter_digest,
-                "count": int(self._indices.shape[0]),
-            }
+    def child_sources(self) -> tuple[RecordSource, ...]:
+        return (self._source,)
+
+    def provenance(self) -> SourceProvenance:
+        child = get_source_provenance(self._source)
+        if child.digest is None:
+            return SourceProvenance("unverified", None)
+        return SourceProvenance(
+            child.mode,
+            canonical_config_sha256(
+                {
+                    "kind": "indexed",
+                    "source_digest": child.digest,
+                    "pre_filter_digest": self._pre_filter_digest,
+                    "count": int(self._indices.shape[0]),
+                }
+            ),
         )
+
+    def source_digest(self) -> str | None:
+        return self.provenance().digest
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "indexed",
+            "num_examples": len(self),
+            "pre_filter_digest": self._pre_filter_digest,
+            "provenance": self.provenance().mode,
+        }
+
+    def record_keys(self) -> frozenset[str] | None:
+        return get_record_keys(self._source)
 
 
 def compute_epoch_cardinality(
@@ -357,19 +434,30 @@ def compute_worker_intra_op_threads(
     return max(1, max(1, cpu_budget) // max(1, num_workers))
 
 
-def assert_worker_isolation() -> None:
-    """Enforce device-package isolation and CPU-only JAX configuration in a worker."""
-    leaked = [
-        name
-        for name in _FORBIDDEN_WORKER_MODULES
-        if name in sys.modules or any(mod.startswith(f"{name}.") for mod in sys.modules)
-    ]
+def _banned_worker_module(module_name: Any) -> str | None:
+    if not isinstance(module_name, str):
+        return None
+    for banned in _BANNED_WORKER_MODULES:
+        if module_name == banned or module_name.startswith(f"{banned}."):
+            return banned
+    return None
+
+
+def _check_worker_banned_modules() -> None:
+    # Importing a submodule always registers its parent package, so root lookups suffice.
+    leaked = [name for name in _BANNED_WORKER_MODULES if name in sys.modules]
     if leaked:
         raise RuntimeError(
-            "Device modules leaked into a Grain CPU worker process: "
-            f"{sorted(leaked)}. Keep device imports out of __main__ and "
-            "RecordSource/HostTransform graphs."
+            f"Banned modules leaked into a Grain CPU worker process: {sorted(leaked)}. "
+            "Keep torch/tensorflow and device imports out of __main__ and "
+            "RecordSource/HostTransform graphs; use num_workers=0, or materialize the "
+            "records to a local Arrow cache or admitted inventory with num_workers=0."
         )
+
+
+def assert_worker_isolation() -> None:
+    """Enforce banned-module isolation and CPU-only JAX configuration in a worker."""
+    _check_worker_banned_modules()
 
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
     jax_mod = sys.modules.get("jax")
@@ -388,6 +476,108 @@ def assert_worker_isolation() -> None:
                     raise RuntimeError(
                         f"Non-CPU JAX XLA backends initialized in Grain worker: {non_cpu}."
                     )
+
+
+class _BannedWorkerReference(RuntimeError):
+    """A worker-bound source graph references a module workers must never import."""
+
+
+class _ByteCountingSink:
+    def __init__(self) -> None:
+        self.nbytes = 0
+
+    def write(self, data: Any) -> int:
+        size = memoryview(data).nbytes
+        self.nbytes += size
+        return size
+
+
+class _WorkerPreflightPickler(pickle.Pickler):
+    """Protocol 5 pickler rejecting banned modules before any object is reduced."""
+
+    def reducer_override(self, obj: Any) -> Any:
+        if isinstance(obj, ModuleType):
+            module_names: tuple[Any, ...] = (obj.__name__,)
+        elif isinstance(obj, type):
+            module_names = tuple(cls.__module__ for cls in obj.__mro__)
+        else:
+            module_names = (
+                getattr(obj, "__module__", None),
+                *(cls.__module__ for cls in type(obj).__mro__),
+            )
+        for module_name in module_names:
+            if _banned_worker_module(module_name) is not None:
+                raise _BannedWorkerReference(
+                    f"{type(obj).__qualname__} from module {module_name!r}"
+                )
+        return NotImplemented
+
+
+def _available_ram_bytes() -> int | None:
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return int(os.sysconf("SC_AVPHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
+    """Check that ``source`` can be shipped to ``num_workers`` spawned Grain workers.
+
+    One Protocol 5 pickling pass over the whole source graph (buffers counted
+    out-of-band, never copied) raises ``RuntimeError`` on references to torch,
+    tensorflow, or ``justdata`` device packages, raises ``TypeError`` on unpicklable
+    members, and warns when ``num_workers`` copies would exceed 256 MiB or 25% of
+    available RAM.
+    """
+    if num_workers <= 0:
+        return
+    sink = _ByteCountingSink()
+    buffer_nbytes = 0
+
+    def _count_buffer(buffer: pickle.PickleBuffer) -> None:
+        nonlocal buffer_nbytes
+        buffer_nbytes += memoryview(buffer).nbytes
+
+    pickler = _WorkerPreflightPickler(sink, protocol=5, buffer_callback=_count_buffer)
+    try:
+        pickler.dump(source)
+    except _BannedWorkerReference as exc:
+        raise RuntimeError(
+            f"RecordSource {type(source).__name__} references {exc}, which spawned "
+            f"Grain workers (num_workers={num_workers}) must never import. Use "
+            "num_workers=0, or materialize the records once with num_workers=0 into a "
+            "local Arrow cache (CachePolicy) or admitted inventory."
+        ) from None
+    except (pickle.PicklingError, TypeError, AttributeError) as exc:
+        raise TypeError(
+            f"RecordSource {type(source).__name__} cannot be pickled for "
+            f"num_workers={num_workers} spawned Grain workers: {exc}. Replace "
+            "lambdas/closures with module-level callables or use num_workers=0."
+        ) from exc
+
+    est_bytes = sink.nbytes + buffer_nbytes
+    total_bytes = num_workers * est_bytes
+    available = _available_ram_bytes()
+    if total_bytes > _WORKER_SPAWN_RAM_WARN_BYTES or (
+        available is not None
+        and total_bytes > _WORKER_SPAWN_RAM_WARN_FRACTION * available
+    ):
+        logger.warning(
+            "RecordSource {} pickles to {:.1f} MiB; num_workers={} spawned workers "
+            "duplicate it ({:.1f} MiB total). Prefer file- or mmap-backed sources, or "
+            "lower num_workers.",
+            type(source).__name__,
+            est_bytes / (1024 * 1024),
+            num_workers,
+            total_bytes / (1024 * 1024),
+        )
 
 
 def _apply_worker_thread_limits(intra: int) -> None:
@@ -953,6 +1143,8 @@ class _SlotExecuteTransform(_WorkerTransformBase):
             )
 
         sample = self._read_source_record(global_record_index)
+        if _IN_GRAIN_WORKER:
+            _check_worker_banned_modules()
 
         sample = _apply_host_transforms(
             sample,
@@ -968,6 +1160,8 @@ class _SlotExecuteTransform(_WorkerTransformBase):
             source_name=self._source_name,
             split_name=self._split_name,
         )
+        if _IN_GRAIN_WORKER:
+            _check_worker_banned_modules()
         metadata = sample.get("metadata")
         if (
             self._metadata_mode == "numeric_only"
@@ -1174,6 +1368,8 @@ class _CanonicalRecordTransform(_WorkerTransformBase):
         _ensure_current_worker_thread_clamped()
         idx = int(index)
         sample = self._read_source_record(idx)
+        if _IN_GRAIN_WORKER:
+            _check_worker_banned_modules()
 
         sample = _apply_host_transforms(
             sample,
@@ -1189,6 +1385,8 @@ class _CanonicalRecordTransform(_WorkerTransformBase):
             source_name=self._source_name,
             split_name=self._split_name,
         )
+        if _IN_GRAIN_WORKER:
+            _check_worker_banned_modules()
         if self._use_shared_memory:
             return _ensure_large_arrays_contiguous(sample)
         return sample
@@ -1498,9 +1696,12 @@ class HostBatchIterator:
         self._closed = True
         self._exhausted = True
         self._finalizer.detach()
-        _finalize_raw_iterator(self._raw_holder, self._shm_cls)
-        if flush_sidecar and self._sidecar is not None:
-            self._sidecar.flush()
+        try:
+            _finalize_raw_iterator(self._raw_holder, self._shm_cls)
+            if flush_sidecar and self._sidecar is not None:
+                self._sidecar.flush()
+        finally:
+            release_source_handles(self._source)
 
     def close(self) -> None:
         """Stop worker processes, unlink buffered SHM, and flush sidecar updates."""
@@ -1564,8 +1765,13 @@ def build_host_iterator(
     return_host_tracking: bool = False,
     source_name: str = "",
     split_name: str = "",
+    skip_worker_preflight: bool = False,
 ) -> HostBatchIterator:
-    """Build a deterministic, block-interleaved Grain ``HostBatchIterator``."""
+    """Build a deterministic, block-interleaved Grain ``HostBatchIterator``.
+
+    With ``num_workers > 0`` the source graph is checked by ``preflight_worker_source``
+    unless ``skip_worker_preflight=True`` (callers that already ran it once).
+    """
     if not isinstance(source, RecordSource):
         raise TypeError(
             f"source must implement RecordSource; got {type(source).__name__}."
@@ -1635,6 +1841,8 @@ def build_host_iterator(
 
     num_workers = loader_options.num_workers
     per_worker_buffer_size = loader_options.per_worker_buffer_size
+    if num_workers > 0 and not skip_worker_preflight:
+        preflight_worker_source(source, num_workers)
 
     # Lazy Grain import keeps module-level import of justdata.core.engine JAX-free.
     import grain
@@ -1682,21 +1890,26 @@ def build_host_iterator(
         use_shared_memory=(num_workers > 0),
     )
 
-    if (
-        num_workers > 0
-        and sys.platform.startswith("linux")
-        and os.path.exists("/dev/shm")
-    ):
-        # Slot 0 holds this host's smallest canonical position, so when it is a
-        # sentinel every remaining slot is too and its zero-length dims are exact.
-        measured = slot_fn(0) if _has_dynamic_shm_leaf(plan.host_schema) else None
-        check_dev_shm_preflight(
-            num_workers=num_workers,
-            per_worker_buffer_size=per_worker_buffer_size,
-            estimated_shm_batch_bytes=estimate_shm_batch_bytes(
-                plan.host_schema, host_batch_size, record=measured
-            ),
-        )
+    if num_workers > 0:
+        try:
+            if sys.platform.startswith("linux") and os.path.exists("/dev/shm"):
+                # Slot 0 holds this host's smallest canonical position, so when it is
+                # a sentinel every remaining slot is too and its zero-length dims are
+                # exact.
+                measured = (
+                    slot_fn(0) if _has_dynamic_shm_leaf(plan.host_schema) else None
+                )
+                check_dev_shm_preflight(
+                    num_workers=num_workers,
+                    per_worker_buffer_size=per_worker_buffer_size,
+                    estimated_shm_batch_bytes=estimate_shm_batch_bytes(
+                        plan.host_schema, host_batch_size, record=measured
+                    ),
+                )
+        finally:
+            # Workers own all reads from here unless the main process joins metadata.
+            if resolved_mode != "full" and sidecar is None and not return_host_tracking:
+                release_source_handles(source)
 
     total_slots = remaining_batches * host_batch_size
     map_ds = _grain_map(
@@ -1820,17 +2033,24 @@ def iter_canonical_records(
     if num_workers == 0:
 
         def _sync_records() -> Iterator[dict[str, Any]]:
-            for idx in range(num_examples):
-                yield fn(idx)
+            try:
+                for idx in range(num_examples):
+                    yield fn(idx)
+            finally:
+                release_source_handles(source)
 
         return _sync_records()
 
-    if estimated_shm_record_bytes is not None:
-        est_shm_bytes = estimated_shm_record_bytes
-    elif sys.platform.startswith("linux") and os.path.exists("/dev/shm"):
-        est_shm_bytes = _estimate_tree_shm_bytes(fn(0))
-    else:
-        est_shm_bytes = 0
+    preflight_worker_source(source, num_workers)
+    try:
+        if estimated_shm_record_bytes is not None:
+            est_shm_bytes = estimated_shm_record_bytes
+        elif sys.platform.startswith("linux") and os.path.exists("/dev/shm"):
+            est_shm_bytes = _estimate_tree_shm_bytes(fn(0))
+        else:
+            est_shm_bytes = 0
+    finally:
+        release_source_handles(source)
     check_dev_shm_preflight(
         num_workers=num_workers,
         per_worker_buffer_size=per_worker_buffer_size,
@@ -1858,7 +2078,10 @@ def iter_canonical_records(
                 del sample
                 yield unwrapped
         finally:
-            _finalize_raw_iterator(raw_holder, shm_cls)
+            try:
+                _finalize_raw_iterator(raw_holder, shm_cls)
+            finally:
+                release_source_handles(source)
 
     return _mp_records()
 
@@ -1877,4 +2100,5 @@ __all__ = [
     "estimate_shm_batch_bytes",
     "iter_canonical_records",
     "make_host_rng",
+    "preflight_worker_source",
 ]

@@ -82,9 +82,10 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     via `justdata.core.cache._corruption_base_cache` (`cutpoint` in `{"auto", "host_preprocessed"}`).
   - `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` is restricted to single-host `mode="eval"`,
     rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`,
-    validates per-example spectrogram rank against `corruption_max_input_rank` before materialization, materializes the
-    deterministic eval `DeviceStage` once via `justdata.jax.etl.materialize_device_cache`, and wraps the resulting
-    `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`.
+    raises `CacheError("unverified_source_provenance")` for sources without a digest, validates per-example spectrogram
+    rank against `corruption_max_input_rank` before materialization, materializes the deterministic eval `DeviceStage`
+    once via `justdata.jax.etl.materialize_device_cache`, and wraps the resulting `CorruptedSpectrogramSpec` with an
+    empty `DeviceStage(())`.
 
 ## Side Effects
 

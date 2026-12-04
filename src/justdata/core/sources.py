@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+import hashlib
 import operator
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.parse import parse_qsl
 
 import numpy as np
 
+from justdata.core.executed_config import canonical_config_json
 from justdata.core.protocols import RecordSource
 
 
@@ -43,14 +45,22 @@ def source_cache_dir(
     return root.joinpath(*parts)
 
 
-def register_source_loader(prefix: str):
-    """Register a ``RecordSource`` URI prefix loader (thread-safe, duplicate-rejecting)."""
+def register_source_loader(prefix: str, *, exist_ok: bool = False):
+    """Register a ``RecordSource`` URI prefix loader (thread-safe).
+
+    A duplicate ``prefix`` raises ``ValueError`` unless ``exist_ok=True``, which keeps
+    the first registration so idempotent registration helpers can run repeatedly.
+    """
     if not isinstance(prefix, str) or not prefix:
         raise ValueError("Source loader prefix must be a non-empty string.")
+    if not isinstance(exist_ok, bool):
+        raise TypeError("exist_ok must be a bool.")
 
     def decorator(fn: SourceLoader) -> SourceLoader:
         with _SOURCE_LOCK:
             if prefix in _SOURCE_LOADERS:
+                if exist_ok:
+                    return fn
                 raise ValueError(f"Source loader for prefix '{prefix}' already exists.")
             _SOURCE_LOADERS[prefix] = fn
         return fn
@@ -112,6 +122,38 @@ def file_stat_entry(path: str | os.PathLike[str]) -> dict[str, Any]:
     }
 
 
+def stream_sha256_entries(header: Mapping[str, Any], entries: Iterable[Any]) -> str:
+    """Hash ``header`` then each entry as length-prefixed canonical JSON in O(1) RAM."""
+    hasher = hashlib.sha256()
+    _update_length_prefixed(hasher, header)
+    for entry in entries:
+        _update_length_prefixed(hasher, entry)
+    return hasher.hexdigest()
+
+
+def _update_length_prefixed(hasher: Any, value: Any) -> None:
+    # A length prefix keeps entry boundaries unambiguous across concatenated JSON.
+    payload = canonical_config_json(value).encode("utf-8")
+    hasher.update(len(payload).to_bytes(8, "little"))
+    hasher.update(payload)
+
+
+def root_relative_posix_path(path: Path, root: Path) -> str:
+    """Return ``path`` relative to ``root`` as POSIX text; ``ValueError`` outside ``root``."""
+    try:
+        return Path(path).relative_to(root).as_posix()
+    except ValueError as exc:
+        raise ValueError(
+            f"Path {os.fspath(path)!r} is outside root {os.fspath(root)!r}."
+        ) from exc
+
+
+def root_relative_stat_entry(path: Path, root: Path) -> tuple[str, int, int]:
+    """Return ``(root-relative POSIX path, size, mtime_ns)``; stat errors propagate."""
+    st = Path(path).stat()
+    return root_relative_posix_path(path, root), int(st.st_size), int(st.st_mtime_ns)
+
+
 def strip_uri_prefix(uri: str, prefix: str, *, allow_empty: bool = False) -> str:
     """Strip a required URI ``prefix`` from ``uri``."""
     if not uri.startswith(prefix):
@@ -161,7 +203,10 @@ __all__ = [
     "list_source_prefixes",
     "normalize_record_index",
     "register_source_loader",
+    "root_relative_posix_path",
+    "root_relative_stat_entry",
     "source_cache_dir",
     "split_uri_options",
+    "stream_sha256_entries",
     "strip_uri_prefix",
 ]

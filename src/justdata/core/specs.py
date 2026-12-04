@@ -126,6 +126,56 @@ class _SerializableConfig:
 
 
 @dataclass(frozen=True)
+class SelectInputKeys:
+    """Deterministic HostTransform keeping only the top-level keys a plan consumes."""
+
+    accepted_keys: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.accepted_keys, (str, bytes)) or not isinstance(
+            self.accepted_keys, Sequence
+        ):
+            raise TypeError("SelectInputKeys.accepted_keys must be a tuple of strings.")
+        keys = tuple(self.accepted_keys)
+        for key in keys:
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"SelectInputKeys.accepted_keys entries must be str; got {key!r}."
+                )
+        if not keys or any(not key for key in keys):
+            raise ValueError("SelectInputKeys.accepted_keys must be non-empty strings.")
+        if len(set(keys)) != len(keys):
+            raise ValueError(
+                "SelectInputKeys.accepted_keys must not contain duplicates."
+            )
+        if list(keys) != sorted(keys):
+            raise ValueError("SelectInputKeys.accepted_keys must be sorted.")
+        if "metadata" not in keys:
+            raise ValueError("SelectInputKeys.accepted_keys must include 'metadata'.")
+        object.__setattr__(self, "accepted_keys", keys)
+        # Kept outside dataclass fields so plan descriptors never serialize a frozenset.
+        object.__setattr__(self, "_accepted", frozenset(keys))
+
+    @property
+    def is_stochastic(self) -> bool:
+        return False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"accepted_keys": list(self.accepted_keys)}
+
+    def __call__(
+        self,
+        sample: dict[str, Any],
+        rng: Any = None,
+    ) -> dict[str, Any]:
+        del rng
+        accepted: frozenset[str] = self.__dict__["_accepted"]
+        if sample.keys() <= accepted:
+            return sample
+        return {key: value for key, value in sample.items() if key in accepted}
+
+
+@dataclass(frozen=True)
 class HostStage:
     """Ordered deterministic preprocess and per-sample augment host transforms."""
 
@@ -134,6 +184,8 @@ class HostStage:
     # Number of stochastic upstream ops already applied (e.g. a frozen
     # host_preprocessed cache), so tail ops keep their full-pipeline op_index.
     op_index_offset: int = 0
+    # AND-of-ORs: every inner group needs at least one of its keys in a source record.
+    required_input_keys: tuple[tuple[str, ...], ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -144,6 +196,25 @@ class HostStage:
             raise ValueError(
                 f"HostStage.op_index_offset must be a non-negative int, got {self.op_index_offset!r}."
             )
+        if isinstance(self.required_input_keys, (str, bytes)) or not isinstance(
+            self.required_input_keys, Sequence
+        ):
+            raise TypeError(
+                "HostStage.required_input_keys must be a tuple of key-name tuples."
+            )
+        groups: list[tuple[str, ...]] = []
+        for group in self.required_input_keys:
+            if isinstance(group, (str, bytes)) or not isinstance(group, Sequence):
+                raise TypeError(
+                    "HostStage.required_input_keys groups must be tuples of key names."
+                )
+            names = tuple(group)
+            if not names or any(not isinstance(k, str) or not k for k in names):
+                raise ValueError(
+                    "HostStage.required_input_keys groups must hold non-empty key names."
+                )
+            groups.append(names)
+        object.__setattr__(self, "required_input_keys", tuple(groups))
         for attr in ("preprocess", "augment"):
             raw = getattr(self, attr)
             if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
@@ -160,6 +231,13 @@ class HostStage:
                         "(callable with boolean is_stochastic)."
                     )
             object.__setattr__(self, attr, ops)
+
+    @property
+    def accepted_input_keys(self) -> frozenset[str] | None:
+        """Top-level keys kept by a leading ``SelectInputKeys``, or ``None`` if open."""
+        if self.preprocess and isinstance(self.preprocess[0], SelectInputKeys):
+            return frozenset(self.preprocess[0].accepted_keys)
+        return None
 
     @property
     def is_preprocess_stochastic(self) -> bool:
@@ -542,6 +620,7 @@ __all__ = [
     "LoaderOptions",
     "PipelinePlan",
     "PipelineSpec",
+    "SelectInputKeys",
     "TopologySpec",
     "_SerializableConfig",
     "_WrappedPipelineSpecMixin",

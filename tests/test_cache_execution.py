@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +156,88 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     raw[len(raw) // 2] ^= 0xFF
     rec_path.write_bytes(bytes(raw))
     assert inspect_cache(cache_path)["state"] == "corrupt"
+
+
+class _UnverifiedSource(InMemoryRecordSource):
+    def source_digest(self) -> None:  # type: ignore[override]
+        return None
+
+
+def test_unverified_sources_load_uncached_but_fail_closed_with_cache(
+    tmp_path: Path,
+) -> None:
+    """Uncached loads warn and record a null digest; caching raises before writing."""
+    from loguru import logger
+
+    source = _UnverifiedSource(records=_source([1, 2, 3]).records, name="unverified")
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        bundle = load(
+            source,
+            None,
+            SyntheticV2Spec(),
+            loader_options=_eval_opts(),
+            topology=TopologySpec(),
+        )
+    finally:
+        logger.remove(handler)
+    assert bundle.config.to_dict()["source"]["source_digest"] is None
+    assert any("unverified provenance" in message for message in messages)
+    assert sum(1 for _ in bundle.iter_host()) == 2
+
+    cache_path = tmp_path / "never_written"
+    with pytest.raises(CacheError) as err:
+        load(
+            source,
+            None,
+            SyntheticV2Spec(),
+            loader_options=_eval_opts(),
+            topology=TopologySpec(),
+            cache=CachePolicy(
+                cache_path, cutpoint="host_ready", max_bytes=1 << 20, max_examples=8
+            ),
+        )
+    assert err.value.code == "unverified_source_provenance"
+    assert err.value.path == str(cache_path)
+    assert not cache_path.exists()
+
+
+def test_select_input_keys_contract_and_plan_description() -> None:
+    """SelectInputKeys validates sorted keys, strips extras, and serializes as a list."""
+    from justdata.core.specs import HostStage, SelectInputKeys
+
+    select = SelectInputKeys(("image", "label", "metadata"))
+    sample = {"image": 1, "label": 2, "metadata": {}}
+    assert select(sample, None) is sample
+    assert select({**sample, "caption": "x", "path": "p"}, None) == sample
+    assert select.is_stochastic is False
+    assert select.to_dict() == {"accepted_keys": ["image", "label", "metadata"]}
+    for bad, error in (
+        (("label", "image", "metadata"), ValueError),
+        (("image", "image", "metadata"), ValueError),
+        (("image", "label"), ValueError),
+        ((), ValueError),
+        (("image", 3, "metadata"), TypeError),
+    ):
+        with pytest.raises(error):
+            SelectInputKeys(bad)  # type: ignore[arg-type]
+
+    stage = HostStage(
+        preprocess=(select,), required_input_keys=[["image", "path"], ("label",)]
+    )
+    assert stage.accepted_input_keys == frozenset({"image", "label", "metadata"})
+    assert stage.required_input_keys == (("image", "path"), ("label",))
+    assert HostStage().accepted_input_keys is None
+    with pytest.raises(ValueError):
+        HostStage(required_input_keys=((),))
+
+    plan = SyntheticV2Spec().compile("eval")
+    plan = replace(plan, host=replace(plan.host, preprocess=(select,)))
+    described = json.loads(describe_upstream_host_plan(plan, "host_preprocessed"))
+    assert described["host_ops"][0]["config"] == {
+        "accepted_keys": ["image", "label", "metadata"]
+    }
 
 
 def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:

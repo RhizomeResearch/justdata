@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -26,7 +26,7 @@ from justdata.core._storage import (
     file_sha256,
     verify_store,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.protocols import ArraySpec, BatchSchema, SourceProvenance
 
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
 _REPORT_FILE = "report.json"
@@ -157,6 +157,39 @@ class AdmittedInventory:
     def source_digest(self) -> str:
         """Return the SHA-256 hex digest of the canonical snapshot manifest."""
         return hashlib.sha256(canonical_json_bytes(self.manifest)).hexdigest()
+
+    def provenance(self) -> SourceProvenance:
+        return SourceProvenance("verified", self.source_digest())
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "admitted_inventory",
+            "inventory_id": self.report.get("inventory_id"),
+            "num_examples": len(self),
+            "provenance": "verified",
+        }
+
+    def record_keys(self) -> frozenset[str]:
+        keys = {str(col["path"][0]) for col in self.manifest["columns"]}
+        if self.manifest["metadata_columns"]:
+            keys.add("metadata")
+        return frozenset(keys)
+
+    def metadata_column_paths(self) -> dict[str, tuple[str, ...]]:
+        """Read metadata column paths from the cached manifest without opening files."""
+        return {
+            str(col["id"]): tuple(col["path"])
+            for col in self.manifest["metadata_columns"]
+        }
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[Any]:
+        return self._get_store().iter_metadata_batches(columns)
+
+    def release_handles(self) -> None:
+        """Close lazily opened Arrow IPC handles; the snapshot stays readable."""
+        store = self._store
+        if store is not None:
+            store.release_handles()
 
     def close(self) -> None:
         """Close any lazily opened Arrow IPC handles."""

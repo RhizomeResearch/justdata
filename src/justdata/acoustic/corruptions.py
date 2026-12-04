@@ -322,12 +322,14 @@ def _materialize_spectrogram_base(
     pre_filter: MetadataFilter | None,
 ) -> Any:
     from justdata.core.cache import (
+        CacheError,
         compute_cache_fingerprint,
         describe_upstream_host_plan,
         open_cached_store,
     )
     from justdata.core.engine import IndexedRecordSource
     from justdata.core.filters import validate_metadata_filter
+    from justdata.core.protocols import get_source_provenance
     from justdata.core.replay import collect_backend_versions
     from justdata.jax.etl import materialize_device_cache
     from justdata.jax.loader import _resolve_sources
@@ -342,7 +344,15 @@ def _materialize_spectrogram_base(
             "apply selection filters during `admit_inventory()`."
         )
 
-    raw_source_digest = raw_source.source_digest()
+    raw_source_digest = get_source_provenance(raw_source).digest
+    if raw_source_digest is None:
+        raise CacheError(
+            "unverified_source_provenance",
+            policy.path,
+            f"Source {source_name!r} has unverified provenance (no source digest); "
+            "spectrogram corruption caching needs a verified source or an explicit "
+            "fingerprint.",
+        )
     pre_filter_digest: str | None = None
     active_source: RecordSource = raw_source
     if validated_filter is not None:

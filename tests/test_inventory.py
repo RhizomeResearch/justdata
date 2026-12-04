@@ -114,6 +114,45 @@ def test_offline_ordered_snapshot_survives_source_removal(
     admitted.close()
 
 
+def test_admitted_inventory_source_hooks_read_manifest_without_opening_files(
+    tmp_path: Path,
+) -> None:
+    """Columnar paths and keys come from the manifest; releasing keeps it readable."""
+    from justdata.core.protocols import (
+        SourceProvenance,
+        describe_source_tree,
+        get_source_provenance,
+    )
+
+    admitted = _admit(tmp_path)
+    try:
+        paths = admitted.metadata_column_paths()
+        assert list(paths.values()) == [("example_id",)]
+        assert admitted.record_keys() == frozenset({"x", "metadata"})
+        assert admitted._store is None
+        assert get_source_provenance(admitted) == SourceProvenance(
+            "verified", admitted.source_digest()
+        )
+        assert describe_source_tree(admitted) == {
+            "kind": "admitted_inventory",
+            "inventory_id": "fixture-revision-1",
+            "num_examples": 3,
+            "provenance": "verified",
+        }
+
+        batches = list(admitted.iter_metadata_batches(list(paths)))
+        assert [b.column(0).to_pylist() for b in batches] == [
+            ["row-0", "row-1", "row-2"]
+        ]
+        assert int(admitted[1]["x"]) == 3
+        admitted.release_handles()
+        store = admitted._get_store()
+        assert store._records_source is None and store._metadata_source is None
+        assert int(admitted[2]["x"]) == 9
+    finally:
+        admitted.close()
+
+
 def test_requested_source_split_and_record_order(tmp_path: Path) -> None:
     first = _source(tmp_path, [1, 2], prefix="first")
     second = _source(tmp_path, [3, 4], prefix="second")

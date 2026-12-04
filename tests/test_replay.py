@@ -28,11 +28,13 @@ from justdata.core.replay import (
     ReplayState,
     canonical_source_digest,
     collect_backend_versions,
+    collect_source_backend_versions,
     count_real_examples,
 )
 from justdata.core.specs import LoaderOptions, TopologySpec
 from loader_harness import (
     CountingRecordSource,
+    InMemoryRecordSource,
     SyntheticV2Spec,
     make_synthetic_record_source,
 )
@@ -269,6 +271,65 @@ def test_collect_backend_versions_rejects_extra_shadowing_core_key(
 ) -> None:
     with pytest.raises(ValueError, match=core_key):
         collect_backend_versions({core_key: "0"})
+
+
+class _VersionedSource(InMemoryRecordSource):
+    def __init__(self, versions: dict[str, str]) -> None:
+        super().__init__(records=({"metadata": {"example_id": "v0"}},))
+        object.__setattr__(self, "_versions", versions)
+
+    def backend_versions(self) -> dict[str, str]:
+        return self._versions
+
+
+class _UnverifiedSource(InMemoryRecordSource):
+    def source_digest(self) -> None:  # type: ignore[override]
+        return None
+
+
+def test_collect_source_backend_versions_merges_graph_and_rejects_conflicts() -> None:
+    from justdata.core.engine import ConcatRecordSource
+
+    datasets = _VersionedSource({"datasets": "4.5.0"})
+    both = _VersionedSource({"datasets": "4.5.0", "array-record": "0.9.0"})
+    plain = make_synthetic_record_source(num_examples=1)
+    assert collect_source_backend_versions(
+        ConcatRecordSource([datasets, plain, both])
+    ) == {"array-record": "0.9.0", "datasets": "4.5.0"}
+    assert collect_source_backend_versions(plain) == {}
+
+    clash = ConcatRecordSource([datasets, _VersionedSource({"datasets": "5.0.0"})])
+    with pytest.raises(ValueError, match="conflicting backend version for 'datasets'"):
+        collect_source_backend_versions(clash)
+
+
+def test_load_replay_epoch_rejects_unverified_source_provenance(
+    tmp_path: Path,
+) -> None:
+    """Replay fails closed on unverified sources even when a cache is requested."""
+    source = _UnverifiedSource(
+        records=make_synthetic_record_source(num_examples=4).records
+    )
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    topo = TopologySpec()
+    policy = CachePolicy(
+        tmp_path / "cache", cutpoint="host_ready", max_bytes=1 << 20, max_examples=8
+    )
+    for cache in (None, policy):
+        with pytest.raises(ReplayError) as err:
+            justdata.load_replay_epoch(
+                source,
+                None,
+                SyntheticV2Spec(),
+                loader_options=opts,
+                topology=topo,
+                cache=cache,
+            )
+        assert (err.value.status, err.value.reason) == (
+            "unsupported_replay",
+            "unverified_source_provenance",
+        )
+    assert not (tmp_path / "cache").exists()
 
 
 def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:

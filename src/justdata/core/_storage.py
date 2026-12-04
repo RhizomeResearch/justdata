@@ -24,7 +24,7 @@ On-disk layout inside a published store directory:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -42,6 +42,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
 
+from justdata.core.protocols import SourceProvenance
 from justdata.core.sources import normalize_record_index
 
 MANIFEST_FILE = "manifest.json"
@@ -2190,6 +2191,52 @@ class ArrowRecordStore:
             return self._manifest.fingerprint
         return self.manifest_sha256()
 
+    def provenance(self) -> SourceProvenance:
+        return SourceProvenance("verified", self.source_digest())
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "arrow_record_store",
+            "schema": self._manifest.schema,
+            "num_examples": self._manifest.count,
+            "provenance": "verified",
+        }
+
+    def record_keys(self) -> frozenset[str]:
+        keys = {col.path[0] for col in self._manifest.columns}
+        if self._manifest.metadata_columns:
+            keys.add("metadata")
+        return frozenset(keys)
+
+    def metadata_column_paths(self) -> dict[str, tuple[str, ...]]:
+        """Map ``metadata.arrow`` column IDs to their nested metadata key paths."""
+        return {col.id: col.path for col in self._manifest.metadata_columns}
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
+        """Yield the requested ``metadata.arrow`` columns without opening ``records.arrow``."""
+        requested = list(columns)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ArrowRecordStore is closed.")
+            col_indices: list[int] = []
+            for name in requested:
+                col_idx = self._meta_id_to_idx.get(name)
+                if col_idx is None:
+                    raise KeyError(f"Metadata column {name!r} not found.")
+                col_indices.append(col_idx)
+            if self._manifest.count == 0:
+                return
+            if not self._manifest.metadata_columns:
+                # No metadata.arrow rows exist; keep the row count on a column-free batch.
+                batch = pa.record_batch({"_": pa.nulls(self._manifest.count)}).select(
+                    []
+                )
+            else:
+                self._ensure_metadata_open_locked()
+                assert self._metadata_batch is not None
+                batch = self._metadata_batch.select(col_indices)
+        yield batch
+
     def _reset_if_forked_locked(self) -> None:
         pid = os.getpid()
         if self._open_pid is not None and self._open_pid != pid:
@@ -2399,26 +2446,36 @@ class ArrowRecordStore:
                 sample["metadata"] = self._read_metadata_row_locked(norm_idx)
         return sample
 
+    def _release_handles_locked(self) -> None:
+        self._cached_batch_idx = -1
+        self._cached_batch_fields = None
+        self._records_reader = None
+        self._record_batch_size = None
+        self._metadata_batch = None
+        self._metadata_arrays = None
+        if self._records_source is not None:
+            try:
+                self._records_source.close()
+            except Exception:
+                pass
+            self._records_source = None
+        if self._metadata_source is not None:
+            try:
+                self._metadata_source.close()
+            except Exception:
+                pass
+            self._metadata_source = None
+        self._open_pid = None
+
+    def release_handles(self) -> None:
+        """Close cached file handles; the store stays usable and reopens lazily."""
+        with self._lock:
+            self._release_handles_locked()
+
     def close(self) -> None:
         """Close any lazily opened PyArrow file/memory-map handles."""
         with self._lock:
-            self._cached_batch_idx = -1
-            self._cached_batch_fields = None
-            self._records_reader = None
-            self._metadata_batch = None
-            self._metadata_arrays = None
-            if self._records_source is not None:
-                try:
-                    self._records_source.close()
-                except Exception:
-                    pass
-                self._records_source = None
-            if self._metadata_source is not None:
-                try:
-                    self._metadata_source.close()
-                except Exception:
-                    pass
-                self._metadata_source = None
+            self._release_handles_locked()
             self._closed = True
 
 

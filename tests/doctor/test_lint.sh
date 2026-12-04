@@ -12,6 +12,7 @@ for path in \
     src/justdata/core/_firewall_probe.py \
     src/justdata/vision/host/_firewall_probe.py \
     src/justdata/acoustic/host/_firewall_probe.py \
+    src/justdata/sources/_firewall_probe.py \
     src/justdata/vision/specs.py \
     src/justdata/acoustic/configs.py
 do

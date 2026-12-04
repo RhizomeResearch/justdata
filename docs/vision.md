@@ -59,7 +59,7 @@ into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
 
 ```mermaid
 flowchart TD
-    Source["RecordSource<br/>hf: / zenodo: / wilds: / tfds: /<br/>FilePairRecordSource / AdmittedInventory"]
+    Source["RecordSource (undecoded payloads)<br/>hf: / tfds: / zenodo: / wilds: catalogs /<br/>justdata.sources builders / AdmittedInventory"]
 
     subgraph Host["HostStage: justdata.vision.host (Grain workers, zero JAX, zero SciPy)"]
         Preprocess["1. host_preprocess<br/>guarded decode, deterministic views"]
@@ -80,6 +80,12 @@ flowchart TD
     Augment -->|"one-way async H2D<br/>uint8 images + int16 target_index_map"| Scale
 ```
 
+- **Input key selection:** every built-in spec prepends `SelectInputKeys(...)` at `HostStage.preprocess[0]`, stripping
+  top-level source keys the spec does not consume. Every spec accepts `image`, `path`, and `metadata`; classification
+  also accepts `label`, segmentation `mask` and `annotation_valid_mask`, and panoptic `panoptic_mask`,
+  `annotation_valid_mask`, and `segments`. When a source reports `record_keys()`, `load()` checks them against the
+  required inputs (`image` or `path`, plus `panoptic_mask` and `segments` for panoptic) before spawning workers and
+  raises `ValueError` suggesting `justdata.sources.project(source, columns=...)` when one is missing.
 - **`host_preprocess`:** decode with header guards (256 MiB encoded file, 32,768 px per side, 64,000,000 decoded
   pixels), PNG IHDR mask checks, and RGB `uint8` conversion, followed by every deterministic view: `EvalViewConfig`
   views, eval crops, non-stochastic `crop_type` crops, and eval-mode dense geometry plus compact `int16`
@@ -210,8 +216,8 @@ spec = VisionClassificationSpec.from_preset("wilds:fmow").replace(num_classes=62
 
 bundle = justdata.load(
     wilds_ds,
-    "train",
     spec,
+    split="train",
     loader_options=LoaderOptions(
         global_batch_size=32,
         mode="train",
@@ -244,31 +250,52 @@ Inspect string `wilds_source` fields on host via `bundle.iter_host(metadata_mode
 
 ### Other source URIs and extras
 
-Import `justdata.vision` to register the `hf:`, `zenodo:`, `wilds:`, and `tfds:` URI loaders. Install the extras listed
-for each prefix:
+Import `justdata.vision` to register the `zenodo:` and `wilds:` catalogs along with the modality-neutral `hf:` and
+`tfds:` catalogs from `justdata.sources` (shared with `justdata.acoustic`). URI strings require `split=...`. Install the
+extras listed for each prefix:
 
-| URI                                                                 | Extras           | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| :------------------------------------------------------------------ | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hf:<hub name>[?image_column=...&label_column=...&mask_column=...]` | `[vision,hf]`    | Calls `datasets.load_dataset(name, split=...)`. The image column (default `image`) is required. The label column (default `label`) is optional: splits without it load unlabeled (enough for DINOv2), and `load()` rejects specs that need `label`. Without `mask_column`, `mask` and `panoptic_mask` columns are decoded automatically; with it, only that column is decoded, into `mask`. Unknown, duplicate, or empty options raise `ValueError`. |
-| `zenodo:<record_id>?file=<archive>`                                 | `[vision]`       | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`).                                                  |
-| `wilds:<dataset>[?option=...]`                                      | `[vision,wilds]` | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tfds:<name>`                                                       | `[vision,tfds]`  | Opens pre-built ArrayRecord splits with `tfds.data_source` from `<data_dir>/tfds`; it never downloads or prepares data, and TFRecord-only datasets are unsupported.                                                                                                                                                                                                                                                                                  |
+| URI                                   | Extras           | Contract                                                                                                                                                                                                                                                                                                                                                                                            |
+| :------------------------------------ | :--------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf:<repo>[?config=...&revision=...]` | `[vision,hf]`    | Calls `justdata.sources.from_hf(repo, split=..., config_name=..., revision=...)`, downloading into `<data_dir>/hf`. Every media feature is cast to `decode=False`, so records keep the dataset's column names with raw payloads. `config` and `revision` are the only options; any other option (including column renames) raises `ValueError`.                                                     |
+| `tfds:<name>`                         | `[vision,tfds]`  | Calls `justdata.sources.from_tfds(name, split=...)` on a prepared ArrayRecord split under `<data_dir>/tfds`; it never downloads or prepares data. Images are served undecoded (`SkipDecoding`).                                                                                                                                                                                                     |
+| `zenodo:<record_id>?file=<archive>`   | `[vision]`       | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`). |
+| `wilds:<dataset>[?option=...]`        | `[vision,wilds]` | See the option table above.                                                                                                                                                                                                                                                                                                                                                                         |
 
-For example, CIFAR-10 on the Hugging Face Hub names its image column `img`, so load it as
-`"hf:cifar10?image_column=img"`. URI masks decode as 8-bit grayscale PNGs; for 16-bit masks, build the source with
-`justdata.vision.host.sources.load_huggingface_vision_splits(..., mask_column=..., mask_dtype="uint16")` and pass it to
-`justdata.load` as a `RecordSource`.
+Catalog URIs never rename columns. When a dataset's columns differ from the spec's input keys, build the source in
+Python and pass it to `justdata.load` with `split=None`. For example, CIFAR-10 on the Hugging Face Hub names its image
+column `img`:
 
-For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/vision/`, `wilds/`, `zenodo/`, and
-`tfds/` (default `~/.cache/justdata`).
+```python
+import justdata.sources
+
+cifar_test = justdata.sources.from_hf(
+    "uoft-cs/cifar10", split="test", columns={"image": "img"}
+)
+bundle = justdata.load(cifar_test, spec, loader_options=options)
+```
+
+`justdata.sources.project(source, columns={...})` renames columns on any existing `RecordSource`, and `from_folder`,
+`from_manifest`, `from_records`, `from_columns`, `from_arrow_table`, `from_arrow`, `from_tfds`, and `wrap` build sources
+from local folders, CSV/TSV/JSONL manifests, in-memory data, Arrow IPC shards, prepared TFDS splits, or any indexable
+object (see [docs/sources.md](sources.md)). Sources emit undecoded payloads (paths, bytes, or `{bytes, path}` mappings);
+the spec's `DecodeVisionImage` decodes them in `host_preprocess`. When `image` is absent it decodes a top-level `path`
+instead, and it always moves `path` into `metadata["path"]` / `metadata["filename"]` (unless already set). Segmentation
+specs decode `mask` with `mask_dtype="auto"` (8-/16-bit grayscale PNG following the IHDR bit depth, or materialized
+`bool`/`uint8`/`uint16`/`int16`/`int32`/`int64` arrays), and panoptic specs decode `panoptic_mask` with
+`mask_dtype="panoptic"` (COCO RGB/RGBA PNG as `R + 256*G + 65536*B`, or grayscale ids, into `int64`).
+
+For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/`, `wilds/`, `zenodo/`, and `tfds/`
+(default `~/.cache/justdata`).
 
 **Untrusted-media and Zenodo security bounds:** Shared `justdata.vision.host.decode` enforces the **256 MiB encoded file
-cap, 32,768 px per-dimension limit, and 64,000,000-pixel decoded budget** across *all* vision sources (`hf:`, `zenodo:`,
-`wilds:`, `tfds:`, `files.py`). `hf:` forces `Image(decode=False)` on image and mask columns so raw bytes always pass
-through these guards. `zenodo:` additionally enforces positive numeric record IDs, basename-only archive names, HTTPS
-`zenodo.org` origin pinning, 60 s network timeout, 1 h overall deadline, 20 GiB archive limit, exact declared size and
-checksum verification, 100,000-member / 100 GiB extraction budgets, regular-files-and-directories-only extraction
-(rejecting symlinks, special files, duplicates, and path escapes), and per-archive interprocess locking.
+cap, 32,768 px per-dimension limit, and 64,000,000-pixel decoded budget** on every image and mask the built-in specs
+decode, whatever the source. `hf:` and `from_hf` force `decode=False` on every media feature so raw bytes always pass
+through these guards, and `normalize_rgb_array` raises `ValueError` on materialized non-`uint8` images containing
+NaN/Inf or values outside `[0, 255]` instead of clipping them. `zenodo:` additionally enforces positive numeric record
+IDs, basename-only archive names, HTTPS `zenodo.org` origin pinning, 60 s network timeout, 1 h overall deadline, 20 GiB
+archive limit, exact declared size and checksum verification, 100,000-member / 100 GiB extraction budgets,
+regular-files-and-directories-only extraction (rejecting symlinks, special files, duplicates, and path escapes), and
+per-archive interprocess locking.
 
 ______________________________________________________________________
 
@@ -371,15 +398,18 @@ not the original image. Each bundle records `corruption`, `corruption_version`, 
 `"host_preprocessed"`, and an explicit `"host_ready"` or `"device_frontend"` raises `ValueError`:
 
 ```python
+import justdata.sources
 import justdata.vision
 from justdata.core import LoaderOptions
 from justdata.vision import VisionClassificationSpec
 from justdata.vision.minic import create_minic_datasets
 
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
+cifar_test = justdata.sources.from_hf(
+    "uoft-cs/cifar10", split="test", columns={"image": "img"}
+)
 bundles = create_minic_datasets(
-    "hf:cifar10?image_column=img",
-    "test",
+    cifar_test,
     spec,
     corruption_types=["gaussian_noise", "jpeg_compression", "blur"],
     severity=3,
@@ -496,7 +526,7 @@ spec = VisionSegmentationSpec(
   upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (when `None`, falls back to
   `geometry.eval_canvas` before defaulting to the patch-aligned square derived from `eval_long_side`; pass an explicit
   patch-aligned `(H, W)` rectangle such as `(576, 1024)` for 16:9 frames). For mixed-aspect evaluation sets, call
-  `justdata.vision.load_bucketed_eval(source, split, spec, *, loader_options, buckets, data_dir=None, topology=None)`.
+  `justdata.vision.load_bucketed_eval(source, spec, *, split=None, loader_options, buckets, data_dir=None, topology=None)`.
   It partitions records into $K \le 6$ fixed-canvas bundles without decoding pixels and returns
   `list[tuple[tuple[int, int], PipelineBundle]]` in caller bucket order. Iterate those bundles in lockstep across hosts;
   empty buckets are omitted consistently on every host. It requires:
@@ -518,13 +548,12 @@ spec = VisionSegmentationSpec(
   original-resolution ground truth on host via
   `justdata.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
   `key="panoptic_mask"`), which reads `source[index][key]` from any `RecordSource` (`AdmittedInventory`,
-  `FilePairRecordSource`, `ConcatRecordSource`, `hf:`, or custom): materialized integer `[H, W]` / `[H, W, 1]` arrays
-  return as 2D (a `uint8[H, W, 3]` `"panoptic_mask"` decodes via `decode_panoptic_rgb`), while PNG bytes, paths, and
-  `{bytes, path}` payloads decode `"mask"` as an 8-/16-bit grayscale PNG (`decode_mask_png`) and `"panoptic_mask"` as an
-  8-bit RGB/RGBA or grayscale panoptic PNG, which only custom sources or inventory readers returning raw payloads reach,
-  because `FilePairRecordSource` emits only an already-decoded `"mask"` and `hf:` decodes its mask columns through
-  grayscale-only `decode_mask_payload`, rejecting RGB panoptic PNGs (or use `iter_host` at `global_batch_size=1` with
-  `keep_original_mask=True`).
+  `justdata.sources` builders, `ConcatRecordSource`, `hf:`, or custom) and returns a 2-D `[H, W]` array.
+  `"panoptic_mask"` decodes through `decode_panoptic_mask_payload` (8-bit RGB/RGBA PNGs or `uint8[H, W, 3|4]` arrays as
+  `R + 256*G + 65536*B`, 8-/16-bit grayscale PNGs or integer arrays as ids, all `int64`); every other key decodes
+  through `decode_mask_payload(dtype="auto")` (PNG bytes, paths, and `{bytes, path}` payloads as 8-/16-bit grayscale
+  PNGs, or materialized integer `[H, W]` / `[H, W, 1]` arrays). Alternatively, use `iter_host` at `global_batch_size=1`
+  with `keep_original_mask=True`.
 
 ### Numeric records and replay
 
@@ -551,10 +580,13 @@ Direct host helpers in `justdata.vision.host.geometry`:
   paired integer/boolean HW maps without an RNG)
 - `decode_mask_png(contents, *, dtype="auto")` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
   Pillow decode and returns a 2-D `[H, W]` mask; `"auto"` follows the IHDR bit depth, `"uint8"` / `"uint16"` require it;
-  rejects palette, RGB, and JPEG masks)
-- `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype=np.uint8, seeds=None, eval_canvas=None, fixed_eval_canvas=False) -> tuple[FilePairRecordSource, DenseGeometryTransform]`
-  (JAX-free host components) and `justdata.vision.pipelines.load_dense_from_files(...) -> PipelineBundle` (wrapped
-  bundle builder).
+  rejects palette, RGB, and JPEG masks); `justdata.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also
+  accepts paths, `{bytes, path}` mappings, grayscale PIL images, and integer arrays, always returning 2-D `[H, W]`, with
+  `MaskDecodeMode` `"uint8"`, `"uint16"`, `"auto"`, or `"panoptic"` (`int64` panoptic ids)
+- `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype="auto", seeds=None, eval_canvas=None, fixed_eval_canvas=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
+  (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes then
+  applies dense geometry) and
+  `justdata.vision.pipelines.load_dense_from_files(..., mask_dtype="auto") -> PipelineBundle` (wrapped bundle builder).
 
 ### Semantic class-mask targets (compact `int16` transport)
 

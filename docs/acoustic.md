@@ -47,7 +47,7 @@ pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
 
 ```mermaid
 flowchart TD
-    Source["RecordSource<br/>hf_audio: / local_audio: / dcase2025: / dcase2025_task1 / AdmittedInventory"]
+    Source["RecordSource<br/>hf: / tfds: / justdata.sources builders / dcase2025: / dcase2025_task1 / AdmittedInventory"]
 
     subgraph Host["HostStage: justdata.acoustic.host"]
         subgraph Preprocess["host_preprocess"]
@@ -112,14 +112,27 @@ flowchart TD
 
 ### Host decoding (`AudioDecoder`) and resampling (`soxr`)
 
-- **`hf_audio:` (`justdata.acoustic.host.sources.hf`):** Uses plain `datasets` (`[hf]` extra) and forces
-  `Audio(decode=False)` so Hugging Face never invokes `torchcodec`. `soundfile`/`soxr`/`av` are imported lazily only
-  when decoding records. An in-memory array cell must carry its own `sampling_rate` (`ValueError` otherwise, whether or
-  not a target rate is set); byte and path cells take the decoded header rate. Column names and URI options are covered
-  in [Record sources and manifest formats](#record-sources-and-manifest-formats).
+- **Undecoded source payloads:** Sources emit undecoded audio, and `PreprocessWaveformTransform` decodes it on host.
+  `hf:` / `justdata.sources.from_hf` use plain `datasets` (`[hf]` extra) and cast every `Audio` feature to
+  `decode=False`, so Hugging Face never invokes `torchcodec`. `tfds:` / `from_tfds` emit encoded audio as
+  `{"bytes", "fallback_sample_rate"}` (the fallback applies only when the container exposes no rate) and raw PCM as
+  `{"array", "sampling_rate"}`, range-checking `int64` PCM into `int16`. `soundfile`/`soxr`/`av` are imported lazily
+  only when decoding records. Sources are covered in
+  [Record sources and manifest formats](#record-sources-and-manifest-formats).
+- **Input keys:** Full `AudioPreset` plans start with `SelectInputKeys`, which keeps only `waveform`, `audio`, `path`,
+  `sample_rate` / `sampling_rate`, `original_sample_rate`, `start_time`, `end_time`, `duration`, `label`, and `metadata`
+  (plus the `ast_mix_*` keys for AST presets) and requires one of `waveform`, `audio`, or `path`. Rename other columns
+  with a source builder's `columns=` mapping.
+- **`PreprocessWaveformTransform`:** Decodes `waveform`, `audio` (bytes, path, or `{"array", "sampling_rate"}`), or
+  `path` inputs. When `start_time` / `end_time` (seconds) are present, `AudioDecoder.decode_window` seeks and decodes
+  only that window; a missing or `0` bound means the clip start or end, and `end_time <= start_time` otherwise raises
+  `ValueError`. It moves the `path` (plus `filename`) and window transport keys into `metadata`, and normalizes `label`:
+  integers become `int64`, floats `float32`, integer lists `int64` arrays, and mixed int/float lists `float32` arrays.
+  String, bytes, and bool labels raise `TypeError`; map string labels to indices with a builder's `class_to_index=`.
 - **Sample-rate authority:** For bytes or path audio, the decoded container header rate is authoritative.
   `adapt_acoustic_sample` and `PreprocessWaveformTransform` raise `ValueError` when a declared record-level
-  `sample_rate` / `sampling_rate` or payload rate contradicts it. In-memory arrays use their declared rate.
+  `sample_rate` / `sampling_rate` or payload rate contradicts it. In-memory arrays use their declared payload or record
+  rate and raise `ValueError` without one.
 - **`AudioDecoder` (`justdata.acoustic.host.decoding`):** Routes WAV, FLAC, OGG, AIFF, AU, CAF, RF64, and W64 through
   GIL-releasing `soundfile` (`libsndfile`, in `[acoustic]`), and optionally MP4, M4A, AAC, WebM, Opus, MKV, MKA, WMA,
   and MOV through `av` (PyAV, in `[acoustic-ffmpeg]`). `AudioDecoder` enforces a **256 MiB / 67,108,864 total `float32`
@@ -226,8 +239,8 @@ print(
 
 bundle = justdata.load(
     "dcase2025_task1",
-    "dev_train_25",
     spec,
+    split="dev_train_25",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="train",
@@ -254,9 +267,9 @@ from justdata.core import LoaderOptions
 
 ast_spec = AudioPreset.from_preset("ast_audioset_16k_10s_fbank128")
 bundle = justdata.load(
-    "hf_audio:my-org/audioset",
-    "validation",
+    "hf:my-org/audioset",
     ast_spec,
+    split="validation",
     loader_options=LoaderOptions(global_batch_size=16, mode="eval"),
 )
 # Output batch["features"] has static shape (16, 1024, 128), batch["label"] has shape (16, 527).
@@ -321,80 +334,104 @@ plan = spec.compile("train")
 
 ### Record sources and manifest formats
 
-`justdata.load(source, split, spec, ...)` takes a URI string or any `RecordSource`. Importing `justdata.acoustic`
-registers these acoustic URI loaders:
+`justdata.load(source, spec, *, split=None, ...)` takes a catalog URI string with a required keyword `split=`, or any
+`RecordSource` with `split=None` (or a homogeneous sequence of either). Importing `justdata.acoustic` registers these
+URI loaders; local files have no URI prefix and are built in Python with `justdata.sources` (see
+[docs/sources.md](sources.md)):
 
-- **`hf_audio:<repo>[?audio_column=<col>&label_column=<col>]`**
-  - Needs the `[hf]` extra.
-  - Loads each split with `datasets.load_dataset(repo, split=split, cache_dir=...)`. The cache directory is
-    `<data_dir>/hf/acoustic`, or `~/.cache/justdata/hf/acoustic` without `data_dir`.
-  - The split must have an `audio` and a `label` column, or the loader raises `ValueError` listing the columns it found.
-  - The `audio_column` and `label_column` URI options rename the columns, e.g.
-    `"hf_audio:my-org/clips?audio_column=wav&label_column=scene"`. An unknown, duplicate, or empty option raises
-    `ValueError`.
-  - Other loader arguments have no URI option: `label_column=None` for unlabeled data, `target_sample_rate`,
-    `hf_audio_sampling_rate`, `max_samples`, and `allow_ffmpeg`. For those, call
-    `justdata.acoustic.host.sources.load_huggingface_audio_splits` directly and pass the source to `justdata.load`:
+- **`hf:<repo>[?config=<name>&revision=<rev>]`**
+  - Needs the `[hf]` extra. The same loader serves vision and acoustic datasets.
+  - Loads each split with `datasets.load_dataset(repo, config, split=split, revision=revision, cache_dir=...)`. The
+    cache directory is `<data_dir>/hf`, or `~/.cache/justdata/hf` without `data_dir`.
+  - Columns pass through unchanged, so an `AudioPreset` reads the `audio` column and an optional numeric `label`
+    (Hugging Face `ClassLabel` columns are already integers).
+  - Any other URI option raises `ValueError`. Rename columns and map string labels in Python with
+    `justdata.sources.from_hf`, which takes the same `split`, `config_name`, `revision`, and `data_dir` plus `columns=`
+    (`{target: source}`) and `class_to_index=`:
 
 ```python
 import justdata
+import justdata.acoustic
 from justdata.acoustic import AudioPreset
-from justdata.acoustic.host.sources import load_huggingface_audio_splits
 from justdata.core import LoaderOptions
+from justdata.sources import from_hf
 
-(source,) = load_huggingface_audio_splits(
-    "hf_audio:my-org/clips",
-    ["train"],
-    audio_column="wav",
-    label_column="scene",
-    target_sample_rate=32000,
-    max_samples=32000 * 60,
+source = from_hf(
+    "my-org/clips",
+    split="train",
+    columns={"audio": "wav", "label": "scene"},
+    class_to_index={"indoor": 0, "outdoor": 1},
 )
 bundle = justdata.load(
     source,
-    None,
     AudioPreset.from_preset("audio_default_32k_logmel64"),
     loader_options=LoaderOptions(global_batch_size=32, mode="eval"),
 )
 ```
 
-- **`local_audio:<manifest-or-directory>`**
-  - Reads a `.csv`, `.tsv`/`.tab`, or `.jsonl` manifest.
-  - A directory resolves to the first existing file among `manifest.csv`, `manifest.jsonl`, `metadata.csv`, and
-    `metadata.jsonl`.
-  - Relative manifest paths look under `data_dir` first. An empty `local_audio:` uses `data_dir` itself and raises
-    `ValueError` without one.
-  - The header must contain `path`, `label`, `split`, `clip_id`, `source_id`, `start_time`, and `end_time`, or loading
-    raises `ValueError` naming the missing columns. Cells may be empty.
-  - Every row needs an audio path (`path`, `audio_path`, `filename`, or `file`) and a label (`label`, `scene_label`,
-    `event_label`, or `target`). Relative audio paths resolve against the manifest's directory, then `data_dir`.
-  - Integer-looking labels become `int64` class indices. If any label is not an integer, every label stays a string,
-    which the numeric label transforms cannot consume.
-  - `start_time` / `end_time` in seconds slice the decoded file when `end_time > start_time`. Empty values keep the
-    whole file.
-  - The dataset name in metadata is the manifest file stem.
+- **`tfds:<name>`:** Reads an already prepared TFDS split from `<data_dir>/tfds` (`~/.cache/justdata/tfds` without
+  `data_dir`) and never downloads or prepares data. Needs the `[tfds]` extra.
+
+- **`justdata.sources.from_folder(root, *, split=None, layout="auto", classes=None, ...)`**
+
+  - Indexes audio (and other media) files under `root`, or `root/<split>` when `split` is set. Dotfiles are skipped and
+    symlinks rejected unless `allow_symlinks=True`.
+  - A `<class>/<file>` tree emits `path` plus an `int64` `label`, with class indices from `classes`, the sorted class
+    directories across sibling split directories when `split` is set, or the sorted class directories. A flat directory
+    emits `path` only. `layout="auto"` infers which and rejects ambiguous trees.
+  - Metadata carries `filename` (plus `class_name` / `class_index` for class trees), and `example_id` is the POSIX path
+    relative to `root`.
+
+- **`justdata.sources.from_manifest(path, *, split=None, base_dir=None, split_column="split", columns=None, class_to_index=None, ...)`**
+
+  - Reads a `.csv`, `.tsv`/`.tab`, or `.jsonl` manifest (or pass `format=`). The dataset name defaults to the manifest
+    file stem.
+  - Column names are arbitrary: `columns={"path": "filename", "label": "target"}` maps manifest columns to the canonical
+    keys. Path columns (named or mapped to `path` or `audio`) resolve against `base_dir`, which defaults to the
+    manifest's directory, and may not escape it unless `allow_external_paths=True`.
+  - A manifest whose `split_column` is filled requires `split=...`, and one that mixes rows with and without a split
+    value raises `ValueError`. Pass another `split_column` (for example `"fold"`) to split on it.
+  - Integer `label` cells stay `int64`. String labels need `class_to_index`, or `PreprocessWaveformTransform` raises
+    `TypeError`.
+  - Optional `start_time` / `end_time` columns in seconds select a window that the host decoder seeks to via
+    `AudioDecoder.decode_window`. Empty values keep the whole file.
 
 ```text
-path,label,split,clip_id,source_id,start_time,end_time
-audio/dog_001.wav,0,train,dog_001,rec_17,,
-audio/cat_004.wav,1,train,cat_004,rec_21,0.0,4.0
-audio/dog_009.wav,0,test,dog_009,rec_30,,
+path,label,split,start_time,end_time
+audio/dog_001.wav,dog,train,,
+audio/cat_004.wav,cat,train,0.0,4.0
+audio/dog_009.wav,dog,test,,
 ```
 
 ```python
+from justdata.sources import from_folder, from_manifest
+
+# <root>/train/<class>/<file> trees
+folder_source = from_folder("/path/to/dataset/audio", split="train")
+
+manifest_source = from_manifest(
+    "/path/to/dataset/manifest.csv",
+    split="train",
+    class_to_index={"dog": 0, "cat": 1},
+)
 bundle = justdata.load(
-    "local_audio:manifest.csv",
-    "train",
+    manifest_source,
     AudioPreset.from_preset("audio_default_32k_logmel64"),
     loader_options=LoaderOptions(global_batch_size=32, mode="train", seed=0),
-    data_dir="/path/to/dataset",
 )
 ```
+
+`examples/acoustic/esc50_and_speech_commands.py` loads ESC-50 folds with `from_manifest(..., split_column="fold")` and
+Speech Commands with `from_hf`.
 
 - **`dcase2025:<path>` and `dcase2025_task1`:** DCASE 2025 Task 1 manifests. See
   [docs/dcase2025.md](dcase2025.md#manifest-format) for discovery rules and columns.
 
-All three manifest loaders reject manifests that mix rows with and without a `split` / `subset` / `partition` value.
+`from_manifest` and the DCASE loaders both reject manifests that mix rows with and without a split value. The removed
+`hf_audio:` and `local_audio:` prefixes raise `ValueError` that points at `hf:` and the `justdata.sources` builders.
+`CachePolicy`, `load_replay_epoch`, and spectrogram corruption caching need a source with a digest: the builders above
+produce verified sources, while unverified ones (for example `wrap(...)` with an `adapter` and no `fingerprint`) raise
+`CacheError` / `ReplayError` with `"unverified_source_provenance"`.
 
 ### Dataset catalog (`DATASET_REGISTRY`)
 
@@ -409,7 +446,8 @@ All three manifest loaders reject manifests that mix rows with and without a `sp
 
 The registry is a metadata catalog, and `justdata.load()` never reads it. Names resolve only through registered URI
 source loaders. `"dcase2025_task1"` loads because it is also a source-loader name. `"esc50"`, `"speech_commands"`, and
-`"audioset"` raise `ValueError`, so load those through `hf_audio:` or `local_audio:`.
+`"audioset"` raise `ValueError`, so load those through `hf:` or a `justdata.sources` builder (`from_hf`, `from_folder`,
+`from_manifest`).
 
 ______________________________________________________________________
 
@@ -425,7 +463,7 @@ defaults to `feature_key="features"`, `axes=("time",)`, `groupby="device"`, and 
 - **Shape at the default cutpoint:** at `cutpoint="device_frontend"` the features are canonical `[B, T, F, C]`, so
   reducing over time gives `[F, C]`, e.g. `(128, 1)` for EfficientAT.
 - **`groupby` on non-DCASE sources:** the default `groupby="device"` raises `KeyError` when the source metadata has no
-  `device` key, as with `hf_audio:` and `local_audio:`. Pass `groupby=None` or a key the source provides.
+  `device` key, as with `hf:` and `justdata.sources` builders. Pass `groupby=None` or a key the source provides.
 - **`make_source_dataset` split checks:** it defaults to `allow_stats=True`, which runs `assert_stats_allowed(split)`.
   On `dev_test` / `eval` that raises `SplitLeakageError`, and on a split name outside the DCASE table (e.g. `"train"`)
   it raises `ValueError`. Pass `allow_stats=False` for non-DCASE splits.
@@ -526,8 +564,8 @@ from justdata.core import LoaderOptions
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 bundles = create_audio_corruption_datasets(
     "dcase2025_task1",
-    "dev_test",
     spec,
+    split="dev_test",
     corruption_types=["additive_white_noise", "clipping"],
     severity=3,
     loader_options=LoaderOptions(global_batch_size=64, mode="eval", seed=0),

@@ -7,6 +7,9 @@ Repository-specific reference for `justdata`.
 - `src/justdata/`: PEP 562 lazy public entrypoints and cross-modal `corruptions.py`.
 - `src/justdata/core/`: JAX-, SciPy-, and modality-free specs, protocols, thread-safe registries, Arrow IPC v2
   storage/inventory/cache/replay, and Grain host `engine.py`.
+- `src/justdata/sources/`: modality-neutral lazy `RecordSource` builders, `project`/`wrap`, and `hf:`/`tfds:` URI
+  loaders layered on `core` (`justdata.core <- justdata.sources <- justdata.jax` / modalities); guide in
+  `docs/sources.md`.
 - `src/justdata/jax/`: pure-JAX runtime (`loader`, `stages`, `topology`, `prefetch`, `prng`, `mixing`, `etl`, `stats`).
 - `src/justdata/{vision,acoustic}/`: eager JAX-free registration/spec modules at package root, lazy CPU `host/`, lazy
   pure-JAX `device/`, and lazy bundle helpers. Importing `justdata.vision` or `justdata.acoustic` registers built-in
@@ -54,13 +57,14 @@ Non-obvious tooling and verification traps:
 
 ## Architectural Invariants
 
-- **Acyclic import firewall & extras:** Dependency flow is strictly one-way (`justdata.jax -> justdata.core`; `core`
-  never imports `jax` or modality packages; `justdata.jax` never imports modality packages; `host` never imports
-  `device`). Zero `jax`, `jaxlib`, or `scipy` imports are allowed in `core/`, `vision/host/`, `acoustic/host/`, or eager
+- **Acyclic import firewall & extras:** Dependency flow is strictly one-way
+  (`justdata.jax -> justdata.sources -> justdata.core`; `core` never imports `jax`, `sources`, or modality packages;
+  `sources` imports only `core`; `justdata.jax` never imports modality packages; `host` never imports `device`). Zero
+  `jax`, `jaxlib`, or `scipy` imports are allowed in `core/`, `sources/`, `vision/host/`, `acoustic/host/`, or eager
   modality registration/spec modules (Ruff `TID251` + `tests/test_import_firewall.py`). Zero `tensorflow`, `torch`, or
-  `torchcodec` imports are allowed under `src/justdata/` (`tensorflow_datasets` lazily in `vision/host/sources/tfds.py`
-  only). Keep base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` free of `tensorflow`, `torch`, `torchcodec`, and
-  `librosa`; keep `[tool.uv] conflicts` between `[golden]` and `[wilds]` with `pytorch-cpu` scoped to `[golden]`.
+  `torchcodec` imports are allowed under `src/justdata/` (`tensorflow_datasets` lazily in `sources/tfds.py` only). Keep
+  base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` free of `tensorflow`, `torch`, `torchcodec`, and `librosa`; keep
+  `[tool.uv] conflicts` between `[golden]` and `[wilds]` with `pytorch-cpu` scoped to `[golden]`.
 - **Grain host engine & worker isolation (`core/engine.py`):** Keep `grain` imports lazy inside functions (`grain`
   imports `jax.tree_util` in spawned workers before `worker_init_fn`). `assert_worker_isolation()` must force CPU-only
   JAX via `sys.modules.get("jax")` and inspect `jax._src.xla_bridge._backends` directly (never call

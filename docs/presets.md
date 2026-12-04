@@ -160,9 +160,10 @@ Every `PipelineBundle` returned by `load` or `load_inventory`, and the `.bundle`
 from pathlib import Path
 
 # CIFAR-10 on the Hugging Face Hub names its image column "img".
-bundle = justdata.load(
-    "hf:cifar10?image_column=img", "test", cifar_spec, loader_options=options
+cifar_test = justdata.sources.from_hf(
+    "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
+bundle = justdata.load(cifar_test, cifar_spec, loader_options=options)
 Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
 full_digest = bundle.config.sha256()
 ```
@@ -171,7 +172,8 @@ full_digest = bundle.config.sha256()
 
 - `schema_version` (`2`),
 - `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict),
-- `source` (sources, splits, `source_digest`, `num_examples`, `is_admitted_inventory`),
+- `source` (`sources`, `splits`, `provenance` mode, `source_digest`, `num_examples`, `is_admitted_inventory`, and
+  `descriptors` holding the source tree description),
 - `pre_filter` (`filter` via `to_dict()` and selected-indices SHA-256 `digest` when set),
 - `loader_options` (including `effective_drop_remainder`),
 - `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),

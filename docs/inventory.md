@@ -285,8 +285,13 @@ Key caching contracts:
   the same shared cache path fail fast with `CacheError(code="concurrent_multihost_build")`. The same code is raised on
   a single host whenever another writer holds the cache's `<path>.lock`. Build caches on node-local SSD or
   pre-materialize once before launching multi-host jobs.
+- **Verified sources only:** Caching a source with `"unverified"` provenance (no source digest, for example
+  `justdata.sources.wrap(...)` with an `adapter` or `metadata_fn` but no `fingerprint`, or `from_arrow_table` without
+  one) fails closed with `CacheError(code="unverified_source_provenance")`; pass an explicit `fingerprint` to make it
+  cacheable. Without a cache, such sources load with a warning.
 - **Structured error codes (`CacheError.code`):** `"unsupported_v1_format"`, `"stochastic_upstream"`, `"incompatible"`,
-  `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`, and `"corrupt"`.
+  `"quota_exceeded"`, `"concurrent_multihost_build"`, `"invalid_cutpoint"`, `"invalid_path"`,
+  `"unverified_source_provenance"`, and `"corrupt"`.
 
 ______________________________________________________________________
 
@@ -345,9 +350,9 @@ ______________________________________________________________________
 
 ## Deterministic epoch replay
 
-`justdata.load_replay_epoch` binds any random-access `RecordSource` (including `AdmittedInventory`, `hf:`, `hf_audio:`,
-`dcase2025:`, `wilds:`, `zenodo:`, or local file sources) to an explicit committed-batch cursor in $O(1)$ time via
-block-interleaved global-batch sharding:
+`justdata.load_replay_epoch` binds any random-access `RecordSource` with verified or user-fingerprinted provenance
+(including `AdmittedInventory`, `hf:`, `tfds:`, `dcase2025:`, `wilds:`, `zenodo:`, or `justdata.sources` builders) to an
+explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding:
 
 ```python
 import justdata
@@ -364,7 +369,6 @@ saved_state = ReplayState.from_json(saved_checkpoint["data_state"])
 
 replay = justdata.load_replay_epoch(
     admitted,
-    None,
     spec,
     loader_options=LoaderOptions(
         global_batch_size=32,
@@ -398,17 +402,19 @@ Replay invariants:
   `(run_seed, epoch, view, ...)` and `bundle.run_key`, `ReplayState` v2 reproduces identical host and device streams on
   resume without checkpointing running JAX keys.
 - **Compatibility contract (`schema="justdata.replay.v2"`):** `ReplayState` binds `source_digest` (SHA-256 of the
-  canonical JSON `{"source": raw_source.source_digest(), "pre_filter": pre_filter_digest}`, computed before any cache
-  replaces the source; the raw digest is the canonical manifest digest for `AdmittedInventory` and a provider descriptor
-  digest for URI and local sources), `config_digest`, `run_seed`, `epoch`, `view`, `global_batch_size`,
-  `drop_remainder`, `total_batches`, `next_batch`, `mixing_scope`, `data_shards`, and `backend_versions`. Every field
-  except `next_batch` must match on resume or `load_replay_epoch` raises
+  canonical JSON `{"source": <raw source provenance digest>, "pre_filter": pre_filter_digest}`, computed before any
+  cache replaces the source; the raw digest is the canonical manifest digest for `AdmittedInventory` and the
+  `provenance()` (or `source_digest()`) digest for other sources), `config_digest`, `run_seed`, `epoch`, `view`,
+  `global_batch_size`, `drop_remainder`, `total_batches`, `next_batch`, `mixing_scope`, `data_shards`, and
+  `backend_versions`. Every field except `next_batch` must match on resume or `load_replay_epoch` raises
   `ReplayError(status="incompatible_replay", reason="state_mismatch")`.
 - **Unsupported configurations & v1 rejection:** `load_replay_epoch` rejects `CachePolicy(allow_stochastic_freeze=True)`
   (`ReplayError(status="unsupported_replay", reason="stochastic_cache_freeze")`) and mutable sidecars
   (`ReplayError(status="unsupported_replay", reason="streaming_sidecar")`; use an immutable
-  `MetadataSidecar.from_inventory` / `from_metadata`). Loading a `justdata.replay.v1` JSON/dict raises
-  `ReplayError(status="incompatible_replay", reason="unsupported_v1_format")`.
+  `MetadataSidecar.from_inventory` / `from_metadata`), and sources with `"unverified"` provenance, such as
+  `justdata.sources.wrap(...)` with an `adapter` or `metadata_fn` but no `fingerprint`, or `from_arrow_table` without
+  one (`ReplayError(status="unsupported_replay", reason="unverified_source_provenance")`). Loading a
+  `justdata.replay.v1` JSON/dict raises `ReplayError(status="incompatible_replay", reason="unsupported_v1_format")`.
 - **Tail batches:** Evaluation (`drop_remainder=False`) retains all real rows in the final padded batch
   (`padding_mask=True`); `count_real_examples(batch)` counts real rows across NumPy and JAX batches, and
   `ReplayEpoch.remaining_examples` reports exact unconsumed real examples.

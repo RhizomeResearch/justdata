@@ -14,8 +14,12 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
 
 - **New public loading API (`PipelineBundle`, `LoaderOptions`, `TopologySpec`):** `justdata.load`,
   `justdata.load_inventory`, and `justdata.load_replay_epoch` replace `load_ds`, `fetch_ds`, and `return_raw_ds=True` /
-  `finalize_epoch`. Callers construct an immutable `PipelineBundle` holding zero OS resources and consume
-  context-managed iterators via `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()`, or fuse pure
+  `finalize_epoch`. All loaders take `(source, spec, *, split=None, loader_options, ...)`: `split` is keyword-only,
+  required for catalog URI strings, and must be `None` for `RecordSource` objects (mixed URI/`RecordSource` sequences
+  raise `ValueError`); `load_replay_epoch`, `create_minic_datasets`, `create_audio_corruption_datasets`,
+  `load_bucketed_eval`, and `justdata.create_corruption_datasets(modality, source, spec, *, split=None, ...)` follow the
+  same order. Callers construct an immutable `PipelineBundle` holding zero OS resources and consume context-managed
+  iterators via `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()`, or fuse pure
   `bundle.device_transform(batch, bundle.run_key)` inside `@eqx.filter_jit` / `jax.jit` training steps. `LoaderOptions`
   is now the single owner of runtime execution parameters (`global_batch_size` required, `mode`, `seed`, `view`,
   `num_workers`, `drop_remainder`, `mixing_scope`, `metadata_mode`).
@@ -71,6 +75,18 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
   - `soxr` resampling validates `quality` against `ResampleQuality` and raises `ValueError` for any other value.
   - The waveform-augmentation `from_config` constructors raise `ValueError` for mapping keys they do not accept instead
     of dropping them.
+- **Catalog-only URIs and Python source builders:** URIs name catalog datasets only: `hf:<repo>` (one backend for vision
+  and audio; only `?config=` and `?revision=` options), `tfds:<name>`, `zenodo:`, `wilds:`, and `dcase2025:` /
+  `dcase2025_task1`. `hf_audio:`, `local_audio:`, and Hugging Face column query options (`?image_column=`, ...) are
+  removed without shims; build local, in-memory, or renamed-column sources with `justdata.sources` (for example
+  `from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"})` or `from_manifest(..., class_to_index=...)`).
+  Hugging Face downloads move to `<data_dir>/hf`. Sources emit undecoded payloads: vision segmentation and panoptic
+  specs decode mask paths in `HostStage.preprocess`, mask decoders return 2-D `[H, W]` arrays (default
+  `mask_dtype="auto"`), `normalize_rgb_array` rejects NaN, Inf, and out-of-`[0, 255]` floats, and
+  `dense_views_from_files` returns `(TabularRecordSource, DecodeAndDenseGeometryTransform)`. Acoustic
+  `PreprocessWaveformTransform` decodes only the `[start_time, end_time]` window via `AudioDecoder.decode_window`, and
+  string labels need `class_to_index`. Built-in specs drop unconsumed top-level source keys via `SelectInputKeys`;
+  built-in preset hashes are unchanged.
 - **Explicit DCASE URI forms:** `dcase2025_task1:<path>` names raise `ValueError`; use `dcase2025:<path>` for a manifest
   path or `dcase2025_task1` with `data_dir`. A bare `dcase2025:` without `data_dir` also raises `ValueError`.
 - **Non-recorded `patch_align` segmentation eval uses one static canvas:**
@@ -100,6 +116,12 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
 - `TrivialAugmentConfig.resolved_translate_const` is removed. The host `TrivialAugment` op resolves
   `translate_const=None` per image.
 - `justdata.vision.minic.__all__` no longer exports the private `_LEGACY_MINIC_VERSIONS`.
+- Removed the `hf_audio:` and `local_audio:` URI loaders, the per-modality Hugging Face loaders
+  (`load_huggingface_vision_splits`, `load_huggingface_audio_splits`; `hf:` now resolves through `from_hf`), the
+  pre-release `justdata.vision.host.sources.{files,hf,tfds}` (`FilePairRecordSource`, ...) and
+  `justdata.acoustic.host.sources.{hf,local,_manifests}` modules, `NormalizeVisionRecord`, and the modality re-exports
+  of `source_cache_dir` (use `justdata.core.sources.source_cache_dir`). Resolving a removed prefix raises `ValueError`
+  pointing at `hf:` and the `justdata.sources` builders.
 
 ### Added
 
@@ -117,28 +139,35 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
   `topology_from_jax` (1D DDP and 2D `(dp, mp)` meshes), `justdata.jax.etl` batched JIT driver, and zero-collective
   GSPMD `[D, B_local]` `padding_mask`-aware batch mixing via fixed-step log-space Marsaglia-Tsang `sample_beta`.
 - **Vision host/device stack:** Shared Pillow `uint8` decode with 256 MiB / 32,768 px / 64M-pixel header guards across
-  all vision sources, forced `Image(decode=False)` on `hf:`, worker-isolated `wilds:` and optional `[tfds]` ArrayRecord
-  sources, permanent host CPU Pillow `RandAugment`/`TrivialAugment`/`TrivialAugmentWide`
-  (`justdata.vision.host.auto_augment`), pure-JAX photometrics and DINOv2 9×9 separable `GaussianBlur`, compact `int16`
-  `target_index_map` with late device `ExpandTargetIndexMapOp`, OpenCV `restore_dense_scores` /
-  `restore_dense_predictions`, `load_bucketed_eval`, `load_dense_from_files`, `read_original_mask`, and pure-NumPy
-  `np.float64` FFT DST-I Poisson cloning.
+  all vision sources, forced `Image(decode=False)` on Hugging Face sources, worker-isolated `wilds:` sources, permanent
+  host CPU Pillow `RandAugment`/`TrivialAugment`/`TrivialAugmentWide` (`justdata.vision.host.auto_augment`), pure-JAX
+  photometrics and DINOv2 9×9 separable `GaussianBlur`, compact `int16` `target_index_map` with late device
+  `ExpandTargetIndexMapOp`, OpenCV `restore_dense_scores` / `restore_dense_predictions`, `load_bucketed_eval`,
+  `load_dense_from_files`, `read_original_mask`, and pure-NumPy `np.float64` FFT DST-I Poisson cloning.
 - **Torch-free acoustic host/device stack:** `AudioDecoder` (`soundfile` + optional `[acoustic-ffmpeg]` `av` with 256
-  MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on `hf_audio:`, direct `soxr` resampling,
-  `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames` zero-masking,
-  pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST, EfficientAT/DyMN,
-  PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, and pure-NumPy waveform/spectrogram corruptions.
+  MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on Hugging Face sources, direct `soxr`
+  resampling, `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames`
+  zero-masking, pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST,
+  EfficientAT/DyMN, PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, and pure-NumPy
+  waveform/spectrogram corruptions.
 - **Auto-gated stage-typed `CachePolicy` v2 & `ReplayState` v2:** Eager canonical Arrow IPC caching across
   `"host_preprocessed"`, `"host_ready"`, and `"device_frontend"` cutpoints with narrow upstream-only fingerprints, and
   $O(1)$ committed-batch `ReplayState` v2 resume across built-in sources.
 - **Strict static typing and isolated extras:** Removed `replace-imports-with-any = ["tensorflow.**"]` so
   `ty check src/` passes cleanly across the entire codebase, and isolated `[golden]` vs. `[wilds]` via
   `[tool.uv] conflicts` with `pytorch-cpu` scoped exclusively to `[golden]`.
-- **Hugging Face column URI options:** `hf:<name>` accepts `?image_column=`, `?label_column=`, and `?mask_column=`, and
-  `hf_audio:<name>` accepts `?audio_column=` and `?label_column=` query options, for example
-  `hf:cifar10?image_column=img` because CIFAR-10 on the Hub names its image column `img`. Unknown, duplicate, or empty
-  options raise `ValueError`. Custom source loaders can parse the same syntax with the new
-  `justdata.core.sources.split_uri_options(uri, prefix, *, allowed)` helper.
+- **Modality-neutral `justdata.sources` builders:** A lazy, JAX/torch/TensorFlow-free package (no new default
+  dependencies; the base `pyarrow` pin is now `pyarrow>=18.0.0`) with `from_folder`, `from_manifest` (CSV/TSV/JSONL),
+  `from_records`, `from_columns`, `from_arrow_table`, `from_arrow` (sharded uncompressed Arrow IPC), `from_hf` (`[hf]`),
+  `from_tfds` (`[tfds]`, `array-record>=0.9.0` on non-Windows), `wrap` (Python sequences, Grain
+  `RandomAccessDataSource`s, and PyTorch map-style datasets by duck typing; sources referencing `torch` fail closed with
+  `num_workers > 0`), and `project` / `SchemaProjection` (`columns` renames, `class_to_index`, `drop_unmapped`). Sources
+  report `SourceProvenance` (`verified`, `user_fingerprint`, or `unverified`); `CachePolicy` and `load_replay_epoch`
+  reject `unverified` sources. `ExecutedConfig["source"]` records provenance, `source_digest`, and descriptors, and
+  `PipelineBundle.describe()` prints a `[Source]` section. Custom URI loaders can parse query options with the new
+  `justdata.core.sources.split_uri_options(uri, prefix, *, allowed)` helper. See [the sources guide](docs/sources.md)
+  and the new `examples/vision/imagenet_class_folder.py`, `examples/vision/custom_arrow_parquet_and_wrap.py`, and
+  `examples/acoustic/esc50_and_speech_commands.py`.
 - `justdata.acoustic.configs.__all__` now lists every acoustic `Literal` alias the module declares.
 - `ArraySpec` accepts the device-only `bfloat16` dtype. `PipelinePlan` raises `ValueError` for a `bfloat16` leaf in
   `host_schema`, and Arrow IPC caches cannot store it.
@@ -165,11 +194,10 @@ Behavior refined on `main` before the 2.0.0 tag; "previously" refers to earlier 
   a custom descriptor or frontend mapping with a non-finite value now raises `ValueError` when its identity or hash is
   computed instead of encoding `NaN` / `Infinity`, and a custom descriptor with non-ASCII strings gets a new identity
   because they are no longer `\uXXXX`-escaped.
-- **`hf:` accepts label-free splits:** The registered `hf:` loader no longer requires a label column, so DINOv2 and
-  other label-free specs run over image-only Hugging Face datasets through `load("hf:...")`. `load()` raises
-  `ValueError` naming the missing label column when a spec whose `host_schema` needs `label` (such as classification) is
-  loaded over such a split, instead of failing at the first device batch. `load_huggingface_vision_splits` keeps
-  `require_label=True` as its default.
+- **`hf:` accepts label-free splits:** Hugging Face sources no longer require a label column, so DINOv2 and other
+  label-free specs run over image-only Hugging Face datasets. `load()` raises `ValueError` before spawning workers when
+  a source cannot emit a key the spec requires (such as `image` or `path` for classification), naming the
+  `justdata.sources.project(source, columns=...)` fix, instead of failing at the first device batch.
 - **`num_workers=0` alone runs synchronously:** `PipelineBundle.iter_device()` / `iter_ready()` take
   `prefetch: int | None = None`, resolving to `0` when `LoaderOptions.num_workers == 0` and to `2` otherwise, so
   `RecordSource` and `HostTransform` code runs on the consumer thread without passing `prefetch=0`. Callers that relied
@@ -197,8 +225,7 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
 - **Stricter input validation matching the documented contracts:** `BatchSchema` and `BatchSchema.from_dict` raise
   `ValueError` (not `TypeError`) for a mapping that mixes string and non-string keys. `resample_waveform` and
   `ResampleAudioTransform` reject non-integer sample rates (`44100.7`, `"16000"`) instead of truncating them, and audio
-  corruption builders and specs reject non-integer severities (`2.7`, `"3"`) with `ValueError`. `local_audio:` validates
-  the path and label of every manifest row, not only rows of the requested split.
+  corruption builders and specs reject non-integer severities (`2.7`, `"3"`) with `ValueError`.
 
 - **Audio sample-rate fallback skips `None` values:** `decode_payload` and `DecodeAudioTransform` now fall through a
   rate key that is present but `None` to the next documented source (`sampling_rate`, `sample_rate`, then the fallback
@@ -209,23 +236,15 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
   `duration_policy="none"` and `train_mode="sliding"` now raises `ValueError` in train mode, matching
   `AudioPreset.compile`.
 
-- **Vision file-list digests include per-record metadata:** `FilePairRecordSource.source_digest()` now hashes the
-  per-record `metadata=` mappings, which can override record identifiers such as `example_id`. Replay states and caches
-  of file-pair sources built with `metadata=` get a new digest.
-
 - **Benchmark `/dev/shm` budget gate cannot pass vacuously:** `benchmarks/compare_v1_vs_v2.py` fails when the resource
   data has no `dense_profiles` cells or no `cache_check`, instead of reporting a PASS with zero checked cells.
 
-- **Acoustic manifests cannot leak split-less rows across splits:** `local_audio:`, `dcase2025:`, and `dcase2025_task1`
-  manifests in which some rows carry a `split` / `subset` / `partition` value and others do not now raise `ValueError`
-  naming the first split-less row. Previously that row was added to every requested split, so
-  `make_source_dataset(split="dev_train_25")` statistics could include rows also served by
+- **Acoustic manifests cannot leak split-less rows across splits:** `dcase2025:` and `dcase2025_task1` manifests (and
+  `justdata.sources.from_manifest` manifests) in which some rows carry a `split` / `subset` / `partition` value and
+  others do not now raise `ValueError` naming the first split-less row. Previously that row was added to every requested
+  split, so `make_source_dataset(split="dev_train_25")` statistics could include rows also served by
   `make_target_dataset(split="dev_test")`. Manifests in which no row has a split value still serve every row to each
   requested split.
-
-- **`hf_audio:` array cells require their own sampling rate:** An in-memory array cell without `sampling_rate` was
-  labelled as already at `target_sample_rate` (or `hf_audio_sampling_rate`) and skipped resampling. Such cells now raise
-  `ValueError` whether or not a target rate is set; byte and path cells keep the decoded header rate.
 
 - **`wilds:` fails fast on missing on-disk files:** A dataset exposing on-disk image paths with one missing image file,
   a missing or non-2-D `metadata_array`, or a missing `y_array` for a labeled split silently decoded the whole split
@@ -293,11 +312,6 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
   `"host_preprocessed"`, upstream of the corruption, and raise `ValueError` for an explicit `"host_ready"` or
   `"device_frontend"`; caches previously written by these builders under `"auto"` at a later cutpoint must be rebuilt.
 
-- **`hf_audio:` records with a null `id` get distinct example ids:** `HFAudioRecordSource.__getitem__` and the row-based
-  metadata read reported `metadata["example_id"] == "None"` for every row whose `id` cell was null, so those rows shared
-  one worker row id that matched no `get_record_metadata` key. All paths now fall back to `str(index)`, as the Arrow
-  metadata path already did; caches built earlier from such sources still hold `"None"`.
-
 - **Acoustic label mixers with `prob <= 0.0` compile no op:** `build_acoustic_device_stage` appended an inert `WavMix`,
   `AudioMixup`, or `AudioCutMix` for a `wavmix`, `mixup`, or `cutmix_spec` spec with `prob=0.0` and treated labels as
   handled, so a `one_hot` `LabelTransformConfig` left raw indices and a later active mixer lost the label smoothing.
@@ -327,8 +341,8 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
   an explicit `.close()`, a clean `with` exit, or exhaustion flushes it now.
 
 - **`decode_mask_payload` rejects masks that do not fit the target dtype:** Float mask arrays were truncated and integer
-  class ids outside the `uint8`/`uint16` range wrapped into valid-looking labels (including `hf:` mask columns). Such
-  arrays now raise `ValueError`.
+  class ids outside the `uint8`/`uint16` range wrapped into valid-looking labels (including Hugging Face mask columns).
+  Such arrays now raise `ValueError`.
 
 - **Corruption stack fingerprints include `horizon`:** `VisionCorruptionStackTransform.to_dict()` now records `horizon`,
   so stacks that differ only in `horizon` no longer share a cache fingerprint. Every cache and `ExecutedConfig` whose

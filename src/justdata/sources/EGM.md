@@ -83,5 +83,8 @@ decoding.
 
 - Run:
   `uv run pytest tests/sources/test_tabular_sources.py tests/sources/test_arrow_sources.py tests/sources/test_wrap_and_provenance.py tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/test_import_firewall.py`
-- Real TFDS ArrayRecord roundtrip (`optional_sources`):
-  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra tfds pytest tests/sources/test_tfds_source.py`
+- Optional backends with realistic offline fixtures (CI `sources-optional`; missing backends fail instead of skipping):
+  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`
+- Live upstream smoke tests (network; CI `live-sources`, manual/weekly, non-gating):
+  `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`
+- User guide: `docs/sources.md`.

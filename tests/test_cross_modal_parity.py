@@ -538,6 +538,7 @@ def test_docs_and_examples_cover_both_modalities() -> None:
         "docs/acoustic.md",
         "docs/presets.md",
         "docs/golden_tests.md",
+        "docs/sources.md",
     ):
         assert (REPO_ROOT / path).is_file()
 

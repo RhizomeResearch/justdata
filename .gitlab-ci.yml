@@ -42,6 +42,28 @@ package-support:
     - python --version
     - sh tests/doctor/test_package_support.sh
 
+sources-optional:
+  stage: test
+  image: ghcr.io/astral-sh/uv:0.11.16-python3.12-trixie-slim@sha256:438bad5bb636f6cc60765ed25f294c74dd896e6d14b2093c3467a37b5d03a78a
+  variables:
+    # Hermetic local fixtures only: optional backends must never reach the network.
+    HF_HUB_OFFLINE: "1"
+    HF_DATASETS_OFFLINE: "1"
+    JUSTDATA_REQUIRE_OPTIONAL_SOURCES: "1"
+  script:
+    - uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py
+
+live-sources:
+  stage: test
+  image: ghcr.io/astral-sh/uv:0.11.16-python3.12-trixie-slim@sha256:438bad5bb636f6cc60765ed25f294c74dd896e6d14b2093c3467a37b5d03a78a
+  # Upstream catalog drift must not block merges or releases; triage failures separately.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - when: manual
+  allow_failure: true
+  script:
+    - uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources
+
 golden:
   stage: test
   image: nixos/nix@sha256:1a711b619c8a713eff32c3f8d8781b3b4d0130cb91c0a57f67e87abfeeb90b01
@@ -67,6 +89,7 @@ build:distribution:
     - test
     - lint
     - package-support
+    - sources-optional
   script:
     - uv build --clear --no-sources
   artifacts:

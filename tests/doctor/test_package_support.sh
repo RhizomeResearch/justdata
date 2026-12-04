@@ -43,7 +43,7 @@ with tarfile.open(sdist) as archive:
         raise SystemExit("Source distribution does not contain LICENSE")
 PY
 
-for extra in base vision acoustic hf; do
+for extra in base vision acoustic hf tfds; do
     venv="$work_dir/$extra"
     uv venv --python "$(command -v python)" "$venv"
 
@@ -71,6 +71,7 @@ for banned_pkg in ("tensorflow", "torch", "torchcodec"):
 if extra == "base":
     import justdata
     import justdata.core
+    import justdata.sources
 elif extra == "vision":
     import justdata.vision
     import justdata.vision.host
@@ -80,13 +81,29 @@ elif extra == "acoustic":
 elif extra == "hf":
     import datasets
     import justdata.sources.hf
+elif extra == "tfds":
+    import justdata.sources
+    import justdata.sources.tfds
+
+    if "tensorflow_datasets" in sys.modules:
+        raise SystemExit("justdata.sources.tfds imported tensorflow_datasets eagerly")
 else:
     raise SystemExit(f"Unknown extra: {extra!r}")
 
-leaked = [m for m in ("jax", "jaxlib", "scipy") if m in sys.modules]
+leaked = [m for m in ("jax", "jaxlib", "scipy", "grain") if m in sys.modules]
 if leaked:
     raise SystemExit(
         f"Unexpected modules imported in [{extra}] host probe: {leaked}"
     )
+
+if extra == "tfds":
+    # from_tfds relies on these entrypoints working without TensorFlow installed.
+    import tensorflow_datasets as tfds
+    from tensorflow_datasets.core import read_only_builder
+
+    assert callable(read_only_builder.builder_from_files)
+    tfds.decode.SkipDecoding()
+    if "tensorflow" in sys.modules:
+        raise SystemExit("tensorflow_datasets imported tensorflow in [tfds] probe")
 PY
 done

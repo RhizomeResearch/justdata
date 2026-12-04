@@ -17,9 +17,9 @@ ______________________________________________________________________
 | v1.7.0                                                                                              | v2.0.0                                                                                                           | Action                                                                                                                                                                                       |
 | :-------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Core installed `loguru`, `tensorflow>=2.18.1`, and `tensorflow-datasets>=4.9.9`                     | Core installs `grain`, `numpy`, `pyarrow`, `jax`, `loguru`, `filelock`, `threadpoolctl`                          | Remove `tensorflow-cpu` / `exclude-dependencies` workarounds and `configure_tensorflow_cpu(...)`. Install your JAX accelerator plugin (`jax[cuda12]`, `jax[tpu]`) separately if needed.      |
-| `[vision]` installed `datasets[vision]`, `filelock`, and `pillow`                                   | `[vision]` installs `pillow` and `opencv-python-headless`; `filelock` moved to core; `[hf]` installs `datasets`  | Change `justdata[vision]` to `justdata[vision,hf]` when using `hf:` sources.                                                                                                                 |
-| `[acoustic]` installed `datasets[audio]`, `soundfile`, `soxr`, `librosa`, `torch`, and `torchcodec` | `[acoustic]` installs `soundfile` and `soxr`; `[hf]` installs `datasets`; `[acoustic-ffmpeg]` adds optional `av` | Change `justdata[acoustic]` to `justdata[acoustic,hf]` for `hf_audio:` sources; add `acoustic-ffmpeg` only for MP4/M4A/AAC/WebM containers.                                                  |
-| TFDS sources worked without a prefix or extra                                                       | Pre-built ArrayRecord TFDS splits require `[tfds]` and the `tfds:` URI prefix                                    | Install `justdata[tfds]` and use `"tfds:<name>"` (unconverted TFRecord-only TFDS datasets are unsupported).                                                                                  |
+| `[vision]` installed `datasets[vision]`, `filelock`, and `pillow`                                   | `[vision]` installs `pillow` and `opencv-python-headless`; `filelock` moved to core; `[hf]` installs `datasets`  | Change `justdata[vision]` to `justdata[vision,hf]` when using Hugging Face (`hf:` / `justdata.sources.from_hf`) sources.                                                                     |
+| `[acoustic]` installed `datasets[audio]`, `soundfile`, `soxr`, `librosa`, `torch`, and `torchcodec` | `[acoustic]` installs `soundfile` and `soxr`; `[hf]` installs `datasets`; `[acoustic-ffmpeg]` adds optional `av` | Change `justdata[acoustic]` to `justdata[acoustic,hf]` for Hugging Face audio (former `hf_audio:`, now `hf:` / `from_hf`); add `acoustic-ffmpeg` only for MP4/M4A/AAC/WebM containers.       |
+| TFDS sources worked without a prefix or extra                                                       | Pre-built ArrayRecord TFDS splits require `[tfds]` and the `tfds:` URI prefix                                    | Install `justdata[tfds]` and use `"tfds:<name>"` or `justdata.sources.from_tfds(...)` (unconverted TFRecord-only TFDS datasets are unsupported).                                             |
 | `[golden]` and `[wilds]` shared `torch` resolution                                                  | `[tool.uv] conflicts` declares `[golden]` and `[wilds]` mutually exclusive (`pytorch-cpu` scoped to `[golden]`)  | Do not combine `--extra golden --extra wilds` in one `uv sync`. Downstream `pip` users pass `--extra-index-url https://download.pytorch.org/whl/cpu` for CPU PyTorch wheels with `[golden]`. |
 
 ______________________________________________________________________
@@ -58,12 +58,13 @@ for batch in train_ds:
 import justdata
 import justdata.vision
 from justdata.core import LoaderOptions
+from justdata.sources import from_hf
 from justdata.vision import VisionClassificationSpec
 
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 bundle = justdata.load(
-    "hf:cifar10?image_column=img",  # CIFAR-10 on the Hub names its image column `img`
-    "train",
+    # CIFAR-10 on the Hub names its image column `img`; project it onto `image`.
+    from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"}),
     spec,
     loader_options=LoaderOptions(
         global_batch_size=128,
@@ -98,9 +99,14 @@ Key changes to update in caller code:
   - Batch mixers (MixUp, CutMix, `WavMix`, ...) draw partners within each device shard under the default
     `LoaderOptions.mixing_scope="per_device"`; v1 mixed across the whole `tf.data` batch. Pass `mixing_scope="global"`
     to mix across the global batch.
-- **Explicit URI prefixes:** Unprefixed dataset names (e.g. `"cifar10"`) are no longer routed to TFDS; pass an explicit
-  URI prefix (`"hf:"`, `"hf_audio:"`, `"zenodo:"`, `"local_audio:"`, `"dcase2025:"`, `"dcase2025_task1"`, `"wilds:"`,
-  `"tfds:"`) or a `RecordSource` instance. See [Source loaders](#source-loaders) for `hf:` / `hf_audio:` column options.
+- **`source` first, keyword-only `split`:** The signature is
+  `load(source, spec, *, split=None, loader_options, data_dir=None, topology=None, cache=None, sidecar=None, pre_filter=None)`.
+  A URI string (or list of URIs) requires `split=`; a `RecordSource` (or list of them) already selects its split, so
+  `split` must stay `None`. Mixing URI strings and `RecordSource`s in one sequence raises `ValueError`.
+- **Explicit catalog URIs or `RecordSource`s:** Unprefixed dataset names (e.g. `"cifar10"`) are no longer routed to
+  TFDS. URIs name catalog datasets only (`"hf:"`, `"tfds:"`, `"zenodo:"`, `"wilds:"`, `"dcase2025:"`,
+  `"dcase2025_task1"`); build everything else with the `justdata.sources` builders. See
+  [Source loaders](#source-loaders) and [the sources guide](sources.md).
 - **Immutable `PipelineBundle` & context-managed iterators:** `PipelineBundle` holds zero OS resources (no `.close()`).
   Always iterate `bundle.iter_host()`, `bundle.iter_device()`, or `bundle.iter_ready()` inside a `with` block (or call
   `.close()`) so Grain workers and shared memory clean up promptly.
@@ -115,24 +121,24 @@ Key changes to update in caller code:
 
 ### `load_ds` argument map
 
-| v1.7.0 `load_ds` argument                                                                                                      | v2.0.0                                                                                                                                                                                                          |
-| :----------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dataset_names_arg`, `splits_arg`                                                                                              | `load(source, split, ...)`. For per-dataset split mappings, build sources with `get_source_loader(uri)(uri, splits, data_dir=...)` and pass the `RecordSource` list.                                            |
-| `dataset_type`                                                                                                                 | `LoaderOptions.mode` (`"train"` / `"eval"`)                                                                                                                                                                     |
-| `batch_size`, `seed`, `drop_remainder`                                                                                         | `LoaderOptions.global_batch_size` (global across processes), `LoaderOptions.seed`, `LoaderOptions.drop_remainder`                                                                                               |
-| `pipeline`, `num_classes`                                                                                                      | `spec` (for example `VisionClassificationSpec.from_preset(...).replace(num_classes=...)`; acoustic class counts live in `AudioPreset.label_transform`)                                                          |
-| `preprocess_fn`, `augment_fn`, `late_augment_fn`, `postprocess_fn`                                                             | Removed. Express host work as `HostTransform`s in a `HostStage` and device work as `DeviceOp`s in a `justdata.jax.DeviceStage`, both held by the `PipelinePlan` that a custom `PipelineSpec.compile()` returns. |
-| `shuffle_buffer`, `deterministic`                                                                                              | Removed: train mode shuffles the full epoch with a stateless Feistel permutation, and every pipeline is deterministic.                                                                                          |
-| `cache_dataset`, `cache_path`, `cache_model_inputs`, `model_input_cache_path`, `allow_train_model_input_cache`, `cache_policy` | `cache=CachePolicy(path, cutpoint=..., max_bytes=..., max_examples=...)`                                                                                                                                        |
-| `data_dir`                                                                                                                     | `data_dir=`                                                                                                                                                                                                     |
-| `return_raw_ds`, `return_config`                                                                                               | `bundle.iter_*(epoch=...)`, `bundle.config`                                                                                                                                                                     |
-| `as_numpy`                                                                                                                     | Removed: `iter_host()` yields NumPy host batches; `iter_device()` / `iter_ready()` yield `jax.Array` batches.                                                                                                   |
-| `metadata_mode`                                                                                                                | `LoaderOptions.metadata_mode` (default `"numeric_only"`)                                                                                                                                                        |
-| `sidecar_metadata_path`, `metadata_sidecar`, `sidecar_metadata_policy`                                                         | `sidecar=MetadataSidecar(path=..., policy=...)`                                                                                                                                                                 |
-| `filter_fn`, `source_filter_fn`                                                                                                | `pre_filter=MetadataFilter(...)`                                                                                                                                                                                |
-| `map_parallel_calls`, `private_threadpool_size`                                                                                | `LoaderOptions.num_workers` (Grain worker processes) and `LoaderOptions.per_worker_buffer_size`                                                                                                                 |
-| `max_intra_op_parallelism`                                                                                                     | `LoaderOptions.intra_op_threads` (per-worker BLAS/OpenMP/PyArrow/OpenCV threads)                                                                                                                                |
-| `prefetch`                                                                                                                     | `bundle.iter_device(prefetch=...)` / `bundle.iter_ready(prefetch=...)`                                                                                                                                          |
+| v1.7.0 `load_ds` argument                                                                                                      | v2.0.0                                                                                                                                                                                                           |
+| :----------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dataset_names_arg`, `splits_arg`                                                                                              | `load(source, spec, split=...)` for catalog URIs, or `load(record_source, spec)`. For per-dataset split mappings, build one `RecordSource` per split (for example `from_hf(repo, split=...)`) and pass the list. |
+| `dataset_type`                                                                                                                 | `LoaderOptions.mode` (`"train"` / `"eval"`)                                                                                                                                                                      |
+| `batch_size`, `seed`, `drop_remainder`                                                                                         | `LoaderOptions.global_batch_size` (global across processes), `LoaderOptions.seed`, `LoaderOptions.drop_remainder`                                                                                                |
+| `pipeline`, `num_classes`                                                                                                      | `spec` (for example `VisionClassificationSpec.from_preset(...).replace(num_classes=...)`; acoustic class counts live in `AudioPreset.label_transform`)                                                           |
+| `preprocess_fn`, `augment_fn`, `late_augment_fn`, `postprocess_fn`                                                             | Removed. Express host work as `HostTransform`s in a `HostStage` and device work as `DeviceOp`s in a `justdata.jax.DeviceStage`, both held by the `PipelinePlan` that a custom `PipelineSpec.compile()` returns.  |
+| `shuffle_buffer`, `deterministic`                                                                                              | Removed: train mode shuffles the full epoch with a stateless Feistel permutation, and every pipeline is deterministic.                                                                                           |
+| `cache_dataset`, `cache_path`, `cache_model_inputs`, `model_input_cache_path`, `allow_train_model_input_cache`, `cache_policy` | `cache=CachePolicy(path, cutpoint=..., max_bytes=..., max_examples=...)`                                                                                                                                         |
+| `data_dir`                                                                                                                     | `data_dir=`                                                                                                                                                                                                      |
+| `return_raw_ds`, `return_config`                                                                                               | `bundle.iter_*(epoch=...)`, `bundle.config`                                                                                                                                                                      |
+| `as_numpy`                                                                                                                     | Removed: `iter_host()` yields NumPy host batches; `iter_device()` / `iter_ready()` yield `jax.Array` batches.                                                                                                    |
+| `metadata_mode`                                                                                                                | `LoaderOptions.metadata_mode` (default `"numeric_only"`)                                                                                                                                                         |
+| `sidecar_metadata_path`, `metadata_sidecar`, `sidecar_metadata_policy`                                                         | `sidecar=MetadataSidecar(path=..., policy=...)`                                                                                                                                                                  |
+| `filter_fn`, `source_filter_fn`                                                                                                | `pre_filter=MetadataFilter(...)`                                                                                                                                                                                 |
+| `map_parallel_calls`, `private_threadpool_size`                                                                                | `LoaderOptions.num_workers` (Grain worker processes) and `LoaderOptions.per_worker_buffer_size`                                                                                                                  |
+| `max_intra_op_parallelism`                                                                                                     | `LoaderOptions.intra_op_threads` (per-worker BLAS/OpenMP/PyArrow/OpenCV threads)                                                                                                                                 |
+| `prefetch`                                                                                                                     | `bundle.iter_device(prefetch=...)` / `bundle.iter_ready(prefetch=...)`                                                                                                                                           |
 
 ### `load_inventory` and `load_replay_epoch`
 
@@ -156,7 +162,7 @@ from justdata.core import LoaderOptions
 options = LoaderOptions(global_batch_size=32, mode="train", seed=17)
 bundle = justdata.load_inventory(admitted, spec, loader_options=options)
 replay = justdata.load_replay_epoch(
-    admitted, None, spec, loader_options=options, epoch=3, state=saved_state
+    admitted, spec, loader_options=options, epoch=3, state=saved_state
 )
 with replay.bundle.iter_ready() as batches:
     ...
@@ -164,10 +170,35 @@ with replay.bundle.iter_ready() as batches:
 
 ### Source loaders
 
-- **Hugging Face column options:** v1 `hf:` required `image` and `label` columns, and v1 `hf_audio:` column names
-  (`audio_column=`, `label_column=`) could only be set by calling `load_huggingface_audio_splits` directly. v2 accepts
-  URI query options: `hf:<name>?image_column=...&label_column=...&mask_column=...` and
-  `hf_audio:<name>?audio_column=...&label_column=...`. Unknown, duplicate, or empty options raise `ValueError`.
+v2 URIs name catalog datasets only. Local files, in-memory data, and Hugging Face or TFDS datasets with non-canonical
+columns are built in Python with the modality-neutral, JAX/torch/TensorFlow-free `justdata.sources` package (see
+[the sources guide](sources.md)) and passed to `load` with `split=None`. Builders emit undecoded payloads (paths, media
+bytes); vision and acoustic host stages decode them. Every builder accepts `columns={target: source}`, `class_to_index`,
+and `drop_unmapped` (or wrap a source in `project(...)`) to map columns onto spec keys such as `image`, `mask`,
+`panoptic_mask`, `audio`/`path`, and `label`; string labels need `class_to_index`.
+
+| v1.7.0 (or 2.0 pre-release) source                                                                                    | v2.0.0                                                                                                                                                       |
+| :-------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf:<name>` (`load_huggingface_vision_splits`, fixed `image` / `label` columns)                                       | `"hf:<repo>"` with `split=` (only `?config=` and `?revision=` options), or `from_hf("<repo>", split=..., columns={"image": "<column>"})` for renamed columns |
+| `hf_audio:<name>` (`load_huggingface_audio_splits(audio_column=, label_column=, decode_mode=)`)                       | `"hf:<repo>"` or `from_hf("<repo>", split=..., config_name=..., columns={"audio": "<column>", "label": "<column>"})`; audio is always `decode=False`         |
+| `hf:<name>?image_column=...&label_column=...&mask_column=...` / `hf_audio:<name>?audio_column=...` (2.0 pre-releases) | `from_hf(..., columns={...})`; any `hf:` query option other than `config` / `revision` raises `ValueError`                                                   |
+| `local_audio:<manifest>` (`load_local_audio_manifest_splits`)                                                         | `from_manifest(path, split=..., split_column=..., columns={"path": "<column>", "label": "<column>"}, class_to_index=...)`                                    |
+| Unprefixed TFDS names / `tfds:<name>`                                                                                 | `"tfds:<name>"` or `from_tfds(name, split=..., data_dir=...)` (`[tfds]`, prepared ArrayRecord splits only)                                                   |
+| `justdata.vision.host.sources.{files,hf,tfds}` (`FilePairRecordSource`, ...; 2.0 pre-releases)                        | `justdata.sources.{from_records,from_columns,from_folder,from_manifest,from_hf,from_tfds}`                                                                   |
+| `justdata.acoustic.host.sources.{hf,local,_manifests}` (2.0 pre-releases)                                             | `justdata.sources.{from_hf,from_manifest}`                                                                                                                   |
+| `NormalizeVisionRecord` (2.0 pre-releases)                                                                            | Removed; vision host stages decode source payloads in `HostStage.preprocess`                                                                                 |
+| `source_cache_dir` re-exported from modality packages                                                                 | `justdata.core.sources.source_cache_dir`                                                                                                                     |
+| In-memory or custom datasets                                                                                          | `from_records`, `from_columns`, `from_arrow_table`, `from_arrow` (sharded uncompressed Arrow IPC), or `wrap(...)` for sequences, Grain, and PyTorch datasets |
+
+- **Removed prefixes fail with guidance:** `hf_audio:` and `local_audio:` have no shims; resolving them raises
+  `ValueError` pointing at `hf:` and the `justdata.sources` builders.
+- **Hugging Face cache directory:** `hf:` / `from_hf` downloads into `<data_dir>/hf` (v1 used `hf/vision` and
+  `hf/acoustic`), so existing v1 Hub caches are not reused.
+- **Source provenance:** `bundle.config` records each source's provenance (`verified`, `user_fingerprint`, or
+  `unverified`), digest, and descriptor. `CachePolicy` and `load_replay_epoch` reject `unverified` sources, such as
+  `from_arrow_table` or `wrap` over a non-`RecordSource` without `fingerprint=`.
+- **Torch-backed datasets:** `wrap` accepts PyTorch map-style datasets by duck typing, but sources that import `torch`
+  must run with `LoaderOptions(num_workers=0)`.
 - **Custom loaders return `RecordSource`s:** A function registered with `register_source_loader(prefix)` now has the
   signature `(dataset_name, splits, *, data_dir=None) -> list[RecordSource]` instead of returning `tf.data.Dataset`s.
   Parse query options with `justdata.core.sources.split_uri_options(uri, prefix, allowed=(...))`.
@@ -277,7 +308,7 @@ combined = f1 & f2  # passed as pre_filter=combined to load() or load_replay_epo
 
 # One MetadataFilter per device value of a RecordSource:
 # for device, flt in groupby_metadata(source, "device").items():
-#     bundle = justdata.load(source, None, spec, loader_options=opts, pre_filter=flt)
+#     bundle = justdata.load(source, spec, loader_options=opts, pre_filter=flt)
 ```
 
 ### Eager stage-typed `CachePolicy` v2 (removal of v1 lazy cache materialization)
@@ -351,8 +382,9 @@ ______________________________________________________________________
   - `justdata.vision.encodings.{semantic_targets,panoptic_targets,heatmaps}` ->
     `justdata.vision.host.{semantic_targets,panoptic_targets,heatmaps}` (late device mask expansion in
     `justdata.vision.device.targets.ExpandTargetIndexMapOp`)
-  - `justdata.vision.sources.load_{huggingface_vision,zenodo_imagefolder,wilds_vision}_splits` ->
-    `justdata.vision.host.sources.{hf,zenodo,wilds}.load_*_splits` (returning `RecordSource` lists)
+  - `justdata.vision.sources.load_{zenodo_imagefolder,wilds_vision}_splits` ->
+    `justdata.vision.host.sources.{zenodo,wilds}.load_*_splits` (returning `RecordSource` lists);
+    `load_huggingface_vision_splits` -> `justdata.sources.from_hf` (see [Source loaders](#source-loaders))
   - `justdata.vision.stages.EvalViewConfig` -> `justdata.vision.EvalViewConfig`
 - **Removed vision modules:**
   - `justdata.vision.augmentations` (including `register_augment_strategy` / `register_crop_strategy`): select
@@ -375,25 +407,30 @@ ______________________________________________________________________
   `original_mask`; read ground truth on host via
   `justdata.vision.host.geometry.read_original_mask(source, idx, key="mask"|"panoptic_mask")`.
 - **`dense_views_from_files` return value:** `justdata.vision.host.geometry.dense_views_from_files` now returns
-  `(FilePairRecordSource, DenseGeometryTransform)` instead of a `tf.data.Dataset`. Use
+  `(TabularRecordSource, DecodeAndDenseGeometryTransform)` instead of a `tf.data.Dataset`. Use
   `justdata.vision.pipelines.load_dense_from_files(...)` to get a ready `PipelineBundle`.
+- **2-D masks decoded on host:** `decode_mask_png` returns `[H, W]` instead of v1's `[H, W, 1]`, and its default
+  `dtype="auto"` follows the PNG bit depth (`"uint8"` / `"uint16"` require that depth; `decode_mask_payload` also
+  accepts `"panoptic"`). Segmentation and panoptic specs decode mask paths or bytes in `HostStage.preprocess`, so
+  sources emit undecoded `mask` / `panoptic_mask` payloads. `normalize_rgb_array` rejects float images containing NaN,
+  Inf, or values outside `[0, 255]`.
 - **Vision corruptions bumped to version `"2.0.0"`:** Update `"1.0.0"` version literals in `apply_corruption`,
   `apply_corruption_at`, `apply_corruption_stack`, and `get_corruption_descriptor` to `"2.0.0"`. Inputs are NumPy
   `ndarray`s and seeds are `PCG64` `SeedLike` (`int`, `(a, b)`, `np.ndarray`, `SeedSequence`) instead of `tf.Tensor`.
 - **`create_minic_datasets` signature:** v1
   `create_minic_datasets(corruption_types, severity=3, *, corruption_versions=None, **load_ds_kwargs)` returning
   `(datasets, n)` becomes
-  `create_minic_datasets(source, split, spec, *, corruption_types, severity=3, loader_options, corruption_versions=None, ...)`
-  returning a `PipelineBundle` (for a `str`) or `list[PipelineBundle]` (for a sequence):
+  `create_minic_datasets(source, spec, *, split=None, corruption_types, severity=3, loader_options, corruption_versions=None, ...)`
+  returning a `PipelineBundle` (for a `str` `corruption_types`) or `list[PipelineBundle]` (for a sequence):
 
 ```python
 from justdata.core import LoaderOptions
+from justdata.sources import from_hf
 from justdata.vision import VisionClassificationSpec
 from justdata.vision.minic import create_minic_datasets
 
 bundles = create_minic_datasets(
-    "hf:cifar10?image_column=img",
-    "test",
+    from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"}),
     VisionClassificationSpec.from_preset("cifar10"),
     corruption_types=["gaussian_blur", "contrast_reduction"],
     severity=3,
@@ -416,11 +453,11 @@ ______________________________________________________________________
 - **`AudioPreprocessConfig.resampler`:** Narrowed to `Literal["soxr", "identity"] = "soxr"` (v1 default:
   `"tensorflow"`):
 
-| v1.7.0 `resampler`                                | v2.0.0                                                                                 |
-| :------------------------------------------------ | :------------------------------------------------------------------------------------- |
-| `"tensorflow"` (v1 default), `"kaiser_best"`      | `"soxr"` — closest equivalent; outputs are not numerically identical                   |
-| `"hf_audio"` (resampled by Hugging Face decoding) | `"soxr"`; `hf_audio:` always decodes with `Audio(decode=False)`, so justdata resamples |
-| `"soxr"`, `"identity"`                            | Unchanged                                                                              |
+| v1.7.0 `resampler`                                | v2.0.0                                                                                  |
+| :------------------------------------------------ | :-------------------------------------------------------------------------------------- |
+| `"tensorflow"` (v1 default), `"kaiser_best"`      | `"soxr"` — closest equivalent; outputs are not numerically identical                    |
+| `"hf_audio"` (resampled by Hugging Face decoding) | `"soxr"`; Hugging Face sources always load `Audio(decode=False)`, so justdata resamples |
+| `"soxr"`, `"identity"`                            | Unchanged                                                                               |
 
 - **`MelConfig.filterbank_impl`:** v2 accepts `"kaldi_compatible"` (new default; v1 default was `"tf"`), `"slaney"`,
   `"htk"`, `"torchaudio"`, and `"efficientat_kaldi"`, and each requires a matching `mel_scale` / `mel_norm`:
@@ -446,9 +483,13 @@ ______________________________________________________________________
   `ValueError`. Compute the statistics (for example with `compute_feature_stats`) and pass them as tuples.
 - **`AudioPreset.eval_views`:** A non-empty mapping raises `ValueError`. Configure evaluation views with
   `segment.eval_mode="multi_crop"` and `segment.num_views`.
-- **Torch-free decoding (`AudioDecoder`):** `hf_audio:` always forces `Audio(decode=False)` and decodes via `soundfile`
-  (+ optional `[acoustic-ffmpeg]` `av`); the v1 `hf_audio:` loader option `decode_mode="hf_native"|"justdata"` is
-  removed.
+- **Torch-free decoding (`AudioDecoder`):** Hugging Face sources (`hf:` / `from_hf`, replacing `hf_audio:`) always force
+  `Audio(decode=False)`, and the host stage decodes via `soundfile` (+ optional `[acoustic-ffmpeg]` `av`); the v1
+  `hf_audio:` loader option `decode_mode="hf_native"|"justdata"` is removed.
+- **Manifest windows and labels:** `PreprocessWaveformTransform` decodes only the `[start_time, end_time]` window of a
+  record (via `AudioDecoder.decode_window`) when those fields are set, and normalizes labels on host. String labels (for
+  example a former `local_audio:` manifest with class names) must be mapped to ids with `class_to_index=` on the
+  `justdata.sources` builder.
 - **`WAVEFORM_LENGTH`:** Host segmentation emits `waveform_length: int32` for masked AST DC removal, `valid_frames`
   zero-masking, and pre-STFT `WavMix` length tracking.
 - **`compute_feature_stats` & removal of `make_stats_iterator`:**
@@ -485,13 +526,13 @@ stats = compute_feature_stats(stats_bundle, axes=("time",), groupby="device")
   moved to `justdata.acoustic.host.corruptions`). v1
   `create_audio_corruption_datasets(corruption_types, severity, base_dataset, preset, *, split="validation", seed=0, corruption_domain="waveform", **load_kwargs)`
   becomes
-  `create_audio_corruption_datasets(source, split, spec, *, corruption_types, severity=3, loader_options, corruption_domain="waveform", corruption_versions=None, ...)`
+  `create_audio_corruption_datasets(source, spec, *, split=None, corruption_types, severity=3, loader_options, corruption_domain="waveform", corruption_versions=None, ...)`
   (`seed` moves to `LoaderOptions.seed`) and returns `PipelineBundle | list[PipelineBundle]`. When
   `corruption_domain="spectrogram"`, pass `loader_options=LoaderOptions(..., mode="eval")` on a single host and supply
   exactly one of `cache: CachePolicy` or `cache_dir: str | os.PathLike[str]`. The modality dispatcher
   `justdata.create_corruption_datasets(modality, corruption_types, severity, base_dataset, preset, ...)` likewise
   becomes
-  `justdata.create_corruption_datasets(modality, source, split, spec, *, corruption_types, loader_options, ...)`.
+  `justdata.create_corruption_datasets(modality, source, spec, *, split=None, corruption_types, loader_options, ...)`.
 - **Acoustic corruption versions:** v1 audio corruptions were unversioned. Every built-in audio corruption is now
   registered at version `"2.0.0"` (`list_audio_corruption_versions(name)`), selectable through
   `corruption_versions={name: "2.0.0"}`, and `register_audio_corruption(name)` gains `version="2.0.0"`,
@@ -507,7 +548,7 @@ metrics), a NumPy `host/` package, and a pure-JAX `device/` package:
 | `justdata.acoustic.{adapters,channel,decoding,eval_views,preprocessing,resampling,segment}`                                                                                                                    | `justdata.acoustic.host.{adapters,channel,decoding,eval_views,preprocessing,resampling,segment}`                                                                                        |
 | `justdata.acoustic.metadata.MetadataEncoder`                                                                                                                                                                   | `justdata.acoustic.host.metadata.MetadataEncoder`                                                                                                                                       |
 | `justdata.acoustic.{MetadataSidecar,stable_int64_hash}`                                                                                                                                                        | `justdata.core.{MetadataSidecar,stable_int64_hash}`                                                                                                                                     |
-| `justdata.acoustic.sources` (`hf_audio:` / `local_audio:` / `dcase2025:` loaders)                                                                                                                              | `justdata.acoustic.host.sources.{hf,local,dcase2025}`                                                                                                                                   |
+| `justdata.acoustic.sources` (`hf_audio:` / `local_audio:` / `dcase2025:` loaders)                                                                                                                              | `dcase2025:` -> `justdata.acoustic.host.sources.dcase2025`; `hf_audio:` / `local_audio:` -> `justdata.sources.{from_hf,from_manifest}` (see [Source loaders](#source-loaders))          |
 | `justdata.acoustic.augment.waveform`                                                                                                                                                                           | `justdata.acoustic.host.waveform_augment`                                                                                                                                               |
 | `justdata.acoustic.augment.{spectrogram,batch,patchout}`                                                                                                                                                       | `justdata.acoustic.device.augment.{spectrogram,batch,patchout}`                                                                                                                         |
 | `justdata.acoustic.{frontends,layouts,normalization,labels,pipelines}`                                                                                                                                         | `justdata.acoustic.device.{frontends,layouts,normalization,labels,pipelines}`                                                                                                           |
@@ -525,8 +566,9 @@ ______________________________________________________________________
 
 | v1.7.0 API / Module                                                                     | v2.0.0 Replacement                                                                                                 |
 | :-------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
-| `justdata.core.loader.load_ds(...)`                                                     | `justdata.load(source, split, spec, loader_options=LoaderOptions(...))`                                            |
-| `justdata.core.loader.fetch_ds(...)`                                                    | `justdata.core.sources.get_source_loader(uri)` / `RecordSource` / `admit_inventory`                                |
+| `justdata.core.loader.load_ds(...)`                                                     | `justdata.load(source, spec, split=..., loader_options=LoaderOptions(...))` (`split=None` for `RecordSource`s)     |
+| `justdata.core.loader.fetch_ds(...)`                                                    | `justdata.sources` builders / `justdata.core.sources.get_source_loader(uri)` / `admit_inventory`                   |
+| `hf_audio:` / `local_audio:` URIs                                                       | `hf:` / `justdata.sources.from_hf` / `justdata.sources.from_manifest`                                              |
 | `justdata.core.{load_inventory,load_replay_epoch,ReplayEpoch}`                          | `justdata.{load_inventory,load_replay_epoch,ReplayEpoch}` (spec + `LoaderOptions` signatures)                      |
 | `justdata.core.registry.get_pipeline(...)` / `smart_merge`                              | `Spec.from_preset(name).replace(...)` + `PRESET_REGISTRY`                                                          |
 | `justdata.core.presets.get_resolved_preset(name).hash()`                                | `spec.preset_hash()` (`justdata.preset.v2:` SHA-256)                                                               |
@@ -545,8 +587,8 @@ ______________________________________________________________________
 | `justdata.core.stats.make_stats_iterator`                                               | Removed (handled internally by `justdata.jax.etl` & `compute_feature_stats`)                                       |
 | `justdata.audio`                                                                        | `justdata.acoustic`                                                                                                |
 | `justdata.acoustic.compat.ast.ast_pipeline`                                             | `AudioPreset.from_preset("ast_*")` + `justdata.load`                                                               |
-| `justdata.acoustic.corruptions.datasets.create_audio_corruption_datasets`               | `justdata.acoustic.corruptions.create_audio_corruption_datasets(source, split, spec, ...)`                         |
-| `create_minic_datasets(corruption_types, severity, **load_ds_kwargs)`                   | `create_minic_datasets(source, split, spec, *, corruption_types, loader_options, ...)`                             |
+| `justdata.acoustic.corruptions.datasets.create_audio_corruption_datasets`               | `justdata.acoustic.corruptions.create_audio_corruption_datasets(source, spec, *, split=None, ...)`                 |
+| `create_minic_datasets(corruption_types, severity, **load_ds_kwargs)`                   | `create_minic_datasets(source, spec, *, split=None, corruption_types, loader_options, ...)`                        |
 | `make_source_dataset(..., preset=...)` / `make_target_dataset(..., preset=...)`         | `make_source_dataset(..., spec=...)` / `make_target_dataset(..., spec=...)`                                        |
 | `AudioPreprocessConfig(resampler="tensorflow"\|"kaiser_best"\|"hf_audio")`              | `AudioPreprocessConfig(resampler="soxr")` (closest equivalent)                                                     |
 | `MelConfig(filterbank_impl="librosa")` (Slaney scale and norm)                          | `MelConfig(mel_scale="slaney", mel_norm="slaney", filterbank_impl="slaney")`                                       |
@@ -555,6 +597,6 @@ ______________________________________________________________________
 | `justdata.acoustic.{frontends,augment,labels,...}` flat namespace                       | `justdata.acoustic.{host,device}.*` (see [Acoustic module relocations](#acoustic-module-relocations-and-removals)) |
 | `justdata.vision.{geometry,corruptions,compositing,colorspace,horizon,poisson,filters}` | `justdata.vision.host.{geometry,corruptions,compositing,colorspace,horizon,poisson,filters}`                       |
 | `justdata.vision.encodings.{semantic_targets,panoptic_targets,heatmaps}`                | `justdata.vision.host.{semantic_targets,panoptic_targets,heatmaps}`                                                |
-| `justdata.vision.sources`                                                               | `justdata.vision.host.sources.{hf,zenodo,wilds}`                                                                   |
+| `justdata.vision.sources`                                                               | `justdata.vision.host.sources.{zenodo,wilds}`; Hugging Face via `justdata.sources.from_hf`                         |
 | `justdata.vision.augmentations` / `pipelines.default_*_pipeline` / `tasks`              | Removed; configure `Vision*Spec` fields                                                                            |
 | `justdata.vision.tasks.depth`                                                           | Removed                                                                                                            |

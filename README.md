@@ -46,8 +46,8 @@ pip install "justdata[acoustic,hf]"
 | `[vision]`          | `pillow`, `opencv-python-headless`                                                          | `uint8` image decode with header guards, `timm`-parity crops, host CPU Pillow RA/TA, recorded dense geometry, OpenCV `restore_dense_scores`, and `2.0.0` vision corruptions. |
 | `[acoustic]`        | `soundfile`, `soxr`                                                                         | Torch-free WAV/FLAC/OGG decoding (with 256 MiB / 67M-sample guard) and GIL-releasing `soxr` resampling.                                                                      |
 | `[acoustic-ffmpeg]` | `av` (PyAV)                                                                                 | Optional torch-free demuxer for MP4/M4A/AAC/WebM/Opus audio containers.                                                                                                      |
-| `[hf]`              | `datasets`                                                                                  | Memory-mapped Hugging Face catalog sources (`hf:` and `hf_audio:`), forcing `Image(decode=False)` and `Audio(decode=False)`.                                                 |
-| `[tfds]`            | `tensorflow-datasets`, `array-record`                                                       | Optional `tfds:` wrapper for pre-built ArrayRecord TFDS splits (no runtime TensorFlow required for pre-built ArrayRecord).                                                   |
+| `[hf]`              | `datasets`                                                                                  | Memory-mapped Hugging Face sources (`justdata.sources.from_hf` and `hf:` URIs, vision and audio) with every `Image`/`Audio` feature cast to `decode=False`.                  |
+| `[tfds]`            | `tensorflow-datasets`, `array-record`                                                       | Optional `justdata.sources.from_tfds` / `tfds:` reader for prepared ArrayRecord TFDS splits (no runtime TensorFlow; `array-record` is skipped on Windows).                   |
 | `[wilds]`           | `wilds`                                                                                     | Optional `wilds:` image classification sources (Camelyon17, FMoW, iWildCam, RxRx1); keeps `torch` confined to main-process manifest construction.                            |
 | `[golden]`          | `torch`, `torchaudio`, `torchlibrosa`, `opencv-python-headless`                             | Opt-in external-oracle certification suite only. Declared conflicting with `[wilds]` in `[tool.uv] conflicts` so `uv sync --extra golden` uses `pytorch-cpu` wheels cleanly. |
 | `[dev]`             | `pytest`, `datasets`, `pillow`, `opencv-python-headless`, `soundfile`, `soxr`, `matplotlib` | Test and example convenience extra mirroring the `dev` dependency group (without the lint tools) for `pip` users running the test suite or `examples/`.                      |
@@ -130,20 +130,20 @@ Top-level `justdata` lazily re-exports `load`, `load_inventory`, `load_replay_ep
 `TopologySpec`, `CachePolicy`, `inspect_cache`, `MetadataFilter`, `MetadataSidecar`, `ReplayState`) from
 `justdata.core`, and `topology_from_jax` from `justdata.jax`:
 
-| Symbol                                     | Module                             | Description                                                                                                                   |
-| :----------------------------------------- | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
-| `justdata.load(...)`                       | `justdata.jax.loader`              | Compile a source, split, `PipelineSpec`, and `LoaderOptions` into an immutable `PipelineBundle`.                              |
-| `justdata.load_inventory(...)`             | `justdata.jax.loader`              | Load an `AdmittedInventory` into a `PipelineBundle` (post-admission `pre_filter` is forbidden).                               |
-| `justdata.load_replay_epoch(...)`          | `justdata.jax.loader`              | Build or resume a committed-batch `ReplayEpoch(bundle, state, remaining_batches, remaining_examples)` in $O(1)$.              |
-| `justdata.admit_inventory(...)`            | `justdata.core.inventory`          | Offline SHA-256 asset verification, schema/domain validation, and atomic Arrow IPC v2 snapshot creation.                      |
-| `justdata.open_inventory(...)`             | `justdata.core.inventory`          | Verify and lazily open a completed `justdata.inventory.v2` snapshot without original sources.                                 |
-| `justdata.compute_feature_stats(...)`      | `justdata.jax.stats`               | Single-host eval-mode `float64` Welford statistics with main-process `groupby` metadata joins.                                |
-| `justdata.create_corruption_datasets(...)` | `justdata.corruptions`             | Cross-modal corruption benchmark builder dispatching to vision Mini-C or acoustic waveform/spectrogram datasets.              |
-| `PipelineBundle`                           | `justdata.jax.loader`              | Immutable compiled pipeline (holds no OS resources); its iterators and attributes are listed below the table.                 |
-| `LoaderOptions` / `TopologySpec`           | `justdata.core.specs`              | Single owner of runtime batching/seed/worker options and host/device shard topology.                                          |
-| `topology_from_jax(...)`                   | `justdata.jax.topology`            | Derive a `TopologySpec` from the active JAX processes/devices and an optional `Mesh` data axis.                               |
-| `CachePolicy` / `inspect_cache`            | `justdata.core.cache`              | Eager, quota-bounded, auto-gated stage-typed Arrow IPC v2 disk caches (`host_preprocessed`, `host_ready`, `device_frontend`). |
-| `MetadataFilter` / `MetadataSidecar`       | `justdata.core.{filters,metadata}` | Serializable pre-index metadata filtering (`filter_by_metadata`, `groupby_metadata`) and main-process JSONL sidecars.         |
+| Symbol                                     | Module                             | Description                                                                                                                      |
+| :----------------------------------------- | :--------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
+| `justdata.load(...)`                       | `justdata.jax.loader`              | Compile a source (URI with `split=`, or `RecordSource`), `PipelineSpec`, and `LoaderOptions` into an immutable `PipelineBundle`. |
+| `justdata.load_inventory(...)`             | `justdata.jax.loader`              | Load an `AdmittedInventory` into a `PipelineBundle` (post-admission `pre_filter` is forbidden).                                  |
+| `justdata.load_replay_epoch(...)`          | `justdata.jax.loader`              | Build or resume a committed-batch `ReplayEpoch(bundle, state, remaining_batches, remaining_examples)` in $O(1)$.                 |
+| `justdata.admit_inventory(...)`            | `justdata.core.inventory`          | Offline SHA-256 asset verification, schema/domain validation, and atomic Arrow IPC v2 snapshot creation.                         |
+| `justdata.open_inventory(...)`             | `justdata.core.inventory`          | Verify and lazily open a completed `justdata.inventory.v2` snapshot without original sources.                                    |
+| `justdata.compute_feature_stats(...)`      | `justdata.jax.stats`               | Single-host eval-mode `float64` Welford statistics with main-process `groupby` metadata joins.                                   |
+| `justdata.create_corruption_datasets(...)` | `justdata.corruptions`             | Cross-modal corruption benchmark builder dispatching to vision Mini-C or acoustic waveform/spectrogram datasets.                 |
+| `PipelineBundle`                           | `justdata.jax.loader`              | Immutable compiled pipeline (holds no OS resources); its iterators and attributes are listed below the table.                    |
+| `LoaderOptions` / `TopologySpec`           | `justdata.core.specs`              | Single owner of runtime batching/seed/worker options and host/device shard topology.                                             |
+| `topology_from_jax(...)`                   | `justdata.jax.topology`            | Derive a `TopologySpec` from the active JAX processes/devices and an optional `Mesh` data axis.                                  |
+| `CachePolicy` / `inspect_cache`            | `justdata.core.cache`              | Eager, quota-bounded, auto-gated stage-typed Arrow IPC v2 disk caches (`host_preprocessed`, `host_ready`, `device_frontend`).    |
+| `MetadataFilter` / `MetadataSidecar`       | `justdata.core.{filters,metadata}` | Serializable pre-index metadata filtering (`filter_by_metadata`, `groupby_metadata`) and main-process JSONL sidecars.            |
 
 A `PipelineBundle` exposes:
 
@@ -156,8 +156,12 @@ A `PipelineBundle` exposes:
 - `mode`, `spec`, and `topology`;
 - `config`, the `ExecutedConfig`.
 
-Import `justdata.vision` or `justdata.acoustic` before resolving built-in presets or URI source loaders (`hf:`,
-`hf_audio:`, `zenodo:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`, `wilds:`, `tfds:`).
+`source` is a catalog URI string with a keyword-only `split=`, a `RecordSource` (which selects its own split, so `split`
+must stay `None`), or a homogeneous sequence of either. Build `RecordSource`s for local folders, CSV/JSONL manifests,
+in-memory records, Arrow IPC shards, Hugging Face and TFDS datasets, or existing map-style datasets with the
+modality-neutral `justdata.sources` builders (see [docs/sources.md](docs/sources.md)). Import `justdata.vision` or
+`justdata.acoustic` before resolving built-in presets or their domain catalog URIs (`zenodo:`, `wilds:`, `dcase2025:`,
+`dcase2025_task1`); the `hf:` and `tfds:` catalogs are always registered.
 
 ______________________________________________________________________
 
@@ -166,12 +170,13 @@ ______________________________________________________________________
 ### Vision Classification
 
 Presets are frozen `PipelineSpec` dataclasses customized cleanly with `.replace(...)`. The Hugging Face CIFAR-10 dataset
-names its image column `img`, so the source URI selects it with `?image_column=img`:
+names its image column `img`, so `justdata.sources.from_hf` projects it onto the canonical `image` key:
 
 ```python
 import justdata
 import justdata.vision  # registers vision presets and URI source loaders
 from justdata.core import LoaderOptions
+from justdata.sources import from_hf
 from justdata.vision import VisionClassificationSpec
 
 
@@ -179,8 +184,7 @@ def main() -> None:
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 
     train_bundle = justdata.load(
-        "hf:cifar10?image_column=img",
-        "train",
+        from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"}),
         spec,
         loader_options=LoaderOptions(global_batch_size=128, mode="train", seed=42),
     )
@@ -209,8 +213,7 @@ retains every real example with `padding_mask=True`):
 
 ```python
 val_bundle = justdata.load(
-    "hf:cifar10?image_column=img",
-    "test",
+    from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"}),
     spec,
     loader_options=LoaderOptions(global_batch_size=256, mode="eval", seed=0),
 )
@@ -246,8 +249,8 @@ options = LoaderOptions(global_batch_size=256, mode="train", seed=17)
 saved_state: ReplayState | None = None  # or ReplayState.from_json(ckpt["data_state"])
 replay = justdata.load_replay_epoch(
     "hf:imagenet-1k",
-    "train",
     spec,
+    split="train",
     loader_options=options,
     epoch=0,
     state=saved_state,
@@ -323,8 +326,8 @@ from justdata.vision import VisionDINOv2Spec
 spec = VisionDINOv2Spec.from_preset("dinov2")  # 2 global (224px) + 8 local (96px) crops
 bundle = justdata.load(
     "hf:imagenet-1k",
-    "train",
     spec,
+    split="train",
     loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
 )
 # Host emits stacked uint8 global_crops [B, 2, 224, 224, 3] & local_crops [B, 8, 96, 96, 3];
@@ -347,8 +350,8 @@ from justdata.core import LoaderOptions
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 train_bundle = justdata.load(
     "dcase2025_task1",
-    "dev_train_25",
     spec,
+    split="dev_train_25",
     loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
     data_dir="/path/to/dcase",
 )
@@ -374,13 +377,13 @@ waveform or cached-eval spectrogram domains):
 import justdata
 import justdata.vision
 from justdata.core import LoaderOptions
+from justdata.sources import from_hf
 from justdata.vision import VisionClassificationSpec
 
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 bundles = justdata.create_corruption_datasets(
     "vision",
-    "hf:cifar10?image_column=img",
-    "test",
+    from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"}),
     spec,
     corruption_types=["gaussian_noise", "jpeg_compression", "haze"],
     severity=3,
@@ -396,16 +399,21 @@ ______________________________________________________________________
 
 ## Sources, Caching, Metadata, and Debugging
 
-- **Built-in URI prefixes:** `hf:` (vision Hugging Face), `hf_audio:` (acoustic Hugging Face), `zenodo:` (untrusted
-  archive validation), `wilds:` (Camelyon17, FMoW, iWildCam, RxRx1), `tfds:` (pre-built ArrayRecord), `local_audio:`,
-  and `dcase2025:` / `dcase2025_task1`. Remote source download caches live under `data_dir` (default
-  `~/.cache/justdata`) in namespaced subdirectories (`hf/vision/`, `hf/acoustic/`, `wilds/`, `zenodo/`, `tfds/`).
+- **`RecordSource` builders (`justdata.sources`):** `from_folder`, `from_manifest` (CSV/TSV/JSONL), `from_records`,
+  `from_columns`, `from_arrow_table`, `from_arrow` (sharded uncompressed Arrow IPC), `from_hf` (`[hf]`), `from_tfds`
+  (`[tfds]`), and `wrap` (Python sequences, Grain `RandomAccessDataSource`s, or PyTorch map-style datasets; sources that
+  import `torch` must run with `num_workers=0`). Sources emit undecoded payloads (paths, media bytes) that the modality
+  host stages decode. Every builder accepts `columns={target: source}`, `class_to_index`, and `drop_unmapped` (or wrap
+  any source in `project(...)`) to map dataset columns onto spec keys such as `image`, `mask`, `audio`, and `label`.
+  Sources without a verifiable digest (for example `from_arrow_table`, or `wrap` over a non-`RecordSource`, without
+  `fingerprint=`) are rejected by `CachePolicy` and `load_replay_epoch`. `bundle.config` records the source provenance
+  and `bundle.describe()` prints a `[Source]` section. See [docs/sources.md](docs/sources.md).
 
-- **Hugging Face column options:** Use URI query options to point the Hugging Face loaders at non-default columns.
-  `hf:<name>` accepts `image_column` (default `image`), `label_column` (default `label`), and `mask_column`.
-  `hf_audio:<name>` accepts `audio_column` (default `audio`) and `label_column` (default `label`). For example,
-  `"hf:cifar10?image_column=img"`. Unknown, duplicate, or empty options raise `ValueError`. See
-  [docs/vision.md](docs/vision.md) and [docs/acoustic.md](docs/acoustic.md).
+- **Catalog URI prefixes:** URIs name catalog datasets only: `hf:<repo>` (optional `?config=` and `?revision=`; rename
+  columns with `from_hf(..., columns=...)` instead), `tfds:<name>` (prepared ArrayRecord), `zenodo:` (untrusted archive
+  validation), `wilds:` (Camelyon17, FMoW, iWildCam, RxRx1), and `dcase2025:` / `dcase2025_task1`. Remote source
+  download caches live under `data_dir` (default `~/.cache/justdata`) in namespaced subdirectories (`hf/`, `wilds/`,
+  `zenodo/`, `tfds/`). See [docs/vision.md](docs/vision.md) and [docs/acoustic.md](docs/acoustic.md).
 
 - **Topology:** `topology=None` resolves to `justdata.jax.topology_from_jax()`. That covers all active processes and
   local devices, with one data shard per device. Pass `topology_from_jax(mesh, data_axis="data")` to follow a `Mesh`, or
@@ -457,6 +465,7 @@ ______________________________________________________________________
 ## Documentation
 
 - [docs/migration_v2.md](docs/migration_v2.md) — Complete v1.7.0 -> v2.0.0 migration guide and breaking changes.
+- [docs/sources.md](docs/sources.md) — `justdata.sources` builders, schema projection, catalog URIs, and provenance.
 - [docs/vision.md](docs/vision.md) — Vision host/device stages, 20 presets + 5 aliases, CPU Pillow RA/TA, recorded dense
   geometry, compact `int16` targets, `eval_canvas` & `load_bucketed_eval`, compositing, and `2.0.0` corruptions.
 - [docs/acoustic.md](docs/acoustic.md) — Acoustic host/device stages, `AudioDecoder`, `soxr`, `WAVEFORM_LENGTH`, AST

@@ -18,8 +18,8 @@ spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
 bundle = justdata.load(
     "dcase2025_task1",
-    "dev_train_25",
     spec,
+    split="dev_train_25",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="train",
@@ -67,7 +67,8 @@ without `data_dir` raise `ValueError`.
 - A `data_dir` (or `dcase2025:` path) that is a directory resolves to the first existing file among `manifest.csv`,
   `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`.
   Otherwise loading raises `ValueError`. Any other file must be named explicitly with `dcase2025:<path>`.
-- `.csv` files are always read as comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files.
+- Manifests are parsed strictly by `justdata.sources.from_manifest`, so ragged rows raise. `.csv` files are always read
+  as comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files, or `.jsonl`.
 
 **Columns:**
 
@@ -76,15 +77,17 @@ without `data_dir` raise `ValueError`.
 - **Split:** `split`, `subset`, or `partition`. Values must be the requested split names (`dev_train_25`, `dev_test`,
   `eval`).
 - **Scene:** `scene_label`, `scene`, `scene_name`, `class_name`, or a `label` / `target` holding a class name or index,
-  falling back to the filename. The integer `label` (index into `DCASE_CLASSES`) is set only when a scene parses.
+  falling back to the filename. Records carry an integer `label` (index into `DCASE_CLASSES`) when any row of the split
+  parses a scene; rows without a parsable scene then get `-1`.
 - **Device:** `device`, `device_id`, `recording_device`, `source_device`, or `domain`, falling back to the last `a`–`d`
   / `s1`–`s10` filename token. A row whose device cannot be parsed raises `ValueError`, unless its split is `eval`, in
   which case the device becomes `"unknown"`.
 - **City, location, segment, and source recording:** `city`, `location_id`, `segment_id`, and `source_recording_id` are
   read from same-named columns, or parsed from DCASE-style filenames such as `airport-lisbon-1000-40000-0-a.wav` (scene,
   city, location, segment, device).
-- **Optional:** `example_id`, `clip_id`, `source_id`, `start_time` / `end_time` (seconds; slice the file when
-  `end_time > start_time`), and `fold`.
+- **Optional:** `example_id`, `clip_id`, `source_id`, `start_time` / `end_time` (or `start` / `end`), and `fold`. Window
+  bounds are seconds: `AudioDecoder.decode_window` seeks and decodes only that window, an empty or `0` bound means the
+  clip start or end, and `end_time <= start_time` otherwise raises `ValueError` at decode time.
 
 ```text
 filename,scene_label,split
@@ -98,10 +101,11 @@ Each record's manifest metadata includes `dataset`, `split`, `example_id`, `clip
 `is_known_device`, `city`, `location_id`, `segment_id`, `source_recording_id`, and `fold`. `pre_filter` and `groupby`
 read these fields without decoding audio.
 
-A manifest (`dcase2025:`, `dcase2025_task1`, or `local_audio:`) in which some rows carry a `split` / `subset` /
-`partition` value and others do not raises `ValueError` naming the first split-less row, because that row would be
-served to every requested split, including both a stats split and a test split. A manifest in which no row has a split
-value serves every row to each requested split.
+A DCASE manifest (`dcase2025:` or `dcase2025_task1`) in which some rows carry a `split` / `subset` / `partition` value
+and others do not raises `ValueError` naming the first split-less row, because that row would be served to every
+requested split, including both a stats split and a test split. A manifest in which no row has a split value serves
+every row to each requested split. `justdata.sources.from_manifest` likewise rejects manifests that mix rows with and
+without a `split_column` value.
 
 ## Source stats for DCASE device A
 
@@ -135,7 +139,8 @@ stats = compute_feature_stats(
 Why `feature_key="features"` is the default: at `cutpoint="device_frontend"`, every acoustic frontend emits canonical
 `"features"` prior to final `output_key` layout remapping (even for presets whose final model input key is `"inputs"`,
 such as `dcase2025_task1_native_44k_1s`). `compute_feature_stats` validates every split recorded in `bundle.config` via
-`assert_stats_allowed(split, allow_override=allow_override)`, streams valid (`padding_mask == True`) rows through
+`assert_stats_allowed(split, allow_override=allow_override)` (including the `dcase2025_task1` source descriptors, so
+bundles served from a `CachePolicy` cache keep the guard), streams valid (`padding_mask == True`) rows through
 `justdata.jax.etl`, joins string `groupby` keys in the main process via `source.get_record_metadata(idx)` (zero strings
 over worker IPC), and accumulates exact `np.float64` Welford/Chan statistics (returning `np.float32` `mean`/`std`
 arrays). Pass `cutpoint=None` and `feature_key=spec.output_key or "features"` if you instead want statistics after full
@@ -192,8 +197,8 @@ Key filtering rules:
   verbatim.
 - `allow_stats=True` runs `assert_stats_allowed(split, allow_override=allow_override)` before loading. With it,
   `make_source_dataset(split="dev_test")` raises `SplitLeakageError`, and a split name outside `dev_train_25` /
-  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g.
-  `local_audio:` `"train"`).
+  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g. an
+  `hf:` `"train"` split).
 
 ## Metadata modes and sidecars
 
@@ -212,8 +217,8 @@ sidecar = MetadataSidecar(path="dcase_metadata.jsonl", policy="resume")
 
 bundle = justdata.load(
     "dcase2025_task1",
-    "dev_test",
     spec,
+    split="dev_test",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="eval",

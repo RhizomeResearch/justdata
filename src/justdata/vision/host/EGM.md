@@ -6,12 +6,12 @@ JAX-, SciPy-, TensorFlow-, and PyTorch-free CPU host transforms for vision pipel
 processes. Owns bounded image/mask decoding, classification/DINOv2/eval-view crops, CPU Pillow RandAugment and
 TrivialAugment, dense semantic/panoptic recorded geometry and target packing, Poisson blending, stateless instance
 compositing, reflect-101 image filters, color-space transforms, horizon geometry, bounding-box heatmaps, corruptions,
-and dataset record sources.
+and benchmark catalog record sources (Zenodo, WILDS).
 
 ## Interface
 
 - **Lazy Package Facade (`__init__.py`)**: Exposes host classes, functions, and constants via PEP 562 `__getattr__` so
-  importing `justdata.vision.host` or any submodule (such as `sources.hf`) avoids eagerly loading Pillow or OpenCV.
+  importing `justdata.vision.host` or any submodule (such as `sources.zenodo`) avoids eagerly loading Pillow or OpenCV.
 - **Bounded Decoding (`decode.py`)**:
   - Bomb guards `[decode.py:MAX_IMAGE_BYTES]` (`256 MiB`), `[decode.py:MAX_IMAGE_DIM]` (`32_768`),
     `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`), and validators `[decode.py:validate_image_dimensions]`,
@@ -21,9 +21,9 @@ and dataset record sources.
     `[decode.py:decode_panoptic_mask_payload]`, and `HostTransform` `[decode.py:DecodeVisionImage]` (default
     `mask_dtype="auto"`; always pops top-level `"path"`, decoding it when the image is absent or `None` and recording
     `metadata["path"]` / `metadata["filename"]` when absent; skips `None` masks).
-  - Mode aliases `[decode.py:MaskDtype]` (`"uint8"`, `"uint16"`; legacy file/Hugging Face mask sources),
-    `[decode.py:PngMaskDecodeMode]` (adds `"auto"`), and `[decode.py:MaskDecodeMode]` (adds `"panoptic"`); every mask
-    decoder returns a contiguous 2-D `[H, W]` array and also accepts `np.uint8` / `np.uint16` dtypes.
+  - Mode aliases `[decode.py:MaskDtype]` (`"uint8"`, `"uint16"`; strict PNG bit depth), `[decode.py:PngMaskDecodeMode]`
+    (adds `"auto"`), and `[decode.py:MaskDecodeMode]` (adds `"panoptic"`); every mask decoder returns a contiguous 2-D
+    `[H, W]` array and also accepts `np.uint8` / `np.uint16` dtypes.
 - **Crops & Eval Views (`crops.py`)**: Re-exported `[../specs.py:resolve_eval_resize_size]`,
   `[crops.py:eval_view_count]`, `[crops.py:eval_view_descriptors]`, shared crop helpers
   (`[crops.py:validate_crop_params]`, `[crops.py:apply_paired_crop_uint8]`), uint8 resize/crop primitives

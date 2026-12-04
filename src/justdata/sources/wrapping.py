@@ -255,7 +255,7 @@ class WrappedRecordSource:
         return {
             "kind": "wrap",
             "wrapped_type": _qualname(type(self._source)),
-            "provenance": self.provenance().mode,
+            "provenance": get_source_provenance(self).mode,
             **self._config(),
         }
 

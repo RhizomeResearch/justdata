@@ -104,6 +104,8 @@ def compute_feature_stats(
             canonical_order=False,
             source_name=getattr(bundle, "_source_name", ""),
             split_name=getattr(bundle, "_split_name", ""),
+            # The bundle ran the worker preflight on this source when it was built.
+            skip_worker_preflight=True,
         ):
             if feature_key not in valid_batch:
                 raise KeyError(

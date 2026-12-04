@@ -97,6 +97,8 @@ _RECORD_COLUMN_TYPE = pa.struct(
     [("data", pa.large_binary()), ("shape", pa.list_(pa.int64()))]
 )
 _UNCOMPRESSED_IPC_OPTIONS = ipc.IpcWriteOptions(compression=None)
+# Rows per zero-copy metadata slice, so filters convert O(batch) rows at a time.
+_METADATA_SLICE_ROWS = 65_536
 
 
 class StorageError(RuntimeError):
@@ -2213,7 +2215,11 @@ class ArrowRecordStore:
         return {col.id: col.path for col in self._manifest.metadata_columns}
 
     def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
-        """Yield the requested ``metadata.arrow`` columns without opening ``records.arrow``."""
+        """Yield the requested ``metadata.arrow`` columns without opening ``records.arrow``.
+
+        Store state and column names are checked when called, not on first ``next()``.
+        Batches are zero-copy slices of at most ``_METADATA_SLICE_ROWS`` rows.
+        """
         requested = list(columns)
         with self._lock:
             if self._closed:
@@ -2225,7 +2231,7 @@ class ArrowRecordStore:
                     raise KeyError(f"Metadata column {name!r} not found.")
                 col_indices.append(col_idx)
             if self._manifest.count == 0:
-                return
+                return iter(())
             if not self._manifest.metadata_columns:
                 # No metadata.arrow rows exist; keep the row count on a column-free batch.
                 batch = pa.record_batch({"_": pa.nulls(self._manifest.count)}).select(
@@ -2235,7 +2241,10 @@ class ArrowRecordStore:
                 self._ensure_metadata_open_locked()
                 assert self._metadata_batch is not None
                 batch = self._metadata_batch.select(col_indices)
-        yield batch
+        return (
+            batch.slice(start, _METADATA_SLICE_ROWS)
+            for start in range(0, batch.num_rows, _METADATA_SLICE_ROWS)
+        )
 
     def _reset_if_forked_locked(self) -> None:
         pid = os.getpid()

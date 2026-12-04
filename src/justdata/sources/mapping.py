@@ -284,7 +284,7 @@ class ProjectedRecordSource:
         return {
             "kind": "projection",
             "num_examples": len(self),
-            "provenance": self.provenance().mode,
+            "provenance": get_source_provenance(self).mode,
             "projection": self._projection.to_dict(),
         }
 

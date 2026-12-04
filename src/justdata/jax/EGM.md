@@ -21,7 +21,10 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   accept one URI, one `RecordSource`, or a homogeneous sequence of either: `split` is required for URIs and must be
   `None` for `RecordSource`s, and mixed sequences raise `ValueError`. `[loader.py:_load_bundles_for_specs]` resolves the
   source, `pre_filter`, cache, and worker preflight once for multi-spec callers (corruption builders), requiring every
-  spec to share one cache prefix.
+  spec to share one cache prefix; its private `lineage` argument lets spectrogram corruption bundles built over a
+  feature cache record the raw source's names, splits, descriptors, and `pre_filter`, so DCASE split guards still see
+  them. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest is evaluated once
+  per setup.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
@@ -47,8 +50,9 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
 - `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Host-local JAX ETL driver running
   `HostStage` + `DeviceStage.prefix_through(cutpoint)` (or the full `DeviceStage` when `resolved_cutpoint=None`, used by
   `justdata.acoustic.corruptions`; JIT-compiled via `compile_device_runner` when `num_workers > 0`, eager when
-  `num_workers == 0`, with optional `canonical_order: bool = False`), stripping `padding_mask == False` tail rows, and
-  materializing `device_frontend` or full-stage Arrow IPC v2 caches in canonical `0..N-1` order.
+  `num_workers == 0`, with optional `canonical_order: bool = False` and `skip_worker_preflight: bool = False`, which
+  `compute_feature_stats` sets because the bundle already ran the preflight), stripping `padding_mask == False` tail
+  rows, and materializing `device_frontend` or full-stage Arrow IPC v2 caches in canonical `0..N-1` order.
 - `[stats.py:compute_feature_stats]` — Single-host eval-mode `float64` Welford feature statistics streaming over valid
   device batches (supporting optional `cutpoint`, resetting `layout=None` at `"device_frontend"`) with main-process
   string `groupby` metadata joins.
@@ -91,9 +95,9 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `[loader.py:_validate_source_input_keys]` checks `get_record_keys` (through schema-transparent `ConcatRecordSource` /
   `IndexedRecordSource`) against each plan's `HostStage.required_input_keys` before any record read, pointing to
   `justdata.sources.project(...)` on a miss, warning on explicit `project(columns=...)` targets the leading
-  `SelectInputKeys` strips, and logging other stripped keys at DEBUG; `[loader.py:_build_bundle]` evaluates
-  `get_source_provenance(raw_source)` once (recording its digest, possibly `None`, as
-  `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")` for unverified
+  `SelectInputKeys` strips (even when the child's keys are unknown), and logging other stripped keys at DEBUG;
+  `[loader.py:_build_bundle]` evaluates `get_source_provenance(raw_source)` once (recording its digest, possibly `None`,
+  as `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")` for unverified
   sources with a `CachePolicy` (`ReplayError("unsupported_replay", "unverified_source_provenance")` under
   `load_replay_epoch`) and logs a warning otherwise, propagates `HostStage.op_index_offset` on `"host_preprocessed"`
   cache tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds

@@ -254,7 +254,7 @@ class ConcatRecordSource:
         return {
             "kind": "concat",
             "num_examples": self._total,
-            "provenance": self.provenance().mode,
+            "provenance": get_source_provenance(self).mode,
             "split_names": None
             if self._split_names is None
             else list(self._split_names),
@@ -359,7 +359,7 @@ class IndexedRecordSource:
             "kind": "indexed",
             "num_examples": len(self),
             "pre_filter_digest": self._pre_filter_digest,
-            "provenance": self.provenance().mode,
+            "provenance": get_source_provenance(self).mode,
         }
 
     def record_keys(self) -> frozenset[str] | None:

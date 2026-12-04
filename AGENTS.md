@@ -24,7 +24,7 @@ supports Python 3.11–3.13. Run from the repository root (`devenv shell -- <cmd
 
 ```bash
 uv run pytest tests/path.py::test_name                                      # focused test
-uv run pytest                                                               # default suite (excludes -m golden)
+uv run pytest                                                               # default suite (excludes golden, live_sources, tfds_audio)
 XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest \
     tests/test_device_prefetch_sharding.py                                  # 4-device sharding + 2-process test
 uv run ruff check . && uv run ruff format --check . && uv run ty check src/ # lint, format, strict type check
@@ -51,6 +51,11 @@ Non-obvious tooling and verification traps:
 - **Opt-in golden suite (`docs/golden_tests.md`):** Run only when changing golden-certified behavior, fixtures, or
   `[golden]` dependencies, then run `uv sync` afterward to remove `torch` and restore the zero-`torch` dev environment.
   Do not claim checkpoint or logits compatibility from frontend-only golden tests.
+- **Optional source backends:** `uv run --extra ...` installs into the shared `.devenv` venv; run `uv sync` afterward to
+  restore the default environment. Removing a package can leave empty directories behind (e.g.
+  `site-packages/tensorflow_datasets/core/`), which import as namespace packages and defeat `pytest.importorskip`;
+  delete them with `find <dir> -type d -empty -delete`. TFDS `Audio` tests need TensorFlow:
+  `uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/`.
 - **Test speed:** `tests/conftest.py` appends `--xla_backend_optimization_level=0` to `XLA_FLAGS` and points
   `JAX_COMPILATION_CACHE_DIR` at a session temp dir (both inherited by subprocess tests). Subprocesses that set their
   own `XLA_FLAGS` must append to the inherited value. Run device stages under `jax.jit` in tests (eager dispatch
@@ -67,8 +72,13 @@ Non-obvious tooling and verification traps:
   `jax`, `jaxlib`, or `scipy` imports are allowed in `core/`, `sources/`, `vision/host/`, `acoustic/host/`, or eager
   modality registration/spec modules (Ruff `TID251` + `tests/test_import_firewall.py`). Zero `tensorflow`, `torch`, or
   `torchcodec` imports are allowed under `src/justdata/` (`tensorflow_datasets` lazily in `sources/tfds.py` only). Keep
-  base `justdata`, `[vision]`, `[acoustic]`, and `[hf]` free of `tensorflow`, `torch`, `torchcodec`, and `librosa`; keep
-  `[tool.uv] conflicts` between `[golden]` and `[wilds]` with `pytorch-cpu` scoped to `[golden]`.
+  base `justdata`, `[vision]`, `[acoustic]`, `[hf]`, and `[tfds]` free of `tensorflow`, `torch`, `torchcodec`, and
+  `librosa`. `[tfds-audio]` is the only extra carrying TensorFlow (CPU-only `tensorflow-cpu` on x86_64 Linux) because
+  TFDS restores `Audio` features with it: `sources/tfds.py` touches TFDS's already-imported module only via
+  `sys.modules` (to hide GPUs/TPUs), reads records through `array_record` with stand-in features so no TF op runs, and
+  never reopens the TFDS builder in workers, which must stay TensorFlow-free. Keep `tensorflow-datasets>=4.9.10` (older
+  releases cannot restore datasets under protobuf 7). Keep `[tool.uv] conflicts` between `[golden]` and `[wilds]` with
+  `pytorch-cpu` scoped to `[golden]`.
 - **Grain host engine & worker isolation (`core/engine.py`):** Keep `grain` imports lazy inside functions (`grain`
   imports `jax.tree_util` in spawned workers before `worker_init_fn`). `assert_worker_isolation()` must force CPU-only
   JAX via `sys.modules.get("jax")` and inspect `jax._src.xla_bridge._backends` directly (never call

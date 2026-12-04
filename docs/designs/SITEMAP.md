@@ -6,4 +6,4 @@ evolves (see [AGENTS.md](../../AGENTS.md)).
 | Spec                                       | Status      | Scope                                                                                                                       |
 | ------------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
 | [01-architecture.md](./01-architecture.md) | Implemented | v2.0 Grain + NumPy host and pure-JAX device architecture: import firewall, host/device split, RNG, mixing, storage, replay. |
-| [02-sources.md](./02-sources.md)           | Proposed    | Unified random-access, modality-neutral `justdata.sources` layer above `justdata.core`.                                     |
+| [02-sources.md](./02-sources.md)           | Implemented | Unified random-access, modality-neutral `justdata.sources` layer above `justdata.core`.                                     |

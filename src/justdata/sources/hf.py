@@ -16,7 +16,7 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 
 from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.protocols import SourceProvenance
+from justdata.core.protocols import SourceProvenance, get_source_provenance
 from justdata.core.sources import normalize_record_index, source_cache_dir
 from justdata.sources._types import (
     IDENTITY_METADATA_KEYS,
@@ -290,7 +290,7 @@ class HFRecordSource:
             "config": self._config_name,
             "revision": self._revision,
             "num_examples": self._length,
-            "provenance": self.provenance().mode,
+            "provenance": get_source_provenance(self).mode,
         }
 
     def backend_versions(self) -> dict[str, str]:

@@ -31,6 +31,7 @@ from justdata.core.protocols import (
     describe_source_tree,
     get_record_keys,
     get_source_provenance,
+    memoize_source_provenance,
     release_source_handles,
     walk_record_sources,
 )
@@ -223,21 +224,21 @@ def _validate_source_input_keys(
     dropped: set[str] = set()
     for branch in _schema_branches(source):
         keys = get_record_keys(branch)
-        if keys is None:
-            continue
-        for required in required_groups:
-            for group in required:
-                if not any(key in keys for key in group):
-                    available = sorted(keys - {"metadata"})
-                    raise ValueError(
-                        f"{type(branch).__name__} emits top-level keys {available}, "
-                        f"but the spec requires one of {list(group)}. Rename a column "
-                        "with justdata.sources.project(source, "
-                        f"columns={{{group[0]!r}: '<column>'}})."
-                    )
+        if keys is not None:
+            for required in required_groups:
+                for group in required:
+                    if not any(key in keys for key in group):
+                        available = sorted(keys - {"metadata"})
+                        raise ValueError(
+                            f"{type(branch).__name__} emits top-level keys "
+                            f"{available}, but the spec requires one of {list(group)}. "
+                            "Rename a column with justdata.sources.project(source, "
+                            f"columns={{{group[0]!r}: '<column>'}})."
+                        )
         if accepted is None:
             continue
         mapped: set[str] = set()
+        # Explicit mapping targets are known even when the child's keys are not.
         if isinstance(branch, ProjectedRecordSource):
             mapped = set(branch.projection.columns or {})
             unused = sorted(mapped - accepted)
@@ -248,7 +249,8 @@ def _validate_source_input_keys(
                     unused,
                     sorted(accepted),
                 )
-        dropped |= keys - accepted - mapped
+        if keys is not None:
+            dropped |= keys - accepted - mapped
     if dropped:
         logger.debug(
             "Source keys {} are not consumed by the spec and are dropped at "
@@ -286,6 +288,9 @@ class _SourceSetup:
     source_backend_versions: dict[str, str]
 
 
+# One scope for the provenance check and the descriptor tree, so each node's digest is
+# computed once per load().
+@memoize_source_provenance()
 def _prepare_source(
     source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     plans: Sequence[PipelinePlan],
@@ -1065,11 +1070,15 @@ def _load_bundles_for_specs(
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
+    lineage: _SourceSetup | None = None,
 ) -> list[PipelineBundle]:
     """Load one bundle per spec, resolving source, filter, and cache setup once.
 
     With a cache, every spec must share one upstream cache prefix (cutpoint, plan,
     backend versions, and stochastic freeze), which is materialized or opened once.
+    ``lineage`` is the setup of the raw source ``source`` was materialized from; the
+    bundles then record that source (splits, descriptors, filter) in their config, as
+    cache-hit bundles do, so split guards still see it.
     """
     from justdata.core.engine import preflight_worker_source
 
@@ -1095,6 +1104,15 @@ def _load_bundles_for_specs(
         pre_filter=pre_filter,
         cache=cache,
     )
+    if lineage is not None:
+        setup = replace(
+            setup,
+            descriptor=lineage.descriptor,
+            pre_filter=lineage.pre_filter,
+            pre_filter_digest=lineage.pre_filter_digest,
+            source_name=lineage.source_name,
+            split_name=lineage.split_name,
+        )
     run_key = make_run_key(loader_options.seed, loader_options.view)
     versions = [
         _merge_backend_versions(spec, setup.source_backend_versions)

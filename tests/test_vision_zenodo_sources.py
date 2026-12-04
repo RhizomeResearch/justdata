@@ -526,6 +526,24 @@ def test_zenodo_registry_and_missing_file_or_empty_split_errors(
         )
 
 
+def test_zenodo_split_with_only_hidden_images_has_no_images(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Dotfiles and dot-directories are not data, as in ``from_folder``."""
+    archive_path = tmp_path / "tiny.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("tiny-root/train/class_a/a.png", _pil_png_bytes(1))
+        archive.writestr("tiny-root/dotonly/class_a/.hidden.png", _pil_png_bytes(2))
+        archive.writestr("tiny-root/dotonly/class_a/.cache/b.png", _pil_png_bytes(3))
+    checksum = hashlib.md5(archive_path.read_bytes()).hexdigest()
+    _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
+
+    with pytest.raises(ValueError, match="split 'dotonly' has no images"):
+        host_zenodo.load_zenodo_imagefolder_splits(
+            DATASET, ["dotonly"], data_dir=tmp_path / "cache"
+        )
+
+
 def test_v2_zenodo_image_validation_shares_decode_header_guards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

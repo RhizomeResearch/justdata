@@ -241,11 +241,14 @@ def iter_valid_device_batches(
     canonical_order: bool = False,
     source_name: str = "",
     split_name: str = "",
+    skip_worker_preflight: bool = False,
 ) -> Iterator[tuple[dict[str, Any], np.ndarray]]:
     """Run HostStage + local JIT DeviceStage prefix and yield ``(valid_batch, valid_indices)``.
 
     Requires single-host execution (``topology.process_count == 1``) and strips all
-    ``padding_mask == False`` rows from every yielded batch.
+    ``padding_mask == False`` rows from every yielded batch. ``skip_worker_preflight``
+    skips the worker pickle preflight for a source a ``PipelineBundle`` already
+    checked; it applies to the batched path only (``canonical_order=False``).
     """
     if topology is not None and topology.process_count != 1:
         raise ValueError(
@@ -303,6 +306,7 @@ def iter_valid_device_batches(
         sidecar=None,
         trace_span=jax.profiler.TraceAnnotation,
         return_host_tracking=False,
+        skip_worker_preflight=skip_worker_preflight,
         source_name=source_name,
         split_name=split_name,
     ) as host_iter:

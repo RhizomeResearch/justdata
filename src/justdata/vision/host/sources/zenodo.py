@@ -499,7 +499,10 @@ def _resolve_imagefolder_root(extract_dir: Path, splits: Sequence[str]) -> Path:
     )
 
 
-def _is_image_file(path: Path) -> bool:
+def _is_image_file(path: Path, root: Path) -> bool:
+    # Matches from_folder: dotfiles and anything under a dot-directory are not data.
+    if any(part.startswith(".") for part in path.relative_to(root).parts):
+        return False
     return path.is_file() and path.suffix.lower() in _IMAGE_EXTENSIONS
 
 
@@ -566,7 +569,7 @@ def _imagefolder_records(
             )
         # Checked here so the empty-split error names the split instead of the folder.
         if not any(
-            _is_image_file(path)
+            _is_image_file(path, class_dir)
             for class_dir in class_dirs
             for path in class_dir.rglob("*")
         ):

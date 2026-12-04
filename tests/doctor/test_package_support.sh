@@ -98,11 +98,16 @@ if leaked:
 
 if extra == "tfds":
     # from_tfds relies on these entrypoints working without TensorFlow installed.
+    from array_record.python.array_record_data_source import ArrayRecordDataSource
+    import numpy as np
     import tensorflow_datasets as tfds
     from tensorflow_datasets.core import read_only_builder
 
     assert callable(read_only_builder.builder_from_files)
+    assert callable(ArrayRecordDataSource)
     tfds.decode.SkipDecoding()
+    tfds.core.FileFormat.ARRAY_RECORD
+    tfds.features.FeatureConnector.from_json(tfds.features.Tensor(shape=(), dtype=np.int64).to_json())
     if "tensorflow" in sys.modules:
         raise SystemExit("tensorflow_datasets imported tensorflow in [tfds] probe")
 PY

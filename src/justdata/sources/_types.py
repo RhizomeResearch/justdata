@@ -248,13 +248,21 @@ def arrow_cell_value(column: pa.Array, index: int) -> Any:
     """Extract one cell without boxing numeric list elements into Python objects.
 
     Numeric/boolean (fixed-size) lists become NumPy arrays (reshaped across
-    ``fixed_size_list`` dimensions), binary cells ``bytes``, and everything else
-    (strings, string lists, structs, scalars) its ``as_py()`` value.
+    ``fixed_size_list`` dimensions), structs dicts of their extracted fields (so a
+    panoptic ``segments`` table keeps its ``int32``/``bool`` dtypes), binary cells
+    ``bytes``, and everything else (strings, string lists, scalars) its ``as_py()``
+    value.
     """
     scalar = column[index]
     if not scalar.is_valid:
         return None
     dtype = column.type
+    if pa.types.is_struct(dtype):
+        # flatten() applies the parent's offset, unlike field().
+        return {
+            dtype.field(i).name: arrow_cell_value(child, index)
+            for i, child in enumerate(column.flatten())
+        }
     if _is_list_type(dtype):
         inner_dims, leaf = _fixed_list_leaf(dtype.value_type)
         if _is_numeric_type(leaf):

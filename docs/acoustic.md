@@ -370,7 +370,8 @@ bundle = justdata.load(
 ```
 
 - **`tfds:<name>`:** Reads an already prepared TFDS split from `<data_dir>/tfds` (`~/.cache/justdata/tfds` without
-  `data_dir`) and never downloads or prepares data. Needs the `[tfds]` extra.
+  `data_dir`) and never downloads or prepares data. Needs the `[tfds-audio]` extra, because TFDS restores `Audio`
+  features only with TensorFlow (see [TensorFlow and Audio datasets](sources.md#tensorflow-and-audio-datasets)).
 
 - **`justdata.sources.from_folder(root, *, split=None, layout="auto", classes=None, ...)`**
 

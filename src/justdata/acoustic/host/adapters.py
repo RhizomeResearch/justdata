@@ -315,7 +315,7 @@ def _decode_or_get_waveform(
     to slice. ``decoded_sr`` is set only when the waveform was decoded from bytes or a
     path; ``payload_sr`` is the rate declared by the audio payload itself.
     """
-    from justdata.acoustic.host.decoding import AudioDecoder
+    from justdata.acoustic.host.decoding import AudioDecoder, _resolve_max_samples
 
     payload, payload_sr, detected_layout = _audio_payload(sample, audio_key)
     if payload is not None:
@@ -326,7 +326,16 @@ def _decode_or_get_waveform(
             and (payload.get("bytes") is not None or payload.get("path") is not None)
         )
         if not needs_decode:
-            return np.asarray(payload), None, payload_sr, detected_layout, False
+            array = np.asarray(payload)
+            # Arrays are converted to float32 whole before windowing, so the decode
+            # budget bounds the full array, not just the requested window.
+            budget = _resolve_max_samples(max_samples)
+            if int(array.size) > budget:
+                raise ValueError(
+                    f"In-memory audio array has {int(array.size)} samples, exceeding "
+                    f"the budget of {budget} samples."
+                )
+            return array, None, payload_sr, detected_layout, False
         fallback_sr = (
             payload.get(FALLBACK_SAMPLE_RATE) if isinstance(payload, Mapping) else None
         )

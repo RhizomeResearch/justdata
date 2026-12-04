@@ -401,6 +401,99 @@ def test_handles_close_after_release_and_core_helpers(
         list(source.iter_metadata_batches(["dataset"]))
 
 
+def _write_image_shard(path: Path, count: int, start: int = 0) -> Path:
+    from loader_harness import encode_rgb_png_bytes
+
+    rows = range(start, start + count)
+    images = [encode_rgb_png_bytes(np.full((8, 8, 3), i * 20, np.uint8)) for i in rows]
+    schema = pa.schema(
+        [("example_id", pa.string()), ("image", pa.binary()), ("label", pa.int64())]
+    )
+    batch = pa.record_batch(
+        [
+            pa.array([f"img-{i}" for i in rows]),
+            pa.array(images, pa.binary()),
+            pa.array([i % 2 for i in rows], pa.int64()),
+        ],
+        schema=schema,
+    )
+    return _write_ipc(path, schema, [batch])
+
+
+def _image_bundle(source: Any, *, batch_size: int = 2) -> Any:
+    import justdata
+    from justdata.core.specs import LoaderOptions
+    import justdata.vision  # noqa: F401
+    from justdata.vision.specs import VisionClassificationSpec
+
+    return justdata.load(
+        source,
+        VisionClassificationSpec.from_preset("cifar").replace(num_classes=2),
+        loader_options=LoaderOptions(
+            global_batch_size=batch_size,
+            mode="eval",
+            seed=0,
+            num_workers=0,
+            drop_remainder=False,
+            metadata_mode="numeric_only",
+        ),
+    )
+
+
+def test_loader_lifecycle_leaves_no_shard_handles_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bundles hold zero descriptors at rest; iterators and stats release theirs."""
+    import justdata.core.engine as engine
+    from justdata.jax.stats import compute_feature_stats
+
+    path = _write_image_shard(tmp_path / "images.arrow", 4)
+    paths = [os.fspath(path)]
+    bundle = _image_bundle(from_arrow(path))
+    assert _open_fds(paths) == []
+
+    with bundle.iter_host() as host_it:
+        next(host_it)
+    assert _open_fds(paths) == []
+
+    host_it = bundle.iter_host()
+    next(host_it)
+    host_it.close()
+    assert _open_fds(paths) == []
+
+    with bundle.iter_ready() as ready_it:
+        next(ready_it)
+    assert _open_fds(paths) == []
+
+    preflight_flags: list[Any] = []
+    real_build = engine.build_host_iterator
+
+    def spy_build(*args: Any, **kwargs: Any) -> Any:
+        preflight_flags.append(kwargs.get("skip_worker_preflight"))
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "build_host_iterator", spy_build)
+    stats = compute_feature_stats(bundle, feature_key="image", axes=(1, 2))
+    assert set(stats) == {"all"}
+    # The bundle already ran the worker preflight on its source.
+    assert preflight_flags == [True]
+    assert _open_fds(paths) == []
+
+
+def test_loader_worker_errors_name_the_shard_and_row(tmp_path: Path) -> None:
+    from justdata.core.engine import HostWorkerError
+
+    first = _write_image_shard(tmp_path / "a.arrow", 2)
+    second = _write_image_shard(tmp_path / "b.arrow", 2, start=2)
+    bundle = _image_bundle(from_arrow([first, second], mmap=False), batch_size=4)
+    second.write_bytes(b"\0" * second.stat().st_size)
+
+    with pytest.raises(HostWorkerError, match=r"b\.arrow.*shard 1, local row") as info:
+        with bundle.iter_host() as host_it:
+            next(host_it)
+    assert info.value.stage == "source_getitem"
+
+
 def test_read_errors_name_the_shard(tmp_path: Path) -> None:
     first = _write_shard(tmp_path / "a.arrow", [2])
     second = _write_shard(tmp_path / "b.arrow", [3], start=2)

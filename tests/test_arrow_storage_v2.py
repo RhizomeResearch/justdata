@@ -1232,6 +1232,63 @@ def test_arrow_record_store_source_hooks_and_non_destructive_release(
         list(store.iter_metadata_batches([]))
 
 
+def test_arrow_record_store_metadata_streams_bounded_slices_and_validates_eagerly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filters see O(batch) slices; bad calls fail at call time, not on first next()."""
+    from justdata.core import _storage
+
+    monkeypatch.setattr(_storage, "_METADATA_SLICE_ROWS", 2)
+    samples = [
+        {"x": np.asarray(i, np.int32), "metadata": {"device": f"d{i % 2}"}}
+        for i in range(5)
+    ]
+    store_dir = tmp_path / "sliced_store"
+    write_arrow_store(store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="b" * 64)
+    with ArrowRecordStore.open(store_dir) as store:
+        (device_id,) = store.metadata_column_paths()
+        batches = list(store.iter_metadata_batches([device_id]))
+        assert [b.num_rows for b in batches] == [2, 2, 1]
+        assert [v for b in batches for v in b.column(0).to_pylist()] == [
+            "d0",
+            "d1",
+            "d0",
+            "d1",
+            "d0",
+        ]
+        np.testing.assert_array_equal(
+            filter_by_metadata(device="d0").select_indices(store), [0, 2, 4]
+        )
+        with pytest.raises(KeyError, match="not found"):
+            store.iter_metadata_batches(["missing"])
+    with pytest.raises(RuntimeError, match="closed"):
+        store.iter_metadata_batches([])
+
+
+def test_monotonic_index_view_over_per_record_parent_reads_only_selected_rows() -> None:
+    """A sparse subset of a non-columnar source must not scan the rows it skips."""
+    from justdata.core.engine import IndexedRecordSource
+
+    reads: list[int] = []
+
+    class _CountingSource(InMemoryRecordSource):
+        def get_record_metadata(self, index: int) -> Any:
+            reads.append(index)
+            return super().get_record_metadata(index)
+
+    parent = _CountingSource(
+        records=tuple({"metadata": {"k": i % 3}} for i in range(1000)),
+        name="counting",
+        digest="counting",
+    )
+    view = IndexedRecordSource(parent, np.array([10, 500, 990]), pre_filter_digest="d")
+    np.testing.assert_array_equal(filter_by_metadata(k=0).select_indices(view), [2])
+    assert sorted(reads) == [10, 500, 990]
+    reads.clear()
+    assert dict(groupby_metadata(view, "k")).keys() == {0, 1, 2}
+    assert sorted(reads) == [10, 500, 990]
+
+
 def test_materialize_host_cache_single_host_contention_and_froze_stochastic_validation(
     tmp_path: Path,
 ) -> None:

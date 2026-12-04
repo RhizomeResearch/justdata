@@ -25,10 +25,12 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[protocols.py:ProvenanceMode]`, `[protocols.py:SourceProvenance]`, `[protocols.py:get_source_provenance]`,
   `[protocols.py:dominant_provenance_mode]`, `[protocols.py:ColumnarMetadataSource]`,
   `[protocols.py:walk_record_sources]`, `[protocols.py:release_source_handles]`, `[protocols.py:describe_source_tree]`,
-  `[protocols.py:get_record_keys]` — Source provenance (`verified`, `user_fingerprint`, `unverified`; optional
-  `provenance()`, else `source_digest()` where `None` means unverified), the optional streaming metadata protocol
-  (`metadata_column_paths`, `iter_metadata_batches`), and duck-typed source-graph helpers over optional
-  `child_sources()`, `release_handles()`, `describe_source()`, and `record_keys()` hooks.
+  `[protocols.py:get_record_keys]`, `[protocols.py:memoize_source_provenance]` — Source provenance (`verified`,
+  `user_fingerprint`, `unverified`; optional `provenance()`, else `source_digest()` where `None` means unverified), a
+  context manager that memoizes `get_source_provenance` per node (by identity, through a `ContextVar`; nested scopes
+  share the outer memo), the optional streaming metadata protocol (`metadata_column_paths`, `iter_metadata_batches`),
+  and duck-typed source-graph helpers over optional `child_sources()`, `release_handles()`, `describe_source()`, and
+  `record_keys()` hooks.
 - `[specs.py:_SerializableConfig]`, `[specs.py:_WrappedPipelineSpecMixin]`, `[specs.py:HostStage]`,
   `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`, `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]`,
   `[specs.py:coordinate_schema_fields]`, `[specs.py:get_config_field]`, `[specs.py:resolve_pipeline_spec_class]`,
@@ -60,9 +62,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[filters.py:normalize_group_keys]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
   (`MetadataFilter(predicate=...)`) pre-index metadata filters and groupings streamed batch by batch over
   `ColumnarMetadataSource` leaves with type-safe PyArrow comparisons (per child for `ConcatRecordSource`, via the parent
-  for monotonic `IndexedRecordSource`), falling back to `RecordSource.get_record_metadata` for predicates, nested keys,
-  unsupported Arrow types, and non-columnar sources, with deterministic index SHA-256 digests (`select_indices`,
-  `select_with_digest`, `digest_for_indices`, `digest`), plus shared metadata key/group normalization helpers.
+  for monotonic `IndexedRecordSource`, reading only the selected rows' metadata when the parent cannot stream), falling
+  back to `RecordSource.get_record_metadata` for predicates, nested keys, unsupported Arrow types, and non-columnar
+  sources, with deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`,
+  `digest`), plus shared metadata key/group normalization helpers.
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
   `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
@@ -139,8 +142,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[protocols.py:walk_record_sources]` yields each node once in pre-order, preferring `child_sources()` over legacy
   `.sources`/`._source`, and every core safety, backend-version, and handle-release walk goes through it.
 - **Fail-Closed Unverified Caching & Replay**: `justdata.jax.loader` and `justdata.acoustic.corruptions` read
-  `[protocols.py:get_source_provenance]` once per load; unverified sources raise
-  `CacheError("unverified_source_provenance")` with a `CachePolicy` and
+  `[protocols.py:get_source_provenance]` once per load (the loader's source setup runs under
+  `memoize_source_provenance()`, and combinator `describe_source()` hooks go through `get_source_provenance`);
+  unverified sources raise `CacheError("unverified_source_provenance")` with a `CachePolicy` and
   `ReplayError("unsupported_replay", "unverified_source_provenance")` in `load_replay_epoch`, and otherwise load with a
   warning and a `None` `source_digest`.
 - **Deterministic Random-Access Sharding, Sentinel Padding & Worker Isolation**: `[engine.py:_SlotExecuteTransform]`

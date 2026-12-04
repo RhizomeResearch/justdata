@@ -125,11 +125,30 @@ def _iter_key_chunks(
         position += batch.num_rows
 
 
+def _streams_columns(source: RecordSource) -> bool:
+    """Whether ``_iter_key_chunks`` reads at least part of ``source`` as Arrow columns."""
+    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+
+    if isinstance(source, ConcatRecordSource):
+        return any(_streams_columns(child) for child in source.sources)
+    if isinstance(source, IndexedRecordSource):
+        return source.is_monotonic and _streams_columns(source.source)
+    return (
+        isinstance(source, ColumnarMetadataSource)
+        and source.metadata_column_paths() is not None
+    )
+
+
 def _iter_indexed_chunks(
     source: Any, keys: Sequence[str], offset: int
 ) -> Iterator[_ArrowChunk | _RowsChunk]:
     indices: np.ndarray = source.indices
     if indices.size == 0:
+        return
+    if not _streams_columns(source.source):
+        # A per-record parent stream would read every row up to the last selected
+        # index; reading only the selected records is cheaper.
+        yield from _iter_row_chunks(source, offset)
         return
     for chunk in _iter_key_chunks(source.source, keys):
         chunk_rows = (

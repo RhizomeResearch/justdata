@@ -154,6 +154,53 @@ def test_unconsumed_projection_targets_warn_and_unmapped_keys_log_at_debug() -> 
     )
 
 
+def test_unconsumed_projection_targets_warn_when_child_keys_are_unknown() -> None:
+    """Explicit mapping targets are known statically even if the child's keys are not."""
+    child = InMemoryRecordSource(
+        records=tuple(
+            {
+                "img": np.full((8, 8, 3), i, dtype=np.uint8),
+                "label": np.int64(i % NUM_CLASSES),
+                "caption": f"caption {i}",
+            }
+            for i in range(2)
+        ),
+        name="keyless",
+    )
+    source = project(child, columns={"image": "img", "text": "caption"})
+    assert source.record_keys() is None
+    messages, handler = _capture_logs("WARNING")
+    try:
+        justdata.load(source, _spec(), loader_options=_options())
+    finally:
+        _remove_handler(handler)
+    assert any("Projected columns ['text'] are not consumed" in m for m in messages)
+
+
+def test_full_plans_keep_optional_mix_and_validity_inputs() -> None:
+    """AST mix partners and annotation validity masks survive input selection."""
+    from justdata.acoustic.presets import ast_esc50_16k_5s_fbank128
+    from justdata.acoustic.schema import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
+    from justdata.vision.specs import VisionSegmentationSpec
+
+    cases = [
+        (
+            ast_esc50_16k_5s_fbank128(),
+            {AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM},
+        ),
+        (VisionSegmentationSpec.from_preset("kitti_road"), {"annotation_valid_mask"}),
+    ]
+    for spec, optional in cases:
+        for mode in ("train", "eval"):
+            plan = spec.compile(mode, start_cutpoint=None)
+            select = plan.host.preprocess[0]
+            assert isinstance(select, SelectInputKeys)
+            assert list(select.accepted_keys) == sorted(select.accepted_keys)
+            assert optional <= set(select.accepted_keys)
+            sample = {key: object() for key in (*optional, "metadata", "caption")}
+            assert set(select(sample)) == {*optional, "metadata"}
+
+
 def test_select_input_keys_strip_unconsumed_keys_across_iterators_and_cache(
     tmp_path: Path,
 ) -> None:
@@ -228,11 +275,21 @@ def _counting_source() -> _CountingDigestSource:
     )
 
 
+def test_load_evaluates_each_source_digest_once() -> None:
+    """The provenance check and the descriptor tree share one digest per node."""
+    left, right = _counting_source(), _counting_source()
+    bundle = justdata.load([wrap(left), right], _spec(), loader_options=_options())
+    assert len(left.calls) == len(right.calls) == 1
+    (tree,) = bundle.config.to_dict()["source"]["descriptors"]
+    assert tree["provenance"] == "verified"
+    assert [child["provenance"] for child in tree["children"]] == ["verified"] * 2
+
+
 def test_multi_corruption_resolves_source_once_and_keeps_duplicates() -> None:
     single = _counting_source()
     justdata.load(single, _spec(), loader_options=_options())
     single_calls = len(single.calls)
-    assert single_calls >= 1
+    assert single_calls == 1
 
     shared = _counting_source()
     bundles = create_minic_datasets(
@@ -334,6 +391,33 @@ def test_cached_dcase_split_leakage_is_detected_from_executed_config(
     assert cached.config.to_dict()["cache"] is not None
     with pytest.raises(SplitLeakageError):
         compute_feature_stats(cached)
+
+
+def test_spectrogram_corruption_bundles_keep_dcase_split_lineage(
+    tmp_path: Path,
+) -> None:
+    """Bundles served from the spectrogram base cache still record the raw source."""
+    from justdata.acoustic.corruptions import create_audio_corruption_datasets
+
+    pre_filter = MetadataFilter(name="device_a", version="1", criteria={"device": "a"})
+    (bundle,) = create_audio_corruption_datasets(
+        _dcase_like_source("dev_test"),
+        dcase2025_task1_efficientat_32k_1s(),
+        corruption_types=["clipping"],
+        severity=1,
+        loader_options=_options(mode="eval"),
+        corruption_domain="spectrogram",
+        cache_dir=tmp_path,
+        pre_filter=pre_filter,
+    )
+    config = bundle.config.to_dict()
+    section = config["source"]
+    assert section["sources"] == ["_Source"]
+    (tree,) = section["descriptors"]
+    assert tree == {"kind": "dcase2025_task1", "split": "dev_test"}
+    assert config["pre_filter"]["filter"] == pre_filter.to_dict()
+    with pytest.raises(SplitLeakageError):
+        compute_feature_stats(bundle)
 
 
 def test_non_dcase_descriptors_with_test_like_split_names_are_not_guarded() -> None:

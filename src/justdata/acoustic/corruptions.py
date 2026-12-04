@@ -317,7 +317,8 @@ def _materialize_spectrogram_base(
     policy: CachePolicy,
     data_dir: str | os.PathLike[str] | None,
     pre_filter: MetadataFilter | None,
-) -> Any:
+) -> tuple[Any, _SourceSetup]:
+    """Return the cached base store and the setup of the raw source it was built from."""
     from justdata.core.protocols import release_source_handles
     from justdata.jax.loader import _prepare_source
 
@@ -340,7 +341,7 @@ def _materialize_spectrogram_base(
         cache=policy,
     )
     try:
-        return _open_or_build_spectrogram_base(
+        store = _open_or_build_spectrogram_base(
             setup,
             spec,
             base_plan,
@@ -350,6 +351,7 @@ def _materialize_spectrogram_base(
         )
     finally:
         release_source_handles(setup.raw_source)
+    return store, setup
 
 
 def _open_or_build_spectrogram_base(
@@ -611,7 +613,7 @@ def create_audio_corruption_datasets(
         output_key,
         resolved_corruptions,
     )
-    cached_store = _materialize_spectrogram_base(
+    cached_store, raw_setup = _materialize_spectrogram_base(
         source,
         spec,
         split=split,
@@ -641,6 +643,7 @@ def create_audio_corruption_datasets(
         loader_options=loader_options,
         topology=resolved_topology,
         sidecar=sidecar,
+        lineage=raw_setup,
     )
     return spec_bundles[0] if return_single else spec_bundles
 

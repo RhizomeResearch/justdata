@@ -16,18 +16,20 @@ on first use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 ## Choosing a Source
 
-| Data you have                                                   | Use                                                              | Extra    |
-| --------------------------------------------------------------- | ---------------------------------------------------------------- | -------- |
-| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                                   | none     |
-| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`                    | none     |
-| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                        | none     |
-| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`         | none     |
-| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                      | none     |
-| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                              | `[hf]`   |
-| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                          | `[tfds]` |
-| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                             | none     |
-| Content-pinned, validated snapshot of any source                | `justdata.admit_inventory(...)` + `justdata.load_inventory(...)` | none     |
-| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"dcase2025:..."` URIs            | modality |
+| Data you have                                                   | Use                                                              | Extra     |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- | --------- |
+| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                                   | none      |
+| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`                    | none      |
+| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                        | none      |
+| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`         | none      |
+| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                      | none      |
+| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                              | `[hf]`    |
+| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                          | `[tfds]`¹ |
+| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                             | none      |
+| Content-pinned, validated snapshot of any source                | `justdata.admit_inventory(...)` + `justdata.load_inventory(...)` | none      |
+| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"dcase2025:..."` URIs            | modality  |
+
+¹ `[tfds-audio]` for datasets with `Audio` features; see [`from_tfds`](#from_tfds).
 
 URIs name **catalog datasets only**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
 `zenodo:`, `wilds:` (after `import justdata.vision`), and `dcase2025:` / `dcase2025_task1` (after
@@ -118,7 +120,12 @@ esc50_fold5 = from_manifest(
   and symlinks are rejected unless `allow_external_paths=True` / `allow_symlinks=True`. Empty path cells stay `None`
   (for example optional segmentation masks).
 - Audio windows: `start_time` / `end_time` columns (seconds) are decoded as windows; the host decoder seeks to the
-  window instead of decoding the whole file.
+  window instead of decoding the whole file. `end_time` of `None` or `0.0` means "to the end of the clip".
+- Cells must be scalars or lists; nested objects (such as panoptic `segments` tables) are rejected, so build those with
+  `from_records` / `from_columns` or store them in Arrow.
+- Size: the manifest is parsed into one in-memory Arrow table. Up to a few million rows, prefer CSV/TSV (parsed by
+  Arrow's multithreaded C++ reader) over JSONL (parsed line by line in Python). For larger indexes, write sharded Arrow
+  IPC files and use `from_arrow`, which memory-maps them.
 
 ### `from_records` and `from_columns`
 
@@ -202,13 +209,35 @@ speech = from_tfds(
 ```
 
 - Reads **prepared** TFDS ArrayRecord splits by name (under `data_dir`) or builder directory; it never downloads or
-  prepares data and never imports `tensorflow`. `split` is required and supports slices.
-- Encoded `Image` and `Audio` features stay raw bytes (decoded on the host by justdata). Encoded audio carries the
-  declared sample rate as `fallback_sample_rate`, so container headers stay authoritative. Raw-PCM audio is emitted as
-  `{"array": pcm, "sampling_rate": rate}`; TFDS's 16-bit-in-`int64` PCM is range-checked into `int16`.
+  prepares data. `split` is required and supports slices.
+- Encoded `Image` features stay raw bytes, decoded on the host by justdata.
+- `Audio` features follow how the dataset stored them:
+  - `lazy_decode=True` keeps the original file. It is emitted as `{"bytes": ..., "fallback_sample_rate": rate}` and
+    decoded on the host by justdata (with its size and sample budgets); container headers stay authoritative over the
+    declared rate.
+  - The TFDS default (`lazy_decode=False`, used by catalog datasets such as `speech_commands`) stores PCM decoded at
+    preparation time. It is emitted as `{"array": pcm, "sampling_rate": rate}`; TFDS's 16-bit-in-`int64` PCM is
+    range-checked into `int16`.
 - Metadata is identity-only by default (`dataset`, `split`, `example_id`); opt scalar fields in with `metadata_columns`.
   Each such read decodes a record, so stage to Arrow for repeated filtering.
 - `tfds:<name>` resolves under `<data_dir>/tfds`.
+
+#### TensorFlow and Audio datasets
+
+TFDS can only restore `Audio` features with TensorFlow installed, so opening a dataset that has them needs the
+`[tfds-audio]` extra (without it, `from_tfds` raises `ImportError` naming the extra). Image-only and tensor datasets
+need only `[tfds]` and never import TensorFlow. With `[tfds-audio]`:
+
+- TensorFlow is the CPU-only `tensorflow-cpu` build on x86_64 Linux, which cannot use a GPU or TPU. Arm64 Linux and
+  macOS get `tensorflow`; Windows is unsupported (no `array-record` wheels).
+- TensorFlow is imported only in the process that calls `from_tfds`, once, while TFDS reads the dataset's feature
+  description (several seconds and roughly 0.5 GiB of RAM). justdata then reads records through `array_record` with
+  stand-in features that store audio as plain tensors, so no TensorFlow op ever runs, TensorFlow never initializes a
+  device, and Grain workers never import it.
+- justdata also hides GPUs and TPUs from that TensorFlow (`tf.config.set_visible_devices([], ...)`), so code that later
+  runs TensorFlow in the same process still cannot claim accelerator memory that JAX uses. If TensorFlow was already
+  initialized before `from_tfds`, its devices cannot be hidden anymore, and justdata logs a warning.
+- Do not install `tensorflow-cpu` next to a GPU `tensorflow` build: both install the same `tensorflow` package.
 
 ### `wrap`
 
@@ -236,11 +265,12 @@ source = wrap(
 Payload projection and metadata selection are separate:
 
 - **`columns` / `class_to_index` / `drop_unmapped`** reshape the record payload, on any builder or post hoc with
-  `justdata.sources.project(source, ...)` (including over `wrap(...)`, `ConcatRecordSource`, or `AdmittedInventory`).
-  `columns={"target": "source_column"}` renames in place and keeps other columns (target collisions raise `ValueError`);
-  `drop_unmapped=True` keeps only mapped columns plus `metadata`. `class_to_index` maps string labels (or lists of
-  strings) in `"label"` to `int64` and raises on unknown classes; unlabeled rows pass through. Projection never changes
-  metadata.
+  `justdata.sources.project(source, ...)`, which returns a `ProjectedRecordSource` whose `.projection` is the
+  serializable `SchemaProjection` hashed into the source digest (including over `wrap(...)`, `ConcatRecordSource`, or
+  `AdmittedInventory`). `columns={"target": "source_column"}` renames in place and keeps other columns (target
+  collisions raise `ValueError`); `drop_unmapped=True` keeps only mapped columns plus `metadata`. `class_to_index` maps
+  string labels (or lists of strings) in `"label"` to `int64` and raises on unknown classes; unlabeled rows pass
+  through. Projection never changes metadata.
 - **`metadata_columns`** is a leaf option choosing which source columns become `metadata` entries. The default retains
   scalar columns (booleans, integers, floats, strings) and skips the reserved transport keys `row_id`,
   `row_fingerprint`, `view_id`, and `view_fingerprint` with a warning. A list selects columns, a mapping renames them
@@ -284,7 +314,8 @@ replay cursor cannot be checked against an unknown source. Pass a `fingerprint` 
 adapter changes.
 
 Digests are portable: they hash relative paths, manifest bytes, Arrow footers, or dataset fingerprints, never absolute
-roots or `mtime_ns`. In-place edits that keep file sizes and footers unchanged are therefore invisible; use
+roots or `mtime_ns` (`from_records` / `from_columns` hash path cells relative to `base_dir`, or to the working directory
+when no `base_dir` is given). In-place edits that keep file sizes and footers unchanged are therefore invisible; use
 `stat_assets=True` for mutable trees, or `admit_inventory()` to pin content by SHA-256. `ExecutedConfig["source"]`
 records `provenance`, `source_digest`, and the source tree `descriptors`, and `PipelineBundle.describe()` prints them
 under `[Source]`.
@@ -340,5 +371,9 @@ end.
 - Optional backends (offline, local fixtures; CI job `sources-optional`):
   `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
   Without the variable, tests needing a missing backend are skipped.
+- TFDS `Audio` datasets (TensorFlow; CI job `sources-tfds-audio`):
+  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
 - Live upstream smoke tests (network, non-gating manual/weekly CI job `live-sources`):
-  `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`.
+  `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`. The Zenodo case runs
+  only when `JUSTDATA_LIVE_ZENODO_URI` names an archive (for example `zenodo:<record>?file=<name>`);
+  `JUSTDATA_LIVE_ZENODO_SPLIT` picks its split (default `val`).

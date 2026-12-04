@@ -1,18 +1,22 @@
 """Direct ``from_tfds(...)`` sources over prepared TFDS ArrayRecord splits.
 
-Most tests inject a minimal fake ``tensorflow_datasets`` module so they run without
-the optional backend; ``test_array_record_roundtrip`` prepares a real dataset.
+Most tests inject a minimal fake ``tensorflow_datasets`` module and fake the thin
+ArrayRecord read layer so they run without the optional backend. The
+``optional_sources`` tests prepare real datasets (TensorFlow-free), and the
+``tfds_audio`` tests prepare real Audio datasets, which needs TensorFlow.
 """
 
 from __future__ import annotations
 
 import importlib
+import io
 import os
 from pathlib import Path
 import pickle
 import sys
 import types
 from typing import Any
+import wave
 
 import numpy as np
 import pytest
@@ -44,11 +48,14 @@ class _Image:
 
 class _Audio:
     def __init__(
-        self, *, file_format: str | None = None, sample_rate: int | None = None
+        self, *, lazy_decode: bool = False, sample_rate: int | None = None
     ) -> None:
-        self.file_format = file_format
+        self.lazy_decode = lazy_decode
         self.sample_rate = sample_rate
         self.shape = (None,)
+
+    def to_json_content(self) -> Any:
+        return types.SimpleNamespace(lazy_decode=self.lazy_decode)
 
 
 class _ClassLabel:
@@ -105,12 +112,9 @@ class _Config:
         self.name = name
 
 
-class _DataSource:
+class _ExampleReader:
     def __init__(self, records: list[dict[str, Any]]) -> None:
         self._records = records
-
-    def __len__(self) -> int:
-        return len(self._records)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         return dict(self._records[index])
@@ -137,11 +141,11 @@ class _Builder:
         self.info = _Info(features, sizes, version)
         self.builder_config = None if config is None else _Config(config)
 
-    def as_data_source(self, *, split: str, decoders: Any) -> _DataSource:
+    def open_split(self, split: str, decoders: Any) -> _ExampleReader:
         self._registry.opened.append((self.data_dir, split, decoders))
         base, _, sliced = split.partition("[")
         records = self._splits[base]
-        return _DataSource(records[:1] if sliced else records)
+        return _ExampleReader(records[:1] if sliced else records)
 
 
 class _FakeTFDS:
@@ -165,6 +169,17 @@ class _FakeTFDS:
     def builder_from_files(self, name: str, **kwargs: Any) -> _Builder:
         self.from_files_calls.append((name, kwargs))
         return next(b for b in self.builders.values() if b.name == name)
+
+    def instructions(self, builder: _Builder, split: str, tfds: Any) -> tuple[Any, ...]:
+        del tfds
+        return ((builder.data_dir, split),)
+
+    def open_reader(
+        self, features_json: Any, instructions: Any, decoders: Any, tfds: Any
+    ) -> _ExampleReader:
+        del features_json, tfds
+        ((data_dir, split),) = instructions
+        return self.builders[data_dir].open_split(split, decoders)
 
 
 @pytest.fixture
@@ -190,6 +205,12 @@ def fake_tfds(monkeypatch: pytest.MonkeyPatch) -> _FakeTFDS:
     monkeypatch.setitem(
         sys.modules, "tensorflow_datasets.core.read_only_builder", read_only
     )
+    # The ArrayRecord read layer is exercised against real TFDS in the optional tests.
+    monkeypatch.setattr(tfds_module, "_stand_in_features_json", lambda f, t: None)
+    monkeypatch.setattr(
+        tfds_module, "_array_record_instructions", registry.instructions
+    )
+    monkeypatch.setattr(tfds_module, "_ExampleReader", registry.open_reader)
     return registry
 
 
@@ -197,8 +218,8 @@ def _media_features() -> _FeaturesDict:
     return _FeaturesDict(
         {
             "image": _Image(),
-            "clip": _Audio(file_format="wav", sample_rate=16_000),
-            "raw_clip": _Audio(file_format="flac"),
+            "clip": _Audio(lazy_decode=True, sample_rate=16_000),
+            "raw_clip": _Audio(lazy_decode=True),
             "pcm": _Audio(sample_rate=8_000),
             "pcm_unknown_rate": _Audio(),
             "label": _ClassLabel(["no", "yes"]),
@@ -207,7 +228,7 @@ def _media_features() -> _FeaturesDict:
             "events": _Sequence(
                 _FeaturesDict(
                     {
-                        "audio": _Audio(file_format="wav", sample_rate=8_000),
+                        "audio": _Audio(lazy_decode=True, sample_rate=8_000),
                         "kind": _ClassLabel(["a", "b", "c"]),
                     }
                 )
@@ -273,7 +294,8 @@ def test_records_open_lazily_and_reopen_after_release(
     source[0]
     source[1]
     assert len(fake_tfds.opened) == 1
-    assert fake_tfds.from_directory_calls == [builder.data_dir]
+    # Reads never reopen the builder, which would import TensorFlow for Audio datasets.
+    assert fake_tfds.from_directory_calls == []
     source.release_handles()
     source[2]
     assert len(fake_tfds.opened) == 2
@@ -289,19 +311,13 @@ def test_records_open_lazily_and_reopen_after_release(
     assert fake_tfds.opened[-1][1] == "train[:1]"
 
 
-def test_skip_decoding_is_scoped_to_encoded_media(
+def test_skip_decoding_is_scoped_to_images(
     fake_tfds: _FakeTFDS, tmp_path: Path
 ) -> None:
     builder = _add_media_builder(fake_tfds, tmp_path)
     from_tfds(builder.data_dir, split="train")[0]
     skip = _SkipDecoding()
-    assert fake_tfds.opened[0][2] == {
-        "image": skip,
-        "clip": skip,
-        "raw_clip": skip,
-        "frames": skip,
-        "events": {"audio": skip},
-    }
+    assert fake_tfds.opened[0][2] == {"image": skip, "frames": skip}
 
 
 def test_records_wrap_encoded_and_raw_audio(
@@ -369,6 +385,19 @@ def test_raw_pcm_rejects_unscalable_samples(
     source = from_tfds(tmp_path, split="train")
     with pytest.raises(ValueError, match=match):
         source[0]
+
+
+def test_lazily_stored_audio_must_read_as_file_bytes(
+    fake_tfds: _FakeTFDS, tmp_path: Path
+) -> None:
+    fake_tfds.add(
+        name="clips",
+        data_dir=os.fspath(tmp_path),
+        features=_FeaturesDict({"audio": _Audio(lazy_decode=True)}),
+        splits={"train": [{"audio": np.zeros(3, np.int16)}]},
+    )
+    with pytest.raises(TypeError, match="must read as file bytes"):
+        from_tfds(tmp_path, split="train")[0]
 
 
 def test_metadata_columns_read_scalar_features(
@@ -547,6 +576,25 @@ def test_from_tfds_rejects_metadata_feature(
         from_tfds(tmp_path, split="train")
 
 
+def test_datasets_needing_tensorflow_name_the_audio_extra(
+    fake_tfds: _FakeTFDS, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = "tensorflow"
+
+    def _restore_features(path: str) -> Any:
+        # What TFDS raises when it rebuilds an Audio feature without TensorFlow.
+        raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+
+    monkeypatch.setattr(
+        sys.modules["tensorflow_datasets"], "builder_from_directory", _restore_features
+    )
+    with pytest.raises(ImportError, match=r"justdata\[tfds-audio\]"):
+        from_tfds(tmp_path, split="train")
+    missing = "etils"
+    with pytest.raises(ModuleNotFoundError, match="etils"):
+        from_tfds(tmp_path, split="train")
+
+
 def test_missing_backend_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "tensorflow_datasets", None)
     with pytest.raises(ImportError, match=r"justdata\[tfds\]"):
@@ -624,3 +672,106 @@ def test_array_record_roundtrip(tmp_path: Path) -> None:
     clone = pickle.loads(pickle.dumps(source))
     assert clone.get_record_metadata(0)["clip_id"] == "clip-0"
     assert "tensorflow" not in sys.modules
+
+
+def _wav_bytes(pcm: np.ndarray, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(sample_rate)
+        out.writeframes(pcm.astype(np.int16).tobytes())
+    return buf.getvalue()
+
+
+def _clip_pcm(i: int) -> np.ndarray:
+    return (np.arange(160, dtype=np.int64) * (i + 1) - 200).astype(np.int16)
+
+
+@pytest.fixture(scope="module")
+def audio_dataset_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """Audio stored both ways: PCM decoded at preparation, and the original file.
+
+    TFDS registers builder classes by name, so the dataset is prepared once per module.
+    """
+    _import_optional("tensorflow")
+    tfds = _import_optional("tensorflow_datasets")
+    _import_optional("array_record")
+
+    class AudioForms(tfds.core.GeneratorBasedBuilder):
+        VERSION = tfds.core.Version("1.0.0")
+        # Nothing is downloaded; skipping the checksum lookup also avoids TFDS's
+        # undeclared importlib_resources import on Python >= 3.9.
+        url_infos = None
+
+        def _info(self) -> Any:
+            return tfds.core.DatasetInfo(
+                builder=self,
+                features=tfds.features.FeaturesDict(
+                    {
+                        "clip_id": tfds.features.Text(),
+                        "pcm": tfds.features.Audio(sample_rate=16_000),
+                        "clip": tfds.features.Audio(
+                            sample_rate=16_000, lazy_decode=True, file_format="wav"
+                        ),
+                        "nested": {
+                            "stereo": tfds.features.Audio(
+                                shape=(None, 2), dtype=np.int16, sample_rate=8_000
+                            )
+                        },
+                    }
+                ),
+            )
+
+        def _split_generators(self, dl_manager: Any) -> Any:
+            del dl_manager
+            return {"train": self._generate_examples()}
+
+        def _generate_examples(self) -> Any:
+            for i in range(3):
+                pcm = _clip_pcm(i)
+                yield (
+                    i,
+                    {
+                        "clip_id": str(i),
+                        "pcm": pcm.astype(np.int64),
+                        "clip": io.BytesIO(_wav_bytes(pcm, 16_000)),
+                        "nested": {"stereo": np.stack([pcm, -pcm], axis=-1)},
+                    },
+                )
+
+    builder = AudioForms(
+        data_dir=os.fspath(tmp_path_factory.mktemp("tfds_audio")),
+        file_format="array_record",
+    )
+    builder.download_and_prepare()
+    return os.fspath(builder.data_dir)
+
+
+@pytest.mark.tfds_audio
+def test_audio_records_follow_their_stored_form_without_running_tensorflow(
+    audio_dataset_dir: str,
+) -> None:
+    tf = _import_optional("tensorflow")
+
+    source = from_tfds(audio_dataset_dir, split="train", metadata_columns=["clip_id"])
+    for idx in range(len(source)):
+        record = source[idx]
+        pcm = _clip_pcm(int(record["metadata"]["clip_id"]))
+        assert record["pcm"]["sampling_rate"] == 16_000
+        assert record["pcm"]["array"].dtype == np.int16
+        np.testing.assert_array_equal(record["pcm"]["array"], pcm)
+        assert record["clip"] == {
+            "bytes": _wav_bytes(pcm, 16_000),
+            "fallback_sample_rate": 16_000,
+        }
+        stereo = record["nested"]["stereo"]
+        assert stereo["sampling_rate"] == 8_000
+        np.testing.assert_array_equal(stereo["array"], np.stack([pcm, -pcm], -1))
+
+    from tensorflow.python.eager import context
+
+    # A TensorFlow op would initialize its runtime, and with it every visible device.
+    assert context.context()._context_handle is None
+    assert tf.config.get_visible_devices("GPU") == []
+    assert tf.config.get_visible_devices("TPU") == []

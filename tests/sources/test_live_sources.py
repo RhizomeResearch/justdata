@@ -111,5 +111,5 @@ def test_live_zenodo_uri(tmp_path: Path) -> None:
             global_batch_size=4, mode="eval", seed=0, num_workers=0
         ),
     )
-    with bundle.iter_host() as host_it:
-        assert next(host_it)["image"].shape[0] == 4
+    with bundle.iter_ready() as ready_it:
+        assert next(ready_it)["image"].shape[0] == 4

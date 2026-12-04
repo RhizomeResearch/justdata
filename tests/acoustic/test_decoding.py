@@ -87,6 +87,81 @@ def test_audio_decoder_enforces_max_samples_budget(tmp_path, write_wav_file):
         decoder.decode_file(path)
 
 
+@pytest.mark.parametrize(
+    "transform",
+    [
+        pytest.param(
+            PreprocessWaveformTransform(
+                target_sample_rate=16000, channel_strategy="keep", max_samples=32
+            ),
+            id="PreprocessWaveformTransform",
+        ),
+        pytest.param(
+            AdaptAcousticRecordTransform(max_samples=32),
+            id="AdaptAcousticRecordTransform",
+        ),
+    ],
+)
+@pytest.mark.parametrize("payload_key", ["waveform", "audio"])
+def test_in_memory_audio_arrays_respect_the_sample_budget(transform, payload_key):
+    """Arrays from HF, TFDS raw PCM, or wrap() share the decoded-audio budget."""
+    audio = np.zeros(33, dtype=np.float32)
+    payload = audio if payload_key == "waveform" else {"array": audio}
+    sample = {payload_key: payload, "sample_rate": 16000}
+
+    with pytest.raises(ValueError, match="exceeding the budget of 32 samples"):
+        transform(sample)
+
+    sample[payload_key] = (
+        audio[:32] if payload_key == "waveform" else {"array": audio[:32]}
+    )
+    assert transform(sample)["waveform"].shape[0] == 32
+
+
+def test_windowed_audio_end_of_zero_means_open_ended():
+    """Float window columns encode an open end as 0.0 (DCASE manifests rely on it)."""
+    from justdata.acoustic.host.adapters import resolve_audio_window
+
+    assert resolve_audio_window(None, None) is None
+    assert resolve_audio_window(0.0, 0.0) is None
+    assert resolve_audio_window(2.0, 0.0) == (2.0, None)
+    assert resolve_audio_window(None, 1.5) == (0.0, 1.5)
+    with pytest.raises(ValueError, match="greater than"):
+        resolve_audio_window(2.0, 1.0)
+    with pytest.raises(ValueError, match="greater than"):
+        resolve_audio_window(1.0, 1.0)
+
+
+def test_pyav_window_decoding_bounds_preroll_discards(tmp_path, write_wav_file):
+    """A seek lands on the packet before the window; its discarded head is capped."""
+    pytest.importorskip("av")
+    rate = 16000
+    path = write_wav_file(
+        tmp_path / "ramp.wav", np.arange(2 * rate, dtype=np.int16), sample_rate=rate
+    )
+    # 8001 is not packet-aligned, so the decode must discard part of a packet.
+    window = (8001 / rate, 12001 / rate)
+    kwargs = {
+        "label": "ramp.wav",
+        "max_samples": 2 * rate,
+        "desired_channels": None,
+        "window": window,
+        "fallback_sample_rate": None,
+    }
+
+    waveform, sr = decoding._decode_av_window(
+        path, max_preroll_samples=2 * rate, **kwargs
+    )
+    assert int(sr) == rate
+    assert waveform.shape == (4000, 1)
+    np.testing.assert_allclose(
+        waveform[[0, -1], 0] * 32768.0, [8001.0, 12000.0], atol=0.5
+    )
+
+    with pytest.raises(ValueError, match="pre-roll"):
+        decoding._decode_av_window(path, max_preroll_samples=0, **kwargs)
+
+
 def test_decoded_audio_budget_is_256_mib_of_float32_samples():
     assert MAX_DECODED_AUDIO_SAMPLES * 4 == MAX_DECODED_AUDIO_BYTES == 256 * 1024**2
 

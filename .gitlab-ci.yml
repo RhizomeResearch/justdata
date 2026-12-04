@@ -53,6 +53,16 @@ sources-optional:
   script:
     - uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py
 
+# TFDS Audio datasets need TensorFlow (tfds-audio extra). A separate job keeps the job
+# above proving that the plain tfds extra stays TensorFlow-free.
+sources-tfds-audio:
+  stage: test
+  image: ghcr.io/astral-sh/uv:0.11.16-python3.12-trixie-slim@sha256:438bad5bb636f6cc60765ed25f294c74dd896e6d14b2093c3467a37b5d03a78a
+  variables:
+    JUSTDATA_REQUIRE_OPTIONAL_SOURCES: "1"
+  script:
+    - uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py
+
 live-sources:
   stage: test
   image: ghcr.io/astral-sh/uv:0.11.16-python3.12-trixie-slim@sha256:438bad5bb636f6cc60765ed25f294c74dd896e6d14b2093c3467a37b5d03a78a

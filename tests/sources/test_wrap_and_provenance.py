@@ -426,3 +426,79 @@ def test_preflight_rejects_closures_and_framework_datasets(tmp_path: Path) -> No
     mixed = ConcatRecordSource([from_folder(tmp_path), wrap(framework_dataset)])
     with pytest.raises(RuntimeError, match="torch"):
         preflight_worker_source(mixed, num_workers=2)
+
+
+def test_cache_warmed_without_workers_serves_worker_loads_of_framework_datasets(
+    tmp_path: Path,
+) -> None:
+    """A ``num_workers=0`` cache warm lets a torch-backed dataset train with workers."""
+    import justdata
+    from justdata.core.cache import CachePolicy
+    from justdata.core.specs import LoaderOptions
+    import justdata.vision  # noqa: F401
+    from justdata.vision.specs import VisionClassificationSpec
+
+    framework_dataset = type(
+        "Dataset",
+        (_TupleDataset,),
+        {"__module__": "torch.utils.data.dataset"},
+    )(
+        [
+            {"image": np.full((8, 8, 3), i * 40, np.uint8), "label": i % 2}
+            for i in range(4)
+        ]
+    )
+    source = wrap(framework_dataset, fingerprint="toy-v1")
+    spec = VisionClassificationSpec.from_preset("cifar").replace(num_classes=2)
+    policy = CachePolicy(
+        tmp_path / "cache",
+        cutpoint="host_preprocessed",
+        max_bytes=16 * 1024**2,
+        max_examples=16,
+    )
+
+    def options(num_workers: int) -> LoaderOptions:
+        return LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            seed=0,
+            num_workers=num_workers,
+            metadata_mode="numeric_only",
+        )
+
+    with pytest.raises(RuntimeError, match="torch"):
+        justdata.load(source, spec, loader_options=options(2))
+    justdata.load(source, spec, loader_options=options(0), cache=policy)
+    bundle = justdata.load(source, spec, loader_options=options(2), cache=policy)
+    assert bundle.config.to_dict()["cache"] is not None
+    assert type(bundle._source).__name__ == "ArrowRecordStore"
+
+
+@pytest.mark.parametrize(
+    ("image", "match"),
+    [
+        (np.array([[[0.0, np.nan, 1.0]]], np.float32), "NaN or Inf"),
+        (np.array([[[0.0, np.inf, 1.0]]], np.float32), "NaN or Inf"),
+        (np.array([[[-0.5, 0.0, 1.0]]], np.float32), r"outside \[0, 255\]"),
+        (np.array([[[0.0, 255.5, 1.0]]], np.float32), r"outside \[0, 255\]"),
+        (np.array([[[-1, 0, 1]]], np.int16), r"outside \[0, 255\]"),
+    ],
+)
+def test_normalize_rgb_array_rejects_values_it_would_clip(
+    image: np.ndarray, match: str
+) -> None:
+    """Pre-normalized tensors must fail instead of silently clipping to [0, 255]."""
+    from justdata.vision.host.decode import normalize_rgb_array
+
+    with pytest.raises(ValueError, match=match):
+        normalize_rgb_array(image)
+
+
+def test_normalize_rgb_array_scales_unit_floats_and_keeps_uint8() -> None:
+    from justdata.vision.host.decode import normalize_rgb_array
+
+    unit = normalize_rgb_array(np.array([[[0.0, 0.5, 1.0]]], np.float32))
+    np.testing.assert_array_equal(unit, [[[0, 127, 255]]])
+    assert unit.dtype == np.uint8
+    wide = normalize_rgb_array(np.array([[[0.0, 2.0, 255.0]]], np.float64))
+    np.testing.assert_array_equal(wide, [[[0, 2, 255]]])

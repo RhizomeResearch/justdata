@@ -57,7 +57,9 @@ flowchart TD
     `ReplayEpoch`, `create_corruption_datasets`, and the `sources` submodule.
   - `[corruptions.py:create_corruption_datasets]`: Modality dispatcher (`"vision"` ->
     `justdata.vision.minic.create_minic_datasets`, `"acoustic"` ->
-    `justdata.acoustic.corruptions.create_audio_corruption_datasets`) returning `PipelineBundle | list[PipelineBundle]`.
+    `justdata.acoustic.corruptions.create_audio_corruption_datasets`) returning `PipelineBundle | list[PipelineBundle]`;
+    takes `(modality, source, spec, *, split=None, corruption_types, loader_options, ...)` like the other loaders, with
+    `source` a URI, a `RecordSource`, or a homogeneous sequence of either.
   - `[_lazy.py:bind_lazy_exports]`: Shared internal PEP 562 `__getattr__`/`__dir__` helper backing lazy package facades
     across `justdata`, `justdata.core`, `justdata.sources`, `justdata.vision`, `justdata.vision.host`,
     `justdata.vision.host.sources`, `justdata.acoustic`, `justdata.acoustic.host`, and `justdata.acoustic.host.sources`.

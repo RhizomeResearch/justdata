@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
@@ -99,8 +101,46 @@ def dominant_provenance_mode(modes: Iterable[ProvenanceMode]) -> ProvenanceMode:
     return max(modes, key=order.index, default=order[0])
 
 
+# Source graph nodes already evaluated inside ``memoize_source_provenance()``, keyed by
+# id(); each entry keeps the node alive so its id cannot be reused within the scope.
+_PROVENANCE_MEMO: ContextVar[
+    dict[int, tuple[RecordSource, SourceProvenance]] | None
+] = ContextVar("justdata_provenance_memo", default=None)
+
+
+@contextmanager
+def memoize_source_provenance() -> Generator[None]:
+    """Evaluate each source's provenance at most once within the ``with`` block.
+
+    Combinator digests hash their children's digests, and descriptor trees report each
+    node's mode, so one ``load()`` would otherwise recompute leaf digests per tree level
+    (an ``O(N)`` stat walk for ``stat_assets=True`` leaves). Nested scopes reuse the
+    outer memo.
+    """
+    if _PROVENANCE_MEMO.get() is not None:
+        yield
+        return
+    token = _PROVENANCE_MEMO.set({})
+    try:
+        yield
+    finally:
+        _PROVENANCE_MEMO.reset(token)
+
+
 def get_source_provenance(source: RecordSource) -> SourceProvenance:
     """Return ``source.provenance()`` or derive provenance from ``source_digest()``."""
+    memo = _PROVENANCE_MEMO.get()
+    if memo is not None:
+        hit = memo.get(id(source))
+        if hit is not None and hit[0] is source:
+            return hit[1]
+    provenance = _evaluate_source_provenance(source)
+    if memo is not None:
+        memo[id(source)] = (source, provenance)
+    return provenance
+
+
+def _evaluate_source_provenance(source: RecordSource) -> SourceProvenance:
     provenance_fn = getattr(source, "provenance", None)
     if callable(provenance_fn):
         provenance = provenance_fn()
@@ -478,6 +518,7 @@ __all__ = [
     "dominant_provenance_mode",
     "get_record_keys",
     "get_source_provenance",
+    "memoize_source_provenance",
     "release_source_handles",
     "walk_record_sources",
 ]

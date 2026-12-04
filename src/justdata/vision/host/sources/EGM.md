@@ -17,6 +17,8 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
   verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
   scanning each split via `justdata.sources.from_folder(layout="class_folders")` against the archive-wide vocabulary.
+  The empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is
+  reported as empty.
 
 ## Invariants
 

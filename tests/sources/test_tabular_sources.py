@@ -623,6 +623,63 @@ def test_arrow_table_provenance_requires_fingerprint() -> None:
         from_arrow_table({"x": [1]})
 
 
+def test_struct_cells_keep_numeric_field_dtypes_across_sliced_tables() -> None:
+    """Struct fields extract like top-level columns, honoring the parent's offset."""
+    segments = pa.array(
+        [
+            {"ids": [0], "crowd": [False]},
+            {"ids": [1, 2], "crowd": [True, False]},
+            None,
+        ],
+        pa.struct([("ids", pa.list_(pa.int32())), ("crowd", pa.list_(pa.bool_()))]),
+    )
+    table = pa.table({"segments": segments, "y": [0, 1, 2]}).slice(1)
+    source = from_arrow_table(table, fingerprint="structs-v1")
+    cell = source[0]["segments"]
+    assert cell["ids"].dtype == np.int32
+    np.testing.assert_array_equal(cell["ids"], [1, 2])
+    np.testing.assert_array_equal(cell["crowd"], [True, False])
+    assert source[1]["segments"] is None
+
+
+def test_in_memory_builders_reject_zero_column_inputs() -> None:
+    with pytest.raises(ValueError, match="At least one column"):
+        from_arrow_table(pa.table({}), fingerprint="v1")
+    with pytest.raises(ValueError, match="At least one column"):
+        from_columns({})
+
+
+def test_records_digest_is_independent_of_the_mount_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same relative records hash equally wherever the dataset tree is mounted."""
+    records = [{"path": "img/a.png", "label": 0}, {"path": "img/b.png", "label": 1}]
+    roots = [tmp_path / "host_a" / "data", tmp_path / "host_b" / "mnt" / "data"]
+    for root in roots:
+        _touch(root / "img" / "a.png")
+        _touch(root / "img" / "b.png")
+
+    digests = {
+        from_records(records, path_columns=["path"], base_dir=root).source_digest()
+        for root in roots
+    }
+    assert len(digests) == 1
+
+    # Without base_dir, relative cells resolve against the working directory.
+    cwd_digests = set()
+    for root in roots:
+        monkeypatch.chdir(root)
+        cwd_digests.add(from_records(records, path_columns=["path"]).source_digest())
+    assert len(cwd_digests) == 1
+
+    # Paths still differ by content: another file name changes the digest.
+    other = [{"path": "img/b.png", "label": 0}, {"path": "img/b.png", "label": 1}]
+    assert (
+        from_records(other, path_columns=["path"], base_dir=roots[0]).source_digest()
+        not in digests
+    )
+
+
 def test_records_digest_is_memoized_and_content_addressed(tmp_path: Path) -> None:
     path = _touch(tmp_path / "a.png")
     source = from_records([{"path": os.fspath(path), "y": 1}], path_columns=["path"])

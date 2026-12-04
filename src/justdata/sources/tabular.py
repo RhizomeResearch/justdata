@@ -85,6 +85,15 @@ def _schema_entries(schema: pa.Schema) -> list[list[str]]:
     return [[field.name, str(field.type)] for field in schema]
 
 
+def _digest_path(path: Any, root: str) -> Any:
+    """Hash a resolved path cell relative to ``root`` so the digest survives remounts."""
+    if not isinstance(path, str):
+        return path
+    if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+        return Path(os.path.relpath(path, root)).as_posix()
+    return path
+
+
 def _stat_entry(path: str, root: str | None) -> list[Any]:
     if root is not None:
         try:
@@ -121,6 +130,7 @@ class TabularRecordSource:
         stat_assets: bool = False,
         digest_header: Mapping[str, Any] | None = None,
         digest_row_columns: Sequence[str] = (),
+        digest_path_root: str | None = None,
         fingerprint: str | None = None,
     ) -> None:
         if not isinstance(table, pa.Table):
@@ -167,6 +177,7 @@ class TabularRecordSource:
         self._stat_assets = require_bool(stat_assets, name="stat_assets")
         self._digest_header = dict(digest_header or {})
         self._digest_rows = tuple(digest_row_columns)
+        self._digest_path_root = digest_path_root
         self._fingerprint = fingerprint
         self._has_example_id = _EXAMPLE_ID in self._positions
         self._memo_digest: str | None = None
@@ -277,10 +288,23 @@ class TabularRecordSource:
     def _iter_digest_rows(self) -> Iterable[Any]:
         if not self._digest_rows:
             return
+        root = self._digest_path_root
+        relative = (
+            frozenset()
+            if root is None
+            else frozenset(self._path_columns) & frozenset(self._digest_rows)
+        )
         table = self.table.select(list(self._digest_rows))
         for batch in table.to_batches(max_chunksize=_DIGEST_ROW_CHUNK):
             for row in batch.to_pylist():
-                yield [_digest_value(row[name]) for name in self._digest_rows]
+                yield [
+                    _digest_value(
+                        _digest_path(row[name], root)
+                        if root is not None and name in relative
+                        else row[name]
+                    )
+                    for name in self._digest_rows
+                ]
 
     def _iter_stat_entries(self) -> Iterable[Any]:
         for name in self._path_columns:
@@ -349,6 +373,7 @@ def _make_leaf(
     stat_assets: bool = False,
     digest_header: Mapping[str, Any] | None = None,
     digest_row_columns: Sequence[str] = (),
+    digest_path_root: str | None = None,
     fingerprint: str | None = None,
     payload_columns: Sequence[str] | None = None,
 ) -> TabularRecordSource:
@@ -371,6 +396,7 @@ def _make_leaf(
         stat_assets=stat_assets,
         digest_header=header,
         digest_row_columns=digest_row_columns,
+        digest_path_root=digest_path_root,
         fingerprint=fingerprint,
     )
 
@@ -1064,6 +1090,9 @@ def _python_table_source(
             "allow_external_paths": allow_external_paths,
         },
         digest_row_columns=tuple(table.schema.names),
+        # Relative cells resolve against base_dir (else the working directory), so
+        # hashing them relative to that root keeps the digest mount-independent.
+        digest_path_root=os.path.abspath(base) if base is not None else os.getcwd(),
     )
 
 
@@ -1181,6 +1210,8 @@ def from_arrow_table(
         raise TypeError(
             f"from_arrow_table requires a pyarrow.Table; got {type(table).__name__}."
         )
+    if table.num_columns == 0:
+        raise ValueError("At least one column is required.")
     fingerprint = validate_fingerprint(fingerprint)
     require_str(dataset_name, name="dataset_name")
     require_str(split, name="split")

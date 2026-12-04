@@ -1,0 +1,85 @@
+# `justdata.sources`
+
+## Overview
+
+Modality-neutral, JAX-, SciPy-, TensorFlow-, and PyTorch-free `RecordSource` builders for local folders, CSV/TSV/JSONL
+manifests, in-memory records/columns/`pyarrow.Table`s, sharded Arrow IPC files, Hugging Face `datasets.Dataset`s, and
+prepared TFDS ArrayRecord splits, plus the `wrap(...)` escape hatch and `project(...)` payload projection. Sources emit
+undecoded payloads (paths, raw media bytes) and a `"metadata"` dict; modality `HostStage.preprocess` decoders own media
+decoding.
+
+## Interface
+
+- `[__init__.py:__all__]` — PEP 562 lazy facade (`justdata._lazy.bind_lazy_exports`); importing `justdata.sources` loads
+  no submodule, `pyarrow`, `datasets`, or `tensorflow_datasets`. Also exposed lazily as `justdata.sources`.
+- `[tabular.py:from_folder]`, `[tabular.py:from_manifest]`, `[tabular.py:from_records]`, `[tabular.py:from_columns]`,
+  `[tabular.py:from_arrow_table]` — Build `[tabular.py:TabularRecordSource]` over an immutable in-memory `pa.Table`
+  (`O(log num_batches)` row lookup; numeric/bool list cells extracted as zero-copy NumPy arrays).
+  - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
+    `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
+    when `split` is set, or sorted class directories.
+  - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns and JSONL via
+    streaming `json.loads` with a deterministic type-promotion lattice; path columns (explicit or inferred from
+    `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir` (default: the manifest's directory).
+- `[arrow.py:from_arrow]`, `[arrow.py:ArrowIPCRecordSource]` — Uncompressed Arrow IPC file shards (path, sorted glob, or
+  sequence) indexed once at construction; records read through a per-process LRU handle pool (`max_open_shards`,
+  `pa.memory_map` or `OSFile` with `mmap=False`); `release_handles()` / `close()`.
+- `[wrapping.py:wrap]`, `[wrapping.py:WrappedRecordSource]` — Adapt any `__len__`/`__getitem__` object via `keys`, a
+  picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata; duck-typed CPU tensors
+  become NumPy arrays.
+- `[mapping.py:project]`, `[mapping.py:SchemaProjection]`, `[mapping.py:ProjectedRecordSource]` — Rename/fan-out
+  (`columns={target: source}`), `drop_unmapped`, and `class_to_index` string-label mapping to `int64`; every builder's
+  `columns`/`class_to_index`/`drop_unmapped` kwargs route through `[mapping.py:maybe_project]`.
+- `[hf.py:from_hf]`, `[hf.py:HFRecordSource]` — Map-style `datasets.Dataset` (or repository name + `split` loaded into
+  `<data_dir>/hf`) with every decodable feature recursively cast to `decode=False`; metadata reads Arrow through the
+  active `_indices` mapping.
+- `[tfds.py:from_tfds]`, `[tfds.py:TFDSRecordSource]` — Prepared TFDS split by name (under `data_dir`) or builder
+  directory; `SkipDecoding` for `Image` and encoded `Audio`, raw-PCM `Audio` emitted as `{"array", "sampling_rate"}`.
+- `[uris.py:register_builtin_uri_loaders]` — Registers `hf:` (`?config=`, `?revision=`) and `tfds:` loaders with
+  `exist_ok=True`; not invoked on import.
+- `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat` aliases, `DEFAULT_MEDIA_EXTENSIONS`,
+  `PathGuard`, and leaf `metadata_columns` resolution.
+
+## Invariants
+
+- **Import Firewall**: Modules import only `justdata.core` (never `justdata.jax`, modality packages, `jax`, `scipy`,
+  `grain`, `torch`, or `tensorflow`); `datasets` is imported lazily inside `hf.py` builders and `tensorflow_datasets`
+  lazily inside `tfds.py` (`tests/test_import_firewall.py`).
+- **Metadata Contract**: Every record carries `metadata` with `dataset`, `split`, and `example_id` (tabular, Arrow, and
+  HF leaves use a non-null `example_id` column when present, else the record index); Arrow shards add `path` and
+  media-bearing HF datasets add `filename`. `metadata_columns=None` auto-includes primitive scalar columns (skipping
+  `RESERVED_METADATA_KEYS` with one warning each); explicit lists/mappings may rename reserved columns and opt in binary
+  IDs (`<= 256 B`, UTF-8). Columnar leaves implement `ColumnarMetadataSource` and expose identity keys in
+  `metadata_column_paths()` so `MetadataFilter` and `groupby_metadata` scan Arrow batches without reading payloads. A
+  `"metadata"` payload column is rejected.
+- **Path Safety**: Folder scans skip dotfiles and reject symlinks unless `allow_symlinks=True` (then confined to
+  `root`). `PathGuard` rejects symlinked leaves unconditionally (and symlinked directories below `base_dir`) unless
+  `allow_symlinks=True`, and paths escaping a set `base_dir` unless `allow_external_paths=True`.
+- **Provenance**: Folder, manifest, records/columns, Arrow IPC, HF (with `_fingerprint`), and TFDS leaves are
+  `"verified"`; `from_arrow_table` is `"unverified"` without a non-empty `fingerprint` (`"user_fingerprint"` with one).
+  `wrap` is `"user_fingerprint"` with `fingerprint`, otherwise inherits a wrapped `RecordSource`'s mode unless an
+  `adapter`/`metadata_fn` makes it `"unverified"`; projections inherit their child's mode. Digests exclude host-local
+  roots (relative keys, manifest bytes, Arrow footers; TFDS omits `data_dir`); structural digests are memoized and
+  `stat_assets=True` re-stats files on every call.
+- **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
+  streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
+  (`StorageError("unsupported_v1_format")`) are rejected; `mmap=False` with `drop_unmapped=True` reads only mapped
+  payload and metadata columns.
+- **Undecoded Media**: HF media features are always `decode=False` (zero `torchcodec`); custom-formatted, transform-
+  wrapped, column-subsetted, streaming, and `DatasetDict` inputs are rejected. TFDS `int64` PCM is range-checked into
+  `int16`; other non-native PCM dtypes raise `ValueError`.
+
+## Side Effects
+
+- `from_hf("<repo>", split=...)` downloads into `source_cache_dir(data_dir, "hf")`; `from_tfds` reads prepared splits
+  only (no downloads or preparation).
+- `ArrowIPCRecordSource` and `TFDSRecordSource` hold OS handles after record reads until `release_handles()` (called by
+  `justdata.core.protocols.release_source_handles`, `MetadataFilter.select_indices`, and `groupby_metadata`).
+- `register_builtin_uri_loaders()` mutates the process-global `justdata.core.sources` loader registry.
+
+## Verification
+
+- Run:
+  `uv run pytest tests/sources/test_tabular_sources.py tests/sources/test_arrow_sources.py tests/sources/test_wrap_and_provenance.py tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/test_import_firewall.py`
+- Real TFDS ArrayRecord roundtrip (`optional_sources`):
+  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra tfds pytest tests/sources/test_tfds_source.py`

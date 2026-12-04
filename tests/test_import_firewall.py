@@ -23,7 +23,10 @@ SRC_JUSTDATA_DIR = REPO_ROOT / "src" / "justdata"
 CORE_DIR = SRC_JUSTDATA_DIR / "core"
 
 BANNED_REPO_IMPORTS = {"tensorflow", "torch", "torchcodec"}
-OPTIONAL_LAZY_TFDS_MODULE = "src/justdata/vision/host/sources/tfds.py"
+# The legacy vision module stays allowed until the modality TFDS source is removed.
+OPTIONAL_LAZY_TFDS_MODULES = frozenset(
+    {"src/justdata/sources/tfds.py", "src/justdata/vision/host/sources/tfds.py"}
+)
 BANNED_HOST_IMPORTS = {"jax", "jaxlib", "scipy"}
 FORBIDDEN_WORKER_MODULES = (
     "justdata.jax",
@@ -90,9 +93,12 @@ def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> No
             violations.append(f"{rel}: {bad}")
         if "tensorflow_datasets" in top_roots:
             violations.append(f"{rel}: top-level tensorflow_datasets import")
-        elif "tensorflow_datasets" in all_roots and rel != OPTIONAL_LAZY_TFDS_MODULE:
+        elif (
+            "tensorflow_datasets" in all_roots and rel not in OPTIONAL_LAZY_TFDS_MODULES
+        ):
             violations.append(
-                f"{rel}: tensorflow_datasets only allowed lazily in {OPTIONAL_LAZY_TFDS_MODULE}"
+                f"{rel}: tensorflow_datasets only allowed lazily in "
+                f"{sorted(OPTIONAL_LAZY_TFDS_MODULES)}"
             )
     assert not violations, (
         "Forbidden legacy ML framework imports found under src/justdata/:\n"
@@ -470,8 +476,14 @@ def test_geometry_pad_mode_codes_cover_pad_mode() -> None:
 
 
 def test_core_acyclic_from_jax_and_modalities() -> None:
-    """Dependency DAG is strictly acyclic: core never imports jax/modalities; jax never imports modalities."""
-    forbidden_core_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
+    """Dependency DAG is strictly acyclic: core never imports sources/jax/modalities;
+    sources never import jax/modalities; jax never imports modalities."""
+    forbidden_core_prefixes = (
+        "justdata.jax",
+        "justdata.sources",
+        "justdata.vision",
+        "justdata.acoustic",
+    )
     for path in sorted(CORE_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
         mods = _iter_imported_modules(tree)
@@ -483,6 +495,28 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
         assert not leaked, (
             f"{path.relative_to(REPO_ROOT)} violates core acyclicity: {leaked}"
         )
+
+    sources_dir = SRC_JUSTDATA_DIR / "sources"
+    forbidden_sources_prefixes = (
+        "justdata.jax",
+        "justdata.vision",
+        "justdata.acoustic",
+    )
+    sources_imports_core = False
+    for path in sorted(sources_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        mods = _iter_imported_modules(tree)
+        if any(m.startswith("justdata.core.") for m in mods):
+            sources_imports_core = True
+        leaked = sorted(
+            m
+            for m in mods
+            if any(m == p or m.startswith(f"{p}.") for p in forbidden_sources_prefixes)
+        )
+        assert not leaked, (
+            f"{path.relative_to(REPO_ROOT)} violates sources acyclicity: {leaked}"
+        )
+    assert sources_imports_core
 
     jax_dir = SRC_JUSTDATA_DIR / "jax"
     forbidden_jax_prefixes = ("justdata.vision", "justdata.acoustic")
@@ -507,6 +541,7 @@ def test_static_ast_host_firewall() -> None:
     """Host and eager modality modules never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
     host_dirs = [
         CORE_DIR,
+        SRC_JUSTDATA_DIR / "sources",
         SRC_JUSTDATA_DIR / "vision" / "host",
         SRC_JUSTDATA_DIR / "acoustic" / "host",
     ]
@@ -555,6 +590,12 @@ def test_static_ast_host_firewall() -> None:
             "justdata.core._storage, justdata.core.inventory, justdata.core.cache, "
             "justdata.core.replay, justdata.core.engine"
         ),
+        "import justdata.sources",
+        (
+            "import justdata.sources.arrow, justdata.sources.hf, justdata.sources.mapping, "
+            "justdata.sources.tabular, justdata.sources.tfds, justdata.sources.uris, "
+            "justdata.sources.wrapping"
+        ),
         "import justdata.vision",
         "import justdata.vision.pipelines",
         "import justdata.vision.host",
@@ -578,6 +619,25 @@ def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
         "    ) if m in sys.modules\n"
         "]\n"
         "assert not leaked, f'Leaked modules into host process: {leaked}'\n"
+    )
+    proc = _run_python_subprocess(code)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_sources_import_loads_no_backend_and_registers_catalog_uris() -> None:
+    """``justdata.sources`` imports no backend; catalog URI registration is idempotent."""
+    code = (
+        "import sys\n"
+        "import justdata.sources\n"
+        "from justdata.sources.uris import register_builtin_uri_loaders\n"
+        "from justdata.core.sources import list_source_prefixes\n"
+        "register_builtin_uri_loaders()\n"
+        "register_builtin_uri_loaders()\n"
+        "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
+        "leaked = [m for m in ('pyarrow', 'datasets', 'tensorflow_datasets', 'grain', "
+        "'jax', 'scipy', 'PIL', 'cv2', 'soundfile', 'soxr', 'av', 'torch', 'tensorflow', "
+        "'justdata.vision', 'justdata.acoustic', 'justdata.jax') if m in sys.modules]\n"
+        "assert not leaked, f'Leaked modules: {leaked}'\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -609,8 +669,9 @@ def test_top_level_lazy_exports_resolve_cleanly() -> None:
         "import justdata\n"
         "for name in ('admit_inventory', 'open_inventory', 'load', 'load_inventory', "
         "'load_replay_epoch', 'compute_feature_stats', 'PipelineBundle', 'ReplayEpoch', "
-        "'create_corruption_datasets'):\n"
+        "'create_corruption_datasets', 'sources'):\n"
         "    assert getattr(justdata, name) is not None, name\n"
+        "assert callable(justdata.sources.from_folder)\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr

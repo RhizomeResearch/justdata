@@ -1,0 +1,1211 @@
+"""Immutable ``pyarrow.Table``-backed sources: folders, manifests, records, and tables."""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+import csv
+import hashlib
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+from typing import Any, Literal, get_args
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as _pc
+import pyarrow.csv as pa_csv
+
+from justdata.core.protocols import ProvenanceMode, SourceProvenance
+from justdata.core.sources import (
+    normalize_record_index,
+    root_relative_stat_entry,
+    stream_sha256_entries,
+)
+from justdata.sources._types import (
+    IDENTITY_METADATA_KEYS,
+    METADATA_KEY,
+    FolderExtensions,
+    FolderLayout,
+    ManifestFormat,
+    PathGuard,
+    arrow_cell_value,
+    constant_string_column,
+    example_id_column,
+    example_id_value,
+    is_hidden_name,
+    metadata_batch_column,
+    metadata_cell_value,
+    normalize_extensions,
+    require_bool,
+    require_str,
+    resolve_metadata_columns,
+    validate_fingerprint,
+    validate_literal,
+    validate_split_name,
+)
+from justdata.sources.mapping import maybe_project
+
+# Arrow generates most compute kernels at import time, so static checkers cannot see them.
+pc: Any = _pc
+
+TabularSourceKind = Literal["folder", "manifest", "records", "columns", "arrow_table"]
+
+_EXAMPLE_ID = "example_id"
+_DIGEST_ROW_CHUNK = 4096
+_STANDARD_SPLIT_NAMES = ("train", "val", "test", "dev", "eval")
+_CANONICAL_PATH_KEYS = ("path", "image", "mask", "panoptic_mask", "audio")
+_DEFAULT_STRING_COLUMNS = ("id", "example_id", "clip_id", "source_id", "filename")
+_MANIFEST_SUFFIX_FORMATS: dict[str, ManifestFormat] = {
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".tab": "tsv",
+    ".jsonl": "jsonl",
+}
+
+
+def _digest_value(value: Any) -> Any:
+    """Map an Arrow ``to_pylist`` cell onto canonical-JSON-safe digest content."""
+    if isinstance(value, (bytes, bytearray)):
+        return {"bytes_sha256": hashlib.sha256(value).hexdigest()}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"float": repr(value)}
+    if isinstance(value, Mapping):
+        return {str(k): _digest_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_digest_value(v) for v in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return {"repr": f"{type(value).__name__}:{value!s}"}
+
+
+def _schema_entries(schema: pa.Schema) -> list[list[str]]:
+    return [[field.name, str(field.type)] for field in schema]
+
+
+def _stat_entry(path: str, root: str | None) -> list[Any]:
+    if root is not None:
+        try:
+            rel, size, mtime_ns = root_relative_stat_entry(Path(path), Path(root))
+            return [rel, size, mtime_ns]
+        except ValueError:
+            pass
+    st = os.stat(path)
+    return [path, int(st.st_size), int(st.st_mtime_ns)]
+
+
+class TabularRecordSource:
+    """Random-access ``RecordSource`` over an immutable in-memory ``pyarrow.Table``.
+
+    Cells are read zero-copy per record batch in ``O(log num_batches)``; metadata
+    columns stream as Arrow batches for ``MetadataFilter``. Every record carries
+    ``metadata`` with ``dataset``, ``split``, ``example_id`` (the non-null
+    ``example_id`` column, else the row index), and the resolved metadata columns.
+    The structural digest is memoized; ``stat_assets=True`` also stats every path
+    cell on each call.
+    """
+
+    def __init__(
+        self,
+        table: pa.Table,
+        *,
+        kind: TabularSourceKind,
+        dataset_name: str,
+        split: str,
+        payload_columns: Sequence[str] | None = None,
+        metadata_pairs: Sequence[tuple[str, str]] = (),
+        path_columns: Sequence[str] = (),
+        stat_root: str | None = None,
+        stat_assets: bool = False,
+        digest_header: Mapping[str, Any] | None = None,
+        digest_row_columns: Sequence[str] = (),
+        fingerprint: str | None = None,
+    ) -> None:
+        if not isinstance(table, pa.Table):
+            raise TypeError(
+                f"table must be a pyarrow.Table; got {type(table).__name__}."
+            )
+        validate_literal(kind, TabularSourceKind, name="kind")
+        names = list(table.schema.names)
+        if len(set(names)) != len(names):
+            raise ValueError(f"Table column names must be unique; got {names}.")
+        if METADATA_KEY in names:
+            raise ValueError(
+                "A 'metadata' column would be overwritten by source metadata; rename it "
+                "or select metadata via metadata_columns."
+            )
+        payload = tuple(names if payload_columns is None else payload_columns)
+        referenced = {
+            *payload,
+            *path_columns,
+            *digest_row_columns,
+            *(source for _, source in metadata_pairs),
+        }
+        unknown = sorted(referenced - set(names))
+        if unknown:
+            raise ValueError(f"Columns {unknown} are not in the table ({names}).")
+
+        self._schema = table.schema
+        self._batches: tuple[pa.RecordBatch, ...] = tuple(
+            batch for batch in table.to_batches() if batch.num_rows > 0
+        )
+        offsets = [0]
+        for batch in self._batches:
+            offsets.append(offsets[-1] + batch.num_rows)
+        self._offsets = tuple(offsets)
+        self._num_rows = table.num_rows
+        self._positions = {name: idx for idx, name in enumerate(names)}
+        self._kind: TabularSourceKind = kind
+        self._dataset_name = require_str(dataset_name, name="dataset_name")
+        self._split = require_str(split, name="split")
+        self._payload = payload
+        self._metadata_pairs = tuple(metadata_pairs)
+        self._path_columns = tuple(path_columns)
+        self._stat_root = stat_root
+        self._stat_assets = require_bool(stat_assets, name="stat_assets")
+        self._digest_header = dict(digest_header or {})
+        self._digest_rows = tuple(digest_row_columns)
+        self._fingerprint = fingerprint
+        self._has_example_id = _EXAMPLE_ID in self._positions
+        self._memo_digest: str | None = None
+
+    @property
+    def table(self) -> pa.Table:
+        return pa.Table.from_batches(self._batches, schema=self._schema)
+
+    @property
+    def kind(self) -> TabularSourceKind:
+        return self._kind
+
+    @property
+    def dataset_name(self) -> str:
+        return self._dataset_name
+
+    @property
+    def split(self) -> str:
+        return self._split
+
+    def __len__(self) -> int:
+        return self._num_rows
+
+    def _locate(self, index: int) -> tuple[int, pa.RecordBatch, int]:
+        idx = normalize_record_index(index, self._num_rows)
+        batch_idx = bisect_right(self._offsets, idx) - 1
+        return idx, self._batches[batch_idx], idx - self._offsets[batch_idx]
+
+    def _metadata_row(
+        self, batch: pa.RecordBatch, local: int, idx: int
+    ) -> dict[str, Any]:
+        raw_id = (
+            batch.column(self._positions[_EXAMPLE_ID])[local].as_py()
+            if self._has_example_id
+            else None
+        )
+        meta: dict[str, Any] = {
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "example_id": example_id_value(idx, raw_id),
+        }
+        for target, source in self._metadata_pairs:
+            meta[target] = metadata_cell_value(
+                batch.column(self._positions[source]), local, name=source
+            )
+        return meta
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        idx, batch, local = self._locate(index)
+        record = {
+            name: arrow_cell_value(batch.column(self._positions[name]), local)
+            for name in self._payload
+        }
+        record[METADATA_KEY] = self._metadata_row(batch, local, idx)
+        return record
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        idx, batch, local = self._locate(index)
+        return self._metadata_row(batch, local, idx)
+
+    def _metadata_keys(self) -> tuple[str, ...]:
+        return (
+            *IDENTITY_METADATA_KEYS,
+            *(target for target, _ in self._metadata_pairs),
+        )
+
+    def metadata_column_paths(self) -> dict[str, tuple[str, ...]]:
+        return {key: (key,) for key in self._metadata_keys()}
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
+        requested = list(columns)
+        sources = dict(self._metadata_pairs)
+        unknown = [name for name in requested if name not in self._metadata_keys()]
+        if unknown:
+            raise KeyError(f"Metadata columns {unknown} not found.")
+        for batch_idx, batch in enumerate(self._batches):
+            start = self._offsets[batch_idx]
+            arrays: list[pa.Array] = []
+            for name in requested:
+                if name == "dataset":
+                    arrays.append(
+                        constant_string_column(self._dataset_name, batch.num_rows)
+                    )
+                elif name == "split":
+                    arrays.append(constant_string_column(self._split, batch.num_rows))
+                elif name == _EXAMPLE_ID:
+                    ids = (
+                        batch.column(self._positions[_EXAMPLE_ID])
+                        if self._has_example_id
+                        else None
+                    )
+                    arrays.append(example_id_column(start, batch.num_rows, ids))
+                else:
+                    source = sources[name]
+                    arrays.append(
+                        metadata_batch_column(
+                            batch.column(self._positions[source]), name=source
+                        )
+                    )
+            if arrays:
+                yield pa.RecordBatch.from_arrays(arrays, names=requested)
+            else:
+                yield pa.record_batch({"_": pa.nulls(batch.num_rows)}).select([])
+
+    def record_keys(self) -> frozenset[str]:
+        return frozenset(self._payload) | {METADATA_KEY}
+
+    def _iter_digest_rows(self) -> Iterable[Any]:
+        if not self._digest_rows:
+            return
+        table = self.table.select(list(self._digest_rows))
+        for batch in table.to_batches(max_chunksize=_DIGEST_ROW_CHUNK):
+            for row in batch.to_pylist():
+                yield [_digest_value(row[name]) for name in self._digest_rows]
+
+    def _iter_stat_entries(self) -> Iterable[Any]:
+        for name in self._path_columns:
+            column = self.table.column(name)
+            for chunk in column.chunks:
+                for path in chunk.to_pylist():
+                    if path is not None:
+                        yield [name, *_stat_entry(path, self._stat_root)]
+
+    def _digest_header_payload(self) -> dict[str, Any]:
+        return {
+            "kind": f"tabular_{self._kind}",
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "num_rows": self._num_rows,
+            "schema": _schema_entries(self._schema),
+            "payload_columns": list(self._payload),
+            "metadata_columns": [list(pair) for pair in self._metadata_pairs],
+            "config": self._digest_header,
+        }
+
+    def _provenance_mode(self) -> ProvenanceMode:
+        if self._kind != "arrow_table":
+            return "verified"
+        return "unverified" if self._fingerprint is None else "user_fingerprint"
+
+    def provenance(self) -> SourceProvenance:
+        mode = self._provenance_mode()
+        if mode == "unverified":
+            return SourceProvenance("unverified", None)
+        if self._stat_assets:
+            header = {**self._digest_header_payload(), "stat_assets": True}
+            rows = itertools.chain(self._iter_digest_rows(), self._iter_stat_entries())
+            return SourceProvenance(mode, stream_sha256_entries(header, rows))
+        if self._memo_digest is None:
+            header = self._digest_header_payload()
+            if self._fingerprint is not None:
+                header["fingerprint"] = self._fingerprint
+            self._memo_digest = stream_sha256_entries(header, self._iter_digest_rows())
+        return SourceProvenance(mode, self._memo_digest)
+
+    def source_digest(self) -> str | None:
+        return self.provenance().digest
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "tabular",
+            "source_kind": self._kind,
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "num_examples": self._num_rows,
+            "provenance": self._provenance_mode(),
+            "columns": list(self._payload),
+        }
+
+
+def _make_leaf(
+    table: pa.Table,
+    *,
+    kind: TabularSourceKind,
+    dataset_name: str,
+    split: str,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None,
+    path_columns: Sequence[str] = (),
+    stat_root: str | None = None,
+    stat_assets: bool = False,
+    digest_header: Mapping[str, Any] | None = None,
+    digest_row_columns: Sequence[str] = (),
+    fingerprint: str | None = None,
+    payload_columns: Sequence[str] | None = None,
+) -> TabularRecordSource:
+    pairs = resolve_metadata_columns(
+        table.schema,
+        metadata_columns,
+        excluded=path_columns,
+        label=f"{kind} source {dataset_name!r}",
+    )
+    header = dict(digest_header or {})
+    return TabularRecordSource(
+        table,
+        kind=kind,
+        dataset_name=dataset_name,
+        split=split,
+        payload_columns=payload_columns,
+        metadata_pairs=pairs,
+        path_columns=path_columns,
+        stat_root=stat_root,
+        stat_assets=stat_assets,
+        digest_header=header,
+        digest_row_columns=digest_row_columns,
+        fingerprint=fingerprint,
+    )
+
+
+class _FolderScanner:
+    """Walk a dataset tree skipping dotfiles, with symlink and containment guards."""
+
+    def __init__(
+        self, root: Path, extensions: frozenset[str] | None, allow_symlinks: bool
+    ) -> None:
+        self._root = root
+        self._real_root = os.path.realpath(root)
+        self._extensions = extensions
+        self._allow_symlinks = allow_symlinks
+
+    def _matches(self, name: str) -> bool:
+        if self._extensions is None:
+            return True
+        return os.path.splitext(name)[1].lower() in self._extensions
+
+    def _classify(self, entry: os.DirEntry[str]) -> str:
+        if entry.is_symlink():
+            if not self._allow_symlinks:
+                raise ValueError(
+                    f"Found symlink {entry.path!r} under {os.fspath(self._root)!r}; pass "
+                    "allow_symlinks=True to follow symlinks that stay inside the root."
+                )
+            real = os.path.realpath(entry.path)
+            if not (
+                real == self._real_root
+                or real.startswith(self._real_root.rstrip(os.sep) + os.sep)
+            ):
+                raise ValueError(
+                    f"Symlink {entry.path!r} resolves outside {os.fspath(self._root)!r}."
+                )
+            if os.path.isdir(real):
+                return "dir"
+            return "file" if os.path.isfile(real) else "other"
+        if entry.is_dir(follow_symlinks=False):
+            return "dir"
+        return "file" if entry.is_file(follow_symlinks=False) else "other"
+
+    def _entries(self, directory: str) -> list[tuple[str, str, str]]:
+        out: list[tuple[str, str, str]] = []
+        with os.scandir(directory) as it:
+            for entry in it:
+                if is_hidden_name(entry.name):
+                    continue
+                out.append((entry.name, entry.path, self._classify(entry)))
+        out.sort()
+        return out
+
+    def scan(self, directory: Path) -> list[tuple[str, ...]]:
+        """Return matching file paths relative to ``directory`` as part tuples."""
+        found: list[tuple[str, ...]] = []
+        visited: set[str] = set()
+
+        def _walk(path: str, prefix: tuple[str, ...]) -> None:
+            real = os.path.realpath(path)
+            if real in visited:
+                return
+            visited.add(real)
+            for name, child, kind in self._entries(path):
+                if kind == "dir":
+                    _walk(child, (*prefix, name))
+                elif kind == "file" and self._matches(name):
+                    found.append((*prefix, name))
+
+        _walk(os.fspath(directory), ())
+        return found
+
+    def direct_files(self, directory: Path) -> list[str]:
+        return [
+            name
+            for name, _, kind in self._entries(os.fspath(directory))
+            if kind == "file" and self._matches(name)
+        ]
+
+    def subdirs(self, directory: Path) -> list[str]:
+        return [
+            name
+            for name, _, kind in self._entries(os.fspath(directory))
+            if kind == "dir"
+        ]
+
+    def has_media(self, directory: Path) -> bool:
+        visited: set[str] = set()
+
+        def _search(path: str) -> bool:
+            real = os.path.realpath(path)
+            if real in visited:
+                return False
+            visited.add(real)
+            for name, child, kind in self._entries(path):
+                if kind == "file" and self._matches(name):
+                    return True
+                if kind == "dir" and _search(child):
+                    return True
+            return False
+
+        return _search(os.fspath(directory))
+
+
+def _validate_classes(classes: Any) -> tuple[str, ...] | None:
+    if classes is None:
+        return None
+    if isinstance(classes, str) or not isinstance(classes, Sequence):
+        raise TypeError("classes must be a sequence of class directory names.")
+    values = tuple(classes)
+    if not values:
+        raise ValueError("classes must not be empty.")
+    for name in values:
+        if not isinstance(name, str) or not name:
+            raise ValueError(
+                f"classes entries must be non-empty strings; got {name!r}."
+            )
+    if len(set(values)) != len(values):
+        raise ValueError("classes entries must be unique.")
+    return values
+
+
+def _sibling_vocabulary(
+    scanner: _FolderScanner, root: Path, split: str, split_classes: set[str]
+) -> list[str]:
+    """Union class names across sibling split directories that look like splits."""
+    vocabulary = set(split_classes)
+    for name in scanner.subdirs(root):
+        if name == split:
+            continue
+        sibling = root / name
+        if scanner.direct_files(sibling):
+            continue
+        classes = {
+            c for c in scanner.subdirs(sibling) if scanner.has_media(sibling / c)
+        }
+        if classes and (name in _STANDARD_SPLIT_NAMES or classes & split_classes):
+            vocabulary |= classes
+    return sorted(vocabulary)
+
+
+def from_folder(
+    root: str | os.PathLike[str],
+    *,
+    split: str | None = None,
+    layout: FolderLayout = "auto",
+    classes: Sequence[str] | None = None,
+    extensions: FolderExtensions = None,
+    allow_symlinks: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+) -> TabularRecordSource:
+    """Index media files under ``root`` (or ``root/split``) as ``path`` records.
+
+    ``layout="class_folders"`` emits ``label`` from ``<class>/<file>`` trees (class
+    indices from explicit ``classes``, or the sorted union of class directories across
+    sibling split directories when ``split`` is set); ``"unlabeled"`` emits paths only;
+    ``"auto"`` picks one from the file depth and rejects ambiguous trees. Dotfiles are
+    ignored, symlinks rejected unless ``allow_symlinks=True`` (and then confined to
+    ``root``), and ``example_id`` is the POSIX path relative to ``root``.
+    """
+    validate_literal(layout, FolderLayout, name="layout")
+    require_bool(allow_symlinks, name="allow_symlinks")
+    require_bool(stat_assets, name="stat_assets")
+    root_path = Path(os.fspath(root)).expanduser().absolute()
+    if split is not None:
+        validate_split_name(split)
+    scan_root = root_path / split if split is not None else root_path
+    if not scan_root.exists():
+        raise FileNotFoundError(f"Folder {os.fspath(scan_root)!r} does not exist.")
+    if not scan_root.is_dir():
+        raise NotADirectoryError(f"{os.fspath(scan_root)!r} is not a directory.")
+    exts = normalize_extensions(extensions)
+    class_list = _validate_classes(classes)
+    name = dataset_name if dataset_name is not None else root_path.name
+    require_str(name, name="dataset_name")
+
+    scanner = _FolderScanner(root_path, exts, allow_symlinks)
+    files = scanner.scan(scan_root)
+    if not files:
+        raise ValueError(
+            f"No matching media files found under {os.fspath(scan_root)!r}."
+        )
+    depths = {len(parts) for parts in files}
+    resolved_layout: FolderLayout = layout
+    if layout == "auto":
+        if depths == {1}:
+            resolved_layout = "unlabeled"
+        elif depths == {2}:
+            resolved_layout = "class_folders"
+        else:
+            raise ValueError(
+                f"Cannot infer the layout of {os.fspath(scan_root)!r}: media files sit at "
+                f"depths {sorted(depths)}. Pass split=... for <split>/<class>/<file> "
+                "trees, or layout='class_folders' / 'unlabeled' explicitly."
+            )
+    elif layout == "class_folders" and 1 in depths:
+        loose = sorted("/".join(p) for p in files if len(p) == 1)[:3]
+        raise ValueError(
+            f"layout='class_folders' found files directly inside "
+            f"{os.fspath(scan_root)!r} (e.g. {loose}); every file must sit in a class "
+            "directory."
+        )
+
+    labeled = resolved_layout == "class_folders"
+    class_to_index: dict[str, int] = {}
+    if labeled:
+        found_classes = {parts[0] for parts in files}
+        if class_list is not None:
+            outside = sorted(found_classes - set(class_list))
+            if outside:
+                raise ValueError(
+                    f"Folder {os.fspath(scan_root)!r} contains class directories "
+                    f"{outside} absent from classes."
+                )
+            vocabulary = list(class_list)
+        elif split is not None:
+            vocabulary = _sibling_vocabulary(scanner, root_path, split, found_classes)
+        else:
+            vocabulary = sorted(found_classes)
+        class_to_index = {cls: idx for idx, cls in enumerate(vocabulary)}
+
+    prefix = (split,) if split is not None else ()
+    rows = sorted(("/".join((*prefix, *parts)), parts) for parts in files)
+    data: dict[str, Any] = {
+        "path": [
+            os.path.join(root_path, *example_id.split("/")) for example_id, _ in rows
+        ],
+        _EXAMPLE_ID: [example_id for example_id, _ in rows],
+        "filename": [parts[-1] for _, parts in rows],
+    }
+    payload = ["path"]
+    metadata_columns: list[str] = ["filename"]
+    if labeled:
+        labels = [class_to_index[parts[0]] for _, parts in rows]
+        data["label"] = pa.array(labels, pa.int64())
+        data["class_name"] = [parts[0] for _, parts in rows]
+        data["class_index"] = pa.array(labels, pa.int64())
+        payload.append("label")
+        metadata_columns += ["class_name", "class_index"]
+
+    return _make_leaf(
+        pa.table(data),
+        kind="folder",
+        dataset_name=name,
+        split=split if split is not None else "",
+        metadata_columns=metadata_columns,
+        path_columns=("path",),
+        stat_root=os.fspath(root_path),
+        stat_assets=stat_assets,
+        digest_header={
+            "layout": resolved_layout,
+            "classes": list(class_to_index) if labeled else None,
+            "extensions": "all" if exts is None else sorted(exts),
+            "allow_symlinks": allow_symlinks,
+        },
+        digest_row_columns=(_EXAMPLE_ID, "label") if labeled else (_EXAMPLE_ID,),
+        payload_columns=payload,
+    )
+
+
+def _jsonl_scalar_kind(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    raise ValueError(f"unsupported JSONL value {value!r}")
+
+
+def _promote_scalar(a: str, b: str) -> str:
+    if a == "null":
+        return b
+    if b == "null" or a == b:
+        return a
+    if {a, b} == {"int", "float"}:
+        return "float"
+    return "str"
+
+
+def _promote_list(a: str, b: str, column: str) -> str:
+    if a == "null":
+        return b
+    if b == "null" or a == b:
+        return a
+    if {a, b} == {"int", "float"}:
+        return "float"
+    raise ValueError(
+        f"JSONL column {column!r} mixes list element types {a!r} and {b!r}."
+    )
+
+
+_JSONL_ARROW_TYPES: dict[str, pa.DataType] = {
+    "null": pa.null(),
+    "bool": pa.bool_(),
+    "int": pa.int64(),
+    "float": pa.float64(),
+    "str": pa.string(),
+}
+
+
+def _jsonl_text(value: Any) -> Any:
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+def _read_jsonl(path: Path, pinned: set[str]) -> pa.Table:
+    values: dict[str, list[Any]] = {}
+    kinds: dict[str, tuple[bool, str]] = {}  # column -> (is_list, element kind)
+    num_rows = 0
+    with path.open("r", encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{line_no}: invalid JSON ({exc}).") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}:{line_no}: JSONL lines must be objects.")
+            for key, value in row.items():
+                if key not in values:
+                    values[key] = [None] * num_rows
+                    kinds[key] = (False, "null")
+                is_list, kind = kinds[key]
+                try:
+                    if isinstance(value, list):
+                        if not is_list and kind != "null":
+                            raise ValueError("mixes scalars and lists")
+                        elem = "null"
+                        for item in value:
+                            if isinstance(item, (list, dict)):
+                                raise ValueError("holds nested lists or objects")
+                            elem = _promote_list(elem, _jsonl_scalar_kind(item), key)
+                        kinds[key] = (True, _promote_list(kind, elem, key))
+                    elif isinstance(value, dict):
+                        raise ValueError("holds nested objects")
+                    else:
+                        value_kind = _jsonl_scalar_kind(value)
+                        if is_list and value_kind != "null":
+                            raise ValueError("mixes scalars and lists")
+                        if not is_list:
+                            kinds[key] = (False, _promote_scalar(kind, value_kind))
+                except ValueError as exc:
+                    raise ValueError(
+                        f"{path}:{line_no}: column {key!r} {exc}."
+                    ) from None
+                values[key].append(value)
+            num_rows += 1
+            for key, column in values.items():
+                if len(column) < num_rows:
+                    column.append(None)
+    if num_rows == 0:
+        raise ValueError(f"JSONL manifest {os.fspath(path)!r} has no rows.")
+
+    arrays: dict[str, pa.Array] = {}
+    for key, column in values.items():
+        is_list, kind = kinds[key]
+        if is_list:
+            if key in pinned:
+                raise ValueError(f"JSONL column {key!r} must hold strings, not lists.")
+            arrays[key] = pa.array(column, pa.list_(_JSONL_ARROW_TYPES[kind]))
+        elif key in pinned or kind == "str":
+            arrays[key] = pa.array([_jsonl_text(v) for v in column], pa.string())
+        elif kind == "float":
+            arrays[key] = pa.array(
+                [None if v is None else float(v) for v in column], pa.float64()
+            )
+        else:
+            arrays[key] = pa.array(column, _JSONL_ARROW_TYPES[kind])
+    return pa.table(arrays)
+
+
+def _read_delimited(path: Path, fmt: ManifestFormat, pinned: set[str]) -> pa.Table:
+    delimiter = "\t" if fmt == "tsv" else ","
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        header = next(csv.reader(handle, delimiter=delimiter), None)
+    if not header:
+        raise ValueError(f"Manifest {os.fspath(path)!r} has no header row.")
+    if len(set(header)) != len(header):
+        raise ValueError(
+            f"Manifest {os.fspath(path)!r} repeats header names: {header}."
+        )
+    return pa_csv.read_csv(
+        path,
+        parse_options=pa_csv.ParseOptions(delimiter=delimiter),
+        convert_options=pa_csv.ConvertOptions(
+            column_types={name: pa.string() for name in pinned if name in header},
+            null_values=[""],
+            strings_can_be_null=True,
+            true_values=["true", "True", "TRUE"],
+            false_values=["false", "False", "FALSE"],
+            timestamp_parsers=[],
+        ),
+    )
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _validate_name_tuple(value: Any, *, name: str) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise TypeError(f"{name} must be a sequence of column names or None.")
+    names = tuple(value)
+    for item in names:
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"{name} entries must be non-empty strings; got {item!r}.")
+    return names
+
+
+def _resolve_path_columns(
+    table: pa.Table,
+    path_columns: Sequence[str],
+    guard: PathGuard,
+) -> pa.Table:
+    for name in path_columns:
+        idx = table.schema.get_field_index(name)
+        column = table.column(idx)
+        if not (
+            pa.types.is_string(column.type)
+            or pa.types.is_large_string(column.type)
+            or pa.types.is_null(column.type)
+        ):
+            raise TypeError(
+                f"Path column {name!r} must hold strings; got Arrow type {column.type}."
+            )
+        resolved = [guard.resolve(value, column=name) for value in column.to_pylist()]
+        table = table.set_column(idx, name, pa.array(resolved, pa.string()))
+    return table
+
+
+def from_manifest(
+    path: str | os.PathLike[str],
+    *,
+    split: str | None = None,
+    base_dir: str | os.PathLike[str] | None = None,
+    format: ManifestFormat = "auto",
+    split_column: str | None = "split",
+    path_columns: Sequence[str] | None = None,
+    string_columns: Sequence[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> Any:
+    """Load a CSV, TSV (``.tsv``/``.tab``), or JSONL manifest as a ``TabularRecordSource``.
+
+    Relative paths in ``path_columns`` (inferred from columns named or mapped to
+    ``path``, ``image``, ``mask``, ``panoptic_mask``, or ``audio``) resolve against
+    ``base_dir`` (default: the manifest's directory) and may not escape it or traverse
+    symlinks unless allowed. Split-tagged manifests require ``split``; manifests mixing
+    tagged and untagged rows are rejected. ID-like columns stay strings. Returns the
+    leaf, or ``project(leaf, ...)`` when projection kwargs are given.
+    """
+    validate_literal(format, ManifestFormat, name="format")
+    for flag, label in (
+        (allow_symlinks, "allow_symlinks"),
+        (allow_external_paths, "allow_external_paths"),
+        (stat_assets, "stat_assets"),
+    ):
+        require_bool(flag, name=label)
+    manifest_path = Path(os.fspath(path)).expanduser().absolute()
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Manifest {os.fspath(manifest_path)!r} does not exist."
+        )
+    fmt: ManifestFormat = format
+    if fmt == "auto":
+        suffix_fmt = _MANIFEST_SUFFIX_FORMATS.get(manifest_path.suffix.lower())
+        if suffix_fmt is None:
+            raise ValueError(
+                f"Cannot infer the manifest format of {manifest_path.name!r}; pass "
+                f"format= one of {[f for f in get_args(ManifestFormat) if f != 'auto']}."
+            )
+        fmt = suffix_fmt
+    if manifest_path.stat().st_size == 0:
+        raise ValueError(f"Manifest {os.fspath(manifest_path)!r} is empty.")
+    if split is not None:
+        require_str(split, name="split", allow_empty=False)
+    if split_column is not None:
+        require_str(split_column, name="split_column", allow_empty=False)
+    explicit_paths = _validate_name_tuple(path_columns, name="path_columns")
+    explicit_strings = _validate_name_tuple(string_columns, name="string_columns")
+    mapping = dict(columns or {})
+
+    if explicit_paths is None:
+        candidates = {mapping[key] for key in _CANONICAL_PATH_KEYS if key in mapping}
+        candidates |= {
+            key for key in _CANONICAL_PATH_KEYS if key not in mapping.values()
+        }
+    else:
+        candidates = set(explicit_paths)
+    pinned = set(candidates)
+    pinned |= set(
+        explicit_strings if explicit_strings is not None else _DEFAULT_STRING_COLUMNS
+    )
+    if split_column is not None:
+        pinned.add(split_column)
+    if class_to_index is not None:
+        pinned.add(mapping.get("label", "label"))
+
+    table = (
+        _read_jsonl(manifest_path, pinned)
+        if fmt == "jsonl"
+        else _read_delimited(manifest_path, fmt, pinned)
+    )
+    names = set(table.schema.names)
+    for label, requested in (
+        ("path_columns", explicit_paths),
+        ("string_columns", explicit_strings),
+    ):
+        missing = sorted(set(requested or ()) - names)
+        if missing:
+            raise ValueError(
+                f"{label} {missing} not found in manifest columns {sorted(names)}."
+            )
+
+    if explicit_paths is not None:
+        resolved_paths = list(explicit_paths)
+    else:
+        resolved_paths = [
+            name
+            for name in table.schema.names
+            if name in candidates
+            and (
+                pa.types.is_string(table.schema.field(name).type)
+                or pa.types.is_null(table.schema.field(name).type)
+            )
+        ]
+
+    split_label = ""
+    if split_column is not None and split_column in names:
+        split_values = table.column(split_column)
+        null_count = split_values.null_count
+        if 0 < null_count < table.num_rows:
+            raise ValueError(
+                f"Manifest {os.fspath(manifest_path)!r} mixes rows with and without a "
+                f"{split_column!r} value; tag every row or none."
+            )
+        if table.num_rows == 0:
+            split_label = split or ""
+        elif null_count == 0:
+            if split is None:
+                available = sorted(set(pc.unique(split_values).to_pylist()))
+                raise ValueError(
+                    f"Manifest {os.fspath(manifest_path)!r} is split-tagged "
+                    f"({split_column!r}: {available}); pass split=..."
+                )
+            table = table.filter(pc.equal(split_values, split))
+            split_label = split
+        elif split is not None:
+            raise ValueError(
+                f"Manifest {os.fspath(manifest_path)!r} has no {split_column!r} values; "
+                "omit split."
+            )
+    elif split is not None:
+        raise ValueError(
+            f"Manifest {os.fspath(manifest_path)!r} has no split column; omit split."
+        )
+
+    base = (
+        Path(os.fspath(base_dir)).expanduser().absolute()
+        if base_dir is not None
+        else manifest_path.parent
+    )
+    guard = PathGuard(
+        base, allow_symlinks=allow_symlinks, allow_external_paths=allow_external_paths
+    )
+    table = _resolve_path_columns(table, resolved_paths, guard)
+    name = dataset_name if dataset_name is not None else manifest_path.stem
+    require_str(name, name="dataset_name")
+    leaf = _make_leaf(
+        table,
+        kind="manifest",
+        dataset_name=name,
+        split=split_label,
+        metadata_columns=metadata_columns,
+        path_columns=resolved_paths,
+        stat_root=os.fspath(base),
+        stat_assets=stat_assets,
+        digest_header={
+            "manifest_sha256": _file_sha256(manifest_path),
+            "format": fmt,
+            "split_column": split_column,
+            "path_columns": resolved_paths,
+            "pinned_string_columns": sorted(pinned & names),
+            "allow_symlinks": allow_symlinks,
+            "allow_external_paths": allow_external_paths,
+        },
+    )
+    return maybe_project(
+        leaf,
+        columns=columns,
+        class_to_index=class_to_index,
+        drop_unmapped=drop_unmapped,
+    )
+
+
+def _arrow_column(name: str, values: Any) -> pa.Array | pa.ChunkedArray:
+    if isinstance(values, (pa.Array, pa.ChunkedArray)):
+        return values
+    if isinstance(values, (str, bytes)) or not isinstance(
+        values, (Sequence, np.ndarray)
+    ):
+        raise TypeError(
+            f"Column {name!r} must be a sequence or array of values; got "
+            f"{type(values).__name__}."
+        )
+    try:
+        return pa.array(values)
+    except (pa.ArrowException, TypeError, ValueError) as exc:
+        raise TypeError(
+            f"Column {name!r} cannot be stored as an Arrow column ({exc}). Use "
+            "justdata.sources.wrap(...) for Python objects such as decoded arrays."
+        ) from exc
+
+
+def _table_from_columns(columns_map: Mapping[str, Any]) -> pa.Table:
+    if not columns_map:
+        raise ValueError("At least one column is required.")
+    arrays: dict[str, pa.Array | pa.ChunkedArray] = {}
+    for name, values in columns_map.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"Column names must be non-empty strings; got {name!r}.")
+        arrays[name] = _arrow_column(name, values)
+    lengths = {name: len(array) for name, array in arrays.items()}
+    if len(set(lengths.values())) > 1:
+        raise ValueError(f"Columns must have equal lengths; got {lengths}.")
+    return pa.table(arrays)
+
+
+def _python_table_source(
+    table: pa.Table,
+    *,
+    kind: TabularSourceKind,
+    path_columns: Sequence[str],
+    base_dir: str | os.PathLike[str] | None,
+    allow_symlinks: bool,
+    allow_external_paths: bool,
+    stat_assets: bool,
+    dataset_name: str,
+    split: str,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None,
+) -> TabularRecordSource:
+    for flag, label in (
+        (allow_symlinks, "allow_symlinks"),
+        (allow_external_paths, "allow_external_paths"),
+        (stat_assets, "stat_assets"),
+    ):
+        require_bool(flag, name=label)
+    require_str(dataset_name, name="dataset_name")
+    require_str(split, name="split")
+    paths = _validate_name_tuple(path_columns, name="path_columns") or ()
+    missing = sorted(set(paths) - set(table.schema.names))
+    if missing:
+        raise ValueError(
+            f"path_columns {missing} not found in columns {table.schema.names}."
+        )
+    base = (
+        None if base_dir is None else Path(os.fspath(base_dir)).expanduser().absolute()
+    )
+    guard = PathGuard(
+        base, allow_symlinks=allow_symlinks, allow_external_paths=allow_external_paths
+    )
+    table = _resolve_path_columns(table, paths, guard)
+    return _make_leaf(
+        table,
+        kind=kind,
+        dataset_name=dataset_name,
+        split=split,
+        metadata_columns=metadata_columns,
+        path_columns=paths,
+        stat_root=None if base is None else os.fspath(base),
+        stat_assets=stat_assets,
+        digest_header={
+            "path_columns": list(paths),
+            "allow_symlinks": allow_symlinks,
+            "allow_external_paths": allow_external_paths,
+        },
+        digest_row_columns=tuple(table.schema.names),
+    )
+
+
+def from_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "records",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> Any:
+    """Build a ``TabularRecordSource`` from record dicts (missing keys become ``None``).
+
+    Values must be Arrow-representable (scalars, strings, bytes, flat lists); use
+    ``wrap(...)`` for arbitrary Python objects. ``path_columns`` are resolved against
+    ``base_dir`` when set (which may not be escaped unless ``allow_external_paths``)
+    and never follow symlinks unless ``allow_symlinks``.
+    """
+    if isinstance(records, (str, bytes, Mapping)) or not isinstance(records, Sequence):
+        raise TypeError("records must be a sequence of mappings.")
+    keys: dict[str, None] = {}
+    for idx, record in enumerate(records):
+        if not isinstance(record, Mapping):
+            raise TypeError(
+                f"records[{idx}] must be a mapping; got {type(record).__name__}."
+            )
+        keys.update(dict.fromkeys(record))
+    columns_map = {key: [record.get(key) for record in records] for key in keys}
+    leaf = _python_table_source(
+        _table_from_columns(columns_map),
+        kind="records",
+        path_columns=path_columns,
+        base_dir=base_dir,
+        allow_symlinks=allow_symlinks,
+        allow_external_paths=allow_external_paths,
+        stat_assets=stat_assets,
+        dataset_name=dataset_name,
+        split=split,
+        metadata_columns=metadata_columns,
+    )
+    return maybe_project(
+        leaf,
+        columns=columns,
+        class_to_index=class_to_index,
+        drop_unmapped=drop_unmapped,
+    )
+
+
+def from_columns(
+    columns_map: Mapping[str, Any],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "columns",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> Any:
+    """Build a ``TabularRecordSource`` from equal-length columns (lists, arrays, Arrow)."""
+    if not isinstance(columns_map, Mapping):
+        raise TypeError(
+            f"columns_map must be a mapping of column names to values; got "
+            f"{type(columns_map).__name__}."
+        )
+    leaf = _python_table_source(
+        _table_from_columns(columns_map),
+        kind="columns",
+        path_columns=path_columns,
+        base_dir=base_dir,
+        allow_symlinks=allow_symlinks,
+        allow_external_paths=allow_external_paths,
+        stat_assets=stat_assets,
+        dataset_name=dataset_name,
+        split=split,
+        metadata_columns=metadata_columns,
+    )
+    return maybe_project(
+        leaf,
+        columns=columns,
+        class_to_index=class_to_index,
+        drop_unmapped=drop_unmapped,
+    )
+
+
+def from_arrow_table(
+    table: pa.Table,
+    *,
+    fingerprint: str | None = None,
+    dataset_name: str = "arrow_table",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> Any:
+    """Serve a caller-owned ``pyarrow.Table`` (e.g. ``pq.read_table(...)``) as records.
+
+    The table is not hashed: a non-empty ``fingerprint`` names its content
+    (``"user_fingerprint"`` provenance) and must change whenever the data does;
+    without one the source is ``"unverified"`` and cannot back caches or replay.
+    """
+    if not isinstance(table, pa.Table):
+        raise TypeError(
+            f"from_arrow_table requires a pyarrow.Table; got {type(table).__name__}."
+        )
+    fingerprint = validate_fingerprint(fingerprint)
+    require_str(dataset_name, name="dataset_name")
+    require_str(split, name="split")
+    leaf = _make_leaf(
+        table,
+        kind="arrow_table",
+        dataset_name=dataset_name,
+        split=split,
+        metadata_columns=metadata_columns,
+        fingerprint=fingerprint,
+    )
+    return maybe_project(
+        leaf,
+        columns=columns,
+        class_to_index=class_to_index,
+        drop_unmapped=drop_unmapped,
+    )
+
+
+__all__ = [
+    "TabularRecordSource",
+    "TabularSourceKind",
+    "from_arrow_table",
+    "from_columns",
+    "from_folder",
+    "from_manifest",
+    "from_records",
+]

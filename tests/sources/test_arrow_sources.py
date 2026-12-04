@@ -1,0 +1,451 @@
+"""Sharded Arrow IPC ``RecordSource`` (``from_arrow``)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ProcessPoolExecutor
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import pickle
+import shutil
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.ipc as ipc
+import pytest
+
+from justdata.core._storage import (
+    INVENTORY_SCHEMA_V2,
+    LEGACY_RECORDS_FILE,
+    MANIFEST_FILE,
+    RECORDS_FILE,
+    StorageError,
+)
+from justdata.core.engine import ConcatRecordSource
+from justdata.core.filters import filter_by_metadata, groupby_metadata
+from justdata.core.protocols import (
+    ColumnarMetadataSource,
+    RecordSource,
+    get_source_provenance,
+    release_source_handles,
+    walk_record_sources,
+)
+from justdata.sources import ArrowIPCRecordSource, ProjectedRecordSource, from_arrow
+import justdata.sources.arrow as arrow_module
+
+_SCHEMA = pa.schema(
+    [
+        ("example_id", pa.string()),
+        ("label", pa.int64()),
+        ("speaker", pa.string()),
+        ("blob", pa.binary()),
+        ("vec", pa.list_(pa.float32())),
+    ]
+)
+
+
+def _batch(start: int, count: int, blob_bytes: int = 4) -> pa.RecordBatch:
+    rows = range(start, start + count)
+    return pa.record_batch(
+        [
+            pa.array([f"id-{i}" for i in rows]),
+            pa.array([i % 3 for i in rows], pa.int64()),
+            pa.array([f"spk{i % 2}" for i in rows]),
+            pa.array([bytes([i % 256]) * blob_bytes for i in rows], pa.binary()),
+            pa.array([[float(i), float(-i)] for i in rows], pa.list_(pa.float32())),
+        ],
+        schema=_SCHEMA,
+    )
+
+
+def _write_ipc(path: Path, schema: pa.Schema, batches: list[pa.RecordBatch]) -> Path:
+    # An explicit sink closes the file deterministically; writers opened from a path
+    # keep their descriptor until garbage collection.
+    with pa.OSFile(os.fspath(path), "wb") as sink, ipc.new_file(sink, schema) as writer:
+        for batch in batches:
+            writer.write_batch(batch)
+    return path
+
+
+def _write_shard(
+    path: Path,
+    batch_sizes: list[int],
+    start: int = 0,
+    *,
+    schema: pa.Schema = _SCHEMA,
+    blob_bytes: int = 4,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    starts = np.cumsum([start, *batch_sizes[:-1]]).tolist() if batch_sizes else []
+    return _write_ipc(
+        path,
+        schema,
+        [_batch(o, n, blob_bytes) for o, n in zip(starts, batch_sizes, strict=True)],
+    )
+
+
+def _open_fds(paths: list[str]) -> list[str]:
+    targets = set(paths)
+    found = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            link = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if link in targets:
+            found.append(link)
+    return found
+
+
+@pytest.fixture
+def shards(tmp_path: Path) -> list[Path]:
+    return [
+        _write_shard(tmp_path / "data" / "a.arrow", [3, 1, 4]),
+        _write_shard(tmp_path / "data" / "b.arrow", [], start=8),
+        _write_shard(tmp_path / "data" / "c.arrow", [2, 0, 5], start=8),
+    ]
+
+
+@pytest.mark.parametrize("mmap", [True, False])
+def test_reads_every_row_across_non_uniform_batches(
+    shards: list[Path], mmap: bool
+) -> None:
+    source = from_arrow(sorted(shards), mmap=mmap, dataset_name="toy", split="train")
+
+    assert isinstance(source, ArrowIPCRecordSource)
+    assert isinstance(source, RecordSource)
+    assert isinstance(source, ColumnarMetadataSource)
+    assert len(source) == 15
+    for idx in range(len(source)):
+        record = source[idx]
+        assert record["example_id"] == f"id-{idx}"
+        assert record["label"] == idx % 3
+        assert isinstance(record["vec"], np.ndarray)
+        assert record["vec"].dtype == np.float32
+        np.testing.assert_array_equal(record["vec"], [idx, -idx])
+        shard = shards[0] if idx < 8 else shards[2]
+        assert record["metadata"] == {
+            "dataset": "toy",
+            "split": "train",
+            "example_id": f"id-{idx}",
+            "path": os.fspath(shard),
+            "label": idx % 3,
+            "speaker": f"spk{idx % 2}",
+        }
+    assert source[-1]["example_id"] == "id-14"
+    with pytest.raises(IndexError):
+        source[15]
+    assert source.record_keys() == frozenset({*_SCHEMA.names, "metadata"})
+
+
+def test_glob_paths_and_default_names(tmp_path: Path, shards: list[Path]) -> None:
+    globbed = from_arrow(os.fspath(tmp_path / "data" / "*.arrow"))
+    assert globbed.paths == tuple(os.fspath(p) for p in shards)
+    assert globbed.get_record_metadata(0)["dataset"] == "data"
+    single = from_arrow(shards[0])
+    assert single.get_record_metadata(0)["dataset"] == "a"
+    with pytest.raises(FileNotFoundError, match="matched no"):
+        from_arrow(os.fspath(tmp_path / "data" / "*.missing"))
+    with pytest.raises(FileNotFoundError):
+        from_arrow(tmp_path / "data" / "nope.arrow")
+    with pytest.raises(ValueError, match="must not be empty"):
+        from_arrow([])
+    with pytest.raises(ValueError, match="repeat"):
+        from_arrow([shards[0], shards[0]])
+    with pytest.raises(ValueError, match="is a directory"):
+        from_arrow(tmp_path / "data")
+
+
+def test_metadata_streams_by_shard_without_payload(shards: list[Path]) -> None:
+    source = from_arrow(shards, metadata_columns={"who": "speaker", "blob_id": "blob"})
+    assert set(source.metadata_column_paths()) == {
+        "dataset",
+        "split",
+        "example_id",
+        "path",
+        "who",
+        "blob_id",
+    }
+    table = pa.Table.from_batches(
+        list(source.iter_metadata_batches(["example_id", "path", "who", "blob_id"]))
+    )
+    assert table.num_rows == 15
+    assert table.column("example_id").to_pylist() == [f"id-{i}" for i in range(15)]
+    assert table.column("who").to_pylist()[:3] == ["spk0", "spk1", "spk0"]
+    assert table.column("blob_id").to_pylist()[1] == "\x01" * 4
+    assert set(table.column("path").to_pylist()) == {
+        os.fspath(shards[0]),
+        os.fspath(shards[2]),
+    }
+    with pytest.raises(KeyError):
+        list(source.iter_metadata_batches(["label"]))
+    assert _open_fds([os.fspath(p) for p in shards]) == []
+
+
+def test_example_id_falls_back_to_record_index(tmp_path: Path) -> None:
+    schema = pa.schema([("x", pa.int64())])
+    path = _write_ipc(
+        tmp_path / "plain.arrow",
+        schema,
+        [pa.record_batch([pa.array([5, 6])], schema=schema)],
+    )
+    source = from_arrow(path)
+    assert source.get_record_metadata(1)["example_id"] == "1"
+    ids = pa.Table.from_batches(list(source.iter_metadata_batches(["example_id"])))
+    assert ids.column("example_id").to_pylist() == ["0", "1"]
+
+
+class _CountingFile:
+    def __init__(self, path: str, counter: dict[str, int]) -> None:
+        self._handle = open(path, "rb")  # noqa: SIM115
+        self._counter = counter
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._handle.read(size)
+        self._counter["bytes"] += len(data)
+        return data
+
+    def readinto(self, buffer: Any) -> int:
+        count = self._handle.readinto(buffer)
+        self._counter["bytes"] += count
+        return count
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+
+def test_unmapped_indexing_reads_only_the_smallest_scalar_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write_shard(tmp_path / "wide.arrow", [64, 64], blob_bytes=16_384)
+    counter = {"bytes": 0}
+
+    def _counting_open(file_path: str, mmap: bool) -> pa.NativeFile:
+        assert not mmap
+        return pa.PythonFile(_CountingFile(file_path, counter), mode="r")
+
+    monkeypatch.setattr(arrow_module, "_open_native", _counting_open)
+    source = from_arrow(path, mmap=False)
+
+    assert len(source) == 128
+    size = path.stat().st_size
+    assert counter["bytes"] < size // 20
+
+
+def test_scalar_free_schema_and_empty_shards_still_index(tmp_path: Path) -> None:
+    schema = pa.schema([("blob", pa.binary()), ("vec", pa.list_(pa.int16()))])
+    path = _write_ipc(
+        tmp_path / "blobs.arrow",
+        schema,
+        [
+            pa.record_batch(
+                [pa.array([b"a", b"b"]), pa.array([[1, 2], [3]], pa.list_(pa.int16()))],
+                schema=schema,
+            )
+        ],
+    )
+    empty = _write_ipc(tmp_path / "empty.arrow", schema, [])
+    source = from_arrow([path, empty], mmap=False)
+    assert len(source) == 2
+    np.testing.assert_array_equal(source[1]["vec"], np.array([3], np.int16))
+    assert from_arrow(empty, mmap=False).__len__() == 0
+
+
+def test_rejects_streams_corrupt_files_and_schema_drift(tmp_path: Path) -> None:
+    stream = tmp_path / "stream.arrow"
+    with ipc.new_stream(stream, _SCHEMA) as writer:
+        writer.write_batch(_batch(0, 2))
+    with pytest.raises(ValueError, match="Arrow IPC stream"):
+        from_arrow(stream)
+
+    junk = tmp_path / "junk.arrow"
+    junk.write_bytes(b"not arrow at all, just bytes")
+    with pytest.raises(ValueError, match="not an Arrow IPC file"):
+        from_arrow(junk)
+
+    good = _write_shard(tmp_path / "good.arrow", [2])
+    truncated = tmp_path / "truncated.arrow"
+    truncated.write_bytes(good.read_bytes()[:-4])
+    with pytest.raises(ValueError, match="footer"):
+        from_arrow(truncated)
+
+    other_schema = pa.schema([("example_id", pa.string())])
+    other = _write_ipc(
+        tmp_path / "other.arrow",
+        other_schema,
+        [pa.record_batch([pa.array(["z"])], schema=other_schema)],
+    )
+    with pytest.raises(ValueError, match="differs from the first shard"):
+        from_arrow([good, other])
+
+    reserved_schema = pa.schema([("metadata", pa.string())])
+    reserved = _write_ipc(
+        tmp_path / "reserved.arrow",
+        reserved_schema,
+        [pa.record_batch([pa.array(["m"])], schema=reserved_schema)],
+    )
+    with pytest.raises(ValueError, match="'metadata' column"):
+        from_arrow(reserved)
+
+
+def test_redirects_v2_stores_and_rejects_v1_artifacts(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    _write_shard(store / RECORDS_FILE, [2])
+    (store / MANIFEST_FILE).write_text(json.dumps({"schema": INVENTORY_SCHEMA_V2}))
+    for target in (store, store / RECORDS_FILE):
+        with pytest.raises(ValueError, match="open_inventory"):
+            from_arrow(target)
+
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / LEGACY_RECORDS_FILE).write_bytes(b"")
+    with pytest.raises(StorageError) as excinfo:
+        from_arrow(legacy)
+    assert excinfo.value.code == "unsupported_v1_format"
+
+
+def test_unmapped_projection_prunes_payload_columns(shards: list[Path]) -> None:
+    full = from_arrow(shards, mmap=False, metadata_columns=["speaker"])
+    pruned = from_arrow(
+        shards,
+        mmap=False,
+        metadata_columns=["speaker"],
+        columns={"target": "label"},
+        drop_unmapped=True,
+    )
+
+    assert isinstance(pruned, ProjectedRecordSource)
+    leaf = pruned.source
+    assert isinstance(leaf, ArrowIPCRecordSource)
+    names = _SCHEMA.names
+    assert leaf._included_fields == tuple(
+        names.index(name) for name in ("example_id", "label", "speaker")
+    )
+    assert leaf.source_digest() == full.source_digest()
+    record = pruned[9]
+    assert set(record) == {"target", "metadata"}
+    assert record["target"] == 9 % 3
+    assert record["metadata"]["speaker"] == "spk1"
+    assert record["metadata"]["example_id"] == "id-9"
+
+    by_speaker = filter_by_metadata(speaker="spk0").select_indices(pruned)
+    assert by_speaker.tolist() == list(range(0, 15, 2))
+    concat = ConcatRecordSource([pruned, full])
+    assert len(concat) == 30
+    assert concat[16]["metadata"]["speaker"] == "spk1"
+    assert set(concat[3]) == {"target", "metadata"}
+
+
+def test_empty_projection_never_reads_every_column(shards: list[Path]) -> None:
+    pruned = from_arrow(shards, mmap=False, metadata_columns=[], drop_unmapped=True)
+    leaf = pruned.source
+    assert leaf._included_fields == (_SCHEMA.names.index("example_id"),)
+
+    bare_schema = pa.schema([("x", pa.int64())])
+    path = _write_ipc(
+        shards[0].parent / "bare.arrow",
+        bare_schema,
+        [pa.record_batch([pa.array([1, 2])], schema=bare_schema)],
+    )
+    bare = from_arrow(path, mmap=False, metadata_columns=[], drop_unmapped=True)
+    assert bare.source._included_fields == ()
+    assert bare[1] == {
+        "metadata": {
+            "dataset": "bare",
+            "split": "",
+            "example_id": "1",
+            "path": os.fspath(path),
+        }
+    }
+    assert _open_fds([os.fspath(path)]) == []
+
+
+@pytest.mark.parametrize("mmap", [True, False])
+def test_handles_close_after_release_and_core_helpers(
+    shards: list[Path], mmap: bool
+) -> None:
+    paths = [os.fspath(p) for p in shards]
+    source = from_arrow(shards, mmap=mmap, max_open_shards=1)
+    assert _open_fds(paths) == []
+
+    for idx in range(len(source)):
+        source[idx]
+        assert len(_open_fds(paths)) <= (1 if mmap else 2)
+    source.release_handles()
+    assert _open_fds(paths) == []
+
+    source[0]
+    filter_by_metadata(label=1).select_indices(source)
+    assert _open_fds(paths) == []
+    source[0]
+    groupby_metadata(source, "speaker")
+    assert _open_fds(paths) == []
+
+    projected = from_arrow(shards, mmap=mmap, columns={"y": "label"})
+    projected[0]
+    release_source_handles(projected)
+    assert _open_fds(paths) == []
+    assert [type(s).__name__ for s in walk_record_sources(projected)] == [
+        "ProjectedRecordSource",
+        "ArrowIPCRecordSource",
+    ]
+
+    source[1]
+    source.close()
+    assert _open_fds(paths) == []
+    with pytest.raises(RuntimeError, match="closed"):
+        source[0]
+    with pytest.raises(RuntimeError, match="closed"):
+        list(source.iter_metadata_batches(["dataset"]))
+
+
+def test_read_errors_name_the_shard(tmp_path: Path) -> None:
+    first = _write_shard(tmp_path / "a.arrow", [2])
+    second = _write_shard(tmp_path / "b.arrow", [3], start=2)
+    source = from_arrow([first, second], mmap=False)
+    size = second.stat().st_size
+    second.write_bytes(b"\0" * size)
+    with pytest.raises(RuntimeError, match=r"b\.arrow.*shard 1, local row 1"):
+        source[3]
+
+
+def test_digest_is_portable_and_stat_assets_tracks_mtime(
+    tmp_path: Path, shards: list[Path]
+) -> None:
+    copy_dir = tmp_path / "copy"
+    shutil.copytree(tmp_path / "data", copy_dir)
+    first = from_arrow(shards, dataset_name="toy")
+    second = from_arrow(sorted(copy_dir.glob("*.arrow")), dataset_name="toy")
+    assert get_source_provenance(first).mode == "verified"
+    assert first.source_digest() == second.source_digest()
+    rebased = from_arrow(shards, base_dir=tmp_path, dataset_name="toy")
+    assert rebased.source_digest() != first.source_digest()
+
+    stat = from_arrow(shards, stat_assets=True, dataset_name="toy")
+    before = stat.source_digest()
+    assert before != first.source_digest()
+    st = shards[0].stat()
+    os.utime(shards[0], ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert stat.source_digest() != before
+    assert from_arrow(shards, dataset_name="toy").source_digest() == (
+        first.source_digest()
+    )
+
+
+def _read_rows(source: ArrowIPCRecordSource, indices: list[int]) -> list[str]:
+    return [source[i]["example_id"] for i in indices]
+
+
+def test_spawned_workers_reopen_handles(shards: list[Path]) -> None:
+    source = from_arrow(shards, max_open_shards=1)
+    source[0]
+    clone = pickle.loads(pickle.dumps(source, protocol=5))
+    assert clone._pool == {} and clone[14]["example_id"] == "id-14"
+
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=2, mp_context=ctx) as pool:
+        futures = [pool.submit(_read_rows, source, [i, 14 - i]) for i in range(4)]
+        results = [f.result() for f in futures]
+    assert results == [[f"id-{i}", f"id-{14 - i}"] for i in range(4)]

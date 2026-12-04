@@ -13,6 +13,7 @@ flowchart TD
     Root["justdata (lazy top-level API & corruptions dispatcher)"]
     Core["justdata.core (JAX-free specs, registries, Arrow storage, Grain engine)"]
     Jax["justdata.jax (DeviceStage, PRNG, GSPMD sharding, zero-collective mixing, loader, ETL)"]
+    Sources["justdata.sources (modality-neutral folder/manifest/Arrow/HF/TFDS sources, wrap, project)"]
     Vision["justdata.vision (specs, datasets, presets, Mini-C, eval_buckets)"]
     VisionHost["justdata.vision.host (CPU decode, crops, RA/TA, geometry, corruptions, sources)"]
     VisionDev["justdata.vision.device (pure-JAX norm, color/blur/erasing, Mixup/CutMix, targets)"]
@@ -22,9 +23,11 @@ flowchart TD
 
     Root --> Core
     Root --> Jax
+    Root --> Sources
     Root --> Vision
     Root --> Acoustic
     Jax --> Core
+    Sources --> Core
     Vision --> Core
     Vision --> Jax
     Vision --> VisionHost
@@ -49,15 +52,15 @@ flowchart TD
 ## Local Interface & Invariants
 
 - **Interface**:
-  - `[__init__.py:__version__]` (`"2.0.0"`), plus 9 PEP 562 lazy top-level exports: `admit_inventory`, `open_inventory`,
-    `load`, `load_inventory`, `load_replay_epoch`, `compute_feature_stats`, `PipelineBundle`, `ReplayEpoch`, and
-    `create_corruption_datasets`.
+  - `[__init__.py:__version__]` (`"2.0.0"`), plus 10 PEP 562 lazy top-level exports: `admit_inventory`,
+    `open_inventory`, `load`, `load_inventory`, `load_replay_epoch`, `compute_feature_stats`, `PipelineBundle`,
+    `ReplayEpoch`, `create_corruption_datasets`, and the `sources` submodule.
   - `[corruptions.py:create_corruption_datasets]`: Modality dispatcher (`"vision"` ->
     `justdata.vision.minic.create_minic_datasets`, `"acoustic"` ->
     `justdata.acoustic.corruptions.create_audio_corruption_datasets`) returning `PipelineBundle | list[PipelineBundle]`.
   - `[_lazy.py:bind_lazy_exports]`: Shared internal PEP 562 `__getattr__`/`__dir__` helper backing lazy package facades
-    across `justdata`, `justdata.core`, `justdata.vision`, `justdata.vision.host`, `justdata.vision.host.sources`,
-    `justdata.acoustic`, `justdata.acoustic.host`, and `justdata.acoustic.host.sources`.
+    across `justdata`, `justdata.core`, `justdata.sources`, `justdata.vision`, `justdata.vision.host`,
+    `justdata.vision.host.sources`, `justdata.acoustic`, `justdata.acoustic.host`, and `justdata.acoustic.host.sources`.
   - `py.typed`: PEP 561 type-checker marker.
 - **Local Invariants**:
   - Top-level `import justdata` stays strictly lazy and must never import `jax`, `jaxlib`, `scipy`, `grain`,
@@ -66,7 +69,7 @@ flowchart TD
     built-in datasets or presets (the legacy `justdata.audio` alias has been removed).
 - **Local Side Effects**:
   - Accessing lazy attributes on `justdata` imports the corresponding target submodule (`justdata.core.inventory`,
-    `justdata.jax.loader`, `justdata.jax.stats`, or `justdata.corruptions`).
+    `justdata.jax.loader`, `justdata.jax.stats`, `justdata.corruptions`, or `justdata.sources`).
 
 ## Subdirectories & System Boundaries
 
@@ -77,6 +80,9 @@ flowchart TD
   GSPMD `Mesh` sharding/prefetching, 0-collective Marsaglia-Tsang `sample_beta` scoped batch mixing,
   `PipelineBundle`/`ReplayEpoch`, `load`/`load_inventory`/`load_replay_epoch`, device ETL caching, and streaming feature
   stats).
+- `./sources/EGM.md`: Modality-neutral `RecordSource` builders (`from_folder`, `from_manifest`, `from_records`,
+  `from_columns`, `from_arrow_table`, `from_arrow`, `from_hf`, `from_tfds`), `wrap(...)`, `project(...)`, and the
+  `hf:`/`tfds:` URI loader registration helper.
 - `./vision/EGM.md`: Vision modality root (declarative classification/DINOv2/segmentation/panoptic specs, dataset and
   preset registrations, Mini-C builders, bucketed dense evaluation, and dense file loading).
   - `./vision/host/EGM.md`: JAX-free CPU image/mask decode, crops, Pillow RA/TA auto-augment, dense/panoptic recorded
@@ -106,17 +112,19 @@ flowchart TD
 ## Global Invariants
 
 - **Strict Import Firewall**: Zero `tensorflow`, `torch`, or `torchcodec` imports exist anywhere in `src/justdata/**`.
-  `justdata.core`, `justdata.vision.host/**`, `justdata.acoustic.host/**`, and eager
+  `justdata.core`, `justdata.sources`, `justdata.vision.host/**`, `justdata.acoustic.host/**`, and eager
   `justdata.vision`/`justdata.acoustic` entrypoints enforce a zero-`jax`/`jaxlib`/`scipy` firewall (enforced statically
   by Ruff `TID251` and dynamically by subprocess import tests). `grain` is imported strictly lazily inside
-  `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `vision/host/sources/tfds.py`.
-- **Acyclic Layering & Firewall Boundaries**: `justdata.core` never imports `justdata.jax`, `justdata.vision`, or
-  `justdata.acoustic`; `justdata.jax` never imports modality packages; host packages never import device packages.
-  Within each modality, `host` and `device` subpackages may import shared JAX-free config/spec/schema modules from their
-  modality root (and `justdata.acoustic.device.compat.ast` imports `ast_waveform_buffer_length` from
-  `justdata.acoustic.host.segment`; `justdata.vision.device.normalize` imports `justdata.vision.specs`, which
-  transitively loads `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), while modality root builders
-  lazily import `justdata.jax`.
+  `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `sources/tfds.py` and
+  `vision/host/sources/tfds.py`.
+- **Acyclic Layering & Firewall Boundaries**: `justdata.core` never imports `justdata.jax`, `justdata.sources`,
+  `justdata.vision`, or `justdata.acoustic`; `justdata.sources` imports only `justdata.core`; `justdata.jax` never
+  imports modality packages; host packages never import device packages. Within each modality, `host` and `device`
+  subpackages may import shared JAX-free config/spec/schema modules from their modality root (and
+  `justdata.acoustic.device.compat.ast` imports `ast_waveform_buffer_length` from `justdata.acoustic.host.segment`;
+  `justdata.vision.device.normalize` imports `justdata.vision.specs`, which transitively loads
+  `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), while modality root builders lazily import
+  `justdata.jax`.
 - **Deterministic Reproducibility & Provenance**: Host stochasticity uses record-addressed `PCG64` seeded by
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)` and device stochasticity uses stateless
   `Threefry` keys (`per_sample` folding `(epoch, view, op_index, global_record_index, repetition_index)` and `per_batch`

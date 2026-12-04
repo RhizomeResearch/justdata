@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from justdata._lazy import bind_lazy_exports
 
 if TYPE_CHECKING:
+    from justdata import sources
     from justdata.core.inventory import admit_inventory, open_inventory
     from justdata.corruptions import create_corruption_datasets
     from justdata.jax.loader import (
@@ -44,10 +45,12 @@ __all__ = [
     "load_inventory",
     "load_replay_epoch",
     "open_inventory",
+    "sources",
 ]
 
 __getattr__, __dir__ = bind_lazy_exports(
     __name__,
     globals(),
     submodule_exports=_LAZY_SUBMODULE_EXPORTS,
+    submodules=("sources",),
 )

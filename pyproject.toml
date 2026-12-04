@@ -15,7 +15,7 @@ dependencies = [
     "jax",
     "loguru>=0.7.3",
     "numpy",
-    "pyarrow",
+    "pyarrow>=18.0.0",
     "threadpoolctl",
 ]
 
@@ -29,7 +29,7 @@ hf = [
 ]
 tfds = [
     "tensorflow-datasets>=4.9.9",
-    "array-record>=0.8.1; sys_platform != 'win32'",
+    "array-record>=0.9.0; sys_platform != 'win32'",
 ]
 wilds = [
     "wilds>=2.0.0",
@@ -96,10 +96,12 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.pytest.ini_options]
-addopts = ["-m", "not golden"]
+addopts = ["-m", "not golden and not live_sources"]
 markers = [
     "acoustic: acoustic pipeline tests",
     "golden: optional tests requiring external reference packages/checkpoints",
+    "optional_sources: offline tests requiring the optional hf/tfds source backends",
+    "live_sources: opt-in network smoke tests against upstream dataset catalogs",
 ]
 
 [tool.ruff]
@@ -144,6 +146,8 @@ allowed-unresolved-imports = [
     "array_record",
     "array_record.**",
     "datasets",
+    "datasets.**",
     "tensorflow_datasets",
+    "tensorflow_datasets.**",
     "wilds",
 ]

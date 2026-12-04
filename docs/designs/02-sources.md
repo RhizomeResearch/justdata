@@ -655,7 +655,7 @@ flowchart TD
 ## Additional Resources
 
 - Repository architecture and invariants: [AGENTS.md](../../AGENTS.md)
-- V2 architecture spec: [v2_architecture.md](./v2_architecture.md)
+- V2 architecture spec: [01-architecture.md](./01-architecture.md)
 - Vision pipeline contracts: [vision.md](../vision.md)
 - Acoustic pipeline contracts: [acoustic.md](../acoustic.md)
 - Inventory, caching, and replay contracts: [inventory.md](../inventory.md)
@@ -1730,7 +1730,7 @@ and testable throughout:
      `docs/inventory.md`, `docs/migration_v2.md`, `docs/presets.md`, `src/justdata/EGM.md`, `src/justdata/core/EGM.md`,
      `src/justdata/jax/EGM.md`, `src/justdata/vision/EGM.md`, `src/justdata/vision/host/EGM.md`,
      `src/justdata/vision/host/sources/EGM.md`, `src/justdata/acoustic/EGM.md`, `src/justdata/acoustic/host/EGM.md`,
-     `src/justdata/acoustic/host/sources/EGM.md` (leave `docs/designs/v2_architecture.md` untouched per `AGENTS.md`).
+     `src/justdata/acoustic/host/sources/EGM.md` (leave `docs/designs/01-architecture.md` untouched per `AGENTS.md`).
    - **Proposed Changes:**
      - Author `docs/sources.md` covering all `justdata.sources` builders, leaf `metadata_columns` vs. payload-only
        `project(...)`, `SchemaProjection`, `SourceProvenance`, custom `PipelineSpec` `SelectInputKeys` /

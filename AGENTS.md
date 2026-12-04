@@ -12,8 +12,7 @@ Repository-specific reference for `justdata`.
   pure-JAX `device/`, and lazy bundle helpers. Importing `justdata.vision` or `justdata.acoustic` registers built-in
   presets, datasets, and URI source loaders without importing `jax`, `scipy`, or `grain`.
 - `README.md` and `docs/*.md` document current public and modality contracts (code and tests are authoritative; update
-  them when changing public behavior). `docs/designs/` holds pre-implementation design specs—a discrepancy with code may
-  be unimplemented intent or a superseded design choice, so do not blindly overwrite either.
+  them when changing public behavior).
 
 ## Commands And Tooling Pitfalls
 
@@ -90,3 +89,15 @@ Non-obvious tooling and verification traps:
   across metadata/sidecars, `padding_mask` mixing, eval views, corruptions, stage caching, and `ReplayState` v2. Do not
   weaken untrusted archive/URL/checksum/path guards, image/audio header and decode-budget guards, `decode=False` casts,
   or DCASE `SplitLeakageError` checks.
+
+## Specs and Contracts
+
+- Authoritative specs live under `docs/designs/` and are indexed in `docs/designs/SITEMAP.md`.
+- At the end of an implementation, after the checks above (`ruff`, `ty`, `pytest`, ...), update every per-directory
+  `EGM.md` the change affects, following the style and format already in it. This needs no prior approval.
+- When behavior evolves, mutate the existing `docs/designs/0X-*.md` spec in place rather than adding a new one, and
+  strip one-time implementation checklists once the work is merged. Unlike `EGM.md` files, changes to `docs/designs/`
+  need approval beforehand.
+- Write ephemeral EGM scratch (briefs, plans, checklists, reports) to `tmp/egm/`, which is git-ignored.
+- Raw team intake goes in `tmp/intake/`, which is git-ignored. Extract its durable constraints into `docs/designs/` when
+  asked, and never link `tmp/intake/` from tracked files.

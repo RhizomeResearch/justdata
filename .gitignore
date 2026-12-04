@@ -267,3 +267,8 @@ DRIFT_REPORT.md
 !/.claude/skills/
 /.claude/workflows
 !/.claude/workflows/
+
+# EGM scratch and raw team intake (see AGENTS.md)
+/tmp/egm/
+/tmp/intake/
+

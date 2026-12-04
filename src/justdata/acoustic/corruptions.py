@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, get_args, overload
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from justdata.core.cache import CachePolicy
     from justdata.core.filters import MetadataFilter
     from justdata.core.metadata import MetadataSidecar
-    from justdata.jax.loader import PipelineBundle
+    from justdata.jax.loader import PipelineBundle, _SourceSetup
 
 _DEFAULT_SPEC_CACHE_MAX_BYTES = 32 * 1024**3
 _DEFAULT_SPEC_CACHE_MAX_EXAMPLES = 1_000_000
@@ -184,10 +184,7 @@ class CorruptedAudioSpec(_CorruptedAudioSpecBase, PipelineSpec):
         if start_cutpoint in ("host_ready", "device_frontend"):
             host = base_plan.host
         else:
-            host = HostStage(
-                preprocess=base_plan.host.preprocess,
-                augment=(transform, *base_plan.host.augment),
-            )
+            host = replace(base_plan.host, augment=(transform, *base_plan.host.augment))
         return PipelinePlan(
             host=host,
             device=base_plan.device,
@@ -311,59 +308,18 @@ def _require_spectrogram_input_rank(
 
 
 def _materialize_spectrogram_base(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     loader_options: LoaderOptions,
     topology: TopologySpec,
     policy: CachePolicy,
     data_dir: str | os.PathLike[str] | None,
     pre_filter: MetadataFilter | None,
 ) -> Any:
-    from justdata.core.cache import (
-        CacheError,
-        compute_cache_fingerprint,
-        describe_upstream_host_plan,
-        open_cached_store,
-    )
-    from justdata.core.engine import IndexedRecordSource
-    from justdata.core.filters import validate_metadata_filter
-    from justdata.core.protocols import get_source_provenance
-    from justdata.core.replay import collect_backend_versions
-    from justdata.jax.etl import materialize_device_cache
-    from justdata.jax.loader import _resolve_sources
-
-    validated_filter = validate_metadata_filter(pre_filter)
-    raw_source, has_admitted, _source_desc, source_name, split_name = _resolve_sources(
-        source, split, data_dir=data_dir
-    )
-    if has_admitted and validated_filter is not None:
-        raise ValueError(
-            "`pre_filter` is not allowed when loading an AdmittedInventory; "
-            "apply selection filters during `admit_inventory()`."
-        )
-
-    raw_source_digest = get_source_provenance(raw_source).digest
-    if raw_source_digest is None:
-        raise CacheError(
-            "unverified_source_provenance",
-            policy.path,
-            f"Source {source_name!r} has unverified provenance (no source digest); "
-            "spectrogram corruption caching needs a verified source or an explicit "
-            "fingerprint.",
-        )
-    pre_filter_digest: str | None = None
-    active_source: RecordSource = raw_source
-    if validated_filter is not None:
-        selected_indices, pre_filter_digest = validated_filter.select_with_digest(
-            raw_source
-        )
-        active_source = IndexedRecordSource(
-            raw_source,
-            selected_indices,
-            pre_filter_digest=pre_filter_digest,
-        )
+    from justdata.core.protocols import release_source_handles
+    from justdata.jax.loader import _prepare_source
 
     base_plan = spec.compile(
         "eval",
@@ -375,15 +331,54 @@ def _materialize_spectrogram_base(
         raise ValueError(
             "corruption_domain='spectrogram' requires a deterministic eval pipeline."
         )
+    setup = _prepare_source(
+        source,
+        (base_plan,),
+        split=split,
+        data_dir=data_dir,
+        pre_filter=pre_filter,
+        cache=policy,
+    )
+    try:
+        return _open_or_build_spectrogram_base(
+            setup,
+            spec,
+            base_plan,
+            loader_options=loader_options,
+            topology=topology,
+            policy=policy,
+        )
+    finally:
+        release_source_handles(setup.raw_source)
 
+
+def _open_or_build_spectrogram_base(
+    setup: _SourceSetup,
+    spec: PipelineSpec,
+    base_plan: PipelinePlan,
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    policy: CachePolicy,
+) -> Any:
+    from justdata.core.cache import (
+        compute_cache_fingerprint,
+        describe_upstream_host_plan,
+        open_cached_store,
+    )
+    from justdata.jax.etl import materialize_device_cache
+    from justdata.jax.loader import _merge_backend_versions
+
+    source_digest = setup.provenance.digest
+    assert source_digest is not None  # _prepare_source rejects unverified caching
     device_ops = getattr(base_plan.device, "ops", ())
     plan_desc = describe_upstream_host_plan(
         base_plan, "spectrogram_eval_full", device_ops=device_ops
     )
-    backend_versions = collect_backend_versions(spec.backend_versions())
+    backend_versions = _merge_backend_versions(spec, setup.source_backend_versions)
     fingerprint = compute_cache_fingerprint(
-        source_digest=raw_source_digest,
-        pre_filter_digest=pre_filter_digest,
+        source_digest=source_digest,
+        pre_filter_digest=setup.pre_filter_digest,
         upstream_stage_plan_json=plan_desc,
         upstream_backend_versions=backend_versions,
         cutpoint="spectrogram_eval_full",
@@ -396,7 +391,7 @@ def _materialize_spectrogram_base(
 
     Path(policy.path).absolute().parent.mkdir(parents=True, exist_ok=True)
     return materialize_device_cache(
-        active_source,
+        setup.active_source,
         base_plan,
         policy,
         resolved_cutpoint=None,
@@ -405,17 +400,17 @@ def _materialize_spectrogram_base(
         topology=topology,
         froze_stochastic=False,
         run_key=None,
-        source_name=source_name,
-        split_name=split_name,
+        source_name=setup.source_name,
+        split_name=setup.split_name,
     )
 
 
 @overload
 def create_audio_corruption_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: str,
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -433,10 +428,10 @@ def create_audio_corruption_datasets(
 
 @overload
 def create_audio_corruption_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -453,10 +448,10 @@ def create_audio_corruption_datasets(
 
 
 def create_audio_corruption_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: str | Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -481,7 +476,7 @@ def create_audio_corruption_datasets(
     ``"2.0.0"`` by default unless overridden via ``corruption_versions``.
     """
     from justdata.core.cache import CachePolicy, _corruption_base_cache
-    from justdata.jax.loader import load
+    from justdata.jax.loader import _load_bundles_for_specs
     from justdata.jax.topology import topology_from_jax
 
     if not isinstance(spec, PipelineSpec):
@@ -528,33 +523,32 @@ def create_audio_corruption_datasets(
                 "`cache_dir` is only supported when `corruption_domain='spectrogram'`; "
                 "pass `cache: CachePolicy` for waveform corruptions."
             )
-        base_cache = _corruption_base_cache(cache)
-        bundles: list[PipelineBundle] = []
-        for name, version in resolved_corruptions:
-            cfg = (
-                corruption_configs.get(name) if corruption_configs is not None else None
-            )
-            wrapped = CorruptedAudioSpec(
+        wrapped_specs = [
+            CorruptedAudioSpec(
                 base_spec=spec,
                 corruption_name=name,
                 severity=validated_severity,
                 corruption_domain="waveform",
-                corruption_config=_freeze_config_mapping(cfg),
+                corruption_config=_freeze_config_mapping(
+                    corruption_configs.get(name)
+                    if corruption_configs is not None
+                    else None
+                ),
                 corruption_version=version,
             )
-            bundles.append(
-                load(
-                    source,
-                    split,
-                    wrapped,
-                    loader_options=loader_options,
-                    data_dir=data_dir,
-                    topology=topology,
-                    cache=base_cache,
-                    sidecar=sidecar,
-                    pre_filter=pre_filter,
-                )
-            )
+            for name, version in resolved_corruptions
+        ]
+        bundles = _load_bundles_for_specs(
+            source,
+            wrapped_specs,
+            split=split,
+            loader_options=loader_options,
+            data_dir=data_dir,
+            topology=topology,
+            cache=_corruption_base_cache(cache),
+            sidecar=sidecar,
+            pre_filter=pre_filter,
+        )
         return bundles[0] if return_single else bundles
 
     # Spectrogram domain: deterministic single-host eval materialization once.
@@ -619,8 +613,8 @@ def create_audio_corruption_datasets(
     )
     cached_store = _materialize_spectrogram_base(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         topology=resolved_topology,
         policy=base_policy,
@@ -628,29 +622,26 @@ def create_audio_corruption_datasets(
         pre_filter=pre_filter,
     )
 
-    spec_bundles: list[PipelineBundle] = []
-    for name, version in resolved_corruptions:
-        cfg = corruption_configs.get(name) if corruption_configs is not None else None
-        wrapped_spec = CorruptedSpectrogramSpec(
+    spectrogram_specs = [
+        CorruptedSpectrogramSpec(
             base_spec=spec,
             corruption_name=name,
             severity=validated_severity,
             input_key=output_key,
-            corruption_config=_freeze_config_mapping(cfg),
+            corruption_config=_freeze_config_mapping(
+                corruption_configs.get(name) if corruption_configs is not None else None
+            ),
             corruption_version=version,
         )
-        spec_bundles.append(
-            load(
-                cached_store,
-                None,
-                wrapped_spec,
-                loader_options=loader_options,
-                topology=resolved_topology,
-                cache=None,
-                sidecar=sidecar,
-                pre_filter=None,
-            )
-        )
+        for name, version in resolved_corruptions
+    ]
+    spec_bundles = _load_bundles_for_specs(
+        cached_store,
+        spectrogram_specs,
+        loader_options=loader_options,
+        topology=resolved_topology,
+        sidecar=sidecar,
+    )
     return spec_bundles[0] if return_single else spec_bundles
 
 

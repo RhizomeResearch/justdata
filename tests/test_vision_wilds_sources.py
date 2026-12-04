@@ -462,7 +462,6 @@ def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
     # End-to-end justdata.load with wilds:camelyon17 preset
     bundle = justdata.load(
         src,
-        None,
         VisionClassificationSpec.from_preset("wilds:camelyon17"),
         loader_options=LoaderOptions(
             global_batch_size=2,

@@ -65,7 +65,6 @@ def test_ast_eval_pipeline_is_deterministic():
     )
     bundle = load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             mode="eval",
@@ -106,6 +105,44 @@ def test_ast_train_pipeline_mixes_explicit_partner_waveform_and_labels():
     assert result["label"].shape == (1, 35)
     np.testing.assert_allclose(float(result["label"][0, 1]), 0.25, rtol=1e-6)
     np.testing.assert_allclose(float(result["label"][0, 3]), 0.75, rtol=1e-6)
+
+
+def test_ast_loader_keeps_explicit_partner_keys_through_input_selection():
+    wf = _waveform()
+    records = tuple(
+        {
+            "waveform": wf,
+            "sample_rate": np.int32(16000),
+            "label": np.int64(1),
+            AST_MIX_WAVEFORM: -wf,
+            AST_MIX_LABEL: np.int64(3),
+            AST_MIX_LAMBDA: np.float32(0.25),
+            "speaker": "unconsumed",
+        }
+        for _ in range(2)
+    )
+    bundle = load(
+        InMemoryRecordSource(records=records, name="ast_partner"),
+        ast_speechcommands_16k_1s_fbank128(),
+        loader_options=LoaderOptions(
+            mode="train",
+            global_batch_size=2,
+            num_workers=0,
+            metadata_mode="none",
+            seed=0,
+        ),
+    )
+
+    with bundle.iter_host() as host_it:
+        host_batch = next(host_it)
+    assert {AST_MIX_WAVEFORM, AST_MIX_LABEL, AST_MIX_LAMBDA} <= set(host_batch)
+    assert "speaker" not in host_batch
+
+    with bundle.iter_ready() as ready_it:
+        result = next(ready_it)
+    labels = np.asarray(result["label"])
+    np.testing.assert_allclose(labels[:, 1], 0.25, rtol=1e-6)
+    np.testing.assert_allclose(labels[:, 3], 0.75, rtol=1e-6)
 
 
 def test_ast_waveform_mixup_per_device_hlo_has_zero_collectives():

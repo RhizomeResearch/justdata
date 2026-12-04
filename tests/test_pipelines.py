@@ -109,7 +109,6 @@ class TestV2VisionPipelines:
         assert plan.host.is_augment_stochastic is (crop_type != "none")
         bundle = justdata.load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=4, mode="train", seed=1, num_workers=0
@@ -139,11 +138,10 @@ class TestV2VisionPipelines:
             max_examples=100,
         )
         b_uncached = justdata.load(
-            source, None, train_spec, loader_options=opts_train, topology=TopologySpec()
+            source, train_spec, loader_options=opts_train, topology=TopologySpec()
         )
         b_cached = justdata.load(
             source,
-            None,
             train_spec,
             loader_options=opts_train,
             topology=TopologySpec(),
@@ -160,7 +158,6 @@ class TestV2VisionPipelines:
         with pytest.raises(CacheError) as exc_info:
             justdata.load(
                 source,
-                None,
                 train_spec,
                 loader_options=opts_train,
                 topology=TopologySpec(),
@@ -175,7 +172,6 @@ class TestV2VisionPipelines:
 
         frozen_bundle = justdata.load(
             source,
-            None,
             train_spec,
             loader_options=opts_train,
             topology=TopologySpec(),
@@ -196,11 +192,10 @@ class TestV2VisionPipelines:
         )
         eval_opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
         b_eval_raw = justdata.load(
-            source, None, eval_spec, loader_options=eval_opts, topology=TopologySpec()
+            source, eval_spec, loader_options=eval_opts, topology=TopologySpec()
         )
         b_eval_cached = justdata.load(
             source,
-            None,
             eval_spec,
             loader_options=eval_opts,
             topology=TopologySpec(),
@@ -228,7 +223,6 @@ class TestV2VisionPipelines:
 
         b0 = justdata.load(
             source,
-            None,
             cls_spec,
             loader_options=LoaderOptions(
                 global_batch_size=4, mode="train", seed=42, num_workers=0
@@ -237,7 +231,6 @@ class TestV2VisionPipelines:
         )
         b2 = justdata.load(
             source,
-            None,
             cls_spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
@@ -273,7 +266,6 @@ class TestV2VisionPipelines:
         )
         d0 = justdata.load(
             source,
-            None,
             dino_spec,
             loader_options=LoaderOptions(
                 global_batch_size=4, mode="train", seed=17, num_workers=0
@@ -282,7 +274,6 @@ class TestV2VisionPipelines:
         )
         d2 = justdata.load(
             source,
-            None,
             dino_spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
@@ -308,7 +299,6 @@ class TestV2VisionPipelines:
             "imagenette",
             "stanford_dogs",
             "kitti_road",
-            "zenodo:",
             "wilds:camelyon17",
             "wilds:fmow",
             "wilds:iwildcam",
@@ -327,7 +317,7 @@ class TestV2VisionPipelines:
             "from justdata.core.registry import PRESET_REGISTRY, DATASET_REGISTRY\n"
             "from justdata.core.sources import get_source_loader, list_source_prefixes\n"
             "assert len(PRESET_REGISTRY) >= 16\n"
-            "assert len(DATASET_REGISTRY) >= 11\n"
+            "assert len(DATASET_REGISTRY) >= 10\n"
             "assert {'hf:', 'zenodo:', 'wilds:', 'tfds:'}.issubset(set(list_source_prefixes()))\n"
             "try:\n"
             "    get_source_loader('cifar10')\n"

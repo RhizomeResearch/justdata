@@ -13,7 +13,7 @@ import numpy as np
 
 from justdata.core.engine import IndexedRecordSource
 from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.protocols import RecordSource
+from justdata.core.protocols import RecordSource, release_source_handles
 from justdata.core.specs import LoaderOptions, PipelineSpec, TopologySpec
 from justdata.jax.loader import PipelineBundle, _resolve_sources, load
 from justdata.vision.host.geometry import eval_resized_size
@@ -147,10 +147,10 @@ def _assign_bucket(
 
 
 def load_bucketed_eval(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     loader_options: LoaderOptions,
     buckets: Sequence[tuple[int, int]],
     data_dir: str | os.PathLike[str] | None = None,
@@ -195,9 +195,32 @@ def load_bucketed_eval(
     eval_upscale = bool(getattr(geometry, "eval_upscale", False))
     normalized_buckets = _normalize_buckets(buckets, patch_size=patch_size)
 
-    raw_source, *_ = _resolve_sources(source, split, data_dir=data_dir)
-    bucket_indices: list[list[int]] = [[] for _ in normalized_buckets]
+    raw_source = _resolve_sources(source, split, data_dir=data_dir).source
+    try:
+        return _load_buckets(
+            raw_source,
+            spec,
+            normalized_buckets,
+            loader_options=loader_options,
+            topology=topology,
+            eval_long_side=eval_long_side,
+            eval_upscale=eval_upscale,
+        )
+    finally:
+        release_source_handles(raw_source)
 
+
+def _load_buckets(
+    raw_source: RecordSource,
+    spec: VisionSegmentationSpec | VisionPanopticSpec,
+    normalized_buckets: tuple[tuple[int, int], ...],
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec | None,
+    eval_long_side: int,
+    eval_upscale: bool,
+) -> list[tuple[tuple[int, int], PipelineBundle]]:
+    bucket_indices: list[list[int]] = [[] for _ in normalized_buckets]
     for idx in range(len(raw_source)):
         meta = raw_source.get_record_metadata(idx)
         if not isinstance(meta, Mapping):
@@ -237,13 +260,11 @@ def load_bucketed_eval(
         bucket_spec = spec.replace(eval_canvas=canvas)
         bundle = load(
             bucket_source,
-            None,
             bucket_spec,
             loader_options=loader_options,
             topology=topology,
         )
         result.append((canvas, bundle))
-
     return result
 
 

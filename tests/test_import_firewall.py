@@ -23,10 +23,7 @@ SRC_JUSTDATA_DIR = REPO_ROOT / "src" / "justdata"
 CORE_DIR = SRC_JUSTDATA_DIR / "core"
 
 BANNED_REPO_IMPORTS = {"tensorflow", "torch", "torchcodec"}
-# The legacy vision module stays allowed until the modality TFDS source is removed.
-OPTIONAL_LAZY_TFDS_MODULES = frozenset(
-    {"src/justdata/sources/tfds.py", "src/justdata/vision/host/sources/tfds.py"}
-)
+OPTIONAL_LAZY_TFDS_MODULES = frozenset({"src/justdata/sources/tfds.py"})
 BANNED_HOST_IMPORTS = {"jax", "jaxlib", "scipy"}
 FORBIDDEN_WORKER_MODULES = (
     "justdata.jax",
@@ -599,10 +596,8 @@ def test_static_ast_host_firewall() -> None:
         "import justdata.vision",
         "import justdata.vision.pipelines",
         "import justdata.vision.host",
-        "import justdata.vision.host.sources.hf",
         "import justdata.acoustic",
         "import justdata.acoustic.host",
-        "import justdata.acoustic.host.sources.hf",
     ],
 )
 def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
@@ -631,7 +626,7 @@ def test_sources_import_loads_no_backend_and_registers_catalog_uris() -> None:
         "import justdata.sources\n"
         "from justdata.sources.uris import register_builtin_uri_loaders\n"
         "from justdata.core.sources import list_source_prefixes\n"
-        "register_builtin_uri_loaders()\n"
+        "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
         "register_builtin_uri_loaders()\n"
         "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
         "leaked = [m for m in ('pyarrow', 'datasets', 'tensorflow_datasets', 'grain', "

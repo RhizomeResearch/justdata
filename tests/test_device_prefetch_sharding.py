@@ -173,7 +173,7 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
     options = LoaderOptions(
         global_batch_size=8, mode="train", num_workers=0, drop_remainder=False
     )
-    bundle = load(source, None, spec, loader_options=options, topology=topo_1d)
+    bundle = load(source, spec, loader_options=options, topology=topo_1d)
     with bundle.iter_device(prefetch=1) as dev_iter:
         batch = next(dev_iter)
         assert isinstance(batch["features"].sharding, NamedSharding)
@@ -201,7 +201,7 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
     assert topo_2d.local_batch_size(8) == 4
 
     sharding_2d = NamedSharding(mesh_2d, P("dp"))
-    bundle_2d = load(source, None, spec, loader_options=options, topology=topo_2d)
+    bundle_2d = load(source, spec, loader_options=options, topology=topo_2d)
     with bundle_2d.iter_ready(sharding=sharding_2d, prefetch=1) as ready_iter:
         batch_2d = next(ready_iter)
         assert batch_2d["features"].shape == (8, 4, 4)
@@ -671,7 +671,7 @@ def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
         global_batch_size=4, mode="train", num_workers=0, drop_remainder=False
     )
     train_bundle = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
+        source, spec, loader_options=train_opts, topology=TopologySpec()
     )
     assert train_bundle.device_transform.is_stochastic
     with train_bundle.iter_device(prefetch=0) as dev_it:
@@ -689,9 +689,7 @@ def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
         compute_feature_stats(train_bundle, feature_key="features", axes=("time",))
 
     eval_opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-    eval_bundle = load(
-        source, None, spec, loader_options=eval_opts, topology=TopologySpec()
-    )
+    eval_bundle = load(source, spec, loader_options=eval_opts, topology=TopologySpec())
 
     stats_all = compute_feature_stats(
         eval_bundle,
@@ -831,7 +829,7 @@ try:
         num_workers=0,
         drop_remainder=False,
     )
-    bundle = load(source, None, spec, loader_options=options, topology=topo)
+    bundle = load(source, spec, loader_options=options, topology=topo)
     assert bundle.cardinality == 2
 
     # Multi-host sharding=None must raise ValueError
@@ -931,10 +929,9 @@ def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
         max_examples=100,
     )
     opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-    b1 = load(source, None, spec, loader_options=opts, topology=topo, cache=policy)
+    b1 = load(source, spec, loader_options=opts, topology=topo, cache=policy)
     b2 = load(
         source,
-        None,
         spec.replace(enable_mix=True),
         loader_options=opts,
         topology=topo,
@@ -963,9 +960,7 @@ def test_load_metadata_mode_full_rejected_on_device_and_ready_iterators() -> Non
     full_opts = LoaderOptions(
         global_batch_size=4, mode="eval", num_workers=0, metadata_mode="full"
     )
-    full_bundle = load(
-        source, None, spec, loader_options=full_opts, topology=TopologySpec()
-    )
+    full_bundle = load(source, spec, loader_options=full_opts, topology=TopologySpec())
     with full_bundle.iter_host() as host_it:
         host_batch = next(host_it)
         assert "metadata" in host_batch
@@ -991,7 +986,6 @@ def test_load_stochastic_freeze_cache_binds_to_epoch_zero(tmp_path: Path) -> Non
     )
     frozen_bundle = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=TopologySpec(),
@@ -1028,7 +1022,6 @@ def test_load_rejects_prefilter_on_admitted_inventory_and_load_inventory_succeed
         with pytest.raises(ValueError, match="pre_filter"):
             load(
                 admitted,
-                None,
                 spec,
                 loader_options=opts,
                 topology=topo,
@@ -1053,7 +1046,6 @@ def test_load_mutable_sidecar_updates_on_iter_device(tmp_path: Path) -> None:
     sidecar = MetadataSidecar(path=sidecar_path, policy="create")
     sc_bundle = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -1089,7 +1081,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     with pytest.raises(ReplayError) as exc_freeze:
         load_replay_epoch(
             source,
-            None,
             stoch_spec,
             loader_options=train_opts,
             epoch=0,
@@ -1103,7 +1094,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     with pytest.raises(ReplayError) as exc_sc:
         load_replay_epoch(
             source,
-            None,
             spec,
             loader_options=train_opts,
             epoch=0,
@@ -1118,7 +1108,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     )
     ep = load_replay_epoch(
         source,
-        None,
         replay_spec,
         loader_options=train_opts,
         epoch=2,
@@ -1136,7 +1125,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     saved_state = ep.state.with_next_batch(1)
     resumed = load_replay_epoch(
         source,
-        None,
         replay_spec,
         loader_options=train_opts,
         epoch=2,
@@ -1180,7 +1168,7 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     sc_path = tmp_path / f"{iter_name}_views.jsonl"
     sidecar = MetadataSidecar(path=sc_path, policy="create")
     bundle = load(
-        source, None, view_spec, loader_options=opts, topology=topo, sidecar=sidecar
+        source, view_spec, loader_options=opts, topology=topo, sidecar=sidecar
     )
     with getattr(bundle, iter_name)(prefetch=1) as it:
         _ = list(it)
@@ -1200,7 +1188,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
 
     valid_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1211,7 +1198,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
 
     missing_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1225,7 +1211,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     conflicting_meta[0]["device"] = "wrong-device"
     conflicting_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1254,7 +1239,7 @@ def test_resolve_device_sharding_requires_named_sharding_on_multihost() -> None:
     source = make_synthetic_record_source(num_examples=4, feature_shape=(2, 2))
     spec = SyntheticV2Spec(feature_shape=(2, 2))
     opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
-    bundle = load(source, None, spec, loader_options=opts, topology=multihost_topo)
+    bundle = load(source, spec, loader_options=opts, topology=multihost_topo)
     with pytest.raises(ValueError, match="NamedSharding"):
         bundle.iter_device(sharding=single_sharding, prefetch=0)
 
@@ -1426,7 +1411,6 @@ def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappe
             with pytest.raises(ValueError, match="pre_filter"):
                 load(
                     wrapped,
-                    None,
                     spec,
                     loader_options=opts,
                     topology=topo,
@@ -1479,13 +1463,9 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
             max_bytes=16 * 1024 * 1024,
             max_examples=100,
         )
-        b_old = load(
-            source, None, spec, loader_options=opts, topology=topo, cache=policy
-        )
+        b_old = load(source, spec, loader_options=opts, topology=topo, cache=policy)
         jax_ver["value"] = "99.0.0"
-        b_new = load(
-            source, None, spec, loader_options=opts, topology=topo, cache=policy
-        )
+        b_new = load(source, spec, loader_options=opts, topology=topo, cache=policy)
         assert (
             b_old.config.to_dict()["cache"]["fingerprint"]
             == b_new.config.to_dict()["cache"]["fingerprint"]
@@ -1498,10 +1478,10 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
         max_bytes=16 * 1024 * 1024,
         max_examples=100,
     )
-    load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+    load(source, spec, loader_options=opts, topology=topo, cache=fe_policy)
     jax_ver["value"] = "99.0.0"
     with pytest.raises(CacheError) as err:
-        load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+        load(source, spec, loader_options=opts, topology=topo, cache=fe_policy)
     assert err.value.code == "incompatible"
 
 
@@ -1528,9 +1508,7 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         num_workers=1,
         drop_remainder=False,
     )
-    stoch_bundle = load(
-        source, None, stoch_spec, loader_options=train_opts, topology=topo
-    )
+    stoch_bundle = load(source, stoch_spec, loader_options=train_opts, topology=topo)
     assert stoch_bundle.cardinality == 3
 
     # (a) Explicit jax.jit(bundle.device_transform) compiles once across 2 epochs (6 batches incl. 2 sentinel tails).
@@ -1581,7 +1559,7 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         num_workers=1,
         drop_remainder=False,
     )
-    det_bundle = load(source, None, det_spec, loader_options=eval_opts, topology=topo)
+    det_bundle = load(source, det_spec, loader_options=eval_opts, topology=topo)
     with det_bundle.iter_ready(prefetch=1, epoch=0) as det_ready_it:
         assert det_ready_it.is_jitted is True
         det_batches = list(det_ready_it)

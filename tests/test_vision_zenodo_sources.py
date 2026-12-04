@@ -506,9 +506,7 @@ def test_zenodo_cache_preparation_is_serialized(
 def test_zenodo_registry_and_missing_file_or_empty_split_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    info = DATASET_REGISTRY.get("zenodo:")
-    assert info.modality == "vision"
-    assert info.task_type == "classification"
+    assert "zenodo:" not in DATASET_REGISTRY
 
     monkeypatch.setattr(
         host_zenodo,
@@ -591,7 +589,6 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     )
     bundle = justdata.load(
         val_src,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,

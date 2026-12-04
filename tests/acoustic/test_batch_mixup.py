@@ -192,7 +192,6 @@ def test_load_mixup_does_not_mix_with_final_batch_padding():
     )
     bundle = load(
         source,
-        None,
         _WaveformMixupSpec(num_classes=3),
         loader_options=LoaderOptions(
             mode="train",

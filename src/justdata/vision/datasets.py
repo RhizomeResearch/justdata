@@ -1,4 +1,8 @@
-"""Vision dataset metadata and RecordSource URI loader registrations (JAX-free)."""
+"""Vision dataset metadata and RecordSource URI loader registrations (JAX-free).
+
+Registers the domain ``zenodo:`` and ``wilds:`` catalogs plus the modality-neutral
+``hf:`` and ``tfds:`` catalogs from ``justdata.sources.uris``.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,8 @@ import os
 
 from justdata.core.protocols import RecordSource
 from justdata.core.registry import DATASET_REGISTRY, DatasetInfo
-from justdata.core.sources import register_source_loader, split_uri_options
+from justdata.core.sources import register_source_loader
+from justdata.sources.uris import register_builtin_uri_loaders
 
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cifar10", "vision", "classification", "cifar"),
@@ -16,7 +21,6 @@ _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("imagenette", "vision", "classification", "_default"),
     DatasetInfo("stanford_dogs", "vision", "classification", "_default"),
     DatasetInfo("kitti_road", "vision", "segmentation", "kitti_road"),
-    DatasetInfo("zenodo:", "vision", "classification", "_default"),
     DatasetInfo("wilds:camelyon17", "vision", "classification", "wilds:camelyon17"),
     DatasetInfo("wilds:fmow", "vision", "classification", "wilds:fmow"),
     DatasetInfo("wilds:iwildcam", "vision", "classification", "wilds:iwildcam"),
@@ -27,34 +31,7 @@ for _info in _VISION_DATASETS:
     DATASET_REGISTRY.register(_info.name, _info)
 
 
-_HF_VISION_URI_OPTIONS = ("image_column", "label_column", "mask_column")
-
-
-@register_source_loader("hf:")
-def _load_hf_vision_record_sources(
-    dataset_name: str,
-    splits: Sequence[str],
-    *,
-    data_dir: str | os.PathLike[str] | None = None,
-) -> list[RecordSource]:
-    from justdata.vision.host.sources.hf import load_huggingface_vision_splits
-
-    name, options = split_uri_options(
-        dataset_name, "hf:", allowed=_HF_VISION_URI_OPTIONS
-    )
-    # Label-free splits serve self-supervised specs; load() rejects a spec whose
-    # host_schema needs ``label`` over them.
-    return list(
-        load_huggingface_vision_splits(
-            f"hf:{name}",
-            splits,
-            data_dir=data_dir,
-            image_column=options.get("image_column", "image"),
-            label_column=options.get("label_column", "label"),
-            mask_column=options.get("mask_column"),
-            require_label=False,
-        )
-    )
+register_builtin_uri_loaders()
 
 
 @register_source_loader("zenodo:")
@@ -79,15 +56,3 @@ def _load_wilds_vision_record_sources(
     from justdata.vision.host.sources.wilds import load_wilds_vision_splits
 
     return list(load_wilds_vision_splits(dataset_name, splits, data_dir=data_dir))
-
-
-@register_source_loader("tfds:")
-def _load_tfds_vision_record_sources(
-    dataset_name: str,
-    splits: Sequence[str],
-    *,
-    data_dir: str | os.PathLike[str] | None = None,
-) -> list[RecordSource]:
-    from justdata.vision.host.sources.tfds import load_tfds_vision_splits
-
-    return list(load_tfds_vision_splits(dataset_name, splits, data_dir=data_dir))

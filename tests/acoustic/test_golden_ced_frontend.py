@@ -47,7 +47,6 @@ def test_ced_eval_pipeline_matches_hugging_face_extractor_fixture():
     )
     bundle = load(
         source,
-        None,
         dcase2025_task1_ced_16k_1s(),
         loader_options=LoaderOptions(
             mode="eval",

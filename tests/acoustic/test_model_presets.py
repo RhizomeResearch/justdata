@@ -314,9 +314,9 @@ def test_passt_assembled_pipeline_applies_patchout_after_frontend():
     )
     eval_opts = LoaderOptions(global_batch_size=1, mode="eval", seed=13, num_workers=0)
 
-    train_bundle_1 = load(source, "dev_train_25", preset, loader_options=train_opts)
-    train_bundle_2 = load(source, "dev_train_25", preset, loader_options=train_opts)
-    eval_bundle = load(source, "dev_test", preset, loader_options=eval_opts)
+    train_bundle_1 = load(source, preset, loader_options=train_opts)
+    train_bundle_2 = load(source, preset, loader_options=train_opts)
+    eval_bundle = load(source, preset, loader_options=eval_opts)
 
     with train_bundle_1.iter_ready() as it1:
         first = next(it1)

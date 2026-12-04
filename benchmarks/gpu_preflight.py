@@ -186,7 +186,7 @@ def _collect_batches(
     )
     is_single_device = sharding is not None and is_single_device_sharding(sharding)
     topology = TopologySpec() if is_single_device else None
-    bundle = load(source, None, spec, loader_options=options, topology=topology)
+    bundle = load(source, spec, loader_options=options, topology=topology)
     transform = jax.jit(bundle.device_transform)
     run_key = (
         jax.device_put(bundle.run_key, sharding) if is_single_device else bundle.run_key

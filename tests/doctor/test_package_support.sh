@@ -79,8 +79,7 @@ elif extra == "acoustic":
     import justdata.acoustic.host
 elif extra == "hf":
     import datasets
-    import justdata.vision.host.sources.hf
-    import justdata.acoustic.host.sources.hf
+    import justdata.sources.hf
 else:
     raise SystemExit(f"Unknown extra: {extra!r}")
 

@@ -133,8 +133,8 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
         drop_remainder=False,
         metadata_mode="numeric_only",
     )
-    b1 = justdata.load(source, None, spec, loader_options=num_opts, topology=topo)
-    b2 = justdata.load(source, None, spec, loader_options=num_opts, topology=topo)
+    b1 = justdata.load(source, spec, loader_options=num_opts, topology=topo)
+    b2 = justdata.load(source, spec, loader_options=num_opts, topology=topo)
     assert b1.cardinality == b2.cardinality == 2
     with b1.iter_ready(prefetch=0) as it1, b2.iter_ready(prefetch=0) as it2:
         batches1 = list(it1)
@@ -154,7 +154,6 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
     # none strips source metadata on host and device (device label ops may only attach hard_label)
     none_bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=num_opts.replace(metadata_mode="none"),
         topology=topo,
@@ -171,7 +170,6 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
     # full preserves strings on iter_host and rejects iter_device/iter_ready
     full_bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=num_opts.replace(metadata_mode="full"),
         topology=topo,
@@ -205,7 +203,7 @@ def test_num_workers_zero_reads_records_on_consumer_thread_by_default(
     source = _ThreadRecordingSource(records=base.records, name=base.name)
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
     bundle = justdata.load(
-        source, None, _vision_spec(), loader_options=opts, topology=TopologySpec()
+        source, _vision_spec(), loader_options=opts, topology=TopologySpec()
     )
 
     with getattr(bundle, method)(**prefetch_kwargs) as it:
@@ -238,7 +236,6 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
     vis_bundle = justdata.create_corruption_datasets(
         "vision",
         _vision_source(3),
-        None,
         _vision_spec(),
         corruption_types="noise",
         severity=1,
@@ -248,7 +245,6 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
     aud_bundle = justdata.create_corruption_datasets(
         "acoustic",
         _acoustic_source(3),
-        None,
         _acoustic_spec(),
         corruption_types="identity",
         severity=1,
@@ -390,7 +386,6 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     vis_spec = _vision_spec()
     vis_eval_cached = justdata.load(
         vis_src,
-        None,
         vis_spec,
         loader_options=eval_opts,
         topology=topo,
@@ -402,7 +397,6 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
 
     vis_train_cached = justdata.load(
         vis_src,
-        None,
         vis_spec,
         loader_options=train_opts,
         topology=topo,
@@ -415,7 +409,6 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     with pytest.raises(CacheError) as vis_stoch_err:
         justdata.load(
             vis_src,
-            None,
             vis_spec,
             loader_options=train_opts,
             topology=topo,
@@ -433,7 +426,6 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     aud_spec = _acoustic_spec()
     aud_eval_cached = justdata.load(
         aud_src,
-        None,
         aud_spec,
         loader_options=eval_opts,
         topology=topo,
@@ -461,7 +453,6 @@ def test_cross_modal_metadata_sidecar_view_records(tmp_path: Path) -> None:
     vis_sidecar = MetadataSidecar(path=vis_path, policy="create")
     vis_bundle = create_minic_datasets(
         _vision_source(3),
-        None,
         _vision_spec(),
         corruption_types="blur",
         severity=2,
@@ -480,7 +471,6 @@ def test_cross_modal_metadata_sidecar_view_records(tmp_path: Path) -> None:
     aud_sidecar = MetadataSidecar(path=aud_path, policy="create")
     aud_bundle = create_audio_corruption_datasets(
         _acoustic_source(3),
-        None,
         _acoustic_spec(),
         corruption_types="additive_white_noise",
         severity=2,
@@ -511,7 +501,7 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
     )
 
     full = justdata.load_replay_epoch(
-        source, None, spec, loader_options=opts, epoch=1, topology=topo
+        source, spec, loader_options=opts, epoch=1, topology=topo
     )
     assert full.state.schema == REPLAY_SCHEMA_V2
     assert full.remaining_batches == 3
@@ -521,7 +511,7 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
 
     saved = ReplayState.from_json(full.state.with_next_batch(1).to_json())
     resumed = justdata.load_replay_epoch(
-        source, None, spec, loader_options=opts, epoch=1, state=saved, topology=topo
+        source, spec, loader_options=opts, epoch=1, state=saved, topology=topo
     )
     assert resumed.remaining_batches == 2
     assert resumed.remaining_examples == 3
@@ -568,10 +558,15 @@ def test_docs_and_examples_cover_both_modalities() -> None:
             "examples/vision/create_minic_corruptions.py",
             "examples/acoustic/create_audio_corruptions.py",
         ),
+        (
+            "examples/vision/imagenet_class_folder.py",
+            "examples/acoustic/esc50_and_speech_commands.py",
+        ),
     )
     for vision_example, acoustic_example in example_pairs:
         assert (REPO_ROOT / vision_example).is_file()
         assert (REPO_ROOT / acoustic_example).is_file()
+    assert (REPO_ROOT / "examples/vision/custom_arrow_parquet_and_wrap.py").is_file()
 
 
 @pytest.mark.parametrize("modality", ["vision", "acoustic"])
@@ -597,7 +592,7 @@ def test_cross_modal_single_xla_compilation_across_batches_and_sentinel_tail(
             num_workers=1,
             drop_remainder=False,
         )
-        bundle = justdata.load(source, None, spec, loader_options=opts, topology=topo)
+        bundle = justdata.load(source, spec, loader_options=opts, topology=topo)
         assert bundle.cardinality == 3
 
         # 1. Explicit jax.jit(bundle.device_transform) compiles once with zero recompilations.

@@ -14,11 +14,8 @@ from justdata.acoustic.device.frontends import (
     DEVICE_FRONTENDS,
     get_device_frontend,
 )
-from justdata.acoustic.host.sources import (
-    source_cache_dir as acoustic_source_cache_dir,
-)
 from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
-from justdata.core.sources import get_source_loader, source_cache_dir
+from justdata.core.sources import get_source_loader
 
 
 def test_registry_duplicate_name_raises():
@@ -62,10 +59,17 @@ def test_acoustic_datasets_presets_and_source_loaders_registered():
         assert isinstance(PRESET_REGISTRY.get(info.default_preset), AudioPreset)
 
     for uri in (
-        "hf_audio:unit/ds",
-        "local_audio:manifest.csv",
+        "hf:unit/ds",
+        "tfds:speech_commands",
         "dcase2025:manifest.csv",
         "dcase2025_task1",
     ):
         assert callable(get_source_loader(uri))
-    assert acoustic_source_cache_dir is source_cache_dir
+
+
+@pytest.mark.parametrize("uri", ["hf_audio:unit/ds", "local_audio:manifest.csv"])
+def test_removed_acoustic_uri_prefixes_point_to_replacements(uri):
+    with pytest.raises(ValueError, match="was removed") as excinfo:
+        get_source_loader(uri)
+    assert "'hf:'" in str(excinfo.value)
+    assert "justdata.sources" in str(excinfo.value)

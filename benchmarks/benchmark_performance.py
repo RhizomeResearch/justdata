@@ -671,7 +671,7 @@ def build_v2_bundle(
             if is_audio
             else CyclicImageFileSource(paths, num_classes=1000, total_items=total_items)
         )
-        bundle = load(source, None, spec, loader_options=options)
+        bundle = load(source, spec, loader_options=options)
         return bundle, {"read_mode": "cold_disk", "page_cache_evicted": evicted}
 
     if read_mode == "warm_cache":
@@ -698,9 +698,7 @@ def build_v2_bundle(
             metadata_mode="none",
         )
         t_mat0 = time.perf_counter()
-        cached_bundle = load(
-            base_source, None, spec, loader_options=base_opts, cache=policy
-        )
+        cached_bundle = load(base_source, spec, loader_options=base_opts, cache=policy)
         mat_s = time.perf_counter() - t_mat0
         cache_status = inspect_cache(cache_dir)
         if cache_status.get("state") != "complete":

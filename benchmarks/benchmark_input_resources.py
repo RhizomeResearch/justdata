@@ -304,7 +304,7 @@ def _run_dense_case(
             metadata_mode="numeric_only",
         )
         start = time.perf_counter()
-        bundle = load(source, None, spec, loader_options=options, cache=policy)
+        bundle = load(source, spec, loader_options=options, cache=policy)
         jit_dt = jax.jit(bundle.device_transform)
         shm_budget_bytes = shm_start_bytes + _dev_shm_budget_bytes(
             bundle.host_schema,
@@ -396,7 +396,7 @@ def _run_quota_probe(num_workers: int) -> dict[str, Any]:
             metadata_mode="numeric_only",
         )
         try:
-            load(source, None, spec, loader_options=options, cache=policy)
+            load(source, spec, loader_options=options, cache=policy)
         except CacheError as error:
             if error.code != "quota_exceeded":
                 raise
@@ -493,7 +493,7 @@ def _run_multihost_worker(
             drop_remainder=True,
             metadata_mode="none",
         )
-        bundle = load(source, None, spec, loader_options=options, topology=topo)
+        bundle = load(source, spec, loader_options=options, topology=topo)
         jit_dt = jax.jit(bundle.device_transform)
         prefetch = 2
         shm_budget_bytes = _dev_shm_budget_bytes(

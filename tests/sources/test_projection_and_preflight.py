@@ -1,0 +1,433 @@
+"""Loader ``source`` contracts, record-key preflight, catalog URIs, and source provenance."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import io
+import json
+from pathlib import Path
+from typing import Any
+import wave
+
+import numpy as np
+import pytest
+
+import justdata
+import justdata.acoustic  # noqa: F401
+from justdata.acoustic.host.sources.dcase2025 import SplitLeakageError
+from justdata.acoustic.presets import dcase2025_task1_efficientat_32k_1s
+from justdata.acoustic.stats import compute_feature_stats
+from justdata.core.cache import CachePolicy, describe_upstream_host_plan
+from justdata.core.filters import MetadataFilter
+from justdata.core.sources import list_source_prefixes
+from justdata.core.specs import LoaderOptions, SelectInputKeys
+from justdata.sources import from_columns, from_records, project, wrap
+import justdata.vision  # noqa: F401
+from justdata.vision.minic import create_minic_datasets
+from justdata.vision.specs import VisionClassificationSpec
+from loader_harness import (
+    InMemoryRecordSource,
+    SyntheticV2Spec,
+    encode_rgb_png_bytes,
+    make_synthetic_inventory_source,
+)
+
+NUM_CLASSES = 4
+
+
+def _spec() -> VisionClassificationSpec:
+    return VisionClassificationSpec.from_preset("cifar").replace(
+        num_classes=NUM_CLASSES
+    )
+
+
+def _options(**overrides: Any) -> LoaderOptions:
+    values: dict[str, Any] = {
+        "global_batch_size": 2,
+        "mode": "eval",
+        "seed": 0,
+        "num_workers": 0,
+        "drop_remainder": False,
+        "metadata_mode": "numeric_only",
+    }
+    values.update(overrides)
+    return LoaderOptions(**values)
+
+
+def _png(seed: int) -> bytes:
+    pixels = np.random.default_rng(seed).integers(0, 256, (8, 8, 3), dtype=np.uint8)
+    return encode_rgb_png_bytes(pixels)
+
+
+def _image_columns(num: int = 4) -> dict[str, Any]:
+    return {
+        "img": [_png(i) for i in range(num)],
+        "label": [i % NUM_CLASSES for i in range(num)],
+        "caption": [f"caption {i}" for i in range(num)],
+    }
+
+
+def _image_source(num: int = 4) -> Any:
+    return from_columns(_image_columns(num), columns={"image": "img"})
+
+
+def _capture_logs(level: str) -> tuple[list[str], int]:
+    from loguru import logger
+
+    messages: list[str] = []
+    handler = logger.add(messages.append, level=level, format="{level}|{message}")
+    return messages, handler
+
+
+def _remove_handler(handler: int) -> None:
+    from loguru import logger
+
+    logger.remove(handler)
+
+
+def test_load_rejects_mixed_uri_and_record_source_sequences() -> None:
+    with pytest.raises(ValueError, match="must not mix URI strings and RecordSource"):
+        justdata.load(
+            ["hf:unit/images", _image_source()],
+            _spec(),
+            split="train",
+            loader_options=_options(),
+        )
+
+
+def test_load_split_is_required_for_uris_and_rejected_for_record_sources() -> None:
+    with pytest.raises(ValueError, match="`split` is required"):
+        justdata.load("hf:unit/images", _spec(), loader_options=_options())
+    with pytest.raises(ValueError, match="`split` must be None"):
+        justdata.load(
+            _image_source(), _spec(), split="train", loader_options=_options()
+        )
+
+
+@pytest.mark.parametrize(
+    ("uri", "match"),
+    [
+        ("hf_audio:speech_commands", r"'hf_audio:' prefix was removed; use 'hf:'"),
+        ("local_audio:manifest.csv", r"'local_audio:' prefix was removed"),
+        (
+            "hf:cifar10?image_column=img",
+            r"Unsupported hf: option 'image_column'.*from_hf",
+        ),
+    ],
+)
+def test_removed_uri_forms_fail_with_replacement_guidance(uri: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        justdata.load(uri, _spec(), split="train", loader_options=_options())
+
+
+def test_modality_imports_register_catalog_uris() -> None:
+    assert {"hf:", "tfds:"} <= set(list_source_prefixes())
+    assert not {"hf_audio:", "local_audio:"} & set(list_source_prefixes())
+
+
+def test_missing_required_key_points_to_projection_before_any_read() -> None:
+    source = from_columns(_image_columns())
+    with pytest.raises(
+        ValueError, match=r"requires one of \['image', 'path'\].*project"
+    ):
+        justdata.load(source, _spec(), loader_options=_options())
+
+
+def test_unconsumed_projection_targets_warn_and_unmapped_keys_log_at_debug() -> None:
+    source = from_columns(_image_columns(), columns={"image": "img", "text": "caption"})
+    messages, handler = _capture_logs("DEBUG")
+    try:
+        justdata.load(source, _spec(), loader_options=_options())
+    finally:
+        _remove_handler(handler)
+    warnings = [m for m in messages if m.startswith("WARNING|")]
+    assert any("Projected columns ['text'] are not consumed" in m for m in warnings)
+
+    messages, handler = _capture_logs("DEBUG")
+    try:
+        justdata.load(_image_source(), _spec(), loader_options=_options())
+    finally:
+        _remove_handler(handler)
+    assert not [m for m in messages if m.startswith("WARNING|")]
+    assert any(
+        m.startswith("DEBUG|") and "Source keys ['caption']" in m for m in messages
+    )
+
+
+def test_select_input_keys_strip_unconsumed_keys_across_iterators_and_cache(
+    tmp_path: Path,
+) -> None:
+    spec = _spec()
+    plan = spec.compile("eval")
+    select = plan.host.preprocess[0]
+    assert isinstance(select, SelectInputKeys)
+    assert list(select.accepted_keys) == sorted(select.accepted_keys)
+    described = json.loads(describe_upstream_host_plan(plan, "host_preprocessed"))
+    assert described["host_ops"][0]["config"] == {
+        "accepted_keys": list(select.accepted_keys)
+    }
+
+    bundle = justdata.load(_image_source(), spec, loader_options=_options())
+    with bundle.iter_host() as host_it:
+        host_batch = next(host_it)
+    assert "caption" not in host_batch
+    assert "img" not in host_batch
+    with bundle.iter_device() as device_it:
+        assert "caption" not in next(device_it)
+    with bundle.iter_ready() as ready_it:
+        assert "caption" not in next(ready_it)
+
+    policy = CachePolicy(
+        tmp_path / "cache",
+        cutpoint="host_preprocessed",
+        max_bytes=16 * 1024**2,
+        max_examples=16,
+    )
+    cached = justdata.load(
+        _image_source(), spec, loader_options=_options(), cache=policy
+    )
+    with cached.iter_host() as host_it:
+        assert "caption" not in next(host_it)
+    hit = justdata.load(_image_source(), spec, loader_options=_options(), cache=policy)
+    with hit.iter_ready() as ready_it:
+        assert "caption" not in next(ready_it)
+
+
+def test_corruption_bundles_drop_unconsumed_keys() -> None:
+    bundles = create_minic_datasets(
+        _image_source(),
+        _spec(),
+        corruption_types=["noise"],
+        severity=1,
+        loader_options=_options(),
+    )
+    with bundles[0].iter_host() as host_it:
+        assert "caption" not in next(host_it)
+
+
+@dataclass(frozen=True)
+class _CountingDigestSource(InMemoryRecordSource):
+    calls: list[str] = field(default_factory=list, compare=False)
+
+    def source_digest(self) -> str:
+        self.calls.append("digest")
+        return super().source_digest()
+
+
+def _counting_source() -> _CountingDigestSource:
+    return _CountingDigestSource(
+        records=tuple(
+            {
+                "image": np.full((8, 8, 3), i * 20, dtype=np.uint8),
+                "label": np.int64(i % NUM_CLASSES),
+                "metadata": {"example_id": f"r{i}"},
+            }
+            for i in range(4)
+        ),
+        name="counting",
+    )
+
+
+def test_multi_corruption_resolves_source_once_and_keeps_duplicates() -> None:
+    single = _counting_source()
+    justdata.load(single, _spec(), loader_options=_options())
+    single_calls = len(single.calls)
+    assert single_calls >= 1
+
+    shared = _counting_source()
+    bundles = create_minic_datasets(
+        shared,
+        _spec(),
+        corruption_types=["noise", "noise", "blur"],
+        severity=2,
+        loader_options=_options(),
+    )
+    assert len(bundles) == 3
+    assert len(shared.calls) == single_calls
+    assert bundles[0].config.sha256() == bundles[1].config.sha256()
+    assert bundles[0].config.sha256() != bundles[2].config.sha256()
+
+
+def test_pre_filter_is_rejected_on_wrapped_admitted_inventory(tmp_path: Path) -> None:
+    inventory_source, schema = make_synthetic_inventory_source(4)
+    admitted = justdata.admit_inventory(
+        {"local": inventory_source},
+        {"local": ["train"]},
+        inventory_id="preflight-fixture",
+        snapshot_dir=tmp_path / "snapshot",
+        output_signature=schema,
+    )
+    pre_filter = MetadataFilter(name="device_a", version="1", criteria={"device": "a"})
+    with pytest.raises(ValueError, match="`pre_filter` is not allowed"):
+        justdata.load(
+            wrap(admitted),
+            SyntheticV2Spec(feature_shape=(3, 4)),
+            loader_options=_options(),
+            pre_filter=pre_filter,
+        )
+
+
+def test_executed_config_source_section_and_describe() -> None:
+    source = from_records(
+        [{"image": _png(i), "label": i % NUM_CLASSES} for i in range(3)],
+        dataset_name="toy",
+        split="val",
+    )
+    bundle = justdata.load([source, source], _spec(), loader_options=_options())
+    section = bundle.config.to_dict()["source"]
+    assert section["sources"] == ["TabularRecordSource", "TabularRecordSource"]
+    assert section["splits"] == []
+    assert section["provenance"] == "verified"
+    assert isinstance(section["source_digest"], str) and section["source_digest"]
+    assert section["num_examples"] == 6
+    assert section["is_admitted_inventory"] is False
+    (tree,) = section["descriptors"]
+    assert [child["dataset"] for child in tree["children"]] == ["toy", "toy"]
+    assert "pyarrow" in bundle.config.to_dict()["backend_versions"]
+
+    text = bundle.describe()
+    assert "[Source]" in text
+    assert section["source_digest"] in text
+
+
+def _dcase_like_source(split: str) -> Any:
+    @dataclass(frozen=True)
+    class _Source(InMemoryRecordSource):
+        split: str = "dev_train_25"
+
+        def describe_source(self) -> dict[str, Any]:
+            return {"kind": "dcase2025_task1", "split": self.split}
+
+    rng = np.random.default_rng(0)
+    return _Source(
+        records=tuple(
+            {
+                "waveform": rng.standard_normal((32000, 1)).astype(np.float32),
+                "sample_rate": np.int32(32000),
+                "label": np.int64(i % 2),
+                "metadata": {"example_id": f"d{i}", "device": "a"},
+            }
+            for i in range(2)
+        ),
+        name=f"dcase_{split}",
+        split=split,
+    )
+
+
+def test_cached_dcase_split_leakage_is_detected_from_executed_config(
+    tmp_path: Path,
+) -> None:
+    spec = dcase2025_task1_efficientat_32k_1s()
+    policy = CachePolicy(
+        tmp_path / "dcase-cache",
+        cutpoint="host_preprocessed",
+        max_bytes=64 * 1024**2,
+        max_examples=16,
+    )
+    opts = _options(mode="eval")
+    justdata.load(
+        _dcase_like_source("dev_test"), spec, loader_options=opts, cache=policy
+    )
+    cached = justdata.load(
+        _dcase_like_source("dev_test"), spec, loader_options=opts, cache=policy
+    )
+    assert cached.config.to_dict()["cache"] is not None
+    with pytest.raises(SplitLeakageError):
+        compute_feature_stats(cached)
+
+
+def test_non_dcase_descriptors_with_test_like_split_names_are_not_guarded() -> None:
+    source = from_records(
+        [
+            {
+                "audio": _wav_bytes(seed=i),
+                "label": i % 2,
+            }
+            for i in range(2)
+        ],
+        dataset_name="other",
+        split="dev_test",
+    )
+    bundle = justdata.load(
+        source, dcase2025_task1_efficientat_32k_1s(), loader_options=_options()
+    )
+    assert set(compute_feature_stats(bundle, groupby=None)) == {"all"}
+
+
+def _wav_bytes(*, seed: int, sample_rate: int = 32000) -> bytes:
+    pcm = (np.random.default_rng(seed).standard_normal(sample_rate) * 1000).astype(
+        np.int16
+    )
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(sample_rate)
+        out.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+def test_hf_uri_resolves_for_vision_and_acoustic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    datasets = pytest.importorskip("datasets")
+    tables = {
+        "unit/images": datasets.Dataset.from_dict(
+            {
+                "image": [{"bytes": _png(i), "path": f"{i}.png"} for i in range(2)],
+                "label": [0, 1],
+            }
+        ).cast_column("image", datasets.Image()),
+        "unit/audio": datasets.Dataset.from_dict(
+            {
+                "audio": [
+                    {"bytes": _wav_bytes(seed=i), "path": f"{i}.wav"} for i in range(2)
+                ],
+                "label": [0, 1],
+            }
+        ).cast_column("audio", datasets.Audio()),
+    }
+    calls: list[tuple[str, Any, str]] = []
+
+    def fake_load_dataset(
+        name: str, config: Any = None, *, split: str, **_: Any
+    ) -> Any:
+        calls.append((name, config, split))
+        return tables[name]
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
+
+    vision = justdata.load(
+        "hf:unit/images", _spec(), split="train", loader_options=_options()
+    )
+    with vision.iter_ready() as ready_it:
+        assert next(ready_it)["image"].shape[0] == 2
+    acoustic = justdata.load(
+        "hf:unit/audio?config=clean",
+        dcase2025_task1_efficientat_32k_1s(),
+        split="test",
+        loader_options=_options(),
+    )
+    with acoustic.iter_ready() as ready_it:
+        assert next(ready_it)["label"].shape[0] == 2
+    assert calls == [("unit/images", None, "train"), ("unit/audio", "clean", "test")]
+    section = acoustic.config.to_dict()["source"]
+    assert section["sources"] == ["hf:unit/audio?config=clean"]
+    assert section["splits"] == ["test"]
+
+
+def test_projection_onto_canonical_keys_feeds_the_spec() -> None:
+    leaf = from_columns(_image_columns())
+    bundle = justdata.load(
+        project(leaf, columns={"image": "img", "label": "label"}, drop_unmapped=True),
+        _spec(),
+        loader_options=_options(),
+    )
+    with bundle.iter_ready() as ready_it:
+        assert next(ready_it)["image"].shape[0] == 2
+    with pytest.raises(ValueError, match="requires one of"):
+        justdata.load(
+            project(leaf, columns={"picture": "img"}, drop_unmapped=True),
+            _spec(),
+            loader_options=_options(),
+        )

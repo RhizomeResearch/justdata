@@ -8,6 +8,7 @@ from pathlib import Path
 import justdata
 from justdata.core.cache import CachePolicy
 from justdata.core.specs import LoaderOptions
+from justdata.sources import from_hf
 import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
@@ -34,9 +35,10 @@ def main() -> None:
         max_bytes=512 * 1024**2,
         max_examples=60_000,
     )
+    # The Hub CIFAR-10 stores images under "img"; project it onto the canonical "image" key.
+    cifar10 = from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"})
     bundle = justdata.load(
-        "hf:cifar10?image_column=img",
-        "train",
+        cifar10,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,

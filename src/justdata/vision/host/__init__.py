@@ -1,8 +1,8 @@
 """JAX-, TensorFlow-, and SciPy-free host vision transforms, filters, and sources.
 
 Uses PEP 562 lazy attribute loading so importing submodules such as
-``justdata.vision.host.sources.hf`` in an ``[hf]``-only environment does not
-require Pillow or OpenCV at package import time.
+``justdata.vision.host.sources.zenodo`` does not require Pillow or OpenCV at
+package import time.
 """
 
 from __future__ import annotations
@@ -89,6 +89,7 @@ if TYPE_CHECKING:
         splat_points as splat_points,
     )
     from justdata.vision.host.geometry import (
+        DecodeAndDenseGeometryTransform as DecodeAndDenseGeometryTransform,
         DenseGeometryConfig as DenseGeometryConfig,
         DenseGeometryTransform as DenseGeometryTransform,
         PairedSegmentationCropTransform as PairedSegmentationCropTransform,
@@ -235,6 +236,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "bboxes_to_heatmaps",
     ),
     "geometry": (
+        "DecodeAndDenseGeometryTransform",
         "DenseGeometryConfig",
         "DenseGeometryTransform",
         "PairedSegmentationCropTransform",

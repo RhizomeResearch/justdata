@@ -43,13 +43,15 @@ and dataset record sources.
   `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
   `[geometry.py:replay_panoptic_geometry]`, `[geometry.py:restore_dense_scores]`,
   `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload`
-  with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]`, and
-  `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,
-  `[geometry.py:ValidatePanopticSample]`, `[geometry.py:PanopticGeometryTransform]`,
-  `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export
-  `[geometry.py:decode_mask_png]`, plus the `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and
-  `[geometry.py:InterpolationMode]` aliases (module-level exports re-exported by `[../specs.py]`, not exposed on
-  `vision/host/__init__.py`) and the persisted `[geometry.py:_PAD_MODE_CODES]` table.
+  with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]` (returning a lazy
+  `from_columns` path source and a `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage`
+  before applying the pure `DenseGeometryTransform`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
+  `[geometry.py:DenseGeometryTransform]`, `[geometry.py:ValidatePanopticSample]`,
+  `[geometry.py:PanopticGeometryTransform]`, `[geometry.py:PairedSegmentationCropTransform]`,
+  `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export `[geometry.py:decode_mask_png]`, plus the
+  `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and `[geometry.py:InterpolationMode]` aliases (module-level exports
+  re-exported by `[../specs.py]`, not exposed on `vision/host/__init__.py`) and the persisted
+  `[geometry.py:_PAD_MODE_CODES]` table.
 - **Semantic & Panoptic Target Packing (`semantic_targets.py`, `panoptic_targets.py`)**:
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
     `[semantic_targets.py:with_semantic_targets]`, `[semantic_targets.py:SemanticTargetsTransform]`.
@@ -75,14 +77,13 @@ and dataset record sources.
 - **Subdirectories**:
   - `./corruptions/EGM.md`: 19 registered Mini-C, standard, and continuous-strength photometric image corruptions and
     stack execution.
-  - `./sources/EGM.md`: `RecordSource` adapters for local file pairs (`files.py`, `FilePairRecordSource`), Hugging Face,
-    Zenodo, WILDS, and lazy TFDS vision datasets.
+  - `./sources/EGM.md`: Zenodo and WILDS catalog `RecordSource` adapters (generic sources live in `justdata.sources`).
 
 ## Invariants
 
-- **Strict Import Firewall**: No module under `src/justdata/vision/host/` (outside lazy `sources/tfds.py`) may import
-  `jax`, `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, or `grain`. Importing `justdata.vision.host` also
-  avoids eager Pillow/OpenCV imports via PEP 562.
+- **Strict Import Firewall**: No module under `src/justdata/vision/host/` may import `jax`, `jaxlib`, `scipy`,
+  `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. Importing `justdata.vision.host` also avoids
+  eager Pillow/OpenCV imports via PEP 562.
 - **Picklable Stateless `HostTransform`s**: Every host transform is a frozen dataclass returning owned, contiguous NumPy
   arrays and using only the passed record-addressed `np.random.Generator` (never global RNG state).
 - **Decompression Bomb & Strict Mask PNG Validation**: `decode.py` inspects encoded byte size and image headers before

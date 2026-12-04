@@ -27,6 +27,7 @@ def test_core_has_no_vision_acoustic_jax_or_legacy_framework_imports() -> None:
         "justdata.vision",
         "justdata.acoustic",
         "justdata.jax",
+        "justdata.sources",
         "tensorflow",
         "torch",
         "torchcodec",

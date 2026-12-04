@@ -1,8 +1,8 @@
 """Modality-neutral random-access ``RecordSource`` builders with PEP 562 lazy exports.
 
-Importing ``justdata.sources`` loads no backend (``pyarrow``, ``datasets``,
-``tensorflow_datasets``, ``grain``, ``jax``, or ``torch``); each export imports its
-module on first access.
+Importing ``justdata.sources`` registers the ``hf:`` and ``tfds:`` catalog URI
+loaders and loads no backend (``pyarrow``, ``datasets``, ``tensorflow_datasets``,
+``grain``, ``jax``, or ``torch``); each export imports its module on first access.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from justdata._lazy import bind_lazy_exports
+from justdata.sources.uris import register_builtin_uri_loaders
 
 if TYPE_CHECKING:
     from justdata.sources._types import FolderExtensions, FolderLayout, ManifestFormat
@@ -70,6 +71,8 @@ __all__ = [
     "project",
     "wrap",
 ]
+
+register_builtin_uri_loaders()
 
 __getattr__, __dir__ = bind_lazy_exports(
     __name__,

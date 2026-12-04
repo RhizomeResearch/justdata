@@ -39,8 +39,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
 - **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`AUDIO_CLASSIFICATION_SINGLE_LABEL`,
   `AUDIO_CLASSIFICATION_MULTI_LABEL`, `AUDIO_EVENT_DETECTION`, `AUDIO_RETRIEVAL`, `AUDIO_TEXT_PAIR`,
   `AUDIO_SELF_SUPERVISED`), 4 `DatasetInfo` registrations (`esc50`, `speech_commands`, `audioset`, `dcase2025_task1`),
-  and 4 lazy URI source loaders (`hf_audio:`, `local_audio:`, `dcase2025:`, `dcase2025_task1`); `hf_audio:<name>`
-  accepts `?audio_column=` and `?label_column=` query options.
+  lazy `dcase2025:` / `dcase2025_task1` URI source loaders, and a call to
+  `justdata.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:` catalog loaders. The removed
+  `hf_audio:` and `local_audio:` prefixes fail in `justdata.core.sources.get_source_loader` with replacement guidance.
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
     `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata & AST

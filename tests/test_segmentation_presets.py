@@ -204,10 +204,10 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
             num_workers=0,
         )
         b1 = justdata.load(
-            source, None, specialized, loader_options=opts, topology=TopologySpec()
+            source, specialized, loader_options=opts, topology=TopologySpec()
         )
         b2 = justdata.load(
-            source, None, specialized, loader_options=opts, topology=TopologySpec()
+            source, specialized, loader_options=opts, topology=TopologySpec()
         )
         with b1.iter_ready() as it1, b2.iter_ready() as it2:
             out1 = next(iter(it1))
@@ -258,7 +258,6 @@ def test_v2_constant_pad_restores_exact_fractional_pad_value_with_and_without_ph
     )
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=1, mode="train", seed=3, num_workers=0

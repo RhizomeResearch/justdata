@@ -63,7 +63,6 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
 
     train_bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=11, num_workers=0
@@ -87,7 +86,6 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
 
     eval_bundle = justdata.load(
         source,
-        None,
         spec.replace(num_classes=None),
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=0, num_workers=0
@@ -161,7 +159,6 @@ def test_v2_classification_eval_view_configs_and_metadata():
         assert plan.layout == "bchw"
         bundle = justdata.load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=4, mode="eval", num_workers=0
@@ -220,7 +217,6 @@ def test_v2_classification_eval_view_configs_and_metadata():
     )
     resize_crop_bundle = justdata.load(
         source,
-        None,
         resize_crop_spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
         topology=TopologySpec(),
@@ -244,7 +240,6 @@ def test_v2_classification_eval_view_configs_and_metadata():
     assert center_crop_spec.compile("eval").view_descriptors[0]["resize_size"] is None
     center_crop_bundle = justdata.load(
         source,
-        None,
         center_crop_spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
         topology=TopologySpec(),
@@ -282,7 +277,6 @@ def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
 
     train_bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=6, mode="train", seed=5, num_workers=0
@@ -331,7 +325,6 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
 
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
         topology=TopologySpec(),
@@ -368,7 +361,6 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     for src in (labeled_source, unlabeled_source):
         bundle = justdata.load(
             src,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
@@ -399,7 +391,6 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     # Eval emits deterministic single image.
     eval_bundle = justdata.load(
         labeled_source,
-        None,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
         topology=TopologySpec(),
@@ -446,7 +437,6 @@ def test_v2_classification_augment_eval_multi_label_and_backend_versions():
 
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=3, num_workers=0
@@ -483,7 +473,6 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
 
     train_bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=5, num_workers=0
@@ -504,7 +493,6 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
     for num_workers in (0, 2):
         eval_bundle = justdata.load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
@@ -552,7 +540,6 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
     for num_workers in (0, 2):
         bundle = justdata.load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
@@ -647,7 +634,6 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
     )
     mix_bundle = justdata.load(
         source,
-        None,
         mix_spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=11, num_workers=0
@@ -668,7 +654,6 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
     # keep_hard_label_in_metadata=False omits metadata["hard_label"] during mixing.
     no_hard_bundle = justdata.load(
         source,
-        None,
         mix_spec.replace(keep_hard_label_in_metadata=False),
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=11, num_workers=0
@@ -691,7 +676,6 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
     )
     smooth_bundle = justdata.load(
         source,
-        None,
         smooth_spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=11, num_workers=0

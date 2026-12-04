@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from justdata.acoustic.host.sources.dcase2025 import (
@@ -10,26 +10,25 @@ from justdata.acoustic.host.sources.dcase2025 import (
     allow_stats_on_split,
     assert_stats_allowed,
 )
+from justdata.core.protocols import walk_record_sources
 
 
-def _iter_underlying_sources(source: Any) -> list[Any]:
-    found: list[Any] = []
-    stack = [source]
-    while stack:
-        current = stack.pop()
-        if current is None:
-            continue
-        found.append(current)
-        nested = getattr(current, "_source", None)
-        if nested is not None:
-            stack.append(nested)
-        children = getattr(current, "sources", None)
-        if isinstance(children, (tuple, list)):
-            stack.extend(children)
-    return found
+def _iter_descriptor_nodes(node: Any) -> Iterator[Mapping[str, Any]]:
+    if not isinstance(node, Mapping):
+        return
+    yield node
+    children = node.get("children", ())
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            yield from _iter_descriptor_nodes(child)
 
 
 def _validate_bundle_splits(bundle: Any, *, allow_override: bool) -> None:
+    """Apply DCASE split guards from recorded splits, live sources, and descriptors.
+
+    Descriptors are recorded from the pre-cache source, so a cached bundle whose live
+    source is an ``ArrowRecordStore`` still carries its DCASE splits.
+    """
     config = getattr(bundle, "config", None)
     source_desc: Mapping[str, Any] = {}
     if config is not None and hasattr(config, "to_dict"):
@@ -44,20 +43,30 @@ def _validate_bundle_splits(bundle: Any, *, allow_override: bool) -> None:
     raw_sources = source_desc.get("sources", ())
     is_dcase_source = any("dcase2025" in str(src).lower() for src in raw_sources)
 
-    underlying = _iter_underlying_sources(getattr(bundle, "_source", None))
-    dcase_sources = [s for s in underlying if isinstance(s, DCASE2025RecordSource)]
-    if dcase_sources:
+    live_source = getattr(bundle, "_source", None)
+    dcase_splits = [
+        node.split
+        for node in (
+            walk_record_sources(live_source) if live_source is not None else ()
+        )
+        if isinstance(node, DCASE2025RecordSource) and node.split
+    ]
+    raw_descriptors = source_desc.get("descriptors", ())
+    if isinstance(raw_descriptors, (list, tuple)):
+        for descriptor in raw_descriptors:
+            dcase_splits.extend(
+                str(node["split"])
+                for node in _iter_descriptor_nodes(descriptor)
+                if node.get("kind") == "dcase2025_task1" and node.get("split")
+            )
+    if dcase_splits:
         is_dcase_source = True
 
-    if splits:
-        for split in splits:
-            if split in allow_stats_on_split or is_dcase_source:
-                assert_stats_allowed(split, allow_override=allow_override)
-        return
-
-    for dcase_src in dcase_sources:
-        if dcase_src.split:
-            assert_stats_allowed(dcase_src.split, allow_override=allow_override)
+    for split in splits:
+        if split in allow_stats_on_split or is_dcase_source:
+            assert_stats_allowed(split, allow_override=allow_override)
+    for split in dict.fromkeys(dcase_splits):
+        assert_stats_allowed(split, allow_override=allow_override)
 
 
 def compute_feature_stats(

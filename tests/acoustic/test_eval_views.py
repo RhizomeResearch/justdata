@@ -152,7 +152,6 @@ def test_fixed_eval_views_compose_with_frontends(
     )
     bundle = load(
         source,
-        None,
         preset,
         loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
     )

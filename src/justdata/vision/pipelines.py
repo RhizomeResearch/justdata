@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from justdata.core.metadata import MetadataSidecar
     from justdata.core.specs import LoaderOptions, TopologySpec
     from justdata.jax.loader import PipelineBundle
+    from justdata.vision.host.decode import PngMaskDecodeMode
     from justdata.vision.host.geometry import DenseGeometryConfig
     from justdata.vision.specs import (
         ColorJitterConfig,
@@ -27,7 +28,10 @@ def load_dense_from_files(
     config: DenseGeometryConfig | VisionSegmentationSpec,
     *,
     mask_paths: Sequence[str | os.PathLike[str]] | None = None,
-    mask_dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str | None = None,
+    mask_dtype: PngMaskDecodeMode
+    | np.dtype[Any]
+    | type[np.unsignedinteger[Any]]
+    | None = "auto",
     seeds: Sequence[Any] | np.ndarray | None = None,
     loader_options: LoaderOptions | None = None,
     eval_canvas: tuple[int, int] | None = None,
@@ -44,21 +48,30 @@ def load_dense_from_files(
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
 ) -> PipelineBundle:
-    """Wrap ``justdata.vision.host.geometry.dense_views_from_files`` in a ``PipelineBundle``.
+    """Load local image (and mask) files into a dense ``PipelineBundle``.
 
     Accepts either a ``DenseGeometryConfig`` or a ``VisionSegmentationSpec(recorded_geometry=True)``.
-    All JAX / device imports stay strictly lazy inside this function so importing
-    ``justdata.vision.pipelines`` preserves host firewall isolation.
+    Files are decoded once, inside ``HostStage.preprocess``; ``mask_dtype`` (``"auto"``
+    by default, ``None`` meaning ``"auto"``) selects the mask decoder and is hashed into
+    cache fingerprints. Explicit per-file ``seeds`` replay deterministic training geometry
+    in input order and do not support ``cache``. All JAX / device imports stay strictly
+    lazy inside this function so importing ``justdata.vision.pipelines`` preserves host
+    firewall isolation.
     """
-    import numpy as np
+    from dataclasses import replace
 
     from justdata.core.executed_config import canonical_config_sha256
-    from justdata.core.metadata import validate_sidecar_usage
     from justdata.core.protocols import HostTransform
-    from justdata.core.replay import collect_backend_versions
-    from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-    from justdata.jax.loader import _assemble_pipeline_bundle, load
+    from justdata.core.specs import (
+        HostStage,
+        LoaderOptions,
+        PipelinePlan,
+        SelectInputKeys,
+        TopologySpec,
+    )
+    from justdata.jax.loader import _build_bundle
     from justdata.jax.topology import topology_from_jax
+    from justdata.vision.host.decode import DecodeVisionImage, _normalize_mask_dtype
     from justdata.vision.host.geometry import (
         DenseGeometryConfig,
         ValidateDenseSample,
@@ -67,7 +80,8 @@ def load_dense_from_files(
     from justdata.vision.host.semantic_targets import SemanticTargetsTransform
     from justdata.vision.specs import IMAGENET_NORM, VisionSegmentationSpec
 
-    resolved_mask_dtype = np.uint8 if mask_dtype is None else mask_dtype
+    requested_mask_dtype = "auto" if mask_dtype is None else mask_dtype
+    mask_mode = _normalize_mask_dtype(requested_mask_dtype, allow_panoptic=False)
     if isinstance(config, VisionSegmentationSpec):
         if not config.recorded_geometry or config.geometry is None:
             raise ValueError(
@@ -111,7 +125,7 @@ def load_dense_from_files(
         image_paths,
         geometry_config,
         mask_paths=mask_paths,
-        mask_dtype=resolved_mask_dtype,
+        mask_dtype=requested_mask_dtype,
         seeds=seeds,
         eval_canvas=spec.eval_canvas,
         fixed_eval_canvas=True,
@@ -121,41 +135,48 @@ def load_dense_from_files(
         if loader_options is None
         else loader_options
     )
-
-    if seeds is None:
-        return load(
-            source,
-            None,
-            spec,
-            loader_options=resolved_options,
-            topology=topology,
-            cache=cache,
-            sidecar=sidecar,
-        )
-
-    # Explicit per-file seeds replay deterministic training geometry in input order
-    # (or under caller-supplied LoaderOptions).
     if not isinstance(resolved_options, LoaderOptions):
         raise TypeError(
             f"loader_options must be LoaderOptions or None; got {type(resolved_options).__name__}."
         )
-    if cache is not None:
-        raise ValueError(
-            "load_dense_from_files with explicit per-file `seeds` does not support `cache`; "
-            "omit `seeds` and pass `loader_options=LoaderOptions(mode='train', seed=...)`."
-        )
-
     resolved_topology = topology_from_jax() if topology is None else topology
     if not isinstance(resolved_topology, TopologySpec):
         raise TypeError(
             f"topology must be TopologySpec or None; got {type(resolved_topology).__name__}."
         )
-    resolved_topology.validate_global_batch_size(resolved_options.global_batch_size)
-    validate_sidecar_usage(
-        sidecar,
-        metadata_mode=resolved_options.metadata_mode,
-        process_count=resolved_topology.process_count,
-    )
+
+    if seeds is None:
+        custom_plan: PipelinePlan | None = None
+        if mask_mode != "auto":
+            # The spec decodes masks with "auto"; swap in the requested decoder so the
+            # plan (and any cache fingerprint) carries it.
+            plan = spec.compile(
+                resolved_options.mode,
+                start_cutpoint=None,
+                mixing_scope=resolved_options.mixing_scope,
+                data_shards=resolved_topology.effective_data_shards,
+            )
+            preprocess = tuple(
+                view_transform.decode_op if isinstance(op, DecodeVisionImage) else op
+                for op in plan.host.preprocess
+            )
+            custom_plan = replace(plan, host=replace(plan.host, preprocess=preprocess))
+        bundle, *_ = _build_bundle(
+            source,
+            spec,
+            loader_options=resolved_options,
+            topology=resolved_topology,
+            cache=cache,
+            sidecar=sidecar,
+            _compiled_plan=custom_plan,
+        )
+        return bundle
+
+    if cache is not None:
+        raise ValueError(
+            "load_dense_from_files with explicit per-file `seeds` does not support `cache`; "
+            "omit `seeds` and pass `loader_options=LoaderOptions(mode='train', seed=...)`."
+        )
 
     # Per-file seeded views produce training-crop spatial shapes on host.
     train_plan = spec.compile(
@@ -174,14 +195,17 @@ def load_dense_from_files(
             data_shards=resolved_topology.effective_data_shards,
         ).device
     )
-
+    select_op = train_plan.host.preprocess[0]
+    assert isinstance(select_op, SelectInputKeys)
     preprocess_ops: list[HostTransform] = [
+        select_op,
+        view_transform.decode_op,
         ValidateDenseSample(
             class_values=geometry_config.class_values,
             ignore_value=geometry_config.ignore_value,
             keep_original_mask=spec.keep_original_mask,
         ),
-        view_transform,
+        view_transform.geometry_op,
     ]
     if spec.emit_semantic_targets:
         preprocess_ops.append(
@@ -192,7 +216,11 @@ def load_dense_from_files(
         )
 
     seeded_plan = PipelinePlan(
-        host=HostStage(preprocess=tuple(preprocess_ops), augment=()),
+        host=HostStage(
+            preprocess=tuple(preprocess_ops),
+            augment=(),
+            required_input_keys=train_plan.host.required_input_keys,
+        ),
         device=device_stage,
         host_schema=train_plan.host_schema,
         device_schema=train_plan.device_schema,
@@ -201,26 +229,18 @@ def load_dense_from_files(
         view_descriptors=(),
         layout=train_plan.layout,
     )
-    source_descriptor = {
-        "sources": [type(source).__name__],
-        "splits": [],
-        "source_digest": source.source_digest(),
-        "num_examples": len(source),
-        "is_admitted_inventory": False,
-        "record_seeds_sha256": canonical_config_sha256(view_transform.record_seeds),
-    }
-    return _assemble_pipeline_bundle(
+    bundle, *_ = _build_bundle(
         source,
         spec,
-        seeded_plan,
         loader_options=resolved_options,
         topology=resolved_topology,
-        source_descriptor=source_descriptor,
-        backend_versions=collect_backend_versions(spec.backend_versions()),
         sidecar=sidecar,
-        source_name=type(source).__name__,
-        split_name="",
+        _compiled_plan=seeded_plan,
+        _extra_source_fields={
+            "record_seeds_sha256": canonical_config_sha256(view_transform.record_seeds)
+        },
     )
+    return bundle
 
 
 __all__ = ["load_dense_from_files"]

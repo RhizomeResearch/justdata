@@ -397,12 +397,8 @@ def test_v2_preset_deterministic_eval_end_to_end(name: str) -> None:
         name=f"preset-eval-{name}",
     )
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
-    b1 = justdata.load(
-        source, None, run_spec, loader_options=opts, topology=TopologySpec()
-    )
-    b2 = justdata.load(
-        source, None, run_spec, loader_options=opts, topology=TopologySpec()
-    )
+    b1 = justdata.load(source, run_spec, loader_options=opts, topology=TopologySpec())
+    b2 = justdata.load(source, run_spec, loader_options=opts, topology=TopologySpec())
     assert b1.device_transform.is_stochastic is False
 
     with b1.iter_ready() as it1, b2.iter_ready() as it2:

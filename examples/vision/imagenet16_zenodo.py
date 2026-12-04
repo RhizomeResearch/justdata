@@ -87,8 +87,8 @@ def main() -> None:
     )
     train_bundle = justdata.load(
         DATASET,
-        "train",
         spec,
+        split="train",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",
@@ -99,8 +99,8 @@ def main() -> None:
     )
     val_bundle = justdata.load(
         DATASET,
-        "val",
         spec,
+        split="val",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="eval",

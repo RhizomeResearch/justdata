@@ -34,8 +34,12 @@ from justdata.vision.host.semantic_targets import (
 )
 
 if TYPE_CHECKING:
-    from justdata.vision.host.decode import decode_mask_png
-    from justdata.vision.host.sources.files import FilePairRecordSource
+    from justdata.sources.tabular import TabularRecordSource
+    from justdata.vision.host.decode import (
+        DecodeVisionImage,
+        PngMaskDecodeMode,
+        decode_mask_png,
+    )
 
 # Sample fields that replay validates, derives, or transforms itself.
 _REPLAYED_FIELDS = frozenset(
@@ -1372,31 +1376,85 @@ class PanopticGeometryTransform(_RecordedGeometryTransformMixin):
         )
 
 
+@dataclass(frozen=True)
+class DecodeAndDenseGeometryTransform:
+    """Picklable ``HostTransform`` decoding a raw dense record, then replaying geometry.
+
+    ``transform(source[i], None)`` on a ``dense_views_from_files`` source yields the
+    decoded, geometry-replayed view of file ``i``.
+    """
+
+    decode_op: DecodeVisionImage
+    geometry_op: DenseGeometryTransform
+
+    def __post_init__(self) -> None:
+        from justdata.vision.host.decode import DecodeVisionImage
+
+        if not isinstance(self.decode_op, DecodeVisionImage):
+            raise TypeError("decode_op must be a DecodeVisionImage")
+        if not isinstance(self.geometry_op, DenseGeometryTransform):
+            raise TypeError("geometry_op must be a DenseGeometryTransform")
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.geometry_op.is_stochastic
+
+    @property
+    def record_seeds(self) -> tuple[tuple[int, ...], ...] | None:
+        return self.geometry_op.record_seeds
+
+    def __call__(
+        self,
+        sample: dict[str, Any],
+        rng: np.random.Generator | None = None,
+    ) -> dict[str, Any]:
+        return self.geometry_op(self.decode_op(sample), rng)
+
+
 def dense_views_from_files(
     image_paths: Sequence[str | os.PathLike[str]],
     config: DenseGeometryConfig,
     *,
     mask_paths: Sequence[str | os.PathLike[str]] | None = None,
-    mask_dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str = np.uint8,
+    mask_dtype: PngMaskDecodeMode
+    | np.dtype[Any]
+    | type[np.unsignedinteger[Any]] = "auto",
     seeds: Sequence[Any] | np.ndarray | None = None,
     eval_canvas: tuple[int, int] | None = None,
     fixed_eval_canvas: bool = False,
-) -> tuple[FilePairRecordSource, DenseGeometryTransform]:
-    """Build a JAX-free ``(FilePairRecordSource, DenseGeometryTransform)`` pair.
+) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]:
+    """Build a JAX-free ``(TabularRecordSource, DecodeAndDenseGeometryTransform)`` pair.
 
-    Element ``i`` obtained via ``transform(source[i], None)`` matches
-    ``replay_dense_geometry`` of the decoded sample with the training record for
-    ``seeds[i]`` (when ``seeds`` is provided) or the evaluation record (when
-    ``seeds`` is ``None``). Masks are validated with ``decode_mask_png`` in
-    ``FilePairRecordSource``.
+    The source emits undecoded ``path`` (and ``mask``) file paths with
+    ``example_id = str(i)``; element ``i`` obtained via ``transform(source[i], None)``
+    matches ``replay_dense_geometry`` of the decoded sample with the training record
+    for ``seeds[i]`` (when ``seeds`` is provided) or the evaluation record (when
+    ``seeds`` is ``None``). Masks decode through ``decode_mask_payload`` with
+    ``mask_dtype`` (``"auto"``, ``"uint8"``/``np.uint8``, or ``"uint16"``/``np.uint16``).
     """
-    from justdata.vision.host.sources.files import FilePairRecordSource
+    from justdata.sources.tabular import from_columns
+    from justdata.vision.host.decode import DecodeVisionImage, _normalize_mask_dtype
 
-    source = FilePairRecordSource(
-        image_paths,
-        mask_paths=mask_paths,
-        mask_dtype=mask_dtype,
+    mask_mode = _normalize_mask_dtype(mask_dtype, allow_panoptic=False)
+    if isinstance(image_paths, (str, bytes)) or not isinstance(image_paths, Sequence):
+        raise TypeError("image_paths must be a sequence of filesystem paths.")
+    columns: dict[str, list[str]] = {"path": [os.fspath(p) for p in image_paths]}
+    if mask_paths is not None:
+        if isinstance(mask_paths, (str, bytes)) or not isinstance(mask_paths, Sequence):
+            raise TypeError("mask_paths must be a sequence of filesystem paths.")
+        if len(mask_paths) != len(image_paths):
+            raise ValueError(
+                f"mask_paths length ({len(mask_paths)}) must match image_paths length "
+                f"({len(image_paths)})."
+            )
+        columns["mask"] = [os.fspath(p) for p in mask_paths]
+    source = from_columns(
+        columns,
+        path_columns=tuple(columns),
+        allow_symlinks=True,
+        dataset_name="files",
     )
+
     record_seeds: tuple[tuple[int, ...], ...] | None = None
     if seeds is not None:
         seed_list = list(seeds)
@@ -1406,14 +1464,18 @@ def dense_views_from_files(
             )
         record_seeds = tuple(_normalize_seed_pair(s) for s in seed_list)
 
-    transform = DenseGeometryTransform(
+    geometry_op = DenseGeometryTransform(
         config=config,
         is_training=record_seeds is not None,
         eval_canvas=eval_canvas,
         fixed_eval_canvas=fixed_eval_canvas,
         record_seeds=record_seeds,
     )
-    return source, transform
+    decode_op = DecodeVisionImage(
+        mask_key="mask" if mask_paths is not None else None,
+        mask_dtype=mask_mode,
+    )
+    return source, DecodeAndDenseGeometryTransform(decode_op, geometry_op)
 
 
 # ---------------------------------------------------------------------------
@@ -1638,6 +1700,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "CropType",
+    "DecodeAndDenseGeometryTransform",
     "DenseGeometryConfig",
     "DenseGeometryTransform",
     "InterpolationMode",

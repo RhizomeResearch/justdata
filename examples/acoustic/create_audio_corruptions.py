@@ -39,8 +39,8 @@ def main() -> None:
     corruption_types = ["additive_white_noise", "clipping"]
     corrupted_bundles = create_audio_corruption_datasets(
         "dcase2025_task1",
-        "dev_test",
         spec,
+        split="dev_test",
         corruption_types=corruption_types,
         severity=args.severity,
         loader_options=LoaderOptions(

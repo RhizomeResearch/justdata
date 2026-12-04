@@ -26,8 +26,8 @@ def main() -> None:
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
     bundle = justdata.load(
         "dcase2025_task1",
-        "dev_train_25",
         spec,
+        split="dev_train_25",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",

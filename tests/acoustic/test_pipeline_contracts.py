@@ -1,6 +1,7 @@
 from dataclasses import asdict, dataclass, replace
 import io
 import math
+import sys
 import wave
 
 import jax
@@ -35,7 +36,7 @@ from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
 from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
 from justdata.acoustic.device.frontends import AcousticFrontendOp
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
+from justdata.acoustic.host.decoding import DecodeAudioTransform
 from justdata.acoustic.host.waveform_augment import (
     additive_noise,
     codec_simulation,
@@ -59,6 +60,7 @@ from justdata.core.cache import CachePolicy
 from justdata.core.registry import PRESET_REGISTRY
 from justdata.core.specs import LoaderOptions
 from justdata.jax.loader import load
+from justdata.sources import from_hf
 from loader_harness import InMemoryRecordSource
 
 
@@ -149,7 +151,6 @@ def test_acoustic_pipeline_contract_end_to_end(contract, mode):
     source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
     bundle = load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             mode=mode,  # type: ignore[arg-type]
@@ -189,7 +190,6 @@ def test_acoustic_eval_contract_is_deterministic():
         source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
         bundle = load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 mode="eval",
@@ -218,7 +218,6 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
     source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)
     bundle = load(
         source,
-        None,
         multi_crop_spec,
         loader_options=LoaderOptions(
             mode="eval",
@@ -309,7 +308,6 @@ def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     # Deterministic prefix -> CachePolicy(cutpoint="auto") selects "device_frontend".
     det_bundle = load(
         source,
-        None,
         base,
         loader_options=LoaderOptions(
             mode="eval",
@@ -338,7 +336,6 @@ def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     )
     wavmix_bundle = load(
         source,
-        None,
         wavmix_spec,
         loader_options=LoaderOptions(
             mode="train",
@@ -549,9 +546,7 @@ def test_registered_audio_corruption_contract(name):
     np.testing.assert_allclose(first, second)
 
 
-def test_hf_audio_record_source_forces_decode_false_and_adapts_canonical_shape(
-    monkeypatch,
-):
+def test_hf_audio_source_serves_undecoded_bytes_and_decodes_canonical_shape():
     datasets = pytest.importorskip("datasets")
 
     buf = io.BytesIO()
@@ -565,30 +560,16 @@ def test_hf_audio_record_source_forces_decode_false_and_adapts_canonical_shape(
         wav_out.writeframes(stereo.tobytes())
     wav_bytes = buf.getvalue()
 
-    cast_calls: list[tuple[str, bool]] = []
+    ds = datasets.Dataset.from_dict(
+        {"audio": [{"bytes": wav_bytes, "path": "sample.wav"}], "label": [1]}
+    ).cast_column("audio", datasets.Audio(decode=True))
+    source = from_hf(ds, dataset_name="synthetic", split="train")
 
-    class FakeHFDataset:
-        column_names = ["audio", "label"]
-        features = {"audio": datasets.Audio(decode=True)}
-
-        def cast_column(self, col, feature):
-            cast_calls.append((col, bool(getattr(feature, "decode", True))))
-            return self
-
-        def __len__(self):
-            return 1
-
-        def __getitem__(self, idx):
-            assert idx == 0
-            return {"audio": {"bytes": wav_bytes, "path": "sample.wav"}, "label": 1}
-
-    monkeypatch.setattr(
-        datasets, "load_dataset", lambda *args, **kwargs: FakeHFDataset()
-    )
-    source = load_huggingface_audio_splits("hf_audio:synthetic", ["train"])[0]
-    sample = source[0]
-
-    assert cast_calls == [("audio", False)]
+    assert source.dataset.features["audio"].decode is False
+    record = source[0]
+    assert record["audio"]["bytes"] == wav_bytes
+    sample = DecodeAudioTransform()(record)
     assert sample["waveform"].shape == (16, 2)
     assert sample["waveform"].dtype == np.float32
     assert int(sample["sample_rate"]) == 16000
+    assert "torchcodec" not in sys.modules

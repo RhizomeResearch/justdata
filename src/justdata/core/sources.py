@@ -68,6 +68,10 @@ def register_source_loader(prefix: str, *, exist_ok: bool = False):
     return decorator
 
 
+# Pre-2.0 prefixes, named in the lookup error to point callers at their replacements.
+_REMOVED_PREFIXES: tuple[str, ...] = ("hf_audio:", "local_audio:")
+
+
 def get_source_loader(dataset_name: str) -> SourceLoader:
     """Resolve a ``RecordSource`` URI loader by longest matching registered prefix."""
     if not isinstance(dataset_name, str) or not dataset_name:
@@ -83,9 +87,21 @@ def get_source_loader(dataset_name: str) -> SourceLoader:
             return loader
 
     available = sorted(prefix for prefix, _ in prefix_loaders)
+    removed = next(
+        (prefix for prefix in _REMOVED_PREFIXES if dataset_name.startswith(prefix)),
+        None,
+    )
+    hint = (
+        f"The {removed!r} prefix was removed; use 'hf:' for Hugging Face audio or a "
+        "justdata.sources builder (from_manifest, from_folder, ...) for local files."
+        if removed is not None
+        else "URIs name catalog datasets only; build local data with justdata.sources "
+        "builders (from_folder, from_manifest, from_records, from_arrow, ...)."
+    )
     raise ValueError(
-        f"No source loader registered for '{dataset_name}'. "
-        f"Use an explicit URI prefix (registered prefixes: {available})."
+        f"No source loader registered for '{dataset_name}' (active catalog prefixes: "
+        f"{available}; importing justdata.vision or justdata.acoustic registers their "
+        f"domain catalogs). {hint}"
     )
 
 

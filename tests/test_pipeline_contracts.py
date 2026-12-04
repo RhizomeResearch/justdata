@@ -113,7 +113,7 @@ def test_v2_classification_pipeline_contract_seeded_and_deterministic(
 
     def _run():
         bundle = justdata.load(
-            source, None, spec, loader_options=opts, topology=TopologySpec()
+            source, spec, loader_options=opts, topology=TopologySpec()
         )
         assert bundle.cardinality == 2
         with bundle.iter_ready(prefetch=0) as it:
@@ -142,7 +142,6 @@ def test_v2_non_recorded_kitti_road_pipeline_contract_end_to_end(mode: str) -> N
     spec = VisionSegmentationSpec.from_preset("kitti_road").replace(image_size=32)
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -185,7 +184,6 @@ def test_v2_recorded_segmentation_pipeline_contract_end_to_end(mode: str) -> Non
     )
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -236,7 +234,6 @@ def test_v2_panoptic_pipeline_contract_end_to_end(mode: str) -> None:
     )
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,

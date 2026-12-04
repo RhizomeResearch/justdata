@@ -85,7 +85,6 @@ def test_ast_eval_pipeline_matches_torchaudio_ast_fixture(preset, fixture_name):
     )
     bundle = load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             mode="eval",

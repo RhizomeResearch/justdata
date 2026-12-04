@@ -1035,8 +1035,8 @@ def test_vision_corruption_transform_cache_description_is_pinned() -> None:
 
 
 def test_vision_host_helpers_reuse_core_implementations() -> None:
-    from justdata.core import metadata as core_metadata, sources as core_sources
+    from justdata.core import metadata as core_metadata
     from justdata.vision.host import sources as vision_sources
 
     assert stable_int64_hash is core_metadata.stable_int64_hash
-    assert vision_sources.source_cache_dir is core_sources.source_cache_dir
+    assert not hasattr(vision_sources, "source_cache_dir")

@@ -64,7 +64,6 @@ def main() -> None:
     )
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=1,

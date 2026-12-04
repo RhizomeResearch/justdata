@@ -39,8 +39,8 @@ def main() -> None:
     )
     bundle = justdata.load(
         wilds_ds,
-        "train",
         spec,
+        split="train",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",

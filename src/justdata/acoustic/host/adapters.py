@@ -158,6 +158,19 @@ def _get(sample: Mapping[str, Any], *keys: str) -> Any | None:
     return None
 
 
+def _window_metadata_value(sample: Mapping[str, Any], key: str) -> Any | None:
+    """Return a window bound for metadata, encoding a present-but-null bound as ``0.0``.
+
+    Tabular window columns hold ``None`` for open bounds; ``0.0`` is the unbounded
+    encoding ``resolve_audio_window`` already accepts, and keeping the key on every
+    record of a windowed source keeps batched metadata keys uniform.
+    """
+    if key not in sample:
+        return None
+    value = sample[key]
+    return 0.0 if value is None else value
+
+
 def _basename(path: Any | None) -> str | None:
     if path is None:
         return None
@@ -444,8 +457,8 @@ def adapt_acoustic_sample(
             path=path,
             clip_id=clip_id,
             source_id=_get(sample, SOURCE_ID),
-            start_time=_get(sample, START_TIME),
-            end_time=_get(sample, END_TIME),
+            start_time=_window_metadata_value(sample, START_TIME),
+            end_time=_window_metadata_value(sample, END_TIME),
             original_sample_rate=original_sample_rate,
             duration=duration,
         )

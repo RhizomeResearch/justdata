@@ -1,7 +1,7 @@
 """JAX-, TensorFlow-, and SciPy-free host acoustic transforms, corruptions, and sources.
 
 Uses PEP 562 lazy attribute loading so importing ``justdata.acoustic.host`` or
-submodules such as ``justdata.acoustic.host.sources.hf`` loads zero ``jax``,
+submodules such as ``justdata.acoustic.host.sources`` loads zero ``jax``,
 ``jaxlib``, ``scipy``, ``tensorflow``, ``torch``, ``torchcodec``, ``librosa``,
 ``grain``, ``soundfile``, or ``soxr`` at package import time.
 """
@@ -126,16 +126,12 @@ if TYPE_CHECKING:
         DCASE_CLASSES as DCASE_CLASSES,
         DCASE2025RecordSource as DCASE2025RecordSource,
         DCASE2025Task1Adapter as DCASE2025Task1Adapter,
-        HFAudioRecordSource as HFAudioRecordSource,
-        LocalAudioRecordSource as LocalAudioRecordSource,
         SplitLeakageError as SplitLeakageError,
         allow_stats_on_split as allow_stats_on_split,
         assert_stats_allowed as assert_stats_allowed,
         dcase2025_task1_adapter as dcase2025_task1_adapter,
         known_train_devices as known_train_devices,
         load_dcase2025_task1_splits as load_dcase2025_task1_splits,
-        load_huggingface_audio_splits as load_huggingface_audio_splits,
-        load_local_audio_manifest_splits as load_local_audio_manifest_splits,
         parse_city_from_row as parse_city_from_row,
         parse_device_from_row as parse_device_from_row,
         parse_scene_from_row as parse_scene_from_row,
@@ -312,16 +308,12 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "DCASE_CLASSES",
         "DCASE2025RecordSource",
         "DCASE2025Task1Adapter",
-        "HFAudioRecordSource",
-        "LocalAudioRecordSource",
         "SplitLeakageError",
         "allow_stats_on_split",
         "assert_stats_allowed",
         "dcase2025_task1_adapter",
         "known_train_devices",
         "load_dcase2025_task1_splits",
-        "load_huggingface_audio_splits",
-        "load_local_audio_manifest_splits",
         "parse_city_from_row",
         "parse_device_from_row",
         "parse_scene_from_row",

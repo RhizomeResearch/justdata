@@ -56,7 +56,6 @@ def _load_nested(
 ):
     return load(
         _nested_metadata_source(),
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=LoaderOptions(
             global_batch_size=2,

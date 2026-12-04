@@ -17,7 +17,11 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `[loader.py:load_replay_epoch]`, `[loader.py:_assemble_pipeline_bundle]` — Immutable, zero-resource compiled pipeline
   descriptor (`iter_host`, `iter_device`, `iter_ready`, `describe`), bound replay handle (`bundle`, `state`,
   `remaining_batches`, `remaining_examples`), primary v2 loading entrypoints, and internal bundle-assembly helper shared
-  cross-package with `justdata.vision.pipelines`.
+  cross-package with `justdata.vision.pipelines`. `load(source, spec, *, split=None, ...)` and `load_replay_epoch`
+  accept one URI, one `RecordSource`, or a homogeneous sequence of either: `split` is required for URIs and must be
+  `None` for `RecordSource`s, and mixed sequences raise `ValueError`. `[loader.py:_load_bundles_for_specs]` resolves the
+  source, `pre_filter`, cache, and worker preflight once for multi-spec callers (corruption builders), requiring every
+  spec to share one cache prefix.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
@@ -84,10 +88,13 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   partners and padded rows or shards with `<= 1` valid row remain exact identities.
 - **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_build_bundle]` rejects `pre_filter` on
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
-  `[loader.py:_check_sources_emit_host_keys]` fails fast when any `RecordSource.missing_record_keys()` overlaps
-  `host_schema`; `[loader.py:_build_bundle]` evaluates `get_source_provenance(raw_source)` once (recording its digest,
-  possibly `None`, as `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")`
-  for unverified sources with a `CachePolicy` (`ReplayError("unsupported_replay", "unverified_source_provenance")` under
+  `[loader.py:_validate_source_input_keys]` checks `get_record_keys` (through schema-transparent `ConcatRecordSource` /
+  `IndexedRecordSource`) against each plan's `HostStage.required_input_keys` before any record read, pointing to
+  `justdata.sources.project(...)` on a miss, warning on explicit `project(columns=...)` targets the leading
+  `SelectInputKeys` strips, and logging other stripped keys at DEBUG; `[loader.py:_build_bundle]` evaluates
+  `get_source_provenance(raw_source)` once (recording its digest, possibly `None`, as
+  `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")` for unverified
+  sources with a `CachePolicy` (`ReplayError("unsupported_replay", "unverified_source_provenance")` under
   `load_replay_epoch`) and logs a warning otherwise, propagates `HostStage.op_index_offset` on `"host_preprocessed"`
   cache tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds
   stochastic-freeze caches to `_bound_epoch = 0` (raising `ValueError` on `epoch != 0`); `[loader.py:load_replay_epoch]`
@@ -107,12 +114,14 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `justdata.device_transform`).
 - **Background Prefetch Thread & Host Resource Teardown**: `[prefetch.py:DevicePrefetcher]` spawns a daemon thread
   (`justdata-device-prefetch`) when `prefetch > 0`, manages a bounded `queue.Queue` and a `threading.Semaphore` acquired
-  before H2D transfer to cap in-flight HBM allocations, joins the thread on `close()` or finalization, and closes the
-  underlying `HostBatchIterator`.
-- **Disk Cache & Sidecar I/O**: `[loader.py:_build_bundle]` resolves URI sources (which may fetch/cache external data),
-  opens or eagerly materializes host (`materialize_host_cache`) or `device_frontend`
-  (`[etl.py:materialize_device_cache]`) Arrow IPC v2 stores under `FileLock`, and updates/flushes caller
-  `MetadataSidecar` instances as batches are consumed in the main process.
+  before H2D transfer to cap in-flight HBM allocations, joins the thread on `close()` or finalization, closes the
+  underlying `HostBatchIterator`, then runs its `on_close` callback (`PipelineBundle.iter_device` passes
+  `release_source_handles` when sidecar tracking keeps source handles open in the main process).
+  `[stats.py:compute_feature_stats]` and `[etl.py:materialize_device_cache]` release source handles in `finally`.
+- **Disk Cache & Sidecar I/O**: `[loader.py:_build_bundle]` registers the built-in `hf:` / `tfds:` catalog loaders,
+  resolves URI sources (which may fetch/cache external data), opens or eagerly materializes host
+  (`materialize_host_cache`) or `device_frontend` (`[etl.py:materialize_device_cache]`) Arrow IPC v2 stores under
+  `FileLock`, and updates/flushes caller `MetadataSidecar` instances as batches are consumed in the main process.
 
 ## Verification
 

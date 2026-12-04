@@ -49,7 +49,6 @@ def test_passt_eval_pipeline_matches_upstream_fixture_without_patchout():
     )
     bundle = load(
         source,
-        None,
         dcase2025_task1_passt_32k_1s(),
         loader_options=LoaderOptions(
             mode="eval",

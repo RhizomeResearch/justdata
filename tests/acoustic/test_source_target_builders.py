@@ -38,7 +38,7 @@ def _tiny_preset() -> AudioPreset:
 def test_make_source_dataset_uses_dev_train_25(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         calls.update(
             {
                 "source": source,
@@ -65,7 +65,7 @@ def test_make_source_dataset_uses_dev_train_25(monkeypatch):
 def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, spec, kwargs
         calls["split"] = split
         calls["mode"] = loader_options.mode
@@ -84,7 +84,7 @@ def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
 def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, split, spec, kwargs
         calls["mode"] = loader_options.mode
         return "bundle"
@@ -110,7 +110,7 @@ def test_domain_and_caller_pre_filter_compose_with_and(
     calls = {}
     extra_filter = filter_by_metadata(split="selected")
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, split, spec, loader_options
         calls.update(kwargs)
         return "bundle"

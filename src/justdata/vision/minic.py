@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from typing import TYPE_CHECKING, Any, Self, overload
 
 from justdata.core.protocols import MixingScope, PipelineMode
 from justdata.core.specs import (
-    HostStage,
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
@@ -99,10 +98,7 @@ class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
         if start_cutpoint == "host_ready":
             host = base_plan.host
         else:
-            host = HostStage(
-                preprocess=base_plan.host.preprocess,
-                augment=(transform, *base_plan.host.augment),
-            )
+            host = replace(base_plan.host, augment=(transform, *base_plan.host.augment))
         return PipelinePlan(
             host=host,
             device=base_plan.device,
@@ -141,10 +137,10 @@ def _resolve_corruption_version(
 
 @overload
 def create_minic_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: str,
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -159,10 +155,10 @@ def create_minic_datasets(
 
 @overload
 def create_minic_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -176,10 +172,10 @@ def create_minic_datasets(
 
 
 def create_minic_datasets(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: str | Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -197,7 +193,7 @@ def create_minic_datasets(
     version ``"2.0.0"``.
     """
     from justdata.core.cache import _corruption_base_cache
-    from justdata.jax.loader import load
+    from justdata.jax.loader import _load_bundles_for_specs
     import justdata.vision.host.corruptions as host_corruptions
 
     if not isinstance(spec, PipelineSpec):
@@ -243,10 +239,8 @@ def create_minic_datasets(
                 f"must be one of {descriptor.severity_values}."
             )
 
-    base_cache = _corruption_base_cache(cache)
-    bundles: list[PipelineBundle] = []
-    for descriptor in descriptors:
-        wrapped_spec = CorruptedVisionSpec(
+    wrapped_specs = [
+        CorruptedVisionSpec(
             base_spec=spec,
             corruption_name=descriptor.name,
             corruption_version=descriptor.version,
@@ -254,19 +248,19 @@ def create_minic_datasets(
             severity=severity,
             corruption_domain="image",
         )
-        bundles.append(
-            load(
-                source,
-                split,
-                wrapped_spec,
-                loader_options=loader_options,
-                data_dir=data_dir,
-                topology=topology,
-                cache=base_cache,
-                sidecar=sidecar,
-                pre_filter=pre_filter,
-            )
-        )
+        for descriptor in descriptors
+    ]
+    bundles = _load_bundles_for_specs(
+        source,
+        wrapped_specs,
+        split=split,
+        loader_options=loader_options,
+        data_dir=data_dir,
+        topology=topology,
+        cache=_corruption_base_cache(cache),
+        sidecar=sidecar,
+        pre_filter=pre_filter,
+    )
 
     if return_single:
         return bundles[0]

@@ -20,10 +20,10 @@ if TYPE_CHECKING:
 @overload
 def create_corruption_datasets(
     modality: Modality,
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: str,
     severity: int = 3,
     loader_options: LoaderOptions,
@@ -40,10 +40,10 @@ def create_corruption_datasets(
 @overload
 def create_corruption_datasets(
     modality: Modality,
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     corruption_types: Sequence[str],
     severity: int = 3,
     loader_options: LoaderOptions,

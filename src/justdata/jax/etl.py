@@ -16,7 +16,11 @@ from justdata.core.cache import (
     open_cached_store,
 )
 from justdata.core.metadata import apply_metadata_mode
-from justdata.core.protocols import DeviceTransform, RecordSource
+from justdata.core.protocols import (
+    DeviceTransform,
+    RecordSource,
+    release_source_handles,
+)
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
 from justdata.jax.prefetch import build_leaf_shardings, compile_device_runner
 from justdata.jax.prng import make_run_key
@@ -388,13 +392,17 @@ def materialize_device_cache(
         finally:
             _close_iterator(batches)
 
-    return _materialize_cache_store(
-        policy,
-        fingerprint=fingerprint,
-        topology=topology,
-        populate_writer=_populate,
-        open_store_fn=open_cached_store,
-    )
+    try:
+        return _materialize_cache_store(
+            policy,
+            fingerprint=fingerprint,
+            topology=topology,
+            populate_writer=_populate,
+            open_store_fn=open_cached_store,
+        )
+    finally:
+        # Metadata merges reopen source handles in this process.
+        release_source_handles(source)
 
 
 __all__ = [

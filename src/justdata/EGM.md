@@ -89,16 +89,15 @@ flowchart TD
     geometry and target packing, Poisson blending, compositing, filters, color spaces, and horizon geometry.
     - `./vision/host/corruptions/EGM.md`: 19 pure-CPU Mini-C, standard, and continuous-strength photometric corruptions
       and stack composition.
-    - `./vision/host/sources/EGM.md`: Picklable `RecordSource` adapters for local file pairs (`files.py`,
-      `FilePairRecordSource`), Hugging Face (`hf:`), Zenodo (`zenodo:`), WILDS (`wilds:`), and lazy TFDS (`tfds:`).
+    - `./vision/host/sources/EGM.md`: Picklable Zenodo (`zenodo:`) and WILDS (`wilds:`) catalog `RecordSource` adapters.
   - `./vision/device/EGM.md`: Pure-JAX normalization, photometric distortion, color jitter, solarize/blur, random
     erasing, zero-collective Mixup/CutMix, late target index expansion, and logit upsampling ops.
 - `./acoustic/EGM.md`: Acoustic modality root (`AudioSample` schema, `AudioPreset` specs, 27 built-in presets, dataset
   registrations, DCASE 2025 builders/metrics, split-guarded stats, and corruption bundles).
   - `./acoustic/host/EGM.md`: JAX-free CPU `soundfile`/`av` decoding, `soxr` resampling, channel selection,
     preprocessing, segmentation, eval views, metadata encoding, and 10 waveform augmentations.
-    - `./acoustic/host/sources/EGM.md`: Hugging Face (`hf_audio:` forcing `Audio(decode=False)`), local manifest
-      (`local_audio:`), and DCASE 2025 Task 1 (`dcase2025:` / `dcase2025_task1`) `RecordSource`s.
+    - `./acoustic/host/sources/EGM.md`: DCASE 2025 Task 1 (`dcase2025:` / `dcase2025_task1`) `RecordSource` and
+      split-leakage guards.
     - `./acoustic/host/corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and
       `AudioCorruptionTransform`.
   - `./acoustic/device/EGM.md`: Pure-JAX `DeviceStage` compiler, feature normalization, layout/dtype conversion, and
@@ -115,8 +114,7 @@ flowchart TD
   `justdata.core`, `justdata.sources`, `justdata.vision.host/**`, `justdata.acoustic.host/**`, and eager
   `justdata.vision`/`justdata.acoustic` entrypoints enforce a zero-`jax`/`jaxlib`/`scipy` firewall (enforced statically
   by Ruff `TID251` and dynamically by subprocess import tests). `grain` is imported strictly lazily inside
-  `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `sources/tfds.py` and
-  `vision/host/sources/tfds.py`.
+  `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `sources/tfds.py`.
 - **Acyclic Layering & Firewall Boundaries**: `justdata.core` never imports `justdata.jax`, `justdata.sources`,
   `justdata.vision`, or `justdata.acoustic`; `justdata.sources` imports only `justdata.core`; `justdata.jax` never
   imports modality packages; host packages never import device packages. Within each modality, `host` and `device`

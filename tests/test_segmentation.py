@@ -242,7 +242,6 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
     )
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2, mode="train", seed=13, num_workers=0
@@ -296,7 +295,6 @@ def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
 
     bundle = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=1),
         topology=TopologySpec(),
@@ -368,7 +366,6 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
 
     eval_bundle = justdata.load(
         sem_source,
-        None,
         sem_spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -426,7 +423,6 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
 
     pan_bundle = justdata.load(
         pan_source,
-        None,
         pan_spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -565,7 +561,6 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     opts = LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)
     bundles = jv.load_bucketed_eval(
         source,
-        None,
         spec,
         loader_options=opts,
         buckets=[(16, 48), (32, 32), (48, 16)],
@@ -586,7 +581,6 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     with pytest.raises(ValueError, match="between 1 and 6"):
         jv.load_bucketed_eval(
             source,
-            None,
             spec,
             loader_options=opts,
             buckets=[(16 * i, 16 * i) for i in range(1, 8)],
@@ -595,7 +589,6 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     with pytest.raises(ValueError, match="mode == 'eval'"):
         jv.load_bucketed_eval(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 global_batch_size=1, mode="train", num_workers=0
@@ -606,7 +599,6 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     with pytest.raises(ValueError, match="recorded-geometry"):
         jv.load_bucketed_eval(
             source,
-            None,
             VisionSegmentationSpec.from_preset("kitti_road"),
             loader_options=opts,
             buckets=[(16, 48)],
@@ -704,9 +696,12 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         np.testing.assert_array_equal(np.asarray(ba["mask"]), np.asarray(bb["mask"]))
 
     # Cutpoint cache round-trip on VisionSegmentationSpec.
-    from justdata.vision.host.sources.files import FilePairRecordSource
+    from justdata.sources import from_columns
 
-    file_src = FilePairRecordSource(img_paths, mask_paths=mask_paths)
+    file_src = from_columns(
+        {"path": [str(p) for p in img_paths], "mask": [str(p) for p in mask_paths]},
+        path_columns=("path", "mask"),
+    )
     spec = VisionSegmentationSpec(
         recorded_geometry=True,
         geometry=cfg,
@@ -722,7 +717,6 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=5, num_workers=0)
     cached_1 = justdata.load(
         file_src,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -730,7 +724,6 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     )
     cached_2 = justdata.load(
         file_src,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),

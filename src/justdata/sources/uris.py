@@ -30,7 +30,14 @@ def _load_hf_uri(
 ) -> list[Any]:
     from justdata.sources.hf import from_hf
 
-    name, options = split_uri_options(dataset_name, HF_PREFIX, allowed=_HF_OPTIONS)
+    try:
+        name, options = split_uri_options(dataset_name, HF_PREFIX, allowed=_HF_OPTIONS)
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc} Rename columns in Python instead of URI query options, e.g. "
+            "justdata.sources.from_hf('<repo>', split=..., "
+            "columns={'image': '<column>'})."
+        ) from exc
     if not name:
         raise ValueError(f"{HF_PREFIX} URIs require a dataset repository name.")
     return [

@@ -55,7 +55,6 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     # Eval mode: partial batch padding_mask & exact worker invariance.
     eval_0 = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=7, num_workers=0
@@ -64,7 +63,6 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     )
     eval_2 = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=7, num_workers=2
@@ -94,7 +92,6 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     # Train mode: seeded reproducibility.
     train_a = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=42, num_workers=0
@@ -103,7 +100,6 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     )
     train_b = justdata.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=42, num_workers=0
@@ -141,7 +137,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     # String -> single PipelineBundle; Sequence -> list[PipelineBundle].
     single = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -153,7 +148,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
 
     bundles = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=["noise", "gaussian_noise", "blur", "haze"],
         severity=2,
@@ -168,7 +162,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     # Worker-count invariance for stochastic corruption.
     single_w2 = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -177,7 +170,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     )
     single_alt = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -200,7 +192,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     with pytest.raises(ValueError, match="severity"):
         create_minic_datasets(
             source,
-            None,
             spec,
             corruption_types="noise",
             severity=6,
@@ -210,7 +201,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     with pytest.raises(ValueError, match="gaussian_noise@1.0.0"):
         create_minic_datasets(
             source,
-            None,
             spec,
             corruption_types="gaussian_noise",
             severity=2,
@@ -240,7 +230,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     noise_uncached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -249,7 +238,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     noise_cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -270,7 +258,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     blur_cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=2,
@@ -283,7 +270,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     # pre_filter selects only the 3 "keep" records.
     filtered = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="digital",
         severity=2,
@@ -306,7 +292,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     mc_bundle = create_minic_datasets(
         source,
-        None,
         mc_spec,
         corruption_types="gaussian_noise",
         severity=2,
@@ -339,7 +324,6 @@ def test_v2_create_minic_datasets_share_one_base_cache_across_corruptions(
 
     uncached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=corruptions,
         severity=2,
@@ -348,7 +332,6 @@ def test_v2_create_minic_datasets_share_one_base_cache_across_corruptions(
     )
     cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=corruptions,
         severity=2,
@@ -384,7 +367,6 @@ def test_v2_create_minic_datasets_rejects_corruption_dependent_cache_cutpoint(
     with pytest.raises(ValueError, match="corruption-independent base cache"):
         create_minic_datasets(
             _v2_vision_record_source(2),
-            None,
             spec,
             corruption_types="blur",
             severity=2,
@@ -417,7 +399,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     via_root = create_corruption_datasets(
         "vision",
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -426,7 +407,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     )
     via_minic = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -443,7 +423,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     bundle_list = create_corruption_datasets(
         "vision",
         source,
-        None,
         spec,
         corruption_types=["blur", "haze"],
         severity=2,
@@ -456,7 +435,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
         create_corruption_datasets(
             "invalid",  # type: ignore[arg-type]
             source,
-            None,
             spec,
             corruption_types="blur",
             severity=2,
@@ -497,15 +475,11 @@ def test_v2_vision_host_cache_survives_jax_version_bump(
         max_examples=100,
     )
 
-    b1 = justdata.load(
-        source, None, spec, loader_options=opts, topology=topo, cache=policy
-    )
+    b1 = justdata.load(source, spec, loader_options=opts, topology=topo, cache=policy)
     assert b1.config.to_dict()["cache"]["cutpoint"] == "host_ready"
 
     jax_ver["value"] = "99.0.0"
-    b2 = justdata.load(
-        source, None, spec, loader_options=opts, topology=topo, cache=policy
-    )
+    b2 = justdata.load(source, spec, loader_options=opts, topology=topo, cache=policy)
     assert (
         b1.config.to_dict()["cache"]["fingerprint"]
         == b2.config.to_dict()["cache"]["fingerprint"]

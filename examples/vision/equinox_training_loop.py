@@ -212,7 +212,12 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         default=None,
-        help="Optional URI source such as hf:cifar10?image_column=img (defaults to a synthetic offline source).",
+        help=(
+            "Optional catalog URI whose records carry an 'image' key, such as "
+            "tfds:cifar10 (defaults to a synthetic offline source). Build Hub "
+            "datasets with other column names via justdata.sources.from_hf(..., "
+            "columns={'image': '<column>'})."
+        ),
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--num-examples", type=int, default=18)
@@ -260,8 +265,8 @@ def main() -> None:
 
     epoch = justdata.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         topology=topology,
@@ -292,8 +297,8 @@ def main() -> None:
     restored_state = ReplayState.from_json(checkpoint_json)
     resumed_epoch = justdata.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         state=restored_state,
@@ -309,8 +314,8 @@ def main() -> None:
     # Verify the paused+resumed epoch matches an uninterrupted epoch bit-for-bit.
     ref_epoch = justdata.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         topology=topology,

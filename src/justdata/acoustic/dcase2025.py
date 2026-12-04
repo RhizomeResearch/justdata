@@ -104,8 +104,8 @@ def _make_dcase_bundle(
     combined_filter = _compose_domain_filter(domain, pre_filter)
     return load(
         dataset,
-        split,
         resolved_spec,
+        split=split,
         loader_options=resolved_options,
         data_dir=data_dir,
         topology=topology,

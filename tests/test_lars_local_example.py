@@ -421,7 +421,6 @@ def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
     )
     bundles = jv.load_bucketed_eval(
         admitted,
-        None,
         spec,
         loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
         buckets=[(16, 32), (32, 16)],

@@ -587,8 +587,7 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_d
             )
 
 
-@pytest.mark.parametrize("encoding", ["uint16", "rgb", "jpeg"])
-def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encoding):
+def _write_mask_pair(tmp_path, encoding):
     image_path = tmp_path / "image.png"
     image_path.write_bytes(_encode_png(_sample()["image"]))
     mask_bytes = {
@@ -598,11 +597,37 @@ def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encod
     }[encoding]
     mask_path = tmp_path / "mask.png"
     mask_path.write_bytes(mask_bytes)
+    return image_path, mask_path
+
+
+@pytest.mark.parametrize("encoding", ["uint16", "rgb", "jpeg"])
+def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encoding):
+    image_path, mask_path = _write_mask_pair(tmp_path, encoding)
     source, transform = dense_views_from_files(
-        [image_path], _config(), mask_paths=[mask_path]
+        [image_path], _config(), mask_paths=[mask_path], mask_dtype="uint8"
     )
     with pytest.raises(ValueError, match="8-bit grayscale PNG"):
         transform(source[0], None)
+
+
+@pytest.mark.parametrize("encoding", ["rgb", "jpeg"])
+def test_file_views_auto_mask_mode_rejects_non_grayscale_png(tmp_path, encoding):
+    image_path, mask_path = _write_mask_pair(tmp_path, encoding)
+    source, transform = dense_views_from_files(
+        [image_path], _config(), mask_paths=[mask_path]
+    )
+    with pytest.raises(ValueError, match="8-bit or 16-bit grayscale PNG"):
+        transform(source[0], None)
+
+
+def test_file_views_auto_mask_mode_accepts_16_bit_png(tmp_path):
+    image_path, mask_path = _write_mask_pair(tmp_path, "uint16")
+    source, transform = dense_views_from_files(
+        [image_path], _config(), mask_paths=[mask_path]
+    )
+    view = transform(source[0], None)
+    assert view["mask"].dtype == np.uint16
+    assert view["mask"].ndim == 2
 
 
 @pytest.mark.parametrize(

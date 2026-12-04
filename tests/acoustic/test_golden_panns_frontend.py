@@ -121,7 +121,6 @@ def test_panns_eval_pipeline_matches_torchlibrosa_fixture(
     )
     bundle = load(
         source,
-        None,
         _PRESET_BUILDERS[preset](),
         loader_options=LoaderOptions(
             mode="eval",

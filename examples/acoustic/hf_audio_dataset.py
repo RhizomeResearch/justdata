@@ -1,4 +1,4 @@
-"""Load a Hugging Face audio dataset using the hf_audio: URI source."""
+"""Load a Hugging Face audio dataset using the hf: catalog URI."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ def main() -> None:
         label_transform=spec.label_transform.replace(num_classes=35),
     )
     bundle = justdata.load(
-        "hf_audio:speech_commands",
-        "train",
+        "hf:google/speech_commands?config=v0.02",
         spec,
+        split="train",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",

@@ -43,8 +43,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 - **Deterministic Preprocessing (`preprocessing.py`)**: `[preprocessing.py:WaveformNormMode]`,
   `[preprocessing.py:remove_dc_offset]`, `[preprocessing.py:normalize_waveform]`, `[preprocessing.py:clip_value]`,
   `[preprocessing.py:PreprocessWaveformTransform]` (decodes only the `[start_time, end_time)` window, moves
-  `path`/window/rate transport keys into `metadata`, and normalizes optional labels to `int64` / `float32`),
-  `[preprocessing.py:make_preprocessing]`.
+  `path`/window/rate transport keys into `metadata` (a present-but-`None` window bound is recorded as the unbounded
+  `0.0`, as in `adapt_acoustic_sample`, so records from one windowed source keep uniform metadata keys), and normalizes
+  optional labels to `int64` / `float32`), `[preprocessing.py:make_preprocessing]`.
 - **Segmentation & Evaluation Views (`segment.py`, `eval_views.py`)**:
   - `[segment.py:DurationPolicy]`, `[segment.py:EvalSegmentMode]`, `[segment.py:PadPosition]`,
     `[segment.py:SegmentPadMode]`, `[segment.py:TrainSegmentMode]`, `VALID_*` sets (`VALID_DURATION_POLICIES`,
@@ -81,8 +82,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[_signal.py:_pink_noise]`, `[_signal.py:_colored_noise_from_rng]`, `[_signal.py:_quantize_unit]`,
     `[_signal.py:_mulaw_roundtrip]`, `[_signal.py:_compress_drc_db]`, `[_signal.py:_resize_time]`).
 - **Subdirectories**:
-  - `./sources/EGM.md`: Hugging Face (`hf_audio:`), local manifest (`local_audio:`), and DCASE 2025 Task 1
-    (`dcase2025:`) `RecordSource`s.
+  - `./sources/EGM.md`: DCASE 2025 Task 1 (`dcase2025:`) `RecordSource` and split-leakage guards (generic sources live
+    in `justdata.sources`).
   - `./corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and `AudioCorruptionTransform`.
 
 ## Invariants

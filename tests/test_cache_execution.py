@@ -65,7 +65,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
 
     bundle = load(
         src_a,
-        None,
         spec_a,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -102,7 +101,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     )
     reused = load(
         same_digest_src,
-        None,
         spec_a,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -116,7 +114,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     with pytest.raises(CacheError) as changed_input:
         load(
             _source([1, 2, 3], name="src-b"),
-            None,
             spec_a,
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -128,7 +125,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     with pytest.raises(CacheError) as changed_preproc:
         load(
             src_a,
-            None,
             SyntheticV2Spec(feature_shape=(2, 2), host_scale=4.0),
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -139,7 +135,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     # Downstream-only change (batch size / seed / view / device mix) reuses deterministic cache!
     reused_diff_batch = load(
         src_a,
-        None,
         SyntheticV2Spec(feature_shape=(2, 2), host_scale=3.0, enable_mix=True),
         loader_options=_eval_opts(batch_size=1),
         topology=TopologySpec(),
@@ -175,7 +170,6 @@ def test_unverified_sources_load_uncached_but_fail_closed_with_cache(
     try:
         bundle = load(
             source,
-            None,
             SyntheticV2Spec(),
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -190,7 +184,6 @@ def test_unverified_sources_load_uncached_but_fail_closed_with_cache(
     with pytest.raises(CacheError) as err:
         load(
             source,
-            None,
             SyntheticV2Spec(),
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -263,7 +256,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     )
     b_auto = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=topo,
@@ -282,7 +274,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     with pytest.raises(CacheError) as err:
         load(
             source,
-            None,
             stoch_spec,
             loader_options=train_opts,
             topology=topo,
@@ -300,7 +291,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     )
     b_freeze = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=topo,
@@ -327,7 +317,7 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
         max_examples=100,
     )
     b_fe = load(
-        source, None, fe_spec, loader_options=train_opts, topology=topo, cache=fe_policy
+        source, fe_spec, loader_options=train_opts, topology=topo, cache=fe_policy
     )
     assert b_fe.config.to_dict()["cache"]["cutpoint"] == "device_frontend"
     with b_fe.iter_ready(prefetch=0) as it_fe:
@@ -351,7 +341,6 @@ def test_public_plan_description_reproduces_device_frontend_fingerprint(
     )
     bundle = load(
         source,
-        None,
         spec,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -405,7 +394,6 @@ def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
 
     cached = load(
         source,
-        None,
         spec,
         loader_options=train_opts,
         topology=TopologySpec(),
@@ -415,9 +403,7 @@ def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
     assert cache_info["cutpoint"] == "host_preprocessed"
     assert cache_info["froze_stochastic"] is True
 
-    uncached = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
-    )
+    uncached = load(source, spec, loader_options=train_opts, topology=TopologySpec())
     with cached.iter_ready(epoch=0, prefetch=0) as it:
         cached_features = [np.asarray(b["features"]) for b in it]
     with uncached.iter_ready(epoch=0, prefetch=0) as it:
@@ -452,16 +438,13 @@ def test_canonical_etl_over_frozen_preprocess_cache_keeps_augment_op_index(
     )
     cached = load(
         source,
-        None,
         spec,
         loader_options=train_opts,
         topology=TopologySpec(),
         cache=policy,
     )
     assert cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
-    uncached = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
-    )
+    uncached = load(source, spec, loader_options=train_opts, topology=TopologySpec())
 
     def _features_by_index(bundle: Any) -> dict[int, np.ndarray]:
         out: dict[int, np.ndarray] = {}
@@ -493,7 +476,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
     with pytest.raises(CacheError) as ex_err:
         load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=topo,
@@ -506,7 +488,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
     with pytest.raises(CacheError) as bytes_err:
         load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=topo,
@@ -521,7 +502,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
         with pytest.raises(CacheError) as cont_err:
             load(
                 source,
-                None,
                 spec,
                 loader_options=_eval_opts(),
                 topology=TopologySpec(process_index=0, process_count=2),
@@ -574,7 +554,6 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
         )
         bundle = load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=TopologySpec(process_index=process_index, process_count=2),
@@ -597,7 +576,6 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
         ) as cont_err:
             load(
                 source,
-                None,
                 spec,
                 loader_options=_eval_opts(),
                 topology=TopologySpec(process_index=0, process_count=2),

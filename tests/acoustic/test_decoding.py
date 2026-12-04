@@ -17,8 +17,6 @@ from justdata.acoustic.host.decoding import (
 )
 from justdata.acoustic.host.preprocessing import PreprocessWaveformTransform
 from justdata.acoustic.host.sources.dcase2025 import DCASE2025RecordSource
-from justdata.acoustic.host.sources.hf import HFAudioRecordSource
-from justdata.acoustic.host.sources.local import LocalAudioRecordSource
 
 _BUDGETED_CONSTRUCTORS = [
     pytest.param(lambda n: AudioDecoder(max_samples=n), id="AudioDecoder"),
@@ -37,18 +35,8 @@ _BUDGETED_CONSTRUCTORS = [
         lambda n: decode_audio_bytes(b"x", max_samples=n), id="decode_audio_bytes"
     ),
     pytest.param(
-        lambda n: LocalAudioRecordSource([], max_samples=n),
-        id="LocalAudioRecordSource",
-    ),
-    pytest.param(
         lambda n: DCASE2025RecordSource([], split="train", max_samples=n),
         id="DCASE2025RecordSource",
-    ),
-    pytest.param(
-        lambda n: HFAudioRecordSource(
-            [], dataset_name="hf", split="train", max_samples=n
-        ),
-        id="HFAudioRecordSource",
     ),
 ]
 

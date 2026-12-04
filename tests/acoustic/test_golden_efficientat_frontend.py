@@ -64,7 +64,6 @@ def test_efficientat_and_dymn_eval_pipelines_match_upstream_fixture(preset):
     )
     bundle = load(
         source,
-        None,
         _PRESET_BUILDERS[preset](),
         loader_options=LoaderOptions(
             mode="eval",

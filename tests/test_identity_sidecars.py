@@ -62,7 +62,6 @@ def test_immutable_mapping_survives_reordering_and_padded_rows() -> None:
 
     bundle = load(
         _source(["revision-b", "revision-a"]),
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=LoaderOptions(
             global_batch_size=3,
@@ -100,7 +99,6 @@ def test_zero_is_a_valid_real_key_and_padding_is_not_a_mapping() -> None:
     sidecar = MetadataSidecar.from_metadata([{"example_id": 0, "source": "zero"}])
     bundle = load(
         source,
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -288,7 +286,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     ok_bundle = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -300,7 +297,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     bad_missing = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -313,7 +309,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     bad_changed = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -376,7 +371,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     host_sidecar = MetadataSidecar(path=host_path, policy="create")
     bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -414,7 +408,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     dev_sidecar = MetadataSidecar()
     dev_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -431,7 +424,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     ready_sidecar = MetadataSidecar()
     ready_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -482,7 +474,6 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
     )
     bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -497,7 +488,6 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
     no_view_sidecar = MetadataSidecar.from_metadata(records)
     bad_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -518,7 +508,6 @@ def test_v2_executed_config_hashes_2_0_0_corruption_descriptors() -> None:
 
     bundles = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=("blur", "gaussian_noise", "haze"),
         severity=2,
@@ -527,7 +516,6 @@ def test_v2_executed_config_hashes_2_0_0_corruption_descriptors() -> None:
     )
     sev4_haze = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="haze",
         severity=4,

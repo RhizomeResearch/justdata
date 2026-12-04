@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import functools
 import os
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -26,7 +27,12 @@ from justdata.core.protocols import (
     DeviceTransform,
     PipelineMode,
     RecordSource,
+    SourceProvenance,
+    describe_source_tree,
+    get_record_keys,
     get_source_provenance,
+    release_source_handles,
+    walk_record_sources,
 )
 from justdata.core.replay import (
     REPLAY_SCHEMA_V2,
@@ -34,6 +40,7 @@ from justdata.core.replay import (
     ReplayState,
     canonical_source_digest,
     collect_backend_versions,
+    collect_source_backend_versions,
 )
 from justdata.core.sources import get_source_loader
 from justdata.core.specs import LoaderOptions, PipelinePlan, PipelineSpec, TopologySpec
@@ -47,6 +54,7 @@ from justdata.jax.prefetch import (
 from justdata.jax.prng import make_run_key
 from justdata.jax.stages import DeviceStage
 from justdata.jax.topology import topology_from_jax
+from justdata.sources.uris import register_builtin_uri_loaders
 
 if TYPE_CHECKING:
     from justdata.core.cache import CachePolicy
@@ -66,24 +74,15 @@ def _specialize_schema(schema: BatchSchema, batch_size: int) -> BatchSchema:
     return BatchSchema.from_leaves(specialized) if specialized else schema
 
 
-def _is_admitted_inventory(obj: Any) -> bool:
-    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+def _is_admitted_inventory(source: RecordSource) -> bool:
     from justdata.core.inventory import AdmittedInventory
 
-    if isinstance(obj, AdmittedInventory):
-        return True
-    if isinstance(obj, ConcatRecordSource):
-        return any(_is_admitted_inventory(child) for child in obj.sources)
-    if isinstance(obj, IndexedRecordSource):
-        return _is_admitted_inventory(obj.source)
-    return False
+    return any(
+        isinstance(node, AdmittedInventory) for node in walk_record_sources(source)
+    )
 
 
-def _normalize_splits(
-    split: str | Sequence[str] | None,
-) -> list[str]:
-    if split is None:
-        return []
+def _normalize_splits(split: str | Sequence[str]) -> list[str]:
     if isinstance(split, str):
         if not split:
             raise ValueError("`split` must be a non-empty string.")
@@ -96,17 +95,37 @@ def _normalize_splits(
     return splits
 
 
+@dataclass(frozen=True)
+class _ResolvedSources:
+    source: RecordSource
+    labels: list[str]
+    splits: list[str]
+
+    @property
+    def name(self) -> str:
+        return ",".join(self.labels)
+
+    @property
+    def split_name(self) -> str:
+        return ",".join(self.splits)
+
+
 def _resolve_sources(
-    source: str | RecordSource | Sequence[str | RecordSource],
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     split: str | Sequence[str] | None,
     *,
     data_dir: str | os.PathLike[str] | None = None,
-) -> tuple[RecordSource, bool, dict[str, Any], str, str]:
-    """Resolve URI string(s) or ``RecordSource``(s) into a single ``RecordSource``."""
+) -> _ResolvedSources:
+    """Resolve homogeneous URI string(s) or ``RecordSource``(s) into one ``RecordSource``.
+
+    URIs name catalog splits and require ``split``; ``RecordSource``s already select
+    their split, so ``split`` must be ``None`` for them.
+    """
     from justdata.core.engine import ConcatRecordSource
 
-    items: list[str | RecordSource]
-    if isinstance(source, str) or isinstance(source, RecordSource):
+    register_builtin_uri_loaders()
+    items: list[Any]
+    if isinstance(source, (str, RecordSource)):
         items = [source]
     elif isinstance(source, Sequence) and not isinstance(source, bytes):
         items = list(source)
@@ -114,82 +133,250 @@ def _resolve_sources(
             raise ValueError("`source` sequence must not be empty.")
     else:
         raise TypeError(
-            "`source` must be a URI string, a RecordSource, or a sequence of them; "
+            "`source` must be a URI string, a RecordSource, or a sequence of either; "
             f"got {type(source).__name__}."
         )
+    for item in items:
+        if not isinstance(item, (str, RecordSource)):
+            raise TypeError(
+                "Each source item must be a URI string or RecordSource; "
+                f"got {type(item).__name__}."
+            )
+    uris = [item for item in items if isinstance(item, str)]
+    if uris and len(uris) != len(items):
+        raise ValueError(
+            "`source` must not mix URI strings and RecordSource objects; build "
+            "RecordSources for every entry (e.g. with justdata.sources) instead."
+        )
 
-    splits = _normalize_splits(split)
-    has_admitted = False
     resolved: list[RecordSource] = []
     split_names: list[str] = []
-    source_labels: list[str] = []
-
-    for item in items:
-        if isinstance(item, str):
-            if not splits:
-                raise ValueError(
-                    f"`split` is required when loading URI source {item!r}."
-                )
-            loader = get_source_loader(item)
-            loaded = loader(item, splits, data_dir=data_dir)
+    labels: list[str] = []
+    splits: list[str] = []
+    if uris:
+        if split is None:
+            raise ValueError(
+                f"`split` is required when loading URI source(s) {uris!r}."
+            )
+        splits = _normalize_splits(split)
+        for uri in uris:
+            loaded = get_source_loader(uri)(uri, splits, data_dir=data_dir)
             if not loaded:
                 raise ValueError(
-                    f"Source loader for {item!r} returned no RecordSource splits."
+                    f"Source loader for {uri!r} returned no RecordSource splits."
                 )
             resolved.extend(loaded)
             if len(loaded) == len(splits):
                 split_names.extend(splits)
             else:
-                split_names.extend(f"{item}[{i}]" for i in range(len(loaded)))
-            source_labels.append(item)
-        elif isinstance(item, RecordSource):
-            if _is_admitted_inventory(item):
-                has_admitted = True
-            resolved.append(item)
-            split_names.append(splits[0] if len(splits) == 1 else "")
-            source_labels.append(type(item).__name__)
-        else:
-            raise TypeError(
-                "Each source item must be a URI string or RecordSource; "
-                f"got {type(item).__name__}."
-            )
-
-    if len(resolved) == 1:
-        final_source = resolved[0]
+                split_names.extend(f"{uri}[{i}]" for i in range(len(loaded)))
+            labels.append(uri)
     else:
-        final_source = ConcatRecordSource(resolved, split_names=split_names)
+        if split is not None:
+            raise ValueError(
+                "`split` must be None when `source` is a RecordSource; RecordSource "
+                "builders select their split themselves (e.g. "
+                "justdata.sources.from_manifest(..., split=...))."
+            )
+        resolved = [item for item in items if isinstance(item, RecordSource)]
+        split_names = [""] * len(resolved)
+        labels = [type(item).__name__ for item in resolved]
+
+    final_source = (
+        resolved[0]
+        if len(resolved) == 1
+        else ConcatRecordSource(resolved, split_names=split_names)
+    )
+    return _ResolvedSources(source=final_source, labels=labels, splits=splits)
+
+
+def _schema_branches(source: RecordSource) -> Iterator[RecordSource]:
+    """Yield the nodes that define emitted record keys below schema-transparent wrappers."""
+    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+
+    if isinstance(source, ConcatRecordSource):
+        for child in source.sources:
+            yield from _schema_branches(child)
+    elif isinstance(source, IndexedRecordSource):
+        yield from _schema_branches(source.source)
+    else:
+        yield source
+
+
+def _validate_source_input_keys(
+    source: RecordSource, plans: Sequence[PipelinePlan]
+) -> None:
+    """Fail before worker spawn when a source cannot emit a plan's required input keys.
+
+    Logs a warning for explicit ``project(columns=...)`` targets the plan strips and
+    the remaining stripped keys once at DEBUG.
+    """
+    from justdata.sources.mapping import ProjectedRecordSource
+
+    required_groups = {plan.host.required_input_keys for plan in plans}
+    accepted_sets = {plan.host.accepted_input_keys for plan in plans}
+    accepted = (
+        None
+        if None in accepted_sets
+        else frozenset().union(*(a for a in accepted_sets if a is not None))
+    )
+    dropped: set[str] = set()
+    for branch in _schema_branches(source):
+        keys = get_record_keys(branch)
+        if keys is None:
+            continue
+        for required in required_groups:
+            for group in required:
+                if not any(key in keys for key in group):
+                    available = sorted(keys - {"metadata"})
+                    raise ValueError(
+                        f"{type(branch).__name__} emits top-level keys {available}, "
+                        f"but the spec requires one of {list(group)}. Rename a column "
+                        "with justdata.sources.project(source, "
+                        f"columns={{{group[0]!r}: '<column>'}})."
+                    )
+        if accepted is None:
+            continue
+        mapped: set[str] = set()
+        if isinstance(branch, ProjectedRecordSource):
+            mapped = set(branch.projection.columns or {})
+            unused = sorted(mapped - accepted)
+            if unused:
+                logger.warning(
+                    "Projected columns {} are not consumed by the spec (accepted input "
+                    "keys: {}) and are dropped at HostStage.preprocess[0].",
+                    unused,
+                    sorted(accepted),
+                )
+        dropped |= keys - accepted - mapped
+    if dropped:
+        logger.debug(
+            "Source keys {} are not consumed by the spec and are dropped at "
+            "HostStage.preprocess[0].",
+            sorted(dropped),
+        )
+
+
+def _merge_backend_versions(
+    spec: PipelineSpec, source_versions: Mapping[str, str]
+) -> dict[str, str]:
+    extra = dict(spec.backend_versions())
+    for key, val in source_versions.items():
+        existing = extra.setdefault(key, val)
+        if existing != val:
+            raise ValueError(
+                f"Spec and source report conflicting backend version for {key!r}: "
+                f"{existing!r} vs {val!r}."
+            )
+    return collect_backend_versions(extra)
+
+
+@dataclass(frozen=True)
+class _SourceSetup:
+    """Source state shared by every bundle built from one ``source`` argument."""
+
+    raw_source: RecordSource
+    active_source: RecordSource
+    provenance: SourceProvenance
+    descriptor: dict[str, Any]
+    source_name: str
+    split_name: str
+    pre_filter: MetadataFilter | None
+    pre_filter_digest: str | None
+    source_backend_versions: dict[str, str]
+
+
+def _prepare_source(
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
+    plans: Sequence[PipelinePlan],
+    *,
+    split: str | Sequence[str] | None,
+    data_dir: str | os.PathLike[str] | None,
+    pre_filter: MetadataFilter | None,
+    cache: CachePolicy | None,
+    replay: bool = False,
+) -> _SourceSetup:
+    validated_filter = validate_metadata_filter(pre_filter)
+    resolved = _resolve_sources(source, split, data_dir=data_dir)
+    raw_source = resolved.source
+    _validate_source_input_keys(raw_source, plans)
+    has_admitted = _is_admitted_inventory(raw_source)
+    if has_admitted and validated_filter is not None:
+        raise ValueError(
+            "`pre_filter` is not allowed when loading an AdmittedInventory; "
+            "apply selection filters during `admit_inventory()`."
+        )
+
+    provenance = get_source_provenance(raw_source)
+    if provenance.mode == "unverified":
+        reason = (
+            f"Source {resolved.name!r} has unverified provenance (no source digest)"
+        )
+        if replay:
+            raise ReplayError(
+                "unsupported_replay",
+                "unverified_source_provenance",
+                f"{reason}; replay needs a verified source or an explicit fingerprint.",
+            )
+        if cache is not None:
+            from justdata.core.cache import CacheError
+
+            raise CacheError(
+                "unverified_source_provenance",
+                getattr(cache, "path", ""),
+                f"{reason}; caching needs a verified source or an explicit fingerprint.",
+            )
+        logger.warning(
+            "{}; caching and replay are unavailable for it.",
+            reason,
+        )
+
+    from justdata.core.engine import IndexedRecordSource
+
+    pre_filter_digest: str | None = None
+    active_source: RecordSource = raw_source
+    if validated_filter is not None:
+        selected_indices, pre_filter_digest = validated_filter.select_with_digest(
+            raw_source
+        )
+        active_source = IndexedRecordSource(
+            raw_source,
+            selected_indices,
+            pre_filter_digest=pre_filter_digest,
+        )
 
     descriptor: dict[str, Any] = {
-        "sources": source_labels,
-        "splits": splits,
-        "num_examples": len(final_source),
+        "sources": resolved.labels,
+        "splits": resolved.splits,
+        "provenance": provenance.mode,
+        "source_digest": provenance.digest,
+        "num_examples": len(raw_source),
         "is_admitted_inventory": has_admitted,
+        "descriptors": [describe_source_tree(raw_source)],
     }
-    source_name = ",".join(source_labels)
-    split_name = ",".join(splits)
-    return final_source, has_admitted, descriptor, source_name, split_name
+    return _SourceSetup(
+        raw_source=raw_source,
+        active_source=active_source,
+        provenance=provenance,
+        descriptor=descriptor,
+        source_name=resolved.name,
+        split_name=resolved.split_name,
+        pre_filter=validated_filter,
+        pre_filter_digest=pre_filter_digest,
+        source_backend_versions=collect_source_backend_versions(raw_source),
+    )
 
 
-def _check_sources_emit_host_keys(
-    source: RecordSource, host_schema: BatchSchema
-) -> None:
-    """Reject a source that declares it cannot emit a top-level ``host_schema`` field.
-
-    Sources opt in through ``missing_record_keys()`` (key to reason); without this
-    check the gap surfaces only as a missing leaf when the first batch is validated.
-    """
-    from justdata.core.engine import ConcatRecordSource
-
-    children = source.sources if isinstance(source, ConcatRecordSource) else (source,)
-    for child in children:
-        missing_record_keys = getattr(child, "missing_record_keys", None)
-        if missing_record_keys is None:
-            continue
-        for key, reason in missing_record_keys().items():
-            if key in host_schema:
-                raise ValueError(
-                    f"The compiled host_schema requires leaf {key!r}, but {reason}."
-                )
+def _describe_source_lines(node: Mapping[str, Any], *, depth: int) -> list[str]:
+    details = [
+        f"{key}={node[key]!r}"
+        for key in ("source_kind", "dataset", "split", "num_examples", "provenance")
+        if node.get(key) not in (None, "")
+    ]
+    lines = [f"{'  ' * depth}- {node.get('kind', '?')}({', '.join(details)})"]
+    for child in node.get("children", ()):
+        lines.extend(_describe_source_lines(child, depth=depth + 1))
+    return lines
 
 
 def _make_sidecar_tracking_handler(
@@ -289,6 +476,7 @@ class PipelineBundle:
             return_host_tracking=False,
             source_name=self._source_name,
             split_name=self._split_name,
+            skip_worker_preflight=True,
         )
 
     def iter_device(
@@ -348,6 +536,7 @@ class PipelineBundle:
             return_host_tracking=track_sidecar,
             source_name=self._source_name,
             split_name=self._split_name,
+            skip_worker_preflight=True,
         )
 
         prefetcher = DevicePrefetcher(
@@ -363,6 +552,12 @@ class PipelineBundle:
             expect_tracking=track_sidecar,
             on_consume_tracking=on_consume,
             on_clean_close=on_clean_close,
+            # Sidecar tracking reads metadata in this process, reopening source handles.
+            on_close=(
+                functools.partial(release_source_handles, self._source)
+                if track_sidecar
+                else None
+            ),
         )
         return DeviceBatchIterator(prefetcher)
 
@@ -398,11 +593,20 @@ class PipelineBundle:
         )
 
     def describe(self) -> str:
-        """Return a human-readable summary of host/device stages, schemas, and topology."""
+        """Return a human-readable summary of source, host/device stages, schemas, and topology."""
+        source_desc = self.config.to_dict()["source"]
         lines = [
             f"PipelineBundle(mode={self.mode!r}, spec={type(self.spec).__name__}, "
             f"cardinality={self.cardinality}, data_shards={self.topology.effective_data_shards}, "
             f"dp_processes={self.topology.effective_dp_process_count})",
+            "[Source]",
+            f"  provenance:    {source_desc.get('provenance')}",
+            f"  source_digest: {source_desc.get('source_digest')}",
+            f"  num_examples:  {source_desc.get('num_examples')}",
+        ]
+        for descriptor in source_desc.get("descriptors", ()):
+            lines.extend(_describe_source_lines(descriptor, depth=1))
+        lines += [
             "[Host/Grain]",
             f"  preprocess: {[type(op).__name__ for op in self._plan.host.preprocess]}",
             f"  augment:    {[type(op).__name__ for op in self._plan.host.augment]}",
@@ -519,11 +723,255 @@ def _assemble_pipeline_bundle(
     )
 
 
-def _build_bundle(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+def _validate_load_args(
     spec: PipelineSpec,
     *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec | None,
+    sidecar: MetadataSidecar | None,
+) -> TopologySpec:
+    if not isinstance(spec, PipelineSpec):
+        raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
+    if not isinstance(loader_options, LoaderOptions):
+        raise TypeError(
+            f"`loader_options` must be a LoaderOptions, got {type(loader_options).__name__}."
+        )
+    resolved_topology = topology_from_jax() if topology is None else topology
+    if not isinstance(resolved_topology, TopologySpec):
+        raise TypeError(
+            f"`topology` must be a TopologySpec or None, got {type(resolved_topology).__name__}."
+        )
+    resolved_topology.validate_global_batch_size(loader_options.global_batch_size)
+    validate_sidecar_usage(
+        sidecar,
+        metadata_mode=loader_options.metadata_mode,
+        process_count=resolved_topology.process_count,
+    )
+    return resolved_topology
+
+
+def _compile_full_plan(
+    spec: PipelineSpec, loader_options: LoaderOptions, topology: TopologySpec
+) -> PipelinePlan:
+    return spec.compile(
+        loader_options.mode,
+        start_cutpoint=None,
+        mixing_scope=loader_options.mixing_scope,
+        data_shards=topology.effective_data_shards,
+    )
+
+
+@dataclass(frozen=True)
+class _CacheResolution:
+    cutpoint: str
+    froze_stochastic: bool
+    upstream_desc: str
+    upstream_backend_versions: dict[str, str]
+    fingerprint: str
+
+    @property
+    def shared_key(self) -> tuple[Any, ...]:
+        return (
+            self.cutpoint,
+            self.upstream_desc,
+            tuple(sorted(self.upstream_backend_versions.items())),
+            self.froze_stochastic,
+        )
+
+
+def _resolve_cache(
+    cache: CachePolicy,
+    full_plan: PipelinePlan,
+    setup: _SourceSetup,
+    *,
+    backend_versions: Mapping[str, str],
+    loader_options: LoaderOptions,
+) -> _CacheResolution:
+    from justdata.core.cache import (
+        CachePolicy,
+        compute_cache_fingerprint,
+        describe_upstream_host_plan,
+        resolve_cache_cutpoint,
+    )
+
+    if not isinstance(cache, CachePolicy):
+        raise TypeError(
+            f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
+        )
+    source_digest = setup.provenance.digest
+    assert source_digest is not None  # _prepare_source rejects unverified caching
+    resolved_cutpoint, froze_stochastic = resolve_cache_cutpoint(full_plan, cache)
+    device_ops = (
+        full_plan.device.prefix_through("device_frontend").ops
+        if resolved_cutpoint == "device_frontend"
+        and isinstance(full_plan.device, DeviceStage)
+        else ()
+    )
+    upstream_desc = describe_upstream_host_plan(
+        full_plan, resolved_cutpoint, device_ops=device_ops
+    )
+    upstream_backend_versions = (
+        {k: v for k, v in backend_versions.items() if k != "jax"}
+        if resolved_cutpoint in HOST_CUTPOINTS
+        else dict(backend_versions)
+    )
+    fingerprint = compute_cache_fingerprint(
+        source_digest=source_digest,
+        pre_filter_digest=setup.pre_filter_digest,
+        upstream_stage_plan_json=upstream_desc,
+        upstream_backend_versions=upstream_backend_versions,
+        cutpoint=resolved_cutpoint,
+        froze_stochastic=froze_stochastic,
+        run_seed=loader_options.seed,
+        view=loader_options.view,
+    )
+    return _CacheResolution(
+        cutpoint=resolved_cutpoint,
+        froze_stochastic=froze_stochastic,
+        upstream_desc=upstream_desc,
+        upstream_backend_versions=upstream_backend_versions,
+        fingerprint=fingerprint,
+    )
+
+
+def _materialize_cache(
+    resolution: _CacheResolution,
+    full_plan: PipelinePlan,
+    cache: CachePolicy,
+    setup: _SourceSetup,
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    run_key: jax.Array,
+) -> RecordSource:
+    from justdata.core.cache import materialize_host_cache
+
+    if resolution.cutpoint in HOST_CUTPOINTS:
+        return materialize_host_cache(
+            setup.active_source,
+            full_plan,
+            cache,
+            resolved_cutpoint=resolution.cutpoint,
+            fingerprint=resolution.fingerprint,
+            loader_options=loader_options,
+            topology=topology,
+            froze_stochastic=resolution.froze_stochastic,
+        )
+    if resolution.cutpoint == "device_frontend":
+        return materialize_device_cache(
+            setup.active_source,
+            full_plan,
+            cache,
+            resolved_cutpoint=resolution.cutpoint,
+            fingerprint=resolution.fingerprint,
+            loader_options=loader_options,
+            topology=topology,
+            froze_stochastic=resolution.froze_stochastic,
+            run_key=run_key,
+            source_name=setup.source_name,
+            split_name=setup.split_name,
+        )
+    raise ValueError(f"Unsupported cache cutpoint: {resolution.cutpoint!r}.")
+
+
+def _cache_tail_plan(
+    spec: PipelineSpec,
+    full_plan: PipelinePlan,
+    resolution: _CacheResolution,
+    *,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+) -> PipelinePlan:
+    tail_plan = spec.compile(
+        loader_options.mode,
+        start_cutpoint=resolution.cutpoint,
+        mixing_scope=loader_options.mixing_scope,
+        data_shards=topology.effective_data_shards,
+    )
+    if resolution.cutpoint == "host_preprocessed":
+        frozen_stochastic_ops = sum(
+            op.is_stochastic for op in full_plan.host.preprocess
+        )
+        tail_plan = replace(
+            tail_plan,
+            host=replace(tail_plan.host, op_index_offset=frozen_stochastic_ops),
+        )
+    return tail_plan
+
+
+def _source_descriptor(
+    setup: _SourceSetup, extra_fields: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    descriptor = dict(setup.descriptor)
+    if extra_fields:
+        collisions = sorted(set(extra_fields) & set(descriptor))
+        if collisions:
+            raise ValueError(
+                f"Extra source fields {collisions} collide with canonical source keys."
+            )
+        descriptor.update(extra_fields)
+    return descriptor
+
+
+def _bundle_from_setup(
+    setup: _SourceSetup,
+    spec: PipelineSpec,
+    full_plan: PipelinePlan,
+    *,
+    active_source: RecordSource,
+    resolution: _CacheResolution | None,
+    cache: CachePolicy | None,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    sidecar: MetadataSidecar | None,
+    run_key: jax.Array,
+    backend_versions: Mapping[str, str],
+    extra_source_fields: Mapping[str, Any] | None = None,
+) -> PipelineBundle:
+    active_plan = full_plan
+    cache_descriptor: dict[str, Any] | None = None
+    bound_epoch: int | None = None
+    if resolution is not None:
+        assert cache is not None
+        active_plan = _cache_tail_plan(
+            spec,
+            full_plan,
+            resolution,
+            loader_options=loader_options,
+            topology=topology,
+        )
+        if resolution.froze_stochastic:
+            bound_epoch = 0
+        cache_descriptor = {
+            "cutpoint": resolution.cutpoint,
+            "fingerprint": resolution.fingerprint,
+            "froze_stochastic": resolution.froze_stochastic,
+            "path": os.fspath(cache.path),
+        }
+    return _assemble_pipeline_bundle(
+        active_source,
+        spec,
+        active_plan,
+        loader_options=loader_options,
+        topology=topology,
+        source_descriptor=_source_descriptor(setup, extra_source_fields),
+        backend_versions=backend_versions,
+        run_key=run_key,
+        pre_filter=None if setup.pre_filter is None else setup.pre_filter.to_dict(),
+        pre_filter_digest=setup.pre_filter_digest,
+        cache_descriptor=cache_descriptor,
+        sidecar=sidecar,
+        bound_epoch=bound_epoch,
+        source_name=setup.source_name,
+        split_name=setup.split_name,
+    )
+
+
+def _build_bundle(
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
+    spec: PipelineSpec,
+    *,
+    split: str | Sequence[str] | None = None,
     loader_options: LoaderOptions,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
@@ -531,211 +979,184 @@ def _build_bundle(
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
     replay: bool = False,
+    _compiled_plan: PipelinePlan | None = None,
+    _extra_source_fields: Mapping[str, Any] | None = None,
 ) -> tuple[PipelineBundle, str | None, str | None, int, dict[str, str]]:
-    from justdata.core.engine import IndexedRecordSource
+    """Build one bundle; ``_compiled_plan`` replaces ``spec``'s full (uncached) plan.
 
-    if not isinstance(spec, PipelineSpec):
-        raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
-    if not isinstance(loader_options, LoaderOptions):
-        raise TypeError(
-            f"`loader_options` must be a LoaderOptions, got {type(loader_options).__name__}."
-        )
+    With a cache, ``_compiled_plan`` defines the cached upstream prefix while the
+    cache-hit tail is still compiled from ``spec``.
+    """
+    from justdata.core.engine import preflight_worker_source
 
-    resolved_topology = topology_from_jax() if topology is None else topology
-    if not isinstance(resolved_topology, TopologySpec):
-        raise TypeError(
-            f"`topology` must be a TopologySpec or None, got {type(resolved_topology).__name__}."
-        )
-    resolved_topology.validate_global_batch_size(loader_options.global_batch_size)
-
-    validated_filter = validate_metadata_filter(pre_filter)
-    validate_sidecar_usage(
-        sidecar,
-        metadata_mode=loader_options.metadata_mode,
-        process_count=resolved_topology.process_count,
+    resolved_topology = _validate_load_args(
+        spec, loader_options=loader_options, topology=topology, sidecar=sidecar
     )
-
-    full_plan = spec.compile(
-        loader_options.mode,
-        start_cutpoint=None,
-        mixing_scope=loader_options.mixing_scope,
-        data_shards=resolved_topology.effective_data_shards,
+    full_plan = (
+        _compile_full_plan(spec, loader_options, resolved_topology)
+        if _compiled_plan is None
+        else _compiled_plan
     )
-    raw_source, has_admitted, source_descriptor, source_name, split_name = (
-        _resolve_sources(source, split, data_dir=data_dir)
+    setup = _prepare_source(
+        source,
+        (full_plan,),
+        split=split,
+        data_dir=data_dir,
+        pre_filter=pre_filter,
+        cache=cache,
+        replay=replay,
     )
-    _check_sources_emit_host_keys(raw_source, full_plan.host_schema)
-    if has_admitted and validated_filter is not None:
-        raise ValueError(
-            "`pre_filter` is not allowed when loading an AdmittedInventory; "
-            "apply selection filters during `admit_inventory()`."
-        )
-
-    provenance = get_source_provenance(raw_source)
-    raw_source_digest = provenance.digest
-    source_descriptor["source_digest"] = raw_source_digest
-    if raw_source_digest is None:
-        if replay:
-            raise ReplayError(
-                "unsupported_replay",
-                "unverified_source_provenance",
-                f"Source {source_name!r} has unverified provenance (no source digest); "
-                "replay needs a verified source or an explicit fingerprint.",
-            )
-        if cache is not None:
-            from justdata.core.cache import CacheError
-
-            raise CacheError(
-                "unverified_source_provenance",
-                getattr(cache, "path", ""),
-                f"Source {source_name!r} has unverified provenance (no source digest); "
-                "caching needs a verified source or an explicit fingerprint.",
-            )
-        logger.warning(
-            "Source {!r} has unverified provenance (no source digest); caching and "
-            "replay are unavailable for it.",
-            source_name,
-        )
-    pre_filter_digest: str | None = None
-    active_source: RecordSource = raw_source
-    if validated_filter is not None:
-        selected_indices, pre_filter_digest = validated_filter.select_with_digest(
-            raw_source
-        )
-        active_source = IndexedRecordSource(
-            raw_source,
-            selected_indices,
-            pre_filter_digest=pre_filter_digest,
-        )
-
-    backend_versions = collect_backend_versions(spec.backend_versions())
+    backend_versions = _merge_backend_versions(spec, setup.source_backend_versions)
     run_key = make_run_key(loader_options.seed, loader_options.view)
 
-    active_plan = full_plan
-    cache_descriptor: dict[str, Any] | None = None
-    bound_epoch: int | None = None
+    active_source = setup.active_source
+    resolution: _CacheResolution | None = None
+    if cache is not None:
+        resolution = _resolve_cache(
+            cache,
+            full_plan,
+            setup,
+            backend_versions=backend_versions,
+            loader_options=loader_options,
+        )
+        active_source = _materialize_cache(
+            resolution,
+            full_plan,
+            cache,
+            setup,
+            loader_options=loader_options,
+            topology=resolved_topology,
+            run_key=run_key,
+        )
+    if loader_options.num_workers > 0:
+        preflight_worker_source(active_source, loader_options.num_workers)
 
-    if cache is not None and raw_source_digest is not None:
-        from justdata.core.cache import (
-            CachePolicy,
-            compute_cache_fingerprint,
-            describe_upstream_host_plan,
-            materialize_host_cache,
-            resolve_cache_cutpoint,
-        )
-
-        if not isinstance(cache, CachePolicy):
-            raise TypeError(
-                f"`cache` must be a CachePolicy or None, got {type(cache).__name__}."
-            )
-        resolved_cutpoint, froze_stochastic = resolve_cache_cutpoint(full_plan, cache)
-        device_ops = (
-            full_plan.device.prefix_through("device_frontend").ops
-            if resolved_cutpoint == "device_frontend"
-            and isinstance(full_plan.device, DeviceStage)
-            else ()
-        )
-        upstream_desc = describe_upstream_host_plan(
-            full_plan, resolved_cutpoint, device_ops=device_ops
-        )
-        upstream_backend_versions = (
-            {k: v for k, v in backend_versions.items() if k != "jax"}
-            if resolved_cutpoint in HOST_CUTPOINTS
-            else backend_versions
-        )
-        fingerprint = compute_cache_fingerprint(
-            source_digest=raw_source_digest,
-            pre_filter_digest=pre_filter_digest,
-            upstream_stage_plan_json=upstream_desc,
-            upstream_backend_versions=upstream_backend_versions,
-            cutpoint=resolved_cutpoint,
-            froze_stochastic=froze_stochastic,
-            run_seed=loader_options.seed,
-            view=loader_options.view,
-        )
-        if resolved_cutpoint in HOST_CUTPOINTS:
-            cached_store = materialize_host_cache(
-                active_source,
-                full_plan,
-                cache,
-                resolved_cutpoint=resolved_cutpoint,
-                fingerprint=fingerprint,
-                loader_options=loader_options,
-                topology=resolved_topology,
-                froze_stochastic=froze_stochastic,
-            )
-        elif resolved_cutpoint == "device_frontend":
-            cached_store = materialize_device_cache(
-                active_source,
-                full_plan,
-                cache,
-                resolved_cutpoint=resolved_cutpoint,
-                fingerprint=fingerprint,
-                loader_options=loader_options,
-                topology=resolved_topology,
-                froze_stochastic=froze_stochastic,
-                run_key=run_key,
-                source_name=source_name,
-                split_name=split_name,
-            )
-        else:
-            raise ValueError(f"Unsupported cache cutpoint: {resolved_cutpoint!r}.")
-
-        active_source = cached_store
-        active_plan = spec.compile(
-            loader_options.mode,
-            start_cutpoint=resolved_cutpoint,
-            mixing_scope=loader_options.mixing_scope,
-            data_shards=resolved_topology.effective_data_shards,
-        )
-        if resolved_cutpoint == "host_preprocessed":
-            frozen_stochastic_ops = sum(
-                op.is_stochastic for op in full_plan.host.preprocess
-            )
-            active_plan = replace(
-                active_plan,
-                host=replace(active_plan.host, op_index_offset=frozen_stochastic_ops),
-            )
-        if froze_stochastic:
-            bound_epoch = 0
-        cache_descriptor = {
-            "cutpoint": resolved_cutpoint,
-            "fingerprint": fingerprint,
-            "froze_stochastic": froze_stochastic,
-            "path": os.fspath(cache.path),
-        }
-
-    bundle = _assemble_pipeline_bundle(
-        active_source,
+    bundle = _bundle_from_setup(
+        setup,
         spec,
-        active_plan,
+        full_plan,
+        active_source=active_source,
+        resolution=resolution,
+        cache=cache,
         loader_options=loader_options,
         topology=resolved_topology,
-        source_descriptor=source_descriptor,
-        backend_versions=backend_versions,
-        run_key=run_key,
-        pre_filter=None if validated_filter is None else validated_filter.to_dict(),
-        pre_filter_digest=pre_filter_digest,
-        cache_descriptor=cache_descriptor,
         sidecar=sidecar,
-        bound_epoch=bound_epoch,
-        source_name=source_name,
-        split_name=split_name,
+        run_key=run_key,
+        backend_versions=backend_versions,
+        extra_source_fields=_extra_source_fields,
     )
     return (
         bundle,
-        raw_source_digest,
-        pre_filter_digest,
+        setup.provenance.digest,
+        setup.pre_filter_digest,
         len(active_source),
         backend_versions,
     )
 
 
+def _load_bundles_for_specs(
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
+    specs: Sequence[PipelineSpec],
+    *,
+    split: str | Sequence[str] | None = None,
+    loader_options: LoaderOptions,
+    data_dir: str | os.PathLike[str] | None = None,
+    topology: TopologySpec | None = None,
+    cache: CachePolicy | None = None,
+    sidecar: MetadataSidecar | None = None,
+    pre_filter: MetadataFilter | None = None,
+) -> list[PipelineBundle]:
+    """Load one bundle per spec, resolving source, filter, and cache setup once.
+
+    With a cache, every spec must share one upstream cache prefix (cutpoint, plan,
+    backend versions, and stochastic freeze), which is materialized or opened once.
+    """
+    from justdata.core.engine import preflight_worker_source
+
+    spec_list = list(specs)
+    if not spec_list:
+        return []
+    topologies = [
+        _validate_load_args(
+            spec, loader_options=loader_options, topology=topology, sidecar=sidecar
+        )
+        for spec in spec_list
+    ]
+    resolved_topology = topologies[0]
+    full_plans = [
+        _compile_full_plan(spec, loader_options, resolved_topology)
+        for spec in spec_list
+    ]
+    setup = _prepare_source(
+        source,
+        full_plans,
+        split=split,
+        data_dir=data_dir,
+        pre_filter=pre_filter,
+        cache=cache,
+    )
+    run_key = make_run_key(loader_options.seed, loader_options.view)
+    versions = [
+        _merge_backend_versions(spec, setup.source_backend_versions)
+        for spec in spec_list
+    ]
+
+    active_source = setup.active_source
+    resolutions: list[_CacheResolution | None] = [None] * len(spec_list)
+    if cache is not None:
+        resolved = [
+            _resolve_cache(
+                cache,
+                plan,
+                setup,
+                backend_versions=backend_versions,
+                loader_options=loader_options,
+            )
+            for plan, backend_versions in zip(full_plans, versions, strict=True)
+        ]
+        if len({r.shared_key for r in resolved}) != 1:
+            raise ValueError(
+                "All specs loaded together must share one cache prefix (cutpoint, "
+                "upstream host plan, backend versions, and stochastic freeze)."
+            )
+        active_source = _materialize_cache(
+            resolved[0],
+            full_plans[0],
+            cache,
+            setup,
+            loader_options=loader_options,
+            topology=resolved_topology,
+            run_key=run_key,
+        )
+        resolutions = list(resolved)
+    if loader_options.num_workers > 0:
+        preflight_worker_source(active_source, loader_options.num_workers)
+
+    return [
+        _bundle_from_setup(
+            setup,
+            spec,
+            plan,
+            active_source=active_source,
+            resolution=resolution,
+            cache=cache,
+            loader_options=loader_options,
+            topology=resolved_topology,
+            sidecar=sidecar,
+            run_key=run_key,
+            backend_versions=backend_versions,
+        )
+        for spec, plan, resolution, backend_versions in zip(
+            spec_list, full_plans, resolutions, versions, strict=True
+        )
+    ]
+
+
 def load(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     loader_options: LoaderOptions,
     data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
@@ -743,11 +1164,15 @@ def load(
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> PipelineBundle:
-    """Compile and return a ``PipelineBundle`` for a v2.0 dataset source and spec."""
+    """Compile and return a ``PipelineBundle`` for a v2.0 dataset source and spec.
+
+    ``source`` is a catalog URI (``"hf:..."``, ``"tfds:..."``, ...) with ``split``,
+    a ``RecordSource`` (``split=None``), or a homogeneous sequence of either.
+    """
     bundle, *_ = _build_bundle(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         data_dir=data_dir,
         topology=topology,
@@ -776,7 +1201,6 @@ def load_inventory(
         )
     return load(
         admitted,
-        None,
         spec,
         loader_options=loader_options,
         topology=topology,
@@ -787,10 +1211,10 @@ def load_inventory(
 
 
 def load_replay_epoch(
-    source: str | RecordSource | Sequence[str | RecordSource],
-    split: str | Sequence[str] | None,
+    source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
+    split: str | Sequence[str] | None = None,
     loader_options: LoaderOptions,
     epoch: int = 0,
     state: ReplayState | None = None,
@@ -833,8 +1257,8 @@ def load_replay_epoch(
     bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions = (
         _build_bundle(
             source,
-            split,
             spec,
+            split=split,
             loader_options=loader_options,
             data_dir=data_dir,
             topology=topology,

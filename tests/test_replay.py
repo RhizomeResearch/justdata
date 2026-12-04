@@ -319,7 +319,6 @@ def test_load_replay_epoch_rejects_unverified_source_provenance(
         with pytest.raises(ReplayError) as err:
             justdata.load_replay_epoch(
                 source,
-                None,
                 SyntheticV2Spec(),
                 loader_options=opts,
                 topology=topo,
@@ -352,7 +351,6 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     counting = CountingRecordSource(base_source)
     full = justdata.load_replay_epoch(
         counting,
-        None,
         spec,
         loader_options=opts,
         epoch=1,
@@ -373,7 +371,6 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     counting.read_indices.clear()
     resumed = justdata.load_replay_epoch(
         counting,
-        None,
         spec,
         loader_options=opts,
         epoch=1,
@@ -413,7 +410,6 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     # Exhausted epoch cursor returns 0 remaining batches/examples and empty iterator.
     completed = justdata.load_replay_epoch(
         counting,
-        None,
         spec,
         loader_options=opts,
         epoch=1,
@@ -450,14 +446,13 @@ def test_load_replay_epoch_remaining_examples_under_drop_remainder(
     )
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
     initial = justdata.load_replay_epoch(
-        source, None, spec, loader_options=opts, epoch=0, topology=topo
+        source, spec, loader_options=opts, epoch=0, topology=topo
     )
     assert initial.state.total_batches == total_batches
 
     for cursor, (exp_batches, exp_examples) in cursor_to_remaining.items():
         resumed = justdata.load_replay_epoch(
             source,
-            None,
             spec,
             loader_options=opts,
             epoch=0,
@@ -477,7 +472,7 @@ def test_load_replay_epoch_rejects_mismatched_epoch() -> None:
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
 
     ep1 = justdata.load_replay_epoch(
-        source, None, spec, loader_options=opts, epoch=1, topology=topo
+        source, spec, loader_options=opts, epoch=1, topology=topo
     )
     saved = ep1.state.with_next_batch(1)
 
@@ -485,7 +480,6 @@ def test_load_replay_epoch_rejects_mismatched_epoch() -> None:
     with pytest.raises(ReplayError) as load_err:
         justdata.load_replay_epoch(
             source,
-            None,
             spec,
             loader_options=opts,
             epoch=2,
@@ -529,7 +523,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     with pytest.raises(ReplayError) as cache_err:
         justdata.load_replay_epoch(
             source,
-            None,
             spec,
             loader_options=opts,
             epoch=0,
@@ -548,7 +541,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         with pytest.raises(ReplayError) as sidecar_err:
             justdata.load_replay_epoch(
                 source,
-                None,
                 spec,
                 loader_options=opts,
                 epoch=0,
@@ -566,7 +558,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     )
     ok_epoch = justdata.load_replay_epoch(
         source,
-        None,
         spec,
         loader_options=opts,
         epoch=0,
@@ -600,7 +591,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     with pytest.raises(ValueError, match="pre_filter"):
         justdata.load_replay_epoch(
             admitted,
-            None,
             spec,
             loader_options=opts,
             epoch=0,
@@ -614,7 +604,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     with pytest.raises(ValueError, match="pre_filter"):
         justdata.load_replay_epoch(
             ConcatRecordSource([admitted, source]),
-            None,
             spec,
             loader_options=opts,
             epoch=0,
@@ -628,7 +617,6 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         with pytest.raises(TypeError, match="MetadataSidecar"):
             justdata.load_replay_epoch(
                 source,
-                None,
                 spec,
                 loader_options=opts,
                 epoch=0,
@@ -673,7 +661,6 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
 
     first = justdata.load_replay_epoch(
         admitted,
-        None,
         spec,
         loader_options=opts,
         epoch=0,
@@ -695,7 +682,6 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
     reopened = open_inventory(admitted.path)
     resumed = justdata.load_replay_epoch(
         reopened,
-        None,
         spec,
         loader_options=opts,
         epoch=0,
@@ -736,7 +722,7 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
     # Empty source yields 0 batches cleanly.
     empty_source = make_synthetic_record_source(num_examples=0, name="empty")
     empty_epoch = justdata.load_replay_epoch(
-        empty_source, None, spec, loader_options=opts, epoch=0, topology=topo
+        empty_source, spec, loader_options=opts, epoch=0, topology=topo
     )
     assert empty_epoch.remaining_batches == 0
     assert empty_epoch.remaining_examples == 0
@@ -763,14 +749,13 @@ def test_replay_with_completed_deterministic_preprocess_cache(tmp_path: Path) ->
     )
 
     full = justdata.load_replay_epoch(
-        source, None, spec, loader_options=opts, epoch=0, topology=topo, cache=cache
+        source, spec, loader_options=opts, epoch=0, topology=topo, cache=cache
     )
     with full.bundle.iter_ready(prefetch=0) as it:
         expected = list(it)
 
     resumed = justdata.load_replay_epoch(
         source,
-        None,
         spec,
         loader_options=opts,
         epoch=0,

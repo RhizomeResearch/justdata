@@ -706,7 +706,6 @@ def test_load_inventory_executes_v2_pipeline_and_exports_config(tmp_path: Path) 
     with pytest.raises(ValueError, match="pre_filter"):
         load(
             admitted,
-            None,
             spec,
             loader_options=opts,
             topology=TopologySpec(),

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+import csv
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 import warnings
 
 from loguru import logger
@@ -15,28 +18,32 @@ import numpy as np
 from justdata.acoustic.host.adapters import (
     CLIP_ID,
     DATASET,
+    DURATION,
     END_TIME,
     EXAMPLE_ID,
     FILENAME,
     LABEL,
     METADATA,
+    ORIGINAL_SAMPLE_RATE,
     PATH,
+    SAMPLE_RATE,
     SOURCE_ID,
     SPLIT,
     START_TIME,
     WAVEFORM,
     adapt_acoustic_sample,
+    infer_duration,
 )
 from justdata.acoustic.host.sources._dcase import DCASE_CLASSES
-from justdata.acoustic.host.sources._manifests import (
-    _SPLIT_COLUMNS,
-    _decode_manifest_audio_record,
-    _read_manifest,
-    _require_uniform_split_values,
-    _resolve_manifest_audio_path,
-)
 from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.sources import file_stat_entry, normalize_record_index
+from justdata.core.protocols import SourceProvenance
+from justdata.core.sources import normalize_record_index
+
+if TYPE_CHECKING:
+    from justdata.sources.tabular import TabularRecordSource
+
+_SPLIT_COLUMNS: tuple[str, ...] = (SPLIT, "subset", "partition")
+_WINDOW_COLUMNS: frozenset[str] = frozenset({START_TIME, END_TIME})
 
 
 class SplitLeakageError(ValueError):
@@ -469,6 +476,21 @@ def _resolve_manifest_path(
     return path
 
 
+def _resolve_manifest_audio_path(
+    value: str,
+    manifest_path: Path,
+    data_dir: str | os.PathLike[str] | None,
+) -> str:
+    """Resolve an audio path against the manifest directory, falling back to ``data_dir``."""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return os.fspath(path)
+    manifest_relative = manifest_path.parent / path
+    if manifest_relative.exists() or data_dir is None:
+        return os.fspath(manifest_relative)
+    return os.fspath(Path(data_dir).expanduser() / path)
+
+
 def _resolve_audio_path(
     row: Mapping[str, Any],
     manifest_path: Path,
@@ -487,7 +509,7 @@ def _float_value(value: str | None) -> float:
 
 
 def _record(
-    row: Mapping[str, str],
+    row: Mapping[str, Any],
     manifest_path: Path,
     split: str,
     data_dir: str | os.PathLike[str] | None,
@@ -527,11 +549,54 @@ def _record(
     return record
 
 
+# Index columns surfaced as record metadata (alongside dataset/split/example_id).
+_STRING_METADATA_COLUMNS: tuple[str, ...] = (
+    PATH,
+    CLIP_ID,
+    SOURCE_ID,
+    FILENAME,
+    "scene_label",
+    "device",
+    "device_type",
+    "city",
+    "location_id",
+    "segment_id",
+    "source_recording_id",
+    "fold",
+)
+_METADATA_COLUMNS: tuple[str, ...] = (
+    *_STRING_METADATA_COLUMNS,
+    START_TIME,
+    END_TIME,
+    "scene_id",
+    "is_known_device",
+)
+
+
+def _index_columns(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    import pyarrow as pa
+
+    columns: dict[str, Any] = {
+        name: pa.array([rec[name] for rec in records], pa.string())
+        for name in (EXAMPLE_ID, *_STRING_METADATA_COLUMNS)
+    }
+    # float32 windows match the legacy metadata dtype, so Arrow filters see equal values.
+    for name in (START_TIME, END_TIME):
+        columns[name] = pa.array([rec[name] for rec in records], pa.float32())
+    columns["scene_id"] = pa.array([rec["scene_id"] for rec in records], pa.int64())
+    columns["is_known_device"] = pa.array(
+        [rec["is_known_device"] for rec in records], pa.bool_()
+    )
+    return columns
+
+
 class DCASE2025RecordSource:
     """Picklable JAX-free ``RecordSource`` over a DCASE 2025 Task 1 manifest split.
 
-    ``get_record_metadata`` reads only manifest fields without opening audio files on
-    disk, allowing ``pre_filter`` (domain filtering) to skip decoding rejected clips.
+    The index is an in-memory ``TabularRecordSource``, so ``get_record_metadata`` and
+    streamed ``MetadataFilter`` columns never open audio files. ``decode_audio=True``
+    decodes only the manifest window; ``decode_audio=False`` emits ``path`` and window
+    bounds for ``HostStage.preprocess`` decoding.
     """
 
     def __init__(
@@ -546,12 +611,23 @@ class DCASE2025RecordSource:
         allow_ffmpeg: bool = True,
     ) -> None:
         from justdata.acoustic.host.decoding import _resolve_max_samples
+        from justdata.sources.tabular import from_columns
 
         _resolve_max_samples(max_samples)
-        self._records: tuple[dict[str, Any], ...] = tuple(dict(r) for r in records)
-        self._has_label = any(LABEL in r for r in self._records)
+        rows = [dict(r) for r in records]
         self._split = str(split)
         self._dataset_name = str(dataset_name)
+        self._index: TabularRecordSource = from_columns(
+            _index_columns(rows),
+            dataset_name=self._dataset_name,
+            split=self._split,
+            metadata_columns=_METADATA_COLUMNS,
+        )
+        self._labels: np.ndarray | None = (
+            np.asarray([int(r.get(LABEL, -1)) for r in rows], dtype=np.int64)
+            if any(LABEL in r for r in rows)
+            else None
+        )
         self._manifest_path = (
             os.fspath(manifest_path) if manifest_path is not None else None
         )
@@ -563,84 +639,155 @@ class DCASE2025RecordSource:
     def split(self) -> str:
         return self._split
 
-    @property
-    def records(self) -> tuple[dict[str, Any], ...]:
-        return self._records
-
     def __len__(self) -> int:
-        return len(self._records)
+        return len(self._index)
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         """Return full DCASE manifest metadata without decoding the audio file."""
-        idx = normalize_record_index(index, len(self._records))
-        rec = self._records[idx]
-        return {
-            PATH: rec[PATH],
-            SPLIT: rec[SPLIT],
-            DATASET: rec[DATASET],
-            EXAMPLE_ID: rec[EXAMPLE_ID],
-            CLIP_ID: rec[CLIP_ID],
-            SOURCE_ID: rec[SOURCE_ID],
-            START_TIME: np.float32(rec[START_TIME]),
-            END_TIME: np.float32(rec[END_TIME]),
-            FILENAME: rec[FILENAME],
-            "scene_label": rec["scene_label"],
-            "scene_id": np.int64(rec["scene_id"]),
-            "device": rec["device"],
-            "device_type": rec["device_type"],
-            "is_known_device": np.bool_(rec["is_known_device"]),
-            "city": rec["city"],
-            "location_id": rec["location_id"],
-            "segment_id": rec["segment_id"],
-            "source_recording_id": rec["source_recording_id"],
-            "fold": rec["fold"],
-        }
+        meta = dict(self._index.get_record_metadata(index))
+        meta[START_TIME] = np.float32(meta[START_TIME])
+        meta[END_TIME] = np.float32(meta[END_TIME])
+        meta["scene_id"] = np.int64(meta["scene_id"])
+        meta["is_known_device"] = np.bool_(meta["is_known_device"])
+        return meta
+
+    def metadata_column_paths(self) -> Mapping[str, tuple[str, ...]]:
+        return self._index.metadata_column_paths()
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[Any]:
+        return self._index.iter_metadata_batches(columns)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx = normalize_record_index(index, len(self._records))
-        rec = self._records[idx]
+        idx = normalize_record_index(index, len(self))
         meta = dict(self.get_record_metadata(idx))
+        start_time = float(meta[START_TIME])
+        end_time = float(meta[END_TIME])
+        if self._decode_audio:
+            from justdata.acoustic.host.decoding import AudioDecoder
 
-        if not self._decode_audio:
-            out = dict(meta)
-            if self._has_label:
-                out[LABEL] = np.int64(rec.get(LABEL, -1))
-            return out
-
-        sample = _decode_manifest_audio_record(
-            rec[PATH],
-            start_time=float(rec[START_TIME]),
-            end_time=float(rec[END_TIME]),
-            meta=meta,
-            max_samples=self._max_samples,
-            allow_ffmpeg=self._allow_ffmpeg,
-        )
-        if self._has_label:
-            sample[LABEL] = np.int64(rec.get(LABEL, -1))
+            decoder = AudioDecoder(
+                max_samples=self._max_samples, allow_ffmpeg=self._allow_ffmpeg
+            )
+            waveform, sample_rate = decoder.decode_window(
+                meta[PATH], start_time=start_time, end_time=end_time
+            )
+            duration = infer_duration(int(waveform.shape[0]), int(sample_rate))
+            meta[ORIGINAL_SAMPLE_RATE] = sample_rate
+            meta[DURATION] = duration
+            sample: dict[str, Any] = {
+                WAVEFORM: waveform,
+                SAMPLE_RATE: sample_rate,
+                DURATION: duration,
+                METADATA: meta,
+            }
+        else:
+            sample = {
+                PATH: meta[PATH],
+                START_TIME: start_time,
+                END_TIME: end_time,
+                METADATA: meta,
+            }
+        if self._labels is not None:
+            sample[LABEL] = np.int64(self._labels[idx])
         return sample
 
+    def record_keys(self) -> frozenset[str]:
+        keys = (
+            {WAVEFORM, SAMPLE_RATE, DURATION, METADATA}
+            if self._decode_audio
+            else {PATH, START_TIME, END_TIME, METADATA}
+        )
+        if self._labels is not None:
+            keys.add(LABEL)
+        return frozenset(keys)
+
     def source_digest(self) -> str:
-        entries: list[dict[str, Any]] = []
-        for rec in self._records:
-            entries.append(
+        if self._manifest_path is None:
+            index_digest = self._index.source_digest()
+            assert index_digest is not None  # from_columns sources are verified
+            return canonical_config_sha256(
                 {
-                    "audio": file_stat_entry(rec[PATH]),
-                    "example_id": rec[EXAMPLE_ID],
-                    "clip_id": rec[CLIP_ID],
-                    "scene_id": int(rec["scene_id"]),
-                    "device": rec["device"],
-                    "start_time": float(rec[START_TIME]),
-                    "end_time": float(rec[END_TIME]),
+                    "kind": "dcase2025_task1",
+                    "index": index_digest,
+                    "decode_audio": self._decode_audio,
                 }
             )
+        with open(self._manifest_path, "rb") as handle:
+            manifest_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
         return canonical_config_sha256(
             {
                 "kind": "dcase2025_task1",
+                "manifest_sha256": manifest_sha256,
                 "dataset": self._dataset_name,
                 "split": self._split,
-                "manifest_path": self._manifest_path,
-                "records": entries,
+                "length": len(self),
+                "decode_audio": self._decode_audio,
             }
+        )
+
+    def provenance(self) -> SourceProvenance:
+        return SourceProvenance("verified", self.source_digest())
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "dcase2025_task1",
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "num_examples": len(self),
+            "provenance": "verified",
+            "decode_audio": self._decode_audio,
+        }
+
+
+def _manifest_header(path: Path) -> list[str]:
+    if path.suffix.lower() == ".jsonl":
+        keys: dict[str, None] = {}
+        with path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        keys.update(dict.fromkeys(str(key) for key in row))
+        return list(keys)
+    dialect = csv.excel_tab if path.suffix.lower() in {".tsv", ".tab"} else csv.excel
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return next(csv.reader(handle, dialect=dialect), [])
+
+
+def _read_manifest_rows(manifest_path: Path) -> list[dict[str, Any]]:
+    """Read manifest rows keeping every column but the window bounds as strings."""
+    from justdata.sources.tabular import from_manifest
+
+    string_columns = [
+        name for name in _manifest_header(manifest_path) if name not in _WINDOW_COLUMNS
+    ]
+    index = from_manifest(
+        manifest_path,
+        split=None,
+        split_column=None,
+        path_columns=(),
+        string_columns=string_columns,
+        metadata_columns=(),
+    )
+    return index.table.to_pylist()
+
+
+def _require_uniform_split_values(
+    split_values: Sequence[str | None], manifest_path: Path
+) -> None:
+    """Reject manifests in which only some rows carry a split value.
+
+    A split-less row is served to every requested split. That is only safe when no row
+    names a split; otherwise separately loaded splits (for example a stats split and a
+    test split) would share it.
+    """
+    missing = [index for index, value in enumerate(split_values) if not value]
+    if missing and len(missing) < len(split_values):
+        columns = "/".join(_SPLIT_COLUMNS)
+        raise ValueError(
+            f"DCASE manifest {manifest_path} mixes rows with and without a split "
+            f"value ({columns} columns): data row {missing[0] + 1} has none. Give every "
+            "row a split value, or none of them to serve all rows to every split."
         )
 
 
@@ -655,7 +802,7 @@ def load_dcase2025_task1_splits(
 ) -> list[DCASE2025RecordSource]:
     """Load DCASE 2025 Task 1 manifest splits as deterministic ``DCASE2025RecordSource``s."""
     manifest_path = _resolve_manifest_path(dataset_name, data_dir)
-    rows, _columns = _read_manifest(manifest_path)
+    rows = _read_manifest_rows(manifest_path)
     row_splits = [_row_value(row, *_SPLIT_COLUMNS) for row in rows]
     _require_uniform_split_values(row_splits, manifest_path)
     sources: list[DCASE2025RecordSource] = []

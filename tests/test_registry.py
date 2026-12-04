@@ -33,7 +33,6 @@ BUILTIN_VISION_DATASETS = (
     "imagenette",
     "stanford_dogs",
     "kitti_road",
-    "zenodo:",
     "wilds:camelyon17",
     "wilds:fmow",
     "wilds:iwildcam",

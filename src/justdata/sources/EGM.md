@@ -35,8 +35,10 @@ decoding.
   active `_indices` mapping.
 - `[tfds.py:from_tfds]`, `[tfds.py:TFDSRecordSource]` — Prepared TFDS split by name (under `data_dir`) or builder
   directory; `SkipDecoding` for `Image` and encoded `Audio`, raw-PCM `Audio` emitted as `{"array", "sampling_rate"}`.
-- `[uris.py:register_builtin_uri_loaders]` — Registers `hf:` (`?config=`, `?revision=`) and `tfds:` loaders with
-  `exist_ok=True`; not invoked on import.
+- `[uris.py:register_builtin_uri_loaders]` — Registers `hf:` (`?config=`, `?revision=`; other options fail with
+  `from_hf(..., columns=...)` guidance) and `tfds:` loaders with `exist_ok=True`; called on import of
+  `justdata.sources`, `justdata.vision`, `justdata.acoustic`, and `justdata.jax.loader` (registration imports no
+  backend).
 - `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat` aliases, `DEFAULT_MEDIA_EXTENSIONS`,
   `PathGuard`, and leaf `metadata_columns` resolution.
 

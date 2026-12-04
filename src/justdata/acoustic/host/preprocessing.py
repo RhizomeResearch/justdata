@@ -28,6 +28,7 @@ from justdata.acoustic.host.adapters import (
     _get,
     _resolve_original_sample_rate,
     _resolve_sample_rate,
+    _window_metadata_value,
     infer_duration,
     slice_waveform_window,
     standardize_waveform_layout,
@@ -306,8 +307,9 @@ class PreprocessWaveformTransform:
         metadata["num_channels"] = np.int32(audio.shape[-1])
         metadata["channel_strategy"] = self.channel_strategy
         metadata[DURATION] = duration
-        for key, bound in ((START_TIME, start_time), (END_TIME, end_time)):
-            if bound is not None and key not in metadata:
+        for key in (START_TIME, END_TIME):
+            bound = _window_metadata_value(sample, key)
+            if bound is not None and metadata.get(key) is None:
                 metadata[key] = float(bound)
         raw_path = sample.get(PATH)
         audio_payload = sample.get(AUDIO)

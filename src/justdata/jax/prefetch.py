@@ -277,6 +277,7 @@ def _finalize_prefetcher(
     work_queue: queue.Queue[tuple[str, Any]],
     thread: threading.Thread | None,
     close_host: _HostIteratorCloser,
+    on_close: Callable[[], None] | None = None,
 ) -> None:
     stop_event.set()
     while True:
@@ -291,6 +292,8 @@ def _finalize_prefetcher(
     ):
         thread.join(timeout=5.0)
     close_host()
+    if on_close is not None:
+        on_close()
 
 
 class DevicePrefetcher:
@@ -311,7 +314,10 @@ class DevicePrefetcher:
         expect_tracking: bool = False,
         on_consume_tracking: Callable[[Any], None] | None = None,
         on_clean_close: Callable[[], None] | None = None,
+        on_close: Callable[[], None] | None = None,
     ) -> None:
+        """``on_close`` runs after every teardown (exhaustion, close, error, or GC);
+        ``on_clean_close`` only after a clean, non-failed close."""
         if isinstance(prefetch, bool) or not isinstance(prefetch, int) or prefetch < 0:
             raise ValueError(f"`prefetch` must be an integer >= 0, got {prefetch!r}.")
 
@@ -326,6 +332,7 @@ class DevicePrefetcher:
         self._expect_tracking = expect_tracking
         self._on_consume_tracking = on_consume_tracking
         self._on_clean_close = on_clean_close
+        self._on_close = on_close
 
         if (
             cardinality is not None
@@ -371,6 +378,7 @@ class DevicePrefetcher:
             self._queue,
             self._thread,
             self._close_host_iter,
+            on_close,
         )
 
     @property
@@ -452,6 +460,7 @@ class DevicePrefetcher:
             self._queue,
             self._thread,
             self._close_host_iter,
+            self._on_close,
         )
         self._finalizer.detach()
         if (

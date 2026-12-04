@@ -18,16 +18,19 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 - **Canonical Adapters (`adapters.py`)**:
   - 18 schema/metadata key constants (`AUDIO`, `WAVEFORM`, `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `ORIGINAL_SAMPLE_RATE`,
     `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`, `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`,
-    `SOURCE_ID`, `START_TIME`, `END_TIME`), `[adapters.py:LayoutHint]`, and `[adapters.py:AcousticAdapter]`.
-  - Pure-NumPy normalization `[adapters.py:ensure_audio_rank]`, `[adapters.py:to_float32_waveform]`,
-    `[adapters.py:standardize_waveform_layout]`, `[adapters.py:infer_duration]`, `[adapters.py:make_audio_metadata]`,
-    `[adapters.py:slice_waveform_window]`, `[adapters.py:adapt_acoustic_sample]`, dataset helpers
-    (`[adapters.py:acoustic_source_adapter]`, `[adapters.py:esc50_adapter]`, `[adapters.py:speech_commands_adapter]`,
-    `[adapters.py:audioset_adapter]`), and `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias
-    `[adapters.py:NormalizeAcousticRecord]`).
+    `SOURCE_ID`, `START_TIME`, `END_TIME`), `[adapters.py:FALLBACK_SAMPLE_RATE]` (encoded-audio mapping key used only
+    when the container exposes no rate), `[adapters.py:LayoutHint]`, and `[adapters.py:AcousticAdapter]`.
+  - Pure-NumPy normalization `[adapters.py:ensure_audio_rank]`, `[adapters.py:to_float32_waveform]` (raises on integer
+    dtypes other than `int16`/`int32`/`uint8` PCM), `[adapters.py:standardize_waveform_layout]`,
+    `[adapters.py:infer_duration]`, `[adapters.py:make_audio_metadata]`, shared window validation
+    `[adapters.py:resolve_audio_window]` / `[adapters.py:audio_window_frames]`, `[adapters.py:slice_waveform_window]`,
+    `[adapters.py:adapt_acoustic_sample]`, dataset helpers (`[adapters.py:acoustic_source_adapter]`,
+    `[adapters.py:esc50_adapter]`, `[adapters.py:speech_commands_adapter]`, `[adapters.py:audioset_adapter]`), and
+    `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias `[adapters.py:NormalizeAcousticRecord]`).
 - **Bounded Decoding (`decoding.py`)**: `[decoding.py:MAX_DECODED_AUDIO_BYTES]` (`256 MiB`),
   `[decoding.py:MAX_DECODED_AUDIO_SAMPLES]` (`67_108_864`), `[decoding.py:SOUNDFILE_EXTENSIONS]`,
-  `[decoding.py:AV_EXTENSIONS]`, `[decoding.py:AudioDecoder]`, functional wrappers (`[decoding.py:decode_wav_bytes]`,
+  `[decoding.py:AV_EXTENSIONS]`, `[decoding.py:AudioDecoder]` (including bounded-seek
+  `[decoding.py:AudioDecoder.decode_window]`), functional wrappers (`[decoding.py:decode_wav_bytes]`,
   `[decoding.py:decode_wav_file]`, `[decoding.py:decode_audio_bytes]`, `[decoding.py:decode_audio_file]`,
   `[decoding.py:decode_audio_payload]`), and `HostTransform` `[decoding.py:DecodeAudioTransform]`.
 - **Resampling & Channels (`resampling.py`, `channel.py`)**:
@@ -39,7 +42,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[channel.py:ChannelSelectTransform]`.
 - **Deterministic Preprocessing (`preprocessing.py`)**: `[preprocessing.py:WaveformNormMode]`,
   `[preprocessing.py:remove_dc_offset]`, `[preprocessing.py:normalize_waveform]`, `[preprocessing.py:clip_value]`,
-  `[preprocessing.py:PreprocessWaveformTransform]`, `[preprocessing.py:make_preprocessing]`.
+  `[preprocessing.py:PreprocessWaveformTransform]` (decodes only the `[start_time, end_time)` window, moves
+  `path`/window/rate transport keys into `metadata`, and normalizes optional labels to `int64` / `float32`),
+  `[preprocessing.py:make_preprocessing]`.
 - **Segmentation & Evaluation Views (`segment.py`, `eval_views.py`)**:
   - `[segment.py:DurationPolicy]`, `[segment.py:EvalSegmentMode]`, `[segment.py:PadPosition]`,
     `[segment.py:SegmentPadMode]`, `[segment.py:TrainSegmentMode]`, `VALID_*` sets (`VALID_DURATION_POLICIES`,
@@ -88,7 +93,11 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 - **256 MiB Decoded Audio Budget**: `AudioDecoder` enforces `MAX_DECODED_AUDIO_SAMPLES = 67_108_864` (256 MiB of
   `float32`) by inspecting container headers first and reading in bounded chunks (`65_536` frames) before allocating the
   concatenated waveform, routing WAV/FLAC/OGG via `soundfile` and MP4/M4A/AAC/WebM containers via optional `av`
-  (`allow_ffmpeg=True`).
+  (`allow_ffmpeg=True`). `decode_window` checks only the requested window against the budget (seeking with `soundfile`;
+  seeking the selected PyAV stream and discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, 2_000_000))`
+  pre-roll samples); windows are validated once (non-negative finite seconds, `end > start`; a `0`/`None` start means
+  `0.0` and a `0`/`None` end means the clip end, because float manifest columns encode a missing end as `0.0`) and never
+  sliced twice.
 - **Static Batching & STFT Safety**:
   - `AudioEvalViewsTransform` and default `SegmentWaveformTransform(allow_sliding=False)` (as compiled by `AudioPreset`)
     reject `sliding` / `duration_policy="sliding_windows"` in static batched pipelines (direct host-level sliding

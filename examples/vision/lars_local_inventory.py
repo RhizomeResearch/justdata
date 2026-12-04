@@ -181,9 +181,7 @@ def _read_pair(
         raise ValueError("LaRS panoptic mask dimensions disagree with image")
 
     image = decode_rgb_bytes(payloads["image"], max_pixels=_MAX_PIXELS)
-    mask = decode_mask_png(
-        payloads["semantic"], dtype=np.uint8, max_pixels=_MAX_PIXELS
-    )[:, :, 0]
+    mask = decode_mask_png(payloads["semantic"], dtype=np.uint8, max_pixels=_MAX_PIXELS)
     panoptic = decode_rgb_bytes(payloads["panoptic"], max_pixels=_MAX_PIXELS)
     if tuple(panoptic.shape[:2]) != expected_size:
         raise ValueError("LaRS panoptic mask dimensions disagree with image")

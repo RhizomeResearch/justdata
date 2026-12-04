@@ -165,7 +165,7 @@ def test_v2_hf_vision_source_forces_decode_false_uses_guards_and_arrow_fingerpri
     assert item["image"].shape == (6, 8, 3)
     assert item["image"].dtype == np.uint8
     assert item["label"] == np.int64(7)
-    assert item["mask"].shape == (6, 8, 1)
+    assert item["mask"].shape == (6, 8)
     assert item["mask"].dtype == np.uint8
 
     # Shared decode.py guards enforced on HF records
@@ -283,7 +283,7 @@ def test_v2_file_pair_record_source_decodes_images_and_masks_with_guards(
     rec = src[0]
     assert rec["image"].shape == (8, 10, 3)
     assert rec["label"] == np.int64(1)
-    assert rec["mask"].shape == (8, 10, 1)
+    assert rec["mask"].shape == (8, 10)
     assert rec["mask"].dtype == np.uint8
     assert src.get_record_metadata(0)["filename"] == "img0.png"
 
@@ -293,7 +293,7 @@ def test_v2_file_pair_record_source_decodes_images_and_masks_with_guards(
     )
     rec16 = src16[0]
     assert rec16["mask"].dtype == np.uint16
-    assert int(rec16["mask"][0, 0, 0]) == 1024
+    assert int(rec16["mask"][0, 0]) == 1024
 
     # RGB mask rejected before Pillow decode
     src_bad = FilePairRecordSource(

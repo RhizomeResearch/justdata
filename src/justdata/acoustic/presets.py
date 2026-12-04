@@ -18,6 +18,11 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
+from justdata.acoustic.schema import (
+    AST_MIX_LABEL as AST_MIX_LABEL,
+    AST_MIX_LAMBDA as AST_MIX_LAMBDA,
+    AST_MIX_WAVEFORM as AST_MIX_WAVEFORM,
+)
 from justdata.core.registry import PRESET_REGISTRY
 
 DCASE_CLASSES: tuple[str, ...] = (
@@ -34,9 +39,6 @@ DCASE_CLASSES: tuple[str, ...] = (
 )
 
 AST_REFERENCE_COMMIT = "31088be8a3f6ef96416145c4b8d43c81f99eba7a"
-AST_MIX_WAVEFORM = "ast_mix_waveform"
-AST_MIX_LABEL = "ast_mix_label"
-AST_MIX_LAMBDA = "ast_mix_lambda"
 
 
 class _ASTRecipe(TypedDict):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 from typing import Any, Literal, Protocol, get_args
@@ -32,10 +33,21 @@ from justdata.acoustic.schema import (
 )
 
 LayoutHint = Literal["tc", "ct", "t", "auto"]
+# Encoded-audio mapping key carrying a dataset-declared rate that only applies when the
+# container header exposes none (headers stay authoritative).
+FALLBACK_SAMPLE_RATE = "fallback_sample_rate"
 
 
 class AcousticAdapter(Protocol):
     def __call__(self, sample: dict[str, Any]) -> dict[str, Any]: ...
+
+
+# Integer PCM dtype -> (zero offset, full-scale divisor) for float32 conversion.
+_PCM_SCALES: dict[np.dtype[Any], tuple[float, float]] = {
+    np.dtype(np.int16): (0.0, 32768.0),
+    np.dtype(np.int32): (0.0, 2147483648.0),
+    np.dtype(np.uint8): (128.0, 128.0),
+}
 
 
 def ensure_audio_rank(audio: Any) -> np.ndarray:
@@ -52,17 +64,23 @@ def to_float32_waveform(
     *,
     clip_value: float | None = None,
 ) -> np.ndarray:
-    """Convert raw PCM or floating audio to a contiguous owned ``float32`` array."""
+    """Convert raw PCM or floating audio to a contiguous owned ``float32`` array.
+
+    Integer input must be ``int16``, ``int32``, or ``uint8`` PCM; other integer dtypes
+    (including unscaled ``int64``) have no defined full-scale value and raise.
+    """
     arr = np.asarray(audio)
     dtype = np.dtype(input_dtype) if input_dtype is not None else arr.dtype
+    if np.issubdtype(dtype, np.integer) and dtype not in _PCM_SCALES:
+        raise ValueError(
+            f"Unsupported integer audio dtype {dtype}; expected int16, int32, or uint8 "
+            "PCM, or floating-point samples."
+        )
     out = arr.astype(np.float32, copy=True)
 
-    if dtype == np.dtype(np.int16):
-        out = out / np.float32(32768.0)
-    elif dtype == np.dtype(np.int32):
-        out = out / np.float32(2147483648.0)
-    elif dtype == np.dtype(np.uint8):
-        out = (out - np.float32(128.0)) / np.float32(128.0)
+    if dtype in _PCM_SCALES:
+        offset, scale = _PCM_SCALES[dtype]
+        out = (out - np.float32(offset)) / np.float32(scale)
 
     if clip_value is not None:
         limit = np.float32(clip_value)
@@ -211,6 +229,62 @@ def _resolve_original_sample_rate(sample: Mapping[str, Any], sample_rate: int) -
     return sample_rate if raw_orig_sr is None else int(raw_orig_sr)
 
 
+def _window_seconds(value: Any, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, (int, float, np.integer, np.floating)
+    ):
+        raise TypeError(
+            f"{name} must be a number of seconds or None; got {type(value).__name__}."
+        )
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0.0:
+        raise ValueError(
+            f"{name} must be a finite non-negative number of seconds; got {value!r}."
+        )
+    return seconds
+
+
+def resolve_audio_window(
+    start_time: Any, end_time: Any
+) -> tuple[float, float | None] | None:
+    """Validate an audio ``[start_time, end_time)`` window in seconds.
+
+    Returns ``None`` for the full clip (both bounds ``None`` or ``0``), else
+    ``(start, end)`` with ``start`` defaulting to ``0.0`` and ``end=None`` meaning
+    "to the end of the clip". Inverted or zero-width windows raise ``ValueError``.
+    """
+    start = _window_seconds(start_time, START_TIME)
+    end = _window_seconds(end_time, END_TIME)
+    # Float window columns cannot hold None, so manifests and sources encode a
+    # missing end as 0.0; no real window can end at 0, so treat it as unbounded.
+    if end == 0.0:
+        end = None
+    if not start and end is None:
+        return None
+    start = 0.0 if start is None else start
+    if end is not None and end <= start:
+        raise ValueError(
+            f"Audio window {END_TIME}={end} must be greater than {START_TIME}={start}."
+        )
+    return start, end
+
+
+def audio_window_frames(
+    window: tuple[float, float | None],
+    sample_rate: int,
+    total_frames: int,
+) -> tuple[int, int]:
+    """Convert a resolved window to ``[start, end)`` frames clamped to ``[0, total]``."""
+    start_s, end_s = window
+    sr = float(sample_rate)
+    total = int(total_frames)
+    start = min(max(int(round(start_s * sr)), 0), total)
+    end = total if end_s is None else min(max(int(round(end_s * sr)), start), total)
+    return start, end
+
+
 def _decode_or_get_waveform(
     sample: Mapping[str, Any],
     *,
@@ -218,12 +292,18 @@ def _decode_or_get_waveform(
     path_key: str,
     max_samples: int | None = None,
     allow_ffmpeg: bool = True,
-) -> tuple[np.ndarray, int | None, Any | None, LayoutHint | None]:
-    """Return ``(waveform, decoded_sr, payload_sr, layout)``.
+    start_time: Any = None,
+    end_time: Any = None,
+) -> tuple[np.ndarray, int | None, Any | None, LayoutHint | None, bool]:
+    """Return ``(waveform, decoded_sr, payload_sr, layout, already_windowed)``.
 
-    ``decoded_sr`` is set only when the waveform was decoded from bytes or a path;
-    ``payload_sr`` is the rate declared by the audio payload itself.
+    Encoded bytes/paths decode only the ``[start_time, end_time)`` window, so
+    ``already_windowed`` is ``True``; in-memory arrays come back whole for the caller
+    to slice. ``decoded_sr`` is set only when the waveform was decoded from bytes or a
+    path; ``payload_sr`` is the rate declared by the audio payload itself.
     """
+    from justdata.acoustic.host.decoding import AudioDecoder
+
     payload, payload_sr, detected_layout = _audio_payload(sample, audio_key)
     if payload is not None:
         needs_decode = isinstance(
@@ -232,18 +312,19 @@ def _decode_or_get_waveform(
             isinstance(payload, Mapping)
             and (payload.get("bytes") is not None or payload.get("path") is not None)
         )
-        if needs_decode:
-            from justdata.acoustic.host.decoding import AudioDecoder
-
-            decoder = AudioDecoder(
-                max_samples=max_samples,
-                allow_ffmpeg=allow_ffmpeg,
-            )
-            waveform, sr = decoder.decode_payload(
-                payload, fallback_sample_rate=payload_sr
-            )
-            return waveform, int(sr), payload_sr, "tc"
-        return np.asarray(payload), None, payload_sr, detected_layout
+        if not needs_decode:
+            return np.asarray(payload), None, payload_sr, detected_layout, False
+        fallback_sr = (
+            payload.get(FALLBACK_SAMPLE_RATE) if isinstance(payload, Mapping) else None
+        )
+        decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
+        waveform, sr = decoder.decode_window(
+            payload,
+            start_time=start_time,
+            end_time=end_time,
+            fallback_sample_rate=payload_sr if payload_sr is not None else fallback_sr,
+        )
+        return waveform, int(sr), payload_sr, "tc", True
 
     path = sample.get(path_key)
     if path is None:
@@ -251,11 +332,11 @@ def _decode_or_get_waveform(
             f"Acoustic sample must contain '{WAVEFORM}', '{audio_key}', or '{path_key}'."
         )
 
-    from justdata.acoustic.host.decoding import AudioDecoder
-
     decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
-    waveform, decoded_sr = decoder.decode_file(path)
-    return waveform, int(decoded_sr), None, "tc"
+    waveform, decoded_sr = decoder.decode_window(
+        path, start_time=start_time, end_time=end_time
+    )
+    return waveform, int(decoded_sr), None, "tc", True
 
 
 def slice_waveform_window(
@@ -264,17 +345,11 @@ def slice_waveform_window(
     start_time: float | None,
     end_time: float | None,
 ) -> np.ndarray:
-    """Slice ``waveform[start:end]`` when ``end_time > start_time``."""
-    if start_time is None or end_time is None:
+    """Slice a ``[T, ...]`` waveform to the validated ``[start_time, end_time)`` window."""
+    window = resolve_audio_window(start_time, end_time)
+    if window is None:
         return waveform
-    start_s = float(start_time)
-    end_s = float(end_time)
-    if not (end_s > start_s):
-        return waveform
-    total = int(waveform.shape[0])
-    sr = float(sample_rate)
-    start = min(max(int(round(start_s * sr)), 0), total)
-    end = min(max(int(round(end_s * sr)), start), total)
+    start, end = audio_window_frames(window, int(sample_rate), int(waveform.shape[0]))
     return np.ascontiguousarray(waveform[start:end])
 
 
@@ -293,12 +368,18 @@ def adapt_acoustic_sample(
     allow_ffmpeg: bool = True,
 ) -> dict[str, Any]:
     """Normalize a raw acoustic record into canonical pure-NumPy ``[T, C]`` form."""
-    waveform, decoded_sr, payload_sr, detected_layout = _decode_or_get_waveform(
-        sample,
-        audio_key=audio_key,
-        path_key=path_key,
-        max_samples=max_samples,
-        allow_ffmpeg=allow_ffmpeg,
+    start_time = sample.get(START_TIME)
+    end_time = sample.get(END_TIME)
+    waveform, decoded_sr, payload_sr, detected_layout, already_windowed = (
+        _decode_or_get_waveform(
+            sample,
+            audio_key=audio_key,
+            path_key=path_key,
+            max_samples=max_samples,
+            allow_ffmpeg=allow_ffmpeg,
+            start_time=start_time,
+            end_time=end_time,
+        )
     )
     input_dtype = waveform.dtype
 
@@ -326,12 +407,10 @@ def adapt_acoustic_sample(
     waveform_tc = standardize_waveform_layout(
         waveform_f32, layout_hint=effective_layout
     )
-    waveform_tc = slice_waveform_window(
-        waveform_tc,
-        int(sample_rate),
-        sample.get(START_TIME),
-        sample.get(END_TIME),
-    )
+    if not already_windowed:
+        waveform_tc = slice_waveform_window(
+            waveform_tc, int(sample_rate), start_time, end_time
+        )
 
     duration = infer_duration(int(waveform_tc.shape[0]), int(sample_rate))
 
@@ -461,6 +540,7 @@ __all__ = [
     "FILENAME",
     "LABEL",
     "METADATA",
+    "FALLBACK_SAMPLE_RATE",
     "ORIGINAL_SAMPLE_RATE",
     "PATH",
     "SAMPLE_RATE",
@@ -475,11 +555,13 @@ __all__ = [
     "NormalizeAcousticRecord",
     "acoustic_source_adapter",
     "adapt_acoustic_sample",
+    "audio_window_frames",
     "audioset_adapter",
     "ensure_audio_rank",
     "esc50_adapter",
     "infer_duration",
     "make_audio_metadata",
+    "resolve_audio_window",
     "slice_waveform_window",
     "speech_commands_adapter",
     "standardize_waveform_layout",

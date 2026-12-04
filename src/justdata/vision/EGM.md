@@ -24,7 +24,10 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `[specs.py:VisionSegmentationSpec]`, and `[specs.py:VisionPanopticSpec]`, plus shared eval geometry helper
     `[specs.py:resolve_eval_resize_size]` (re-exported by `vision/host/crops.py`). Each spec compiles via
     `.compile(...)` into a `justdata.core.specs.PipelinePlan` with
-    `supported_cutpoints=("host_preprocessed", "host_ready")` and a lazy `DeviceStage` builder.
+    `supported_cutpoints=("host_preprocessed", "host_ready")` and a lazy `DeviceStage` builder. Full plans
+    (`start_cutpoint=None`) prepend `justdata.core.specs.SelectInputKeys` and set `HostStage.required_input_keys`
+    (`image` or `path`; panoptic also `panoptic_mask` and `segments`); segmentation decodes masks with
+    `mask_dtype="auto"` and panoptic with `mask_dtype="panoptic"`.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
   `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `zenodo:`, `wilds:camelyon17`, `wilds:fmow`,
   `wilds:iwildcam`, `wilds:rxrx1`) in `DATASET_REGISTRY` and registers lazy URI source loaders (`hf:`, `zenodo:`,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
 from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, get_args
@@ -23,6 +23,7 @@ from justdata.core.specs import (
     HostStage,
     PipelinePlan,
     PipelineSpec,
+    SelectInputKeys,
     _SerializableConfig,
     coordinate_schema_fields,
 )
@@ -63,6 +64,27 @@ _VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMode))
 _VALID_NORMALIZATION_MODES: frozenset[str] = frozenset(get_args(NormalizationMode))
 _VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(get_args(EvalViewMode))
 _SUPPORTED_CUTPOINTS: tuple[str, ...] = HOST_CUTPOINTS
+
+# Top-level source keys each full (uncached) plan consumes; SelectInputKeys strips the
+# rest at HostStage.preprocess[0]. Sorted, as SelectInputKeys requires.
+_IMAGE_INPUT_GROUP: tuple[str, ...] = ("image", "path")
+_CLASSIFICATION_INPUT_KEYS: tuple[str, ...] = ("image", "label", "metadata", "path")
+_DINOV2_INPUT_KEYS: tuple[str, ...] = ("image", "metadata", "path")
+_SEGMENTATION_INPUT_KEYS: tuple[str, ...] = (
+    "annotation_valid_mask",
+    "image",
+    "mask",
+    "metadata",
+    "path",
+)
+_PANOPTIC_INPUT_KEYS: tuple[str, ...] = (
+    "annotation_valid_mask",
+    "image",
+    "metadata",
+    "panoptic_mask",
+    "path",
+    "segments",
+)
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -595,19 +617,35 @@ def _build_auto_augment_op(
     return None
 
 
+def _select_input_keys(
+    host: HostStage,
+    *,
+    start_cutpoint: str | None,
+    accepted_keys: tuple[str, ...],
+    required_input_keys: tuple[tuple[str, ...], ...],
+) -> HostStage:
+    """Prepend ``SelectInputKeys`` on full plans; cache-hit tail plans read stored keys."""
+    if start_cutpoint is not None:
+        return host
+    return replace(
+        host,
+        preprocess=(SelectInputKeys(accepted_keys), *host.preprocess),
+        required_input_keys=required_input_keys,
+    )
+
+
 def _build_recorded_dense_host_stage(
     *,
     mode: PipelineMode,
     start_cutpoint: str | None,
+    decode_op: HostTransform,
     validate_op: HostTransform,
     geometry_op: HostTransform,
     targets_op: HostTransform | None,
 ) -> HostStage:
-    from justdata.vision.host.decode import DecodeVisionImage
-
     preprocess_ops: list[HostTransform] = []
     if start_cutpoint is None:
-        preprocess_ops.extend((DecodeVisionImage(), validate_op))
+        preprocess_ops.extend((decode_op, validate_op))
 
     trailing: tuple[HostTransform, ...] = (
         (geometry_op, targets_op) if targets_op is not None else (geometry_op,)
@@ -740,28 +778,6 @@ class _NormalizeClassificationLabel:
             else:
                 normalized = arr
         return sample | {self.label_key: normalized}
-
-
-@dataclass(frozen=True)
-class _DropKeysTransform:
-    """Picklable deterministic HostTransform dropping specified keys when present."""
-
-    keys: tuple[str, ...] = ("label",)
-
-    @property
-    def is_stochastic(self) -> bool:
-        return False
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        del rng
-        if not any(key in sample for key in self.keys):
-            return sample
-        drop = set(self.keys)
-        return {k: v for k, v in sample.items() if k not in drop}
 
 
 @dataclass(frozen=True)
@@ -1080,11 +1096,16 @@ class VisionClassificationSpec(_VisionSpecMixin):
             else ()
         )
 
-        host_stage = self._build_host_stage(
-            use_augment=use_augment,
-            effective_size=effective_size,
-            eval_cfg=eval_cfg,
+        host_stage = _select_input_keys(
+            self._build_host_stage(
+                use_augment=use_augment,
+                effective_size=effective_size,
+                eval_cfg=eval_cfg,
+                start_cutpoint=start_cutpoint,
+            ),
             start_cutpoint=start_cutpoint,
+            accepted_keys=_CLASSIFICATION_INPUT_KEYS,
+            required_input_keys=(_IMAGE_INPUT_GROUP,),
         )
 
         from justdata.vision.device.pipelines import build_classification_device_stage
@@ -1371,7 +1392,12 @@ class VisionDINOv2Spec(_VisionSpecMixin):
         """Compile DINOv2 SSL spec into a host/device ``PipelinePlan``."""
         _validate_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
-        host_stage = self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint)
+        host_stage = _select_input_keys(
+            self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
+            start_cutpoint=start_cutpoint,
+            accepted_keys=_DINOV2_INPUT_KEYS,
+            required_input_keys=(_IMAGE_INPUT_GROUP,),
+        )
 
         from justdata.vision.device.pipelines import build_dinov2_device_stage
 
@@ -1402,7 +1428,6 @@ class VisionDINOv2Spec(_VisionSpecMixin):
         preprocess_ops: list[HostTransform] = []
         if start_cutpoint is None:
             preprocess_ops.append(DecodeVisionImage())
-            preprocess_ops.append(_DropKeysTransform(("label",)))
 
         if mode == "eval":
             if start_cutpoint is None:
@@ -1750,12 +1775,14 @@ class VisionSegmentationSpec(_VisionSpecMixin):
         )
         from justdata.vision.host.semantic_targets import SemanticTargetsTransform
 
+        decode_op = DecodeVisionImage(mask_key="mask", mask_dtype="auto")
         if self.recorded_geometry:
             assert self.geometry is not None
             geom = self.geometry
             return _build_recorded_dense_host_stage(
                 mode=mode,
                 start_cutpoint=start_cutpoint,
+                decode_op=decode_op,
                 validate_op=ValidateDenseSample(
                     class_values=geom.class_values,
                     ignore_value=geom.ignore_value,
@@ -1781,7 +1808,7 @@ class VisionSegmentationSpec(_VisionSpecMixin):
         preprocess_ops: list[HostTransform] = []
         augment_ops: list[HostTransform] = []
         if start_cutpoint is None:
-            preprocess_ops.append(DecodeVisionImage())
+            preprocess_ops.append(decode_op)
 
         if mode == "eval":
             if start_cutpoint is None:
@@ -1841,7 +1868,12 @@ class VisionSegmentationSpec(_VisionSpecMixin):
                     "spec.replace(geometry=spec.geometry.replace(class_values=...))."
                 )
 
-        host_stage = self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint)
+        host_stage = _select_input_keys(
+            self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
+            start_cutpoint=start_cutpoint,
+            accepted_keys=_SEGMENTATION_INPUT_KEYS,
+            required_input_keys=(_IMAGE_INPUT_GROUP,),
+        )
 
         from justdata.vision.device.pipelines import build_segmentation_device_stage
 
@@ -2040,6 +2072,7 @@ class VisionPanopticSpec(_VisionSpecMixin):
         if start_cutpoint == "host_ready":
             return HostStage(preprocess=(), augment=())
 
+        from justdata.vision.host.decode import DecodeVisionImage
         from justdata.vision.host.geometry import (
             PanopticGeometryTransform,
             ValidatePanopticSample,
@@ -2049,6 +2082,9 @@ class VisionPanopticSpec(_VisionSpecMixin):
         return _build_recorded_dense_host_stage(
             mode=mode,
             start_cutpoint=start_cutpoint,
+            decode_op=DecodeVisionImage(
+                mask_key="panoptic_mask", mask_dtype="panoptic"
+            ),
             validate_op=ValidatePanopticSample(
                 class_values=self.class_values,
                 thing_class_values=self.thing_class_values,
@@ -2090,7 +2126,16 @@ class VisionPanopticSpec(_VisionSpecMixin):
         """Compile panoptic segmentation spec into a host/device ``PipelinePlan``."""
         _validate_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
-        host_stage = self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint)
+        host_stage = _select_input_keys(
+            self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
+            start_cutpoint=start_cutpoint,
+            accepted_keys=_PANOPTIC_INPUT_KEYS,
+            required_input_keys=(
+                _IMAGE_INPUT_GROUP,
+                ("panoptic_mask",),
+                ("segments",),
+            ),
+        )
 
         from justdata.vision.device.pipelines import build_panoptic_device_stage
 

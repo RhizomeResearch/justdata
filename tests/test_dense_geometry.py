@@ -613,13 +613,13 @@ def test_mask_png_decoding_keeps_ids_and_refuses_other_bit_depths(dtype, ids):
     contents = _encode_png(stored)
     decoded = decode_mask_png(contents, dtype=dtype)
     assert decoded.dtype == dtype
-    np.testing.assert_array_equal(decoded, stored[..., None])
+    np.testing.assert_array_equal(decoded, stored)
     other = np.uint16 if dtype == np.uint8 else np.uint8
     with pytest.raises(
         ValueError, match=f"{np.dtype(other).itemsize * 8}-bit grayscale PNG"
     ):
         decode_mask_png(contents, dtype=other)
-    with pytest.raises(ValueError, match="uint8 or uint16"):
+    with pytest.raises(ValueError, match="mask dtype must be one of"):
         decode_mask_png(contents, dtype=np.int32)  # type: ignore[arg-type]
 
 

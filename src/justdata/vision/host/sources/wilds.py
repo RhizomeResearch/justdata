@@ -21,13 +21,17 @@ from urllib.parse import parse_qsl
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.sources import normalize_record_index, strip_uri_prefix
+from justdata.core.protocols import SourceProvenance
+from justdata.core.sources import (
+    normalize_record_index,
+    source_cache_dir,
+    strip_uri_prefix,
+)
 from justdata.vision.host.decode import (
     decode_rgb_file,
     decode_rgb_payload,
     validate_image_dimensions,
 )
-from justdata.vision.host.sources import source_cache_dir
 
 _WILDS_PREFIX = "wilds:"
 _SUPPORTED_WILDS_IMAGE_CLASSIFICATION = {
@@ -622,6 +626,25 @@ class WILDSVisionRecordSource:
         if self._labels is not None:
             sample["label"] = np.int64(self._labels[idx])
         return sample
+
+    def provenance(self) -> SourceProvenance:
+        return SourceProvenance("verified", self.source_digest())
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "wilds_vision",
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "split_scheme": self._split_scheme,
+            "version": self._version,
+            "num_examples": self._length,
+            "provenance": "verified",
+        }
+
+    def record_keys(self) -> frozenset[str]:
+        if self._labels is None:
+            return frozenset({"image", "metadata"})
+        return frozenset({"image", "label", "metadata"})
 
     def source_digest(self) -> str:
         idx_hash = hashlib.sha256(self._wilds_indices.tobytes()).hexdigest()

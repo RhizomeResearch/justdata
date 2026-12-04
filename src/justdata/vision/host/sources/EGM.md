@@ -21,9 +21,11 @@ benchmarks (`wilds:`), and security-bounded Zenodo ImageFolder archives (`zenodo
   `tfds.data_source()` ArrayRecord splits for `tfds:` URIs, reopening handles lazily after unpickling.
 - `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
   URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
-  `wilds`-/`torch`-/`pandas`-free `RecordSource`.
+  `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
+  `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits).
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
-  verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`.
+  verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
+  scanning each split via `justdata.sources.from_folder(layout="class_folders")` against the archive-wide vocabulary.
 
 ## Invariants
 

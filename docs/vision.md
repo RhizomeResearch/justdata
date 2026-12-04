@@ -549,8 +549,9 @@ Direct host helpers in `justdata.vision.host.geometry`:
 - `center_dense_crop(record, center, *, offset=(0, 0))` (object-centric crop repositioning on training records)
 - `replay_dense_geometry(sample, record, *, categorical_fields=None)` (replays RGB, mask, validity, and optional extra
   paired integer/boolean HW maps without an RNG)
-- `decode_mask_png(contents, *, dtype=np.uint8)` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
-  Pillow decode; rejects palette, RGB, and JPEG masks)
+- `decode_mask_png(contents, *, dtype="auto")` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
+  Pillow decode and returns a 2-D `[H, W]` mask; `"auto"` follows the IHDR bit depth, `"uint8"` / `"uint16"` require it;
+  rejects palette, RGB, and JPEG masks)
 - `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype=np.uint8, seeds=None, eval_canvas=None, fixed_eval_canvas=False) -> tuple[FilePairRecordSource, DenseGeometryTransform]`
   (JAX-free host components) and `justdata.vision.pipelines.load_dense_from_files(...) -> PipelineBundle` (wrapped
   bundle builder).

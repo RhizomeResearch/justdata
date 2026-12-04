@@ -24,6 +24,8 @@ from justdata.acoustic.host.adapters import (
     SAMPLE_RATE,
     WAVEFORM,
     LayoutHint,
+    audio_window_frames,
+    resolve_audio_window,
     standardize_waveform_layout,
     to_float32_waveform,
 )
@@ -34,6 +36,12 @@ MAX_DECODED_AUDIO_BYTES = _MAX_DECODED_AUDIO_BYTES
 MAX_DECODED_AUDIO_SAMPLES = _MAX_DECODED_AUDIO_SAMPLES
 
 _CHUNK_FRAMES = 65_536
+# Floor of the PyAV pre-roll discard ceiling: decoding from a keyframe before a window
+# start may discard up to max(max_samples, this) samples (capped by the global budget)
+# so a hostile keyframe layout cannot force unbounded decode work.
+_MIN_PREROLL_DISCARD_SAMPLES = 2_000_000
+
+AudioWindow = tuple[float, float | None]
 
 SOUNDFILE_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -179,6 +187,7 @@ def _decode_soundfile(
     label: str,
     max_samples: int,
     desired_channels: int | None,
+    window: AudioWindow | None = None,
 ) -> tuple[np.ndarray, np.int32]:
     sf = _import_soundfile()
     with sf.SoundFile(source, mode="r") as handle:
@@ -189,24 +198,45 @@ def _decode_soundfile(
             raise ValueError(
                 f"{label} has invalid audio header: sample_rate={sample_rate}, channels={channels}."
             )
-        if header_frames > 0 and header_frames * channels > max_samples:
-            raise ValueError(
-                f"{label} header declares {header_frames * channels} float32 samples "
-                f"({header_frames} frames x {channels} channels), exceeding the budget "
-                f"of {max_samples} samples."
-            )
+        remaining: int | None = None
+        if window is None:
+            if header_frames > 0 and header_frames * channels > max_samples:
+                raise ValueError(
+                    f"{label} header declares {header_frames * channels} float32 samples "
+                    f"({header_frames} frames x {channels} channels), exceeding the budget "
+                    f"of {max_samples} samples."
+                )
+        else:
+            if header_frames <= 0 or not handle.seekable():
+                raise ValueError(
+                    f"{label} has no seekable frame count, so a time window cannot be read."
+                )
+            start, end = audio_window_frames(window, sample_rate, header_frames)
+            remaining = end - start
+            # Only the requested window counts against the budget, not the whole file.
+            if remaining * channels > max_samples:
+                raise ValueError(
+                    f"{label} window spans {remaining * channels} float32 samples "
+                    f"({remaining} frames x {channels} channels), exceeding the budget "
+                    f"of {max_samples} samples."
+                )
+            if remaining > 0:
+                handle.seek(start)
 
         chunk_frames = max(1, min(_CHUNK_FRAMES, max_samples // channels + 1))
         chunks: list[np.ndarray] = []
         total_samples = 0
-        while True:
+        while remaining is None or remaining > 0:
+            frames = chunk_frames if remaining is None else min(chunk_frames, remaining)
             chunk = handle.read(
-                frames=chunk_frames,
+                frames=frames,
                 dtype="float32",
                 always_2d=True,
             )
             if chunk.size == 0:
                 break
+            if remaining is not None:
+                remaining -= int(chunk.shape[0])
             total_samples += int(chunk.size)
             if total_samples > max_samples:
                 raise ValueError(
@@ -240,6 +270,7 @@ def _decode_av(
     label: str,
     max_samples: int,
     desired_channels: int | None,
+    fallback_sample_rate: int | None = None,
 ) -> tuple[np.ndarray, np.int32]:
     av = _import_av()
     chunks: list[np.ndarray] = []
@@ -287,10 +318,134 @@ def _decode_av(
             if chunk.size > 0:
                 chunks.append(chunk)
 
-    if sample_rate <= 0:
-        raise ValueError(f"{label} did not expose a valid audio sample rate.")
+    sample_rate = _resolve_av_sample_rate(
+        sample_rate, fallback_sample_rate, label=label
+    )
     if chunks:
         waveform = np.concatenate(chunks, axis=0)
+    else:
+        waveform = np.zeros((0, max(channels, 1)), dtype=np.float32)
+    waveform = _apply_desired_channels(waveform, desired_channels)
+    return waveform, np.int32(sample_rate)
+
+
+def _resolve_av_sample_rate(
+    header_rate: int, fallback_sample_rate: int | None, *, label: str
+) -> int:
+    if header_rate > 0:
+        return header_rate
+    if fallback_sample_rate is not None and int(fallback_sample_rate) > 0:
+        return int(fallback_sample_rate)
+    raise ValueError(f"{label} did not expose a valid audio sample rate.")
+
+
+def _decode_av_window(
+    source: str | os.PathLike[str] | io.BytesIO,
+    *,
+    label: str,
+    max_samples: int,
+    desired_channels: int | None,
+    window: AudioWindow,
+    fallback_sample_rate: int | None,
+    max_preroll_samples: int,
+) -> tuple[np.ndarray, np.int32]:
+    """Decode only ``window`` from the first audio stream via a bounded seek."""
+    av = _import_av()
+    start_s, end_s = window
+    kept: list[np.ndarray] = []
+    kept_samples = 0
+    discarded_samples = 0
+
+    with av.open(source, mode="r") as container:
+        audio_streams = [s for s in container.streams if s.type == "audio"]
+        if not audio_streams:
+            raise ValueError(f"{label} contains no audio streams.")
+        stream = audio_streams[0]
+        header_rate = int(getattr(stream, "rate", None) or 0)
+        channels = int(getattr(stream, "channels", None) or 0)
+        time_base = getattr(stream, "time_base", None)
+        stream_origin = (
+            float(stream.start_time * time_base)
+            if time_base is not None and stream.start_time is not None
+            else 0.0
+        )
+
+        seeked = False
+        if start_s > 0.0 and time_base:
+            # Seeks to the keyframe at or before the window start; pre-roll frames are
+            # decoded and discarded below under max_preroll_samples.
+            container.seek(
+                int((start_s + stream_origin) / time_base),
+                stream=stream,
+                backward=True,
+                any_frame=False,
+            )
+            seeked = True
+        # Without timestamps, frames are positioned by a running sample counter, which
+        # is only anchored when decoding starts at the beginning of the stream.
+        position: int | None = None if seeked else 0
+        sample_rate = 0
+        done = False
+        # demux(stream) yields only the selected stream's packets; others are dropped.
+        for packet in container.demux(stream):
+            for frame in packet.decode():
+                if sample_rate <= 0:
+                    sample_rate = _resolve_av_sample_rate(
+                        header_rate or int(getattr(frame, "sample_rate", None) or 0),
+                        fallback_sample_rate,
+                        label=label,
+                    )
+                chunk = _av_frame_to_float32_tc(frame)
+                frame_len = int(chunk.shape[0])
+                if channels <= 0:
+                    channels = int(chunk.shape[1])
+                if frame.pts is not None and frame.time_base is not None:
+                    frame_seconds = float(frame.pts * frame.time_base) - stream_origin
+                    frame_start = int(round(frame_seconds * sample_rate))
+                elif position is not None:
+                    frame_start = position
+                else:
+                    raise ValueError(
+                        f"{label} decoded a frame without a timestamp after seeking, so "
+                        "the time window cannot be aligned."
+                    )
+                position = frame_start + frame_len
+
+                start_frame = int(round(start_s * sample_rate))
+                end_frame = None if end_s is None else int(round(end_s * sample_rate))
+                lo = min(max(start_frame - frame_start, 0), frame_len)
+                hi = (
+                    frame_len
+                    if end_frame is None
+                    else min(end_frame - frame_start, frame_len)
+                )
+                discarded_samples += lo * int(chunk.shape[1])
+                if discarded_samples > max_preroll_samples:
+                    raise ValueError(
+                        f"{label} discarded more than {max_preroll_samples} pre-roll "
+                        "samples before the window start."
+                    )
+                if hi > lo:
+                    piece = chunk[lo:hi]
+                    kept_samples += int(piece.size)
+                    if kept_samples > max_samples:
+                        raise ValueError(
+                            f"{label} decoded window exceeded the budget of "
+                            f"{max_samples} float32 samples."
+                        )
+                    kept.append(piece)
+                if end_frame is not None and frame_start + frame_len >= end_frame:
+                    done = True
+                    break
+            if done:
+                break
+        if sample_rate <= 0:
+            sample_rate = _resolve_av_sample_rate(
+                header_rate, fallback_sample_rate, label=label
+            )
+
+    if kept:
+        waveform = np.concatenate(kept, axis=0)
     else:
         waveform = np.zeros((0, max(channels, 1)), dtype=np.float32)
     waveform = _apply_desired_channels(waveform, desired_channels)
@@ -323,6 +478,36 @@ class AudioDecoder:
     ) -> bool:
         return ext in AV_EXTENSIONS or magic in AV_EXTENSIONS
 
+    def _decode_av_source(
+        self,
+        source: str | os.PathLike[str] | io.BytesIO,
+        *,
+        label: str,
+        window: AudioWindow | None,
+        fallback_sample_rate: int | None,
+    ) -> tuple[np.ndarray, np.int32]:
+        assert self.max_samples is not None
+        if window is None:
+            return _decode_av(
+                source,
+                label=label,
+                max_samples=self.max_samples,
+                desired_channels=self.desired_channels,
+                fallback_sample_rate=fallback_sample_rate,
+            )
+        return _decode_av_window(
+            source,
+            label=label,
+            max_samples=self.max_samples,
+            desired_channels=self.desired_channels,
+            window=window,
+            fallback_sample_rate=fallback_sample_rate,
+            max_preroll_samples=min(
+                _MAX_DECODED_AUDIO_SAMPLES,
+                max(self.max_samples, _MIN_PREROLL_DISCARD_SAMPLES),
+            ),
+        )
+
     def _decode_with_fallback(
         self,
         source_factory: Callable[[], str | os.PathLike[str] | io.BytesIO],
@@ -330,6 +515,8 @@ class AudioDecoder:
         ext: str | None,
         magic: str | None,
         label: str,
+        window: AudioWindow | None = None,
+        fallback_sample_rate: int | None = None,
     ) -> tuple[np.ndarray, np.int32]:
         assert self.max_samples is not None
         if self._should_use_av(ext=ext, magic=magic):
@@ -338,11 +525,11 @@ class AudioDecoder:
                     f"{label} requires the optional acoustic-ffmpeg (av) decoder, "
                     "which is disabled on this AudioDecoder."
                 )
-            return _decode_av(
+            return self._decode_av_source(
                 source_factory(),
                 label=label,
-                max_samples=self.max_samples,
-                desired_channels=self.desired_channels,
+                window=window,
+                fallback_sample_rate=fallback_sample_rate,
             )
 
         sf = _import_soundfile()
@@ -352,16 +539,17 @@ class AudioDecoder:
                 label=label,
                 max_samples=self.max_samples,
                 desired_channels=self.desired_channels,
+                window=window,
             )
         except sf.LibsndfileError as exc:
             if not self.allow_ffmpeg:
                 raise ValueError(f"Failed to decode {label}: {exc}") from exc
             try:
-                return _decode_av(
+                return self._decode_av_source(
                     source_factory(),
                     label=label,
-                    max_samples=self.max_samples,
-                    desired_channels=self.desired_channels,
+                    window=window,
+                    fallback_sample_rate=fallback_sample_rate,
                 )
             except ImportError:
                 raise ValueError(
@@ -369,14 +557,15 @@ class AudioDecoder:
                     "install the acoustic-ffmpeg extra (av) for MP4/M4A/AAC/WebM containers."
                 ) from exc
 
-    def decode_bytes(
+    def _decode_encoded_bytes(
         self,
         contents: bytes | bytearray | memoryview,
         *,
-        format_hint: str | None = None,
-        source: str = "audio",
+        format_hint: str | None,
+        source: str,
+        window: AudioWindow | None,
+        fallback_sample_rate: int | None,
     ) -> tuple[np.ndarray, np.int32]:
-        """Decode encoded audio bytes into contiguous ``float32 [T, C]`` and ``int32`` sample rate."""
         if not isinstance(contents, (bytes, bytearray, memoryview)):
             raise TypeError(
                 f"{source} contents must be bytes-like; got {type(contents).__name__}."
@@ -389,15 +578,18 @@ class AudioDecoder:
             ext=_normalize_format_hint(format_hint),
             magic=_sniff_container_magic(contents),
             label=source,
+            window=window,
+            fallback_sample_rate=fallback_sample_rate,
         )
 
-    def decode_file(
+    def _decode_encoded_file(
         self,
         path: str | os.PathLike[str],
         *,
-        format_hint: str | None = None,
+        format_hint: str | None,
+        window: AudioWindow | None,
+        fallback_sample_rate: int | None,
     ) -> tuple[np.ndarray, np.int32]:
-        """Decode an audio file on disk with header inspection and bounded chunk reads."""
         file_path = Path(path)
         label = f"Audio {file_path}"
         if not file_path.is_file():
@@ -417,6 +609,113 @@ class AudioDecoder:
             ext=ext,
             magic=magic,
             label=label,
+            window=window,
+            fallback_sample_rate=fallback_sample_rate,
+        )
+
+    def decode_bytes(
+        self,
+        contents: bytes | bytearray | memoryview,
+        *,
+        format_hint: str | None = None,
+        source: str = "audio",
+        fallback_sample_rate: int | None = None,
+    ) -> tuple[np.ndarray, np.int32]:
+        """Decode encoded audio bytes into contiguous ``float32 [T, C]`` and ``int32`` sample rate.
+
+        ``fallback_sample_rate`` applies only when the container exposes no rate.
+        """
+        return self._decode_encoded_bytes(
+            contents,
+            format_hint=format_hint,
+            source=source,
+            window=None,
+            fallback_sample_rate=fallback_sample_rate,
+        )
+
+    def decode_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        format_hint: str | None = None,
+        fallback_sample_rate: int | None = None,
+    ) -> tuple[np.ndarray, np.int32]:
+        """Decode an audio file on disk with header inspection and bounded chunk reads.
+
+        ``fallback_sample_rate`` applies only when the container exposes no rate.
+        """
+        return self._decode_encoded_file(
+            path,
+            format_hint=format_hint,
+            window=None,
+            fallback_sample_rate=fallback_sample_rate,
+        )
+
+    def decode_window(
+        self,
+        payload: Any,
+        *,
+        start_time: float | None = None,
+        end_time: float | None = None,
+        fallback_sample_rate: int | None = None,
+        format_hint: str | None = None,
+        source: str = "audio",
+    ) -> tuple[np.ndarray, np.int32]:
+        """Decode only the ``[start_time, end_time)`` window (seconds) of encoded audio.
+
+        Accepts encoded bytes, a file path, or a ``{"bytes", "path"}`` mapping. Full-clip
+        windows (both bounds ``None`` or ``0``) delegate to ``decode_file`` /
+        ``decode_bytes``; other windows seek (``soundfile``) or seek and discard a
+        bounded pre-roll (PyAV), checking only the window against ``max_samples``.
+        Windows past the end of the clip return ``(0, C)`` audio.
+        """
+        window = resolve_audio_window(start_time, end_time)
+        hint = format_hint
+        if isinstance(payload, Mapping):
+            raw_bytes = payload.get("bytes")
+            raw_path = payload.get("path")
+            if hint is None and raw_path:
+                hint = Path(str(raw_path)).suffix
+            if raw_bytes is not None:
+                payload = raw_bytes
+            elif raw_path is not None:
+                payload = raw_path
+            else:
+                raise ValueError(
+                    f"{source} payload mapping must contain non-null 'bytes' or 'path'."
+                )
+
+        if isinstance(payload, (bytes, bytearray, memoryview)):
+            if window is None:
+                return self.decode_bytes(
+                    payload,
+                    format_hint=hint,
+                    source=source,
+                    fallback_sample_rate=fallback_sample_rate,
+                )
+            return self._decode_encoded_bytes(
+                payload,
+                format_hint=hint,
+                source=source,
+                window=window,
+                fallback_sample_rate=fallback_sample_rate,
+            )
+        if isinstance(payload, (str, os.PathLike)):
+            if window is None:
+                return self.decode_file(
+                    payload,
+                    format_hint=hint,
+                    fallback_sample_rate=fallback_sample_rate,
+                )
+            return self._decode_encoded_file(
+                payload,
+                format_hint=hint,
+                window=window,
+                fallback_sample_rate=fallback_sample_rate,
+            )
+        raise TypeError(
+            f"{source} must be encoded bytes, a path, or a {{'bytes', 'path'}} mapping "
+            f"for windowed decoding; got {type(payload).__name__}."
         )
 
     def decode_payload(

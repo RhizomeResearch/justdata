@@ -84,7 +84,7 @@ from justdata.vision.host.decode import decode_mask_png, decode_rgb_bytes
 def read_pair(payloads, metadata):
     return {
         "image": decode_rgb_bytes(payloads["rgb"]),
-        "mask": decode_mask_png(payloads["annotation"], dtype=np.uint8)[:, :, 0],
+        "mask": decode_mask_png(payloads["annotation"], dtype=np.uint8),
     }
 
 

@@ -155,9 +155,9 @@ def test_domain_filter_skips_rejected_wav_decoding(
     decoded_paths: list[Path] = []
     original_decode = AudioDecoder.decode_file
 
-    def counted_decode(self, path):
+    def counted_decode(self, path, **kwargs):
         decoded_paths.append(Path(path))
-        return original_decode(self, path)
+        return original_decode(self, path, **kwargs)
 
     monkeypatch.setattr(AudioDecoder, "decode_file", counted_decode)
 

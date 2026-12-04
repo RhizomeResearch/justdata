@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
+import os
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -11,17 +13,23 @@ import numpy as np
 from justdata.acoustic.host.adapters import (
     AUDIO,
     DURATION,
+    END_TIME,
+    FILENAME,
+    LABEL,
     METADATA,
     ORIGINAL_SAMPLE_RATE,
     PATH,
     SAMPLE_RATE,
+    START_TIME,
     WAVEFORM,
     LayoutHint,
+    _basename,
     _decode_or_get_waveform,
     _get,
     _resolve_original_sample_rate,
     _resolve_sample_rate,
     infer_duration,
+    slice_waveform_window,
     standardize_waveform_layout,
     to_float32_waveform,
 )
@@ -42,6 +50,80 @@ from justdata.core.specs import get_config_field as _get_field
 
 WaveformNormMode = Literal["none", "peak", "rms"]
 _EPS = 1e-8
+# Transport keys consumed (or moved into metadata) by PreprocessWaveformTransform;
+# every other top-level key passes through unchanged.
+_CONSUMED_KEYS = frozenset(
+    {
+        AUDIO,
+        WAVEFORM,
+        PATH,
+        START_TIME,
+        END_TIME,
+        SAMPLE_RATE,
+        "sampling_rate",
+        ORIGINAL_SAMPLE_RATE,
+        DURATION,
+        METADATA,
+        LABEL,
+    }
+)
+_LABEL_HINT = "map string labels to ids with project(..., class_to_index=...)"
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.bool_)
+    )
+
+
+def _finite_float32(values: Any) -> np.ndarray:
+    arr = np.ascontiguousarray(values, dtype=np.float32)
+    if not bool(np.all(np.isfinite(arr))):
+        raise ValueError("Acoustic label contains NaN or Inf values.")
+    return arr
+
+
+def _normalize_acoustic_label(label: Any) -> Any:
+    """Normalize a scalar or multi-label target to ``int64`` / ``float32`` NumPy values.
+
+    Integers become ``np.int64``, floats ``np.float32`` (non-finite values raise
+    ``ValueError``); 1-D lists/tuples and arrays keep their shape with the same
+    dtype rule (an empty sequence is an empty ``int64`` array). ``bool``, string,
+    bytes, nested, and object labels raise ``TypeError``.
+    """
+    if isinstance(label, (bool, np.bool_)):
+        raise TypeError(f"Acoustic label must not be a bool; {_LABEL_HINT}.")
+    if _is_strict_int(label):
+        return np.int64(label)
+    if isinstance(label, (float, np.floating)):
+        if not math.isfinite(float(label)):
+            raise ValueError("Acoustic label contains NaN or Inf values.")
+        return np.float32(label)
+    if isinstance(label, np.ndarray):
+        if np.issubdtype(label.dtype, np.integer):
+            return np.ascontiguousarray(label, dtype=np.int64)
+        if np.issubdtype(label.dtype, np.floating):
+            return _finite_float32(label)
+        raise TypeError(
+            f"Acoustic label array must have an integer or floating dtype; got "
+            f"{label.dtype} ({_LABEL_HINT})."
+        )
+    if isinstance(label, (list, tuple)):
+        if not label:
+            return np.empty((0,), dtype=np.int64)
+        if all(_is_strict_int(item) for item in label):
+            return np.asarray(label, dtype=np.int64)
+        if all(
+            _is_strict_int(item) or isinstance(item, (float, np.floating))
+            for item in label
+        ):
+            return _finite_float32(label)
+        raise TypeError(
+            f"Acoustic multi-label sequences must hold only ints or floats ({_LABEL_HINT})."
+        )
+    raise TypeError(
+        f"Unsupported acoustic label type {type(label).__name__}; {_LABEL_HINT}."
+    )
 
 
 def remove_dc_offset(audio: Any) -> np.ndarray:
@@ -163,12 +245,18 @@ class PreprocessWaveformTransform:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         del rng
-        raw_waveform, decoded_sr, payload_sr, detected_layout = _decode_or_get_waveform(
-            sample,
-            audio_key=AUDIO,
-            path_key=PATH,
-            max_samples=self.max_samples,
-            allow_ffmpeg=self.allow_ffmpeg,
+        start_time = sample.get(START_TIME)
+        end_time = sample.get(END_TIME)
+        raw_waveform, decoded_sr, payload_sr, detected_layout, already_windowed = (
+            _decode_or_get_waveform(
+                sample,
+                audio_key=AUDIO,
+                path_key=PATH,
+                max_samples=self.max_samples,
+                allow_ffmpeg=self.allow_ffmpeg,
+                start_time=start_time,
+                end_time=end_time,
+            )
         )
         sample_rate = _resolve_sample_rate(
             decoded_sr, _get(sample, SAMPLE_RATE, "sampling_rate"), payload_sr
@@ -184,6 +272,8 @@ class PreprocessWaveformTransform:
         )
         audio = to_float32_waveform(raw_waveform, input_dtype=raw_waveform.dtype)
         audio = standardize_waveform_layout(audio, layout_hint=effective_layout)
+        if not already_windowed:
+            audio = slice_waveform_window(audio, sample_rate, start_time, end_time)
 
         original_duration = infer_duration(int(audio.shape[0]), sample_rate)
 
@@ -216,12 +306,23 @@ class PreprocessWaveformTransform:
         metadata["num_channels"] = np.int32(audio.shape[-1])
         metadata["channel_strategy"] = self.channel_strategy
         metadata[DURATION] = duration
+        for key, bound in ((START_TIME, start_time), (END_TIME, end_time)):
+            if bound is not None and key not in metadata:
+                metadata[key] = float(bound)
+        raw_path = sample.get(PATH)
+        audio_payload = sample.get(AUDIO)
+        if raw_path is None and isinstance(audio_payload, Mapping):
+            raw_path = audio_payload.get("path")
+        if isinstance(raw_path, (str, os.PathLike)):
+            metadata.setdefault(PATH, os.fspath(raw_path))
+            metadata.setdefault(FILENAME, _basename(raw_path))
 
         result: dict[str, Any] = {
-            key: value
-            for key, value in sample.items()
-            if key not in {AUDIO, WAVEFORM, SAMPLE_RATE, DURATION, METADATA}
+            key: value for key, value in sample.items() if key not in _CONSUMED_KEYS
         }
+        label = sample.get(LABEL)
+        if label is not None:
+            result[LABEL] = _normalize_acoustic_label(label)
         result[WAVEFORM] = audio
         result[SAMPLE_RATE] = np.int32(sample_rate)
         result[DURATION] = duration

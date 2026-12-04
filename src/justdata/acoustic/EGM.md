@@ -13,12 +13,15 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   `justdata.core.filters` (registering acoustic datasets, URI loaders, and presets). Lazily loads `corruptions`,
   `dcase2025`, `device`, `host`, `stats`, and their public callables/classes via PEP 562 `__getattr__`.
 - **Canonical Schema (`schema.py`)**: `[schema.py:AudioSample]` TypedDict (`waveform`, `sample_rate`, optional
-  `waveform_length`, `label`, `features`, `duration`, `metadata`) plus 18 key constants (`AUDIO`, `WAVEFORM`,
+  `waveform_length`, `label`, `features`, `duration`, `metadata`) plus 21 key constants (`AUDIO`, `WAVEFORM`,
   `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `ORIGINAL_SAMPLE_RATE`, `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`,
-  `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`, `SOURCE_ID`, `START_TIME`, `END_TIME`).
+  `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`, `SOURCE_ID`, `START_TIME`, `END_TIME`, `AST_MIX_WAVEFORM`,
+  `AST_MIX_LABEL`, `AST_MIX_LAMBDA`).
 - **Declarative Configs & `AudioPreset` (`configs.py`)**:
   - `[configs.py:AudioPreset]` (`PipelineSpec` subclass) compiling host preprocessing/augmentation/segmentation and lazy
-    device stages with `supported_cutpoints=("host_preprocessed", "host_ready", "device_frontend")`.
+    device stages with `supported_cutpoints=("host_preprocessed", "host_ready", "device_frontend")`. Full plans prepend
+    `justdata.core.specs.SelectInputKeys` over the canonical audio input keys (plus AST mix keys for `ast_kaldi_fbank`)
+    and require one of `waveform`, `audio`, or `path`.
   - Core config dataclasses `[configs.py:AudioPreprocessConfig]`, `[configs.py:SegmentStrategyConfig]`,
     `[configs.py:STFTConfig]`, `[configs.py:MelConfig]`, `[configs.py:LogCompressionConfig]`,
     `[configs.py:FeatureNormConfig]`, `[configs.py:FrontendConfig]`, `[configs.py:LabelTransformConfig]`.
@@ -41,9 +44,10 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
     `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata & AST
-    mix constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `AST_MIX_LABEL`, `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`,
-    `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`), and 20 preset factory functions (`ast_*`, `ced_*`, `dcase2025_task1_*`,
-    `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported from `justdata.acoustic`.
+    mix constants re-exported from `schema.py` (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `AST_MIX_LABEL`,
+    `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`, `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`), and 20 preset factory functions
+    (`ast_*`, `ced_*`, `dcase2025_task1_*`, `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported from
+    `justdata.acoustic`.
   - Registers 27 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
     native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, and AST recipes.
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:

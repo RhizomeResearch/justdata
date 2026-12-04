@@ -22,7 +22,6 @@ from justdata.vision.host.panoptic_targets import (
     _lookup,
     _pad_segment_table,
     _valid_sorted_segments,
-    decode_panoptic_rgb,
     validate_panoptic_sample,
 )
 from justdata.vision.host.semantic_targets import (
@@ -1099,138 +1098,27 @@ def restore_dense_predictions(
     ).astype(np.int32)
 
 
-def _read_png_bytes(payload: Any) -> bytes:
-    from justdata.vision.host.decode import (
-        MAX_IMAGE_BYTES,
-        _read_bounded_file_bytes,
-    )
-
-    if isinstance(payload, (bytes, bytearray, memoryview)):
-        raw = bytes(payload)
-    elif isinstance(payload, (str, os.PathLike)):
-        return _read_bounded_file_bytes(
-            payload, max_bytes=MAX_IMAGE_BYTES, source_prefix="Mask"
-        )
-    elif isinstance(payload, Mapping):
-        raw_bytes = payload.get("bytes")
-        raw_path = payload.get("path")
-        if raw_bytes is not None:
-            raw = bytes(raw_bytes)
-        elif raw_path:
-            return _read_png_bytes(raw_path)
-        else:
-            raise ValueError(
-                "Mask mapping payload must contain non-null 'bytes' or 'path'."
-            )
-    else:
-        raise TypeError(
-            f"Unsupported unmaterialized mask payload type {type(payload).__name__}."
-        )
-    if len(raw) > MAX_IMAGE_BYTES:
-        raise ValueError(
-            f"Mask exceeds the encoded-file limit of {MAX_IMAGE_BYTES} bytes."
-        )
-    return raw
-
-
-def _coerce_mask_array(
-    arr: np.ndarray,
-    *,
-    key: str,
-    materialized: bool,
-) -> np.ndarray:
-    if (
-        key == "panoptic_mask"
-        and arr.ndim == 3
-        and arr.shape[2] == 3
-        and arr.dtype == np.uint8
-    ):
-        return decode_panoptic_rgb(arr)
-    prefix = f"Materialized {key!r}" if materialized else f"{key!r}"
-    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
-        raise TypeError(f"{prefix} must have integer dtype; got {arr.dtype}.")
-    if arr.ndim == 2:
-        return np.ascontiguousarray(arr)
-    if arr.ndim == 3 and arr.shape[2] == 1:
-        return np.ascontiguousarray(arr[:, :, 0])
-    raise ValueError(f"{prefix} must have shape [H, W] or [H, W, 1]; got {arr.shape}.")
-
-
 def read_original_mask(
     source: RecordSource,
     index: int,
     *,
     key: str = "mask",
 ) -> np.ndarray:
-    """Retrieve an original-resolution 2D integer ground-truth mask from ``source[index]``.
+    """Retrieve an original-resolution 2-D integer ground-truth mask from ``source[index]``.
 
-    Materialized 2D (or ``[H, W, 1]``) integer ndarrays are returned directly as
-    2D arrays (squeezing singleton channels). Unmaterialized PNG bytes, paths, or
-    HF ``{bytes, path}`` mappings are validated via PNG IHDR headers:
-    - ``key == "mask"`` (or other semantic keys): auto-detects 8-bit vs 16-bit
-      grayscale IHDR via ``decode_mask_png`` and squeezes ``[H, W, 1] -> [H, W]``.
-    - ``key == "panoptic_mask"``: decodes RGB/RGBA PNGs via ``decode_rgb_bytes``
-      + ``decode_panoptic_rgb`` (``R + 256*G + 65536*B -> int64[H, W]``), or
-      single-channel 8-bit/16-bit grayscale PNGs to ``int64[H, W]``.
+    ``key == "panoptic_mask"`` decodes through ``decode_panoptic_mask_payload``
+    (COCO RGB/RGBA ``R + 256*G + 65536*B`` or grayscale ids as ``int64 [H, W]``);
+    every other key decodes through ``decode_mask_payload(dtype="auto")`` (8/16-bit
+    grayscale PNGs, or materialized integer ``[H, W]`` / ``[H, W, 1]`` arrays).
     """
+    from justdata.vision.host.decode import decode_mask_payload
+
     record = source[index]
     if key not in record:
         raise KeyError(f"Record {index} has no field {key!r}.")
-    value = record[key]
-
-    # Materialized array path (including FilePairRecordSource [H, W, 1] and AdmittedInventory [H, W]).
-    if isinstance(value, np.ndarray):
-        return _coerce_mask_array(value, key=key, materialized=True)
-
-    # PIL Image fallback (for custom in-memory RecordSources).
-    if hasattr(value, "size") and hasattr(value, "mode"):
-        if key == "panoptic_mask":
-            if value.mode in ("RGB", "RGBA"):
-                return decode_panoptic_rgb(
-                    np.array(value.convert("RGB"), dtype=np.uint8)
-                )
-            arr = np.array(value, copy=True)
-            if arr.ndim != 2 or not np.issubdtype(arr.dtype, np.integer):
-                raise ValueError(
-                    f"Unsupported PIL mode {value.mode!r} for panoptic_mask."
-                )
-            return np.ascontiguousarray(arr.astype(np.int64, copy=False))
-        if value.mode in ("L", "I;16", "I;16B", "I;16L", "I"):
-            arr = np.array(value, copy=True)
-            return np.ascontiguousarray(arr)
-        raise ValueError(
-            f"Semantic mask PIL image must be grayscale; got mode {value.mode!r}."
-        )
-
-    # Unmaterialized bytes / path / HF mapping path: strict PNG IHDR inspection.
-    if isinstance(value, (bytes, bytearray, memoryview, str, os.PathLike, Mapping)):
-        from justdata.vision.host.decode import (
-            _PNG_SIGNATURE_AND_HEADER_CHUNK,
-            decode_mask_png,
-            decode_rgb_bytes,
-        )
-
-        raw = _read_png_bytes(value)
-        if len(raw) < 26 or raw[:16] != _PNG_SIGNATURE_AND_HEADER_CHUNK:
-            raise ValueError(f"{key} must be a valid PNG")
-        bit_depth, color_type = raw[24], raw[25]
-        if color_type == 0:
-            if bit_depth == 8:
-                decoded = decode_mask_png(raw, dtype=np.uint8)[:, :, 0]
-            elif bit_depth == 16:
-                decoded = decode_mask_png(raw, dtype=np.uint16)[:, :, 0]
-            else:
-                raise ValueError("masks must be 8-bit or 16-bit grayscale PNG")
-            if key == "panoptic_mask":
-                return np.ascontiguousarray(decoded.astype(np.int64, copy=False))
-            return np.ascontiguousarray(decoded)
-        if key == "panoptic_mask" and color_type in (2, 6) and bit_depth == 8:
-            rgb = decode_rgb_bytes(raw, source=key)
-            return decode_panoptic_rgb(rgb)
-        raise ValueError("masks must be 8-bit or 16-bit grayscale PNG")
-
-    # Generic array-like fallback (e.g., nested Python lists of ints).
-    return _coerce_mask_array(np.asarray(value), key=key, materialized=False)
+    return decode_mask_payload(
+        record[key], dtype="panoptic" if key == "panoptic_mask" else "auto"
+    )
 
 
 @dataclass(frozen=True)

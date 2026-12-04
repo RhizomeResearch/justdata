@@ -23,9 +23,13 @@ from loguru import logger
 import numpy as np
 
 from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.sources import normalize_record_index, strip_uri_prefix
+from justdata.core.sources import (
+    normalize_record_index,
+    source_cache_dir,
+    strip_uri_prefix,
+)
+from justdata.sources.tabular import from_folder
 from justdata.vision.host import decode as _decode
-from justdata.vision.host.sources import source_cache_dir
 
 _ZENODO_PREFIX = "zenodo:"
 _ZENODO_QUERY_PARAMS = {"file"}
@@ -545,12 +549,10 @@ def _imagefolder_records(
     spec: _ZenodoImageFolderSpec,
     class_to_label: Mapping[str, np.int64],
 ) -> list[dict[str, Any]]:
-    split_dirs = {split: root / split for split in splits}
     records: list[dict[str, Any]] = []
+    vocabulary = sorted(class_to_label)
     for split in splits:
-        split_records: list[dict[str, Any]] = []
-        split_dir = split_dirs[split]
-        class_dirs = _split_class_dirs(split_dir)
+        class_dirs = _split_class_dirs(root / split)
         unknown_classes = sorted(
             class_dir.name
             for class_dir in class_dirs
@@ -562,33 +564,45 @@ def _imagefolder_records(
                 f"Zenodo ImageFolder split {split!r} contains classes absent from "
                 f"the archive-wide vocabulary: {names}."
             )
-        for class_dir in class_dirs:
-            label = np.int64(class_to_label[class_dir.name])
-            for path in sorted(class_dir.rglob("*")):
-                if not _is_image_file(path):
-                    continue
-                _validate_image_file(path)
-                relative_path = path.relative_to(root).as_posix()
-                split_records.append(
-                    {
-                        "_path": os.fspath(path),
-                        "label": label,
-                        "metadata": {
-                            "dataset": dataset_name,
-                            "record_id": spec.record_id,
-                            "archive": spec.filename,
-                            "split": split,
-                            "class_name": class_dir.name,
-                            "class_index": label,
-                            "filename": path.name,
-                            "path": os.fspath(path),
-                            "example_id": relative_path,
-                        },
-                    }
-                )
-        if not split_records:
+        # Checked here so the empty-split error names the split instead of the folder.
+        if not any(
+            _is_image_file(path)
+            for class_dir in class_dirs
+            for path in class_dir.rglob("*")
+        ):
             raise ValueError(f"Zenodo ImageFolder split {split!r} has no images.")
-        records.extend(split_records)
+
+        scanned = from_folder(
+            root,
+            split=split,
+            layout="class_folders",
+            classes=vocabulary,
+            extensions=sorted(_IMAGE_EXTENSIONS),
+            dataset_name=dataset_name,
+        )
+        for index in range(len(scanned)):
+            row = scanned[index]
+            path = str(row["path"])
+            _validate_image_file(Path(path))
+            meta = row["metadata"]
+            label = np.int64(row["label"])
+            records.append(
+                {
+                    "_path": path,
+                    "label": label,
+                    "metadata": {
+                        "dataset": dataset_name,
+                        "record_id": spec.record_id,
+                        "archive": spec.filename,
+                        "split": split,
+                        "class_name": meta["class_name"],
+                        "class_index": label,
+                        "filename": meta["filename"],
+                        "path": path,
+                        "example_id": meta["example_id"],
+                    },
+                }
+            )
 
     return records
 

@@ -75,6 +75,26 @@ def test_local_manifest_preserves_filename_and_clip_id(
     assert int(sample["label"]) == 1
 
 
+def test_local_manifest_start_time_without_end_time_reads_to_end_of_clip(
+    tmp_path, write_wav_file, write_local_manifest
+):
+    audio_dir = tmp_path / "audio"
+    audio_dir.mkdir()
+    write_wav_file(audio_dir / "train.wav", np.arange(8, dtype=np.int16), 4)
+    manifest = tmp_path / "manifest.csv"
+    row = _local_row("train", "train")
+    row["start_time"] = "0.5"
+    row["end_time"] = ""
+    write_local_manifest(manifest, [row])
+
+    src = load_local_audio_manifest_splits(f"local_audio:{manifest}", ["train"])[0]
+    sample = src[0]
+
+    # 0.5 s at 4 Hz starts at frame 2 of the 8-frame clip.
+    expected = np.arange(2, 8, dtype=np.float32)[:, None] / 32768.0
+    np.testing.assert_allclose(sample["waveform"], expected)
+
+
 def _local_row(name, split):
     return {
         "path": f"audio/{name}.wav",

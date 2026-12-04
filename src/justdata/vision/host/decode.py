@@ -8,7 +8,7 @@ import io
 import os
 from pathlib import Path
 import struct
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 import numpy as np
 
@@ -21,13 +21,23 @@ MAX_IMAGE_DIM = _MAX_IMAGE_DIM
 MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
 
 MaskDtype = Literal["uint8", "uint16"]
+PngMaskDecodeMode = Literal["uint8", "uint16", "auto"]
+MaskDecodeMode = Literal["uint8", "uint16", "auto", "panoptic"]
+_PngMaskDtypeArg = PngMaskDecodeMode | np.dtype[Any] | type[np.unsignedinteger[Any]]
+_MaskDtypeArg = MaskDecodeMode | np.dtype[Any] | type[np.unsignedinteger[Any]]
 
 _PNG_SIGNATURE_AND_HEADER_CHUNK = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 # IHDR bit depth and grayscale colour type, at bytes 24 and 25 of the file.
-_GRAYSCALE_PNG_HEADER: dict[np.dtype[Any], bytes] = {
-    np.dtype(np.uint8): b"\x08\x00",
-    np.dtype(np.uint16): b"\x10\x00",
+_GRAYSCALE_PNG_HEADER: dict[str, bytes] = {
+    "uint8": b"\x08\x00",
+    "uint16": b"\x10\x00",
 }
+_GRAYSCALE_PIL_MODES = frozenset({"L", "I;16", "I;16B", "I;16L", "I"})
+# Materialized categorical masks kept as-is under ``"auto"`` (negative ignore ids allowed).
+_AUTO_MASK_ARRAY_DTYPES = frozenset(
+    np.dtype(t) for t in (np.uint8, np.uint16, np.int16, np.int32, np.int64)
+)
+_INT64_MAX = int(np.iinfo(np.int64).max)
 
 
 def _import_pil_image() -> tuple[Any, type[Exception]]:
@@ -239,11 +249,21 @@ def normalize_rgb_array(
     if array.dtype == np.uint8:
         return np.ascontiguousarray(array)
 
-    if np.issubdtype(array.dtype, np.floating) and array.size:
-        max_value = float(np.nanmax(array))
-        if max_value <= 1.0:
+    # Out-of-range pixels are rejected rather than clipped: pre-normalized floats
+    # (e.g. mean/std-scaled tensors) would otherwise silently lose every negative value.
+    if array.size:
+        is_float = np.issubdtype(array.dtype, np.floating)
+        if is_float and not bool(np.all(np.isfinite(array))):
+            raise ValueError(f"{source} contains NaN or Inf pixel values.")
+        low, high = float(array.min()), float(array.max())
+        if low < 0.0 or high > 255.0:
+            raise ValueError(
+                f"{source} pixel values span [{low}, {high}], outside [0, 255]; pass "
+                "unnormalized [0, 255] or [0, 1] images."
+            )
+        if is_float and high <= 1.0:
             array = array * 255.0
-    return np.ascontiguousarray(np.clip(array, 0, 255).astype(np.uint8))
+    return np.ascontiguousarray(array.astype(np.uint8))
 
 
 def _pil_to_rgb_uint8(
@@ -371,24 +391,49 @@ def decode_rgb_payload(
     )
 
 
+def _normalize_mask_dtype(
+    dtype: Any,
+    *,
+    allow_panoptic: bool,
+) -> MaskDecodeMode:
+    """Map a mask mode string or ``np.uint8``/``np.uint16`` dtype to its mode name."""
+    allowed: tuple[str, ...] = get_args(
+        MaskDecodeMode if allow_panoptic else PngMaskDecodeMode
+    )
+    if isinstance(dtype, str):
+        if dtype in allowed:
+            return cast(MaskDecodeMode, dtype)
+    elif isinstance(dtype, (np.dtype, type)):
+        try:
+            np_dtype = np.dtype(dtype)
+        except TypeError:
+            np_dtype = None
+        if np_dtype == np.dtype(np.uint8):
+            return "uint8"
+        if np_dtype == np.dtype(np.uint16):
+            return "uint16"
+    modes = ", ".join(repr(mode) for mode in allowed)
+    raise ValueError(
+        f"mask dtype must be one of {modes} (or np.uint8 / np.uint16); got {dtype!r}."
+    )
+
+
 def decode_mask_png(
     contents: bytes | bytearray | memoryview,
     *,
-    dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str = np.uint8,
+    dtype: _PngMaskDtypeArg = "auto",
     max_bytes: int | None = None,
     max_dim: int | None = None,
     max_pixels: int | None = None,
 ) -> np.ndarray:
-    """Decode a grayscale PNG mask to contiguous ``[H, W, 1]`` ``uint8`` or ``uint16``.
+    """Decode a grayscale PNG mask to contiguous 2-D ``[H, W]`` ``uint8`` or ``uint16``.
 
     Enforces strict 16-byte PNG signature + IHDR chunk header validation and
     single-channel 8-bit/16-bit grayscale bit-depth/colour-type checks ahead of
     Pillow so paletted, RGB, RGBA, or non-PNG inputs fail before decoding.
+    ``dtype="auto"`` follows the IHDR bit depth; ``"uint8"``/``"uint16"`` require it.
     """
-    np_dtype = np.dtype(dtype)
-    if np_dtype not in _GRAYSCALE_PNG_HEADER:
-        raise ValueError("dtype must be uint8 or uint16")
-
+    mode = _normalize_mask_dtype(dtype, allow_panoptic=False)
     limit_bytes, limit_dim, limit_pixels = _resolve_limits(
         max_bytes, max_dim, max_pixels
     )
@@ -396,13 +441,18 @@ def decode_mask_png(
     if len(raw) > limit_bytes:
         raise ValueError(f"Mask exceeds the encoded-file limit of {limit_bytes} bytes.")
 
-    expected_bits = np_dtype.itemsize * 8
-    if (
-        len(raw) < 26
-        or raw[:16] != _PNG_SIGNATURE_AND_HEADER_CHUNK
-        or raw[24:26] != _GRAYSCALE_PNG_HEADER[np_dtype]
-    ):
-        raise ValueError(f"masks must be {expected_bits}-bit grayscale PNG")
+    header = raw[24:26] if len(raw) >= 26 else b""
+    if len(raw) < 26 or raw[:16] != _PNG_SIGNATURE_AND_HEADER_CHUNK:
+        resolved = None
+    elif mode == "auto":
+        resolved = next(
+            (name for name, ihdr in _GRAYSCALE_PNG_HEADER.items() if ihdr == header),
+            None,
+        )
+    else:
+        resolved = mode if _GRAYSCALE_PNG_HEADER[mode] == header else None
+    if resolved is None:
+        raise ValueError(_grayscale_png_error(mode))
 
     width, height = struct.unpack(">II", raw[16:24])
     validate_image_dimensions(
@@ -426,103 +476,229 @@ def decode_mask_png(
         raise ValueError("Mask PNG has an invalid image payload.") from exc
 
     if array.ndim != 2:
-        raise ValueError(f"masks must be {expected_bits}-bit grayscale PNG")
-    return np.ascontiguousarray(array.astype(np_dtype, copy=False)[..., np.newaxis])
+        raise ValueError(_grayscale_png_error(resolved))
+    return np.ascontiguousarray(array.astype(np.dtype(resolved), copy=False))
+
+
+def _grayscale_png_error(mode: str) -> str:
+    if mode == "auto":
+        return "masks must be 8-bit or 16-bit grayscale PNG"
+    return f"masks must be {np.dtype(mode).itemsize * 8}-bit grayscale PNG"
+
+
+def _encoded_mask_bytes(value: Any, *, max_bytes: int | None) -> bytes | None:
+    """Return encoded bytes for bytes/path/``{bytes, path}`` payloads, else ``None``."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, (str, os.PathLike)):
+        return _read_bounded_file_bytes(
+            value, max_bytes=max_bytes, source_prefix="Mask"
+        )
+    if isinstance(value, Mapping):
+        raw_bytes = value.get("bytes")
+        if raw_bytes is not None:
+            return bytes(raw_bytes)
+        raw_path = value.get("path")
+        if raw_path:
+            return _read_bounded_file_bytes(
+                raw_path, max_bytes=max_bytes, source_prefix="Mask"
+            )
+        raise ValueError(
+            "Mask mapping payload must contain non-null 'bytes' or 'path'."
+        )
+    return None
+
+
+def _is_pil_image(value: Any) -> bool:
+    return (
+        hasattr(value, "size") and hasattr(value, "mode") and hasattr(value, "convert")
+    )
+
+
+def _mask_array_2d(array: np.ndarray, *, source: str) -> np.ndarray:
+    if array.ndim == 3 and array.shape[-1] == 1:
+        array = array[:, :, 0]
+    if array.ndim != 2:
+        raise ValueError(
+            f"{source} must have shape [H, W] or [H, W, 1]; got {tuple(array.shape)}."
+        )
+    return array
+
+
+def _validate_mask_dims(
+    array: np.ndarray,
+    *,
+    source: str,
+    max_dim: int | None,
+    max_pixels: int | None,
+) -> None:
+    validate_image_dimensions(
+        int(array.shape[1]),
+        int(array.shape[0]),
+        source=source,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+    )
 
 
 def decode_mask_payload(
     value: Any,
     *,
-    dtype: np.dtype[Any] | type[np.unsignedinteger[Any]] | str = np.uint8,
+    dtype: _MaskDtypeArg = "auto",
     max_bytes: int | None = None,
     max_dim: int | None = None,
     max_pixels: int | None = None,
 ) -> np.ndarray:
-    """Decode raw PNG bytes/paths/HF dicts or pass through bool/integer mask arrays."""
-    np_dtype = np.dtype(dtype)
-    if np_dtype not in _GRAYSCALE_PNG_HEADER:
-        raise ValueError("dtype must be uint8 or uint16")
+    """Decode mask PNG bytes/paths/HF dicts, PIL images, or arrays to a 2-D ``[H, W]`` mask.
 
-    if isinstance(value, (bytes, bytearray, memoryview)):
+    ``"uint8"``/``"uint16"`` require that grayscale PNG bit depth (or range-check
+    bool/integer arrays into it). ``"auto"`` follows the PNG bit depth, keeps
+    materialized ``uint8``/``uint16``/``int16``/``int32``/``int64`` arrays (including
+    negative ignore values) as they are, and casts bool arrays to ``uint8``.
+    ``"panoptic"`` delegates to ``decode_panoptic_mask_payload``.
+    """
+    mode = _normalize_mask_dtype(dtype, allow_panoptic=True)
+    if mode == "panoptic":
+        return decode_panoptic_mask_payload(
+            value, max_bytes=max_bytes, max_dim=max_dim, max_pixels=max_pixels
+        )
+
+    raw = _encoded_mask_bytes(value, max_bytes=max_bytes)
+    if raw is not None:
         return decode_mask_png(
-            value,
-            dtype=np_dtype,
+            raw,
+            dtype=mode,
             max_bytes=max_bytes,
             max_dim=max_dim,
             max_pixels=max_pixels,
         )
-    if isinstance(value, (str, os.PathLike)):
-        return decode_mask_png(
-            _read_bounded_file_bytes(value, max_bytes=max_bytes, source_prefix="Mask"),
-            dtype=np_dtype,
-            max_bytes=max_bytes,
-            max_dim=max_dim,
-            max_pixels=max_pixels,
-        )
-    if isinstance(value, Mapping):
-        raw_bytes = value.get("bytes")
-        raw_path = value.get("path")
-        if raw_bytes is not None:
-            return decode_mask_png(
-                raw_bytes,
-                dtype=np_dtype,
-                max_bytes=max_bytes,
-                max_dim=max_dim,
-                max_pixels=max_pixels,
-            )
-        if raw_path:
-            return decode_mask_payload(
-                raw_path,
-                dtype=np_dtype,
-                max_bytes=max_bytes,
-                max_dim=max_dim,
-                max_pixels=max_pixels,
-            )
-        raise ValueError(
-            "Mask mapping payload must contain non-null 'bytes' or 'path'."
-        )
 
-    array = np.asarray(value)
-    if array.ndim == 2:
-        height, width = int(array.shape[0]), int(array.shape[1])
-        array = array[..., np.newaxis]
-    elif array.ndim == 3 and array.shape[-1] == 1:
-        height, width = int(array.shape[0]), int(array.shape[1])
-    else:
-        raise ValueError(
-            f"Mask array must have shape [H, W] or [H, W, 1]; got {tuple(array.shape)}."
-        )
+    if _is_pil_image(value):
+        if value.mode not in _GRAYSCALE_PIL_MODES:
+            raise ValueError(
+                f"Mask PIL image must be grayscale; got mode {value.mode!r}."
+            )
+        value = np.array(value, copy=True)
+
+    array = _mask_array_2d(np.asarray(value), source="Mask array")
     # Class ids must survive the cast exactly; astype would truncate floats and wrap
     # out-of-range integers into valid-looking labels.
     if array.dtype != np.bool_ and not np.issubdtype(array.dtype, np.integer):
         raise ValueError(
             f"Mask array must have a bool or integer dtype; got {array.dtype}."
         )
+    _validate_mask_dims(
+        array, source="Mask array", max_dim=max_dim, max_pixels=max_pixels
+    )
+    if mode == "auto":
+        if array.dtype == np.bool_:
+            return np.ascontiguousarray(array.astype(np.uint8))
+        if array.dtype not in _AUTO_MASK_ARRAY_DTYPES:
+            raise ValueError(
+                "Mask array must have a uint8/uint16/int16/int32/int64 or bool dtype "
+                f"under mask_dtype='auto'; got {array.dtype}."
+            )
+        return np.ascontiguousarray(array)
+
+    target = np.dtype(mode)
     if array.size and np.issubdtype(array.dtype, np.integer):
         low, high = int(array.min()), int(array.max())
-        limits = np.iinfo(np_dtype.name)
+        limits = np.iinfo(target.name)
         if low < limits.min or high > limits.max:
             raise ValueError(
-                f"Mask array values span [{low}, {high}], outside the {np_dtype} "
+                f"Mask array values span [{low}, {high}], outside the {target} "
                 f"range [{limits.min}, {limits.max}]."
             )
-    validate_image_dimensions(
-        width,
-        height,
-        source="Mask array",
-        max_dim=max_dim,
-        max_pixels=max_pixels,
+    return np.ascontiguousarray(array.astype(target, copy=False))
+
+
+def decode_panoptic_mask_payload(
+    value: Any,
+    *,
+    max_bytes: int | None = None,
+    max_dim: int | None = None,
+    max_pixels: int | None = None,
+) -> np.ndarray:
+    """Decode a panoptic segment-id map to a contiguous 2-D ``int64 [H, W]`` array.
+
+    COCO RGB/RGBA PNGs, PIL images, and ``uint8 [H, W, 3|4]`` arrays decode as
+    ``R + 256*G + 65536*B``; 8/16-bit grayscale PNGs and integer arrays keep their ids.
+    """
+    from justdata.vision.host.panoptic_targets import decode_panoptic_rgb
+
+    limit_bytes, limit_dim, limit_pixels = _resolve_limits(
+        max_bytes, max_dim, max_pixels
     )
-    return np.ascontiguousarray(array.astype(np_dtype, copy=False))
+    raw = _encoded_mask_bytes(value, max_bytes=limit_bytes)
+    if raw is not None:
+        if len(raw) > limit_bytes:
+            raise ValueError(
+                f"Mask exceeds the encoded-file limit of {limit_bytes} bytes."
+            )
+        if len(raw) < 26 or raw[:16] != _PNG_SIGNATURE_AND_HEADER_CHUNK:
+            raise ValueError("panoptic_mask must be a valid PNG")
+        bit_depth, colour_type = raw[24], raw[25]
+        if colour_type == 0 and bit_depth in (8, 16):
+            gray = decode_mask_png(
+                raw,
+                dtype="auto",
+                max_bytes=limit_bytes,
+                max_dim=limit_dim,
+                max_pixels=limit_pixels,
+            )
+            return np.ascontiguousarray(gray.astype(np.int64))
+        if colour_type in (2, 6) and bit_depth == 8:
+            rgb = decode_rgb_bytes(
+                raw,
+                source="Panoptic mask PNG",
+                max_bytes=limit_bytes,
+                max_dim=limit_dim,
+                max_pixels=limit_pixels,
+            )
+            return decode_panoptic_rgb(rgb)
+        raise ValueError(
+            "panoptic masks must be 8-bit RGB/RGBA or 8/16-bit grayscale PNG"
+        )
+
+    if _is_pil_image(value):
+        if value.mode in ("RGB", "RGBA"):
+            value = np.array(value.convert("RGB"), dtype=np.uint8)
+        elif value.mode in _GRAYSCALE_PIL_MODES:
+            value = np.array(value, copy=True)
+        else:
+            raise ValueError(f"Unsupported PIL mode {value.mode!r} for panoptic_mask.")
+
+    array = np.asarray(value)
+    if array.ndim == 3 and array.shape[-1] in (3, 4) and array.dtype == np.uint8:
+        _validate_mask_dims(
+            array, source="Panoptic mask", max_dim=limit_dim, max_pixels=limit_pixels
+        )
+        return decode_panoptic_rgb(array[:, :, :3])
+    array = _mask_array_2d(array, source="Panoptic mask")
+    if array.dtype == np.bool_ or not np.issubdtype(array.dtype, np.integer):
+        raise ValueError(
+            f"Panoptic mask must have an integer dtype; got {array.dtype}."
+        )
+    _validate_mask_dims(
+        array, source="Panoptic mask", max_dim=limit_dim, max_pixels=limit_pixels
+    )
+    if array.size and array.dtype == np.uint64 and int(array.max()) > _INT64_MAX:
+        raise ValueError("Panoptic mask ids must fit int64.")
+    return np.ascontiguousarray(array.astype(np.int64, copy=False))
 
 
 @dataclass(frozen=True)
 class DecodeVisionImage:
-    """Picklable HostTransform decoding raw image (and optional mask) payloads."""
+    """Picklable HostTransform decoding raw image (and optional mask) payloads.
+
+    A top-level ``"path"`` is always removed: it is decoded as the image when
+    ``image_key`` is absent or ``None`` and recorded as ``metadata["path"]`` /
+    ``metadata["filename"]`` when those are absent.
+    """
 
     image_key: str = "image"
     mask_key: str | None = None
-    mask_dtype: MaskDtype = "uint8"
+    mask_dtype: MaskDecodeMode = "auto"
     max_bytes: int | None = None
     max_dim: int | None = None
     max_pixels: int | None = None
@@ -534,8 +710,14 @@ class DecodeVisionImage:
             not isinstance(self.mask_key, str) or not self.mask_key
         ):
             raise ValueError("mask_key must be a non-empty string or None.")
-        if self.mask_dtype not in get_args(MaskDtype):
-            raise ValueError("mask_dtype must be 'uint8' or 'uint16'.")
+        # Strings only: the op is hashed into cache fingerprints as canonical JSON.
+        if not isinstance(self.mask_dtype, str) or self.mask_dtype not in get_args(
+            MaskDecodeMode
+        ):
+            modes = ", ".join(repr(mode) for mode in get_args(MaskDecodeMode))
+            raise ValueError(
+                f"mask_dtype must be one of {modes}; got {self.mask_dtype!r}."
+            )
 
     @property
     def is_stochastic(self) -> bool:
@@ -548,15 +730,36 @@ class DecodeVisionImage:
     ) -> dict[str, Any]:
         del rng
         out = dict(sample)
-        if self.image_key in out:
+        raw_path = out.pop("path", None)
+        if raw_path is not None and not isinstance(raw_path, (str, os.PathLike)):
+            raise TypeError(
+                f"'path' must be a str or os.PathLike; got {type(raw_path).__name__}."
+            )
+
+        image = out.get(self.image_key)
+        if image is None:
+            image = raw_path
+        if image is not None:
             out[self.image_key] = decode_rgb_payload(
-                out[self.image_key],
+                image,
                 source=self.image_key,
                 max_bytes=self.max_bytes,
                 max_dim=self.max_dim,
                 max_pixels=self.max_pixels,
             )
-        if self.mask_key is not None and self.mask_key in out:
+        elif self.image_key in out:
+            raise ValueError(
+                f"Sample {self.image_key!r} is None and the sample has no 'path'."
+            )
+
+        if raw_path is not None:
+            path_str = os.fspath(raw_path)
+            metadata = dict(out.get("metadata") or {})
+            metadata.setdefault("path", path_str)
+            metadata.setdefault("filename", Path(path_str).name)
+            out["metadata"] = metadata
+
+        if self.mask_key is not None and out.get(self.mask_key) is not None:
             out[self.mask_key] = decode_mask_payload(
                 out[self.mask_key],
                 dtype=self.mask_dtype,
@@ -567,54 +770,20 @@ class DecodeVisionImage:
         return out
 
 
-@dataclass(frozen=True)
-class NormalizeVisionRecord:
-    """Picklable HostTransform normalizing ``sample[image_key]`` to ``uint8 [H, W, 3]``."""
-
-    image_key: str = "image"
-    max_bytes: int | None = None
-    max_dim: int | None = None
-    max_pixels: int | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.image_key, str) or not self.image_key:
-            raise ValueError("image_key must be a non-empty string.")
-
-    @property
-    def is_stochastic(self) -> bool:
-        return False
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        del rng
-        if self.image_key not in sample:
-            return dict(sample)
-        out = dict(sample)
-        out[self.image_key] = decode_rgb_payload(
-            out[self.image_key],
-            source=self.image_key,
-            max_bytes=self.max_bytes,
-            max_dim=self.max_dim,
-            max_pixels=self.max_pixels,
-        )
-        return out
-
-
 __all__ = [
     "DecodeVisionImage",
     "MAX_IMAGE_BYTES",
     "MAX_IMAGE_DIM",
     "MAX_IMAGE_PIXELS",
+    "MaskDecodeMode",
     "MaskDtype",
-    "NormalizeVisionRecord",
+    "PngMaskDecodeMode",
     "_MAX_IMAGE_BYTES",
     "_MAX_IMAGE_DIM",
     "_MAX_IMAGE_PIXELS",
     "decode_mask_payload",
     "decode_mask_png",
+    "decode_panoptic_mask_payload",
     "decode_rgb_bytes",
     "decode_rgb_file",
     "decode_rgb_payload",

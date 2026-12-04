@@ -17,9 +17,13 @@ and dataset record sources.
     `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`), and validators `[decode.py:validate_image_dimensions]`,
     `[decode.py:validate_image_bytes]`, `[decode.py:validate_image_file]`.
   - Decoders `[decode.py:normalize_rgb_array]`, `[decode.py:decode_rgb_bytes]`, `[decode.py:decode_rgb_file]`,
-    `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`, and
-    `HostTransform`s `[decode.py:DecodeVisionImage]`, `[decode.py:NormalizeVisionRecord]`, with the
-    `[decode.py:MaskDtype]` alias (`"uint8"`, `"uint16"`) shared by the file and Hugging Face mask sources.
+    `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`,
+    `[decode.py:decode_panoptic_mask_payload]`, and `HostTransform` `[decode.py:DecodeVisionImage]` (default
+    `mask_dtype="auto"`; always pops top-level `"path"`, decoding it when the image is absent or `None` and recording
+    `metadata["path"]` / `metadata["filename"]` when absent; skips `None` masks).
+  - Mode aliases `[decode.py:MaskDtype]` (`"uint8"`, `"uint16"`; legacy file/Hugging Face mask sources),
+    `[decode.py:PngMaskDecodeMode]` (adds `"auto"`), and `[decode.py:MaskDecodeMode]` (adds `"panoptic"`); every mask
+    decoder returns a contiguous 2-D `[H, W]` array and also accepts `np.uint8` / `np.uint16` dtypes.
 - **Crops & Eval Views (`crops.py`)**: Re-exported `[../specs.py:resolve_eval_resize_size]`,
   `[crops.py:eval_view_count]`, `[crops.py:eval_view_descriptors]`, shared crop helpers
   (`[crops.py:validate_crop_params]`, `[crops.py:apply_paired_crop_uint8]`), uint8 resize/crop primitives
@@ -38,8 +42,9 @@ and dataset record sources.
   `[geometry.py:resolve_eval_canvas]`, `[geometry.py:sample_dense_geometry]`, `[geometry.py:sample_panoptic_geometry]`,
   `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
   `[geometry.py:replay_panoptic_geometry]`, `[geometry.py:restore_dense_scores]`,
-  `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]`, `[geometry.py:dense_views_from_files]`,
-  and `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,
+  `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload`
+  with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]`, and
+  `HostTransform`s `[geometry.py:ValidateDenseSample]`, `[geometry.py:DenseGeometryTransform]`,
   `[geometry.py:ValidatePanopticSample]`, `[geometry.py:PanopticGeometryTransform]`,
   `[geometry.py:PairedSegmentationCropTransform]`, `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export
   `[geometry.py:decode_mask_png]`, plus the `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and
@@ -82,7 +87,10 @@ and dataset record sources.
   arrays and using only the passed record-addressed `np.random.Generator` (never global RNG state).
 - **Decompression Bomb & Strict Mask PNG Validation**: `decode.py` inspects encoded byte size and image headers before
   pixel allocation (`<= 256 MiB`, `<= 32,768` per axis, `<= 64,000,000` pixels). `decode_mask_png` validates the 16-byte
-  PNG signature and IHDR header to accept only 8-bit or 16-bit grayscale masks without lossy conversion.
+  PNG signature and IHDR header to accept only 8-bit or 16-bit grayscale masks without lossy conversion; `"auto"` keeps
+  materialized `uint8`/`uint16`/`int16`/`int32`/`int64` masks (including negative ignore ids) unchanged, and
+  `"panoptic"` decodes COCO RGB/RGBA PNGs as `R + 256*G + 65536*B` (`int64`). `normalize_rgb_array` raises on
+  non-finite, negative, or `> 255` pixels instead of clipping.
 - **Recorded-Geometry Safety**:
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
     (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling

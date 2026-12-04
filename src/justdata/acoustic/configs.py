@@ -8,7 +8,22 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import math
 from typing import Any, Literal, Self, get_args
 
-from justdata.acoustic.schema import FEATURES, WAVEFORM
+from justdata.acoustic.schema import (
+    AST_MIX_LABEL,
+    AST_MIX_LAMBDA,
+    AST_MIX_WAVEFORM,
+    AUDIO,
+    DURATION,
+    END_TIME,
+    FEATURES,
+    LABEL,
+    METADATA,
+    ORIGINAL_SAMPLE_RATE,
+    PATH,
+    SAMPLE_RATE,
+    START_TIME,
+    WAVEFORM,
+)
 from justdata.core.protocols import (
     ArraySpec,
     BatchSchema,
@@ -22,10 +37,29 @@ from justdata.core.specs import (
     HostStage,
     PipelinePlan,
     PipelineSpec,
+    SelectInputKeys,
     _SerializableConfig,
     coordinate_schema_fields,
     get_config_field as _get_field,
 )
+
+# Top-level source keys a full (uncached) AudioPreset plan consumes; SelectInputKeys
+# strips the rest at HostStage.preprocess[0].
+_AUDIO_INPUT_KEYS: tuple[str, ...] = (
+    AUDIO,
+    DURATION,
+    END_TIME,
+    LABEL,
+    METADATA,
+    ORIGINAL_SAMPLE_RATE,
+    PATH,
+    SAMPLE_RATE,
+    "sampling_rate",
+    START_TIME,
+    WAVEFORM,
+)
+_AST_MIX_INPUT_KEYS: tuple[str, ...] = (AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM)
+_AUDIO_REQUIRED_INPUT_KEYS: tuple[tuple[str, ...], ...] = ((WAVEFORM, AUDIO, PATH),)
 
 AudioLayout = Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
 OutputKind = Literal["waveform", "features"]
@@ -1384,9 +1418,18 @@ class AudioPreset(PipelineSpec):
                 wf_aug_ops = build_waveform_augment_transforms(raw_wf_augs)
 
         if start_cutpoint is None:
+            accepted_keys = (
+                (*_AUDIO_INPUT_KEYS, *_AST_MIX_INPUT_KEYS)
+                if self.frontend.name == "ast_kaldi_fbank"
+                else _AUDIO_INPUT_KEYS
+            )
             host_stage = HostStage(
-                preprocess=(preprocess_op,),
+                preprocess=(
+                    SelectInputKeys(tuple(sorted(accepted_keys))),
+                    preprocess_op,
+                ),
                 augment=(*wf_aug_ops, segment_op),
+                required_input_keys=_AUDIO_REQUIRED_INPUT_KEYS,
             )
         elif start_cutpoint == "host_preprocessed":
             host_stage = HostStage(

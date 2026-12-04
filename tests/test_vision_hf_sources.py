@@ -60,9 +60,9 @@ def test_hf_vision_auto_detects_and_decodes_mask_and_panoptic_mask_columns(
     rec = src[0]
     assert rec["image"].shape == (6, 8, 3)
     assert rec["label"] == np.int64(1)
-    assert rec["mask"].shape == (6, 8, 1)
+    assert rec["mask"].shape == (6, 8)
     assert rec["mask"].dtype == np.uint8
-    assert int(rec["mask"][0, 0, 0]) == 3
+    assert int(rec["mask"][0, 0]) == 3
 
     # Panoptic mask column is auto-detected, cast decode=False, and decoded via decode_mask_payload.
     pan_ds = (
@@ -80,8 +80,8 @@ def test_hf_vision_auto_detects_and_decodes_mask_and_panoptic_mask_columns(
     assert pan_src.dataset.features["panoptic_mask"].decode is False
     pan_rec = pan_src[0]
     assert "mask" not in pan_rec
-    assert pan_rec["panoptic_mask"].shape == (6, 8, 1)
-    assert int(pan_rec["panoptic_mask"][0, 0, 0]) == 5
+    assert pan_rec["panoptic_mask"].shape == (6, 8)
+    assert int(pan_rec["panoptic_mask"][0, 0]) == 5
 
     # RGB mask PNG is rejected by decode_mask_png even when mask_column is auto-detected.
     bad_mask_ds = (

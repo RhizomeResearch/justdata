@@ -51,6 +51,10 @@ Non-obvious tooling and verification traps:
 - **Opt-in golden suite (`docs/golden_tests.md`):** Run only when changing golden-certified behavior, fixtures, or
   `[golden]` dependencies, then run `uv sync` afterward to remove `torch` and restore the zero-`torch` dev environment.
   Do not claim checkpoint or logits compatibility from frontend-only golden tests.
+- **Test speed:** `tests/conftest.py` appends `--xla_backend_optimization_level=0` to `XLA_FLAGS` and points
+  `JAX_COMPILATION_CACHE_DIR` at a session temp dir (both inherited by subprocess tests). Subprocesses that set their
+  own `XLA_FLAGS` must append to the inherited value. Run device stages under `jax.jit` in tests (eager dispatch
+  compiles every primitive) and avoid needless `num_workers > 0`: each Grain worker pool spawn imports JAX (~5 s).
 - **Shared-layer verification:** Changes to shared `core/` or `jax/` contracts should run
   `tests/test_import_firewall.py`, `tests/test_cross_modal_parity.py`, and the 4-device
   `tests/test_device_prefetch_sharding.py` suite.
@@ -99,9 +103,8 @@ Non-obvious tooling and verification traps:
 - Authoritative specs live under `docs/designs/` and are indexed in `docs/designs/SITEMAP.md`.
 - At the end of an implementation, after the checks above (`ruff`, `ty`, `pytest`, ...), update every per-directory
   `EGM.md` the change affects, following the style and format already in it. This needs no prior approval.
-- When behavior evolves, mutate the existing `docs/designs/0X-*.md` spec in place rather than adding a new one, and
-  strip one-time implementation checklists once the work is merged. Unlike `EGM.md` files, changes to `docs/designs/`
-  need approval beforehand.
+- When behavior evolves, mutate the existing `docs/designs/0X-*.md` spec in place rather than adding a new one. Unlike
+  `EGM.md` files, changes to `docs/designs/` need approval beforehand.
 - Write ephemeral EGM scratch (briefs, plans, checklists, reports) to `tmp/egm/`, which is git-ignored.
 - Raw team intake goes in `tmp/intake/`, which is git-ignored. Extract its durable constraints into `docs/designs/` when
   asked, and never link `tmp/intake/` from tracked files.

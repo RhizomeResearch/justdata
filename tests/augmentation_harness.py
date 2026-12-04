@@ -45,9 +45,11 @@ def assert_host_transform_different_rng_changes_output(
 def assert_device_stage_same_key_same_output(stage, batch, *, seed: int = 123):
     import jax
 
+    # Jitted like production device transforms; eager op-by-op dispatch compiles every primitive.
+    run = jax.jit(stage)
     key = jax.random.key(seed)
-    first = stage(batch, key)
-    second = stage(batch, key)
+    first = run(batch, key)
+    second = run(batch, key)
     assert v2_trees_all_equal(first, second)
 
 
@@ -60,9 +62,10 @@ def assert_device_stage_different_key_changes_output(
 ):
     import jax
 
-    baseline = stage(batch, jax.random.key(seed))
+    run = jax.jit(stage)
+    baseline = run(batch, jax.random.key(seed))
     for offset in range(1, attempts + 1):
-        changed = stage(batch, jax.random.key(seed + offset * 97))
+        changed = run(batch, jax.random.key(seed + offset * 97))
         if not v2_trees_all_equal(baseline, changed):
             return
     raise AssertionError("different JAX keys did not change DeviceStage output")

@@ -299,7 +299,15 @@ def test_plot_shows_five_paired_views_for_each_preset(tmp_path):
     image = matplotlib.image.imread(output)
     assert image.shape[0] > 1000
     assert image.shape[1] > 1000
-    assert len(np.unique(image.reshape(-1, image.shape[-1]), axis=0)) > 10
+    # Count distinct RGBA colors via packed 8-bit channels; row-wise unique is very slow.
+    channels = np.rint(image * 255.0).astype(np.uint32)
+    packed = (
+        (channels[..., 0] << 24)
+        | (channels[..., 1] << 16)
+        | (channels[..., 2] << 8)
+        | channels[..., 3]
+    )
+    assert len(np.unique(packed)) > 10
 
 
 def test_panoptic_plot_distinguishes_same_class_instances_without_black_edges():

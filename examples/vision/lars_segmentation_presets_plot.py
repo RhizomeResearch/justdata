@@ -109,6 +109,8 @@ def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
         )
 
     plan = spec.compile("train")
+    # Compile once per preset like a training loop; eager calls dispatch op by op.
+    device = jax.jit(plan.device)
 
     def run_view(
         sample: dict[str, Any], *, seed: int, row_index: int
@@ -131,7 +133,7 @@ def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
 
         batch = _batch_single_sample(current, row_index)
         key = jax.random.key(seed) if plan.device.is_stochastic else None
-        ready = plan.device(batch, key)
+        ready = device(batch, key)
         unbatched: dict[str, Any] = {}
         for k, v in ready.items():
             if k in ("epoch", "view", "batch_index"):

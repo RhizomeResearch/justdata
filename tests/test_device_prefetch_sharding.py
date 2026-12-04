@@ -864,7 +864,15 @@ finally:
     for pid in (0, 1):
         env = dict(os.environ)
         env["JAX_PLATFORMS"] = "cpu"
-        env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=2"
+        # Keep inherited compile flags (tests/conftest.py); override the device count.
+        inherited = [
+            flag
+            for flag in os.environ.get("XLA_FLAGS", "").split()
+            if not flag.startswith("--xla_force_host_platform_device_count")
+        ]
+        env["XLA_FLAGS"] = " ".join(
+            [*inherited, "--xla_force_host_platform_device_count=2"]
+        )
         env["JUSTDATA_TEST_PID"] = str(pid)
         procs.append(
             subprocess.Popen(

@@ -2,8 +2,42 @@
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
+
 import numpy as np
 import pytest
+
+# LLVM code generation dominates XLA CPU compile time on the small programs tests
+# build, and tests check results rather than generated-code speed. XLA reads
+# XLA_FLAGS once at backend initialization; subprocess tests inherit it.
+_FAST_XLA_CPU_FLAGS = (
+    "--xla_backend_optimization_level=0",
+    "--xla_llvm_disable_expensive_passes=true",
+)
+_xla_flags = os.environ.get("XLA_FLAGS", "")
+os.environ["XLA_FLAGS"] = " ".join(
+    [
+        _xla_flags,
+        *(
+            flag
+            for flag in _FAST_XLA_CPU_FLAGS
+            if flag.split("=", 1)[0] not in _xla_flags
+        ),
+    ]
+).strip()
+
+# Many tests compile identical programs (shared presets, synthetic specs). A
+# session-scoped persistent cache turns repeats into cache hits; subprocess tests
+# inherit the directory, and an explicitly configured cache is left alone.
+if "JAX_COMPILATION_CACHE_DIR" not in os.environ:
+    _jax_cache_dir = tempfile.mkdtemp(prefix="justdata-test-jax-cache-")
+    atexit.register(shutil.rmtree, _jax_cache_dir, ignore_errors=True)
+    os.environ["JAX_COMPILATION_CACHE_DIR"] = _jax_cache_dir
+    os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")
+    os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES", "0")
 
 
 @pytest.fixture

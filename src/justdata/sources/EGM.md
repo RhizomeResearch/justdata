@@ -67,12 +67,13 @@ decoding.
   the stand-in features must serialize exactly like the dataset's (`RuntimeError` otherwise), and datasets without an
   `array_record` format raise `ValueError`.
 - **Metadata Contract**: Every record carries `metadata` with `dataset`, `split`, and `example_id` (tabular, Arrow, and
-  HF leaves use a non-null `example_id` column when present, else the record index); Arrow shards add `path` and
-  media-bearing HF datasets add `filename`. `metadata_columns=None` auto-includes primitive scalar columns (skipping
-  `RESERVED_METADATA_KEYS` with one warning each); explicit lists/mappings may rename reserved columns and opt in binary
-  IDs (`<= 256 B`, UTF-8). Columnar leaves implement `ColumnarMetadataSource` and expose identity keys in
-  `metadata_column_paths()` so `MetadataFilter` and `groupby_metadata` scan Arrow batches without reading payloads. A
-  `"metadata"` payload column is rejected.
+  HF leaves use a non-null `example_id` column when present, else the record index, and `[_types.py:example_id_column]`
+  stringifies streamed cells exactly as per-row `str(cell.as_py())` does, so float, bool, and binary ids agree on both
+  paths); Arrow shards add `path` and media-bearing HF datasets add `filename`. `metadata_columns=None` auto-includes
+  primitive scalar columns (skipping `RESERVED_METADATA_KEYS` with one warning each); explicit lists/mappings may rename
+  reserved columns and opt in binary IDs (`<= 256 B`, UTF-8). Columnar leaves implement `ColumnarMetadataSource` and
+  expose identity keys in `metadata_column_paths()` so `MetadataFilter` and `groupby_metadata` scan Arrow batches
+  without reading payloads. A `"metadata"` payload column is rejected.
 - **Path Safety**: Folder scans skip dotfiles and reject symlinks unless `allow_symlinks=True` (then confined to
   `root`). `PathGuard` rejects symlinked leaves unconditionally (and symlinked directories below `base_dir`) unless
   `allow_symlinks=True`, and paths escaping a set `base_dir` unless `allow_external_paths=True`.
@@ -81,10 +82,10 @@ decoding.
   `wrap` is `"user_fingerprint"` with `fingerprint`, otherwise inherits a wrapped `RecordSource`'s mode unless an
   `adapter`/`metadata_fn` makes it `"unverified"`; projections inherit their child's mode. Digests exclude host-local
   roots (relative keys, manifest bytes plus `base_dir` relative to the manifest, Arrow footers; records/columns hash
-  path cells relative to `base_dir`, else the working directory at construction; TFDS omits `data_dir`); structural
-  digests are memoized and `stat_assets=True` re-stats files on every call. Both stream table cells in 4,096-row
-  batches. `describe_source()` hooks read provenance through `get_source_provenance`, so the loader's per-setup memo
-  covers them.
+  path cells relative to `base_dir`, else the working directory at construction; TFDS omits `data_dir`). Every leaf,
+  TFDS included, hashes `dataset_name`, which each record's `metadata["dataset"]` carries; structural digests are
+  memoized and `stat_assets=True` re-stats files on every call. Both stream table cells in 4,096-row batches.
+  `describe_source()` hooks read provenance through `get_source_provenance`, so the loader's per-setup memo covers them.
 - **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
   streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
   (`StorageError("unsupported_v1_format")`) are rejected; `mmap=False` with `drop_unmapped=True` reads only mapped
@@ -113,5 +114,6 @@ decoding.
 - TFDS `Audio` datasets (TensorFlow; CI `sources-tfds-audio`):
   `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`
 - Live upstream smoke tests (network; CI `live-sources`, manual/weekly, non-gating):
-  `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`
+  `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources` (`tests/conftest.py`
+  sets a temporary `HF_HOME` before collection, because `huggingface_hub` reads it once at import)
 - User guide: `docs/sources.md`.

@@ -109,6 +109,7 @@ def _build_spectrogram_op(
 ) -> DeviceOp:
     name = str(spec["name"])
     kwargs = _unwrap_spec_kwargs(spec)
+    # build_acoustic_device_stage rejects a layout override on every op but Patchout.
     op_layout = kwargs.pop("layout", layout)
 
     if name in ("spec_augment", "specaugment"):
@@ -335,6 +336,20 @@ def build_acoustic_device_stage(
             f"got {sorted(str(s['name']) for s in declared_spec_specs)} on frontend "
             f"{frontend_name!r}."
         )
+    # Every spectrogram op except Patchout runs on the canonical "features" tensor before
+    # ConvertAudioLayoutOp, so a layout or key written for the preset's output would read
+    # the wrong axes or tensor.
+    for spec in declared_spec_specs:
+        if spec["name"] == "passt_patchout":
+            continue
+        kwargs = _unwrap_spec_kwargs(spec)
+        for field, canonical in (("layout", "tfc"), ("feature_key", "features")):
+            if kwargs.get(field, canonical) != canonical:
+                raise ValueError(
+                    f"Spectrogram augmentation {spec['name']!r} runs on the canonical "
+                    f"{canonical!r} features before the layout conversion; it does not "
+                    f"accept {field}={kwargs[field]!r}."
+                )
 
     has_view_axis = (
         _resolve_static_segment_views(_get_field(preset, "segment", None), mode=mode)

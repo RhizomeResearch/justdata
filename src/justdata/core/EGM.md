@@ -71,9 +71,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
   `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
   `[metadata.py:SidecarPolicy]`, `[metadata.py:RESERVED_METADATA_KEYS]` — Metadata projection (`full`, `numeric_only`,
-  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation, and main-process JSONL sidecar
-  tracking (`record_metadata`, `record_batch`, `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`,
-  `close`, `digest`).
+  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation (`derive_row_id` normalizes
+  identity values with `python_value` exactly as the sidecar does, so worker and sidecar `row_id`s agree), and
+  main-process JSONL sidecar tracking (`record_metadata`, `record_batch`, `from_metadata`, `from_inventory`,
+  `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
 - `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,

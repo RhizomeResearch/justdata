@@ -476,7 +476,7 @@ def test_metadata_accepts_numpy_scalars(fake_tfds: _FakeTFDS, tmp_path: Path) ->
     assert type(meta["score"]) is float
 
 
-def test_digest_ignores_data_dir_and_display_name(
+def test_digest_ignores_data_dir_but_covers_dataset_name(
     fake_tfds: _FakeTFDS, tmp_path: Path
 ) -> None:
     first = _add_media_builder(fake_tfds, tmp_path)
@@ -484,9 +484,12 @@ def test_digest_ignores_data_dir_and_display_name(
         fake_tfds, tmp_path, data_dir=os.fspath(tmp_path / "mirror" / "speech")
     )
     a = from_tfds(first.data_dir, split="train")
-    b = from_tfds(second.data_dir, split="train", dataset_name="renamed")
+    b = from_tfds(second.data_dir, split="train")
     assert get_source_provenance(a).mode == "verified"
     assert a.source_digest() == b.source_digest()
+    renamed = from_tfds(second.data_dir, split="train", dataset_name="renamed")
+    assert renamed.get_record_metadata(0)["dataset"] == "renamed"
+    assert renamed.source_digest() != a.source_digest()
     assert a.source_digest() != from_tfds(first.data_dir, split="test").source_digest()
     assert (
         a.source_digest()

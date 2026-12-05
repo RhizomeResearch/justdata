@@ -502,13 +502,15 @@ class TFDSRecordSource:
         return frozenset(self._feature_keys) | {METADATA_KEY}
 
     def provenance(self) -> SourceProvenance:
-        # Host-local data_dir and the display-only dataset_name stay out of the digest.
+        # Host-local data_dir stays out of the digest; dataset_name is in it because
+        # every record's metadata["dataset"] carries it.
         return SourceProvenance(
             "verified",
             canonical_config_sha256(
                 {
                     "kind": "tfds",
                     "dataset": self._builder_name,
+                    "dataset_name": self._dataset_name,
                     "config": self._config_name,
                     "version": self._version,
                     "split": self._split,

@@ -39,6 +39,14 @@ if "JAX_COMPILATION_CACHE_DIR" not in os.environ:
     os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")
     os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES", "0")
 
+# huggingface_hub reads HF_HOME once, at import, and collection imports `datasets`
+# (tests/sources/test_hf_source.py), so a fixture would set it too late. The live
+# tests count this directory against their cache cap; offline tests never touch the
+# user's Hub cache.
+_hf_home = tempfile.mkdtemp(prefix="justdata-test-hf-home-")
+atexit.register(shutil.rmtree, _hf_home, ignore_errors=True)
+os.environ["HF_HOME"] = _hf_home
+
 
 @pytest.fixture
 def classification_sample() -> dict[str, np.ndarray]:

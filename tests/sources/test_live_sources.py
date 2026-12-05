@@ -35,17 +35,21 @@ def _tree_bytes(root: Path) -> int:
     return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _isolated_hf_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    # Hub files land under HF_HOME, not the dataset cache_dir; keep them in a temporary
-    # directory so the cache cap below counts them. Set before datasets is imported.
-    home = tmp_path_factory.mktemp("hf_home")
-    patch = pytest.MonkeyPatch()
-    patch.setenv("HF_HOME", os.fspath(home))
+@pytest.fixture(scope="session")
+def _isolated_hf_home() -> Path:
+    # Hub files land under HF_HOME, not the dataset cache_dir. tests/conftest.py points
+    # it at a temporary directory before collection; an HF_HUB_CACHE override would
+    # send downloads elsewhere and hide them from the cache cap.
+    home = Path(os.environ["HF_HOME"])
     try:
-        yield home
-    finally:
-        patch.undo()
+        from huggingface_hub import constants
+    except ModuleNotFoundError:
+        # Without the [hf] extra nothing can write to a Hub cache.
+        return home
+    hub_cache = Path(constants.HF_HUB_CACHE)
+    if not hub_cache.is_relative_to(home):
+        pytest.fail(f"Hub cache {hub_cache} is outside the test HF_HOME {home}")
+    return home
 
 
 @pytest.fixture(autouse=True)

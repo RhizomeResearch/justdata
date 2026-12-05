@@ -447,7 +447,19 @@ def example_id_column(start: int, num_rows: int, ids: pa.Array | None) -> pa.Arr
     )
     if ids is None:
         return positions
-    as_text = pc.cast(ids, pa.large_string())
+    if (
+        pa.types.is_integer(ids.type)
+        or pa.types.is_string(ids.type)
+        or pa.types.is_large_string(ids.type)
+    ):
+        as_text = pc.cast(ids, pa.large_string())
+    else:
+        # Arrow and Python stringify floats, bools, and binary differently; match the
+        # per-row example_id_value(str(cell.as_py())) exactly.
+        as_text = pa.array(
+            [None if value is None else str(value) for value in ids.to_pylist()],
+            type=pa.large_string(),
+        )
     return pc.if_else(pc.is_null(as_text), positions, as_text)
 
 

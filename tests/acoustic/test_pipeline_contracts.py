@@ -301,6 +301,25 @@ def test_passt_patchout_device_schema_matches_device_output(
         assert schema_dim is None or schema_dim == dim
 
 
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize(
+    "spec_augment",
+    [
+        {"time_mask": {"max_width": 4, "layout": "cft"}},
+        {"spec_augment": {"freqm": 8, "feature_key": "spectrogram"}},
+    ],
+    ids=["layout", "feature_key"],
+)
+def test_pre_layout_spectrogram_augment_rejects_output_layout_overrides(
+    spec_augment, mode
+):
+    base = PRESET_REGISTRY.get("passt_32k_10s_logmel128")
+    preset = replace(base, train_augment={"spectrogram": spec_augment})
+
+    with pytest.raises(ValueError, match="canonical"):
+        build_acoustic_device_stage(preset, mode=mode)
+
+
 def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
     source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)

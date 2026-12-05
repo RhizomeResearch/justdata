@@ -552,6 +552,27 @@ def test_python_sources_resolve_paths_with_and_without_base_dir(
         from_records([{"path": "a"}], path_columns=["image"])
 
 
+@pytest.mark.parametrize(
+    "ids",
+    [
+        pa.array([1.0, None, 2.5]),
+        pa.array([True, None, False]),
+        pa.array([b"a", None, b"b"]),
+        pa.array([7, None, 9]),
+        pa.array(["x", None, "y"]),
+    ],
+    ids=["float", "bool", "binary", "int", "string"],
+)
+def test_streamed_example_id_matches_per_row_example_id(ids: pa.Array) -> None:
+    source = from_arrow_table(pa.table({"example_id": ids, "value": [1, 2, 3]}))
+    streamed = pa.Table.from_batches(
+        list(source.iter_metadata_batches(["example_id"]))
+    ).column("example_id")
+    assert streamed.to_pylist() == [
+        source.get_record_metadata(i)["example_id"] for i in range(3)
+    ]
+
+
 def test_leaf_metadata_columns_auto_explicit_and_binary() -> None:
     table = pa.table(
         {

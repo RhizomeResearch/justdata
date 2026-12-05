@@ -128,20 +128,19 @@ def derive_row_id(
         existing = raw_metadata.get("row_id")
         if isinstance(existing, Integral) and not isinstance(existing, bool):
             return int(existing)
-        if all(
-            raw_metadata.get(k) is not None for k in ("dataset", "split", "clip_id")
-        ):
-            composite = (
-                f"{raw_metadata['dataset']}::{raw_metadata['split']}::"
-                f"{raw_metadata['clip_id']}"
+        # Normalize exactly as _sidecar_example_id does, so worker and sidecar IDs agree.
+        composite_values = [
+            python_value(raw_metadata.get(k)) for k in ("dataset", "split", "clip_id")
+        ]
+        if all(value is not None for value in composite_values):
+            return stable_int64_hash(
+                f"{composite_values[0]}::{composite_values[1]}::{composite_values[2]}"
             )
-            return stable_int64_hash(composite)
-        example_id = raw_metadata.get("example_id")
+        example_id = python_value(raw_metadata.get("example_id"))
         if example_id is not None:
-            if isinstance(example_id, Integral) and not isinstance(example_id, bool):
-                iv = int(example_id)
-                if 0 <= iv < (1 << 63):
-                    return iv
+            if isinstance(example_id, int) and not isinstance(example_id, bool):
+                if 0 <= example_id < (1 << 63):
+                    return example_id
             return stable_int64_hash(example_id)
     return int(global_record_index)
 

@@ -17,7 +17,7 @@ from justdata.core.inventory import (
     InventorySource,
     admit_inventory,
 )
-from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+from justdata.core.metadata import MetadataSidecar, derive_row_id, stable_int64_hash
 from justdata.core.protocols import ArraySpec
 from justdata.core.specs import LoaderOptions, TopologySpec
 from justdata.jax.loader import load, load_inventory
@@ -114,6 +114,22 @@ def test_zero_is_a_valid_real_key_and_padding_is_not_a_mapping() -> None:
         batch = next(it)
     np.testing.assert_array_equal(batch["metadata"]["row_id"], [0, 0])
     np.testing.assert_array_equal(batch["padding_mask"], [True, False])
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"dataset": b"d", "split": "s", "clip_id": "c"},
+        {"dataset": np.bytes_(b"d"), "split": "s", "clip_id": "c"},
+        {"dataset": "d", "split": "s", "clip_id": (1, 2)},
+        {"example_id": np.array(5)},
+        {"example_id": np.int64(5)},
+        {"example_id": b"abc"},
+    ],
+)
+def test_worker_row_id_matches_sidecar_row_id(metadata: dict) -> None:
+    sidecar_row_id, _ = MetadataSidecar().record_metadata(metadata)
+    assert derive_row_id(metadata, global_record_index=99) == sidecar_row_id
 
 
 def test_complete_mapping_rejects_conflicts_and_hash_collisions() -> None:

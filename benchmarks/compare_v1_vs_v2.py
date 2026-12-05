@@ -117,6 +117,18 @@ def _shm_budget_failure(label: str, entry: dict[str, Any]) -> str | None:
     return None
 
 
+def _shm_leak_failure(
+    label: str, entry: dict[str, Any], key: str = "leaked_shm_segments"
+) -> str | None:
+    # A missing count is unverified, not zero.
+    if key not in entry:
+        return f"{label}: no recorded leaked /dev/shm segment count (`{key}`)."
+    leaked = int(entry[key])
+    if leaked != 0:
+        return f"{label}: leaked {leaked} /dev/shm segments."
+    return None
+
+
 def _resource_cell_label(kind: str, entry: dict[str, Any]) -> str:
     return (
         f"resources {kind} {entry.get('profile')} records={entry.get('records')} "
@@ -301,9 +313,10 @@ def compare_reports(
                 )
 
         # 5. Zero leaked /dev/shm segments
-        leaked = int(v2.get("leaked_shm_segments", 0))
-        if leaked != 0:
-            cell_failures.append(f"{key}: leaked {leaked} /dev/shm segments.")
+        leak_failure = _shm_leak_failure(key, v2)
+        if leak_failure is not None:
+            cell_failures.append(leak_failure)
+        leaked = v2.get("leaked_shm_segments", "n/a")
 
         v1_t_in = float(v1_t["input_samples_per_sec"]) if v1_t is not None else None
         v1_t_step = _metric_ms(v1_t, "step_time") if v1_t is not None else None
@@ -340,11 +353,11 @@ def compare_reports(
         failures.extend(cell_failures)
 
     # Check global /dev/shm audit
-    shm_audit = v2_data.get("shm_audit", {})
-    if int(shm_audit.get("total_leaked_segments", 0)) != 0:
-        failures.append(
-            f"v2 shm_audit reported {shm_audit['total_leaked_segments']} leaked /dev/shm segments."
-        )
+    leak_failure = _shm_leak_failure(
+        "v2 shm_audit", v2_data.get("shm_audit", {}), "total_leaked_segments"
+    )
+    if leak_failure is not None:
+        failures.append(leak_failure)
 
     sections: list[str] = [
         "### v1.7.0 vs v2.0.0 Performance Non-Regression Gate",
@@ -377,17 +390,16 @@ def compare_reports(
         for run in mh_runs:
             p_count = int(run["num_processes"])
             eff = float(run["per_host_scaling_efficiency"])
-            leaked = int(run.get("leaked_shm_segments", 0))
+            leaked = run.get("leaked_shm_segments", "n/a")
             run_fail: list[str] = []
             if p_count > 1 and eff < min_scaling_efficiency:
                 run_fail.append(
                     f"multihost P={p_count}: scaling efficiency {eff * 100:.2f}% "
                     f"< {min_scaling_efficiency * 100:.1f}%"
                 )
-            if leaked != 0:
-                run_fail.append(
-                    f"multihost P={p_count}: leaked {leaked} /dev/shm segments"
-                )
+            leak_failure = _shm_leak_failure(f"multihost P={p_count}", run)
+            if leak_failure is not None:
+                run_fail.append(leak_failure)
             budget_failure = _shm_budget_failure(f"multihost P={p_count}", run)
             if budget_failure is not None:
                 run_fail.append(budget_failure)
@@ -454,13 +466,13 @@ def compare_reports(
             failures.append(budget_failure)
 
     if resources_data is not None:
-        res_leaked = int(
-            resources_data.get("shm_audit", {}).get("total_leaked_segments", 0)
+        leak_failure = _shm_leak_failure(
+            "resources shm_audit",
+            resources_data.get("shm_audit", {}),
+            "total_leaked_segments",
         )
-        if res_leaked != 0:
-            failures.append(
-                f"resources shm_audit reported {res_leaked} leaked /dev/shm segments."
-            )
+        if leak_failure is not None:
+            failures.append(leak_failure)
 
     passed = len(failures) == 0
     sections.append("")

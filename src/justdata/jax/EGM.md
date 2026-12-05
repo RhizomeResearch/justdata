@@ -23,10 +23,11 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   source, `pre_filter`, cache, and worker preflight once for multi-spec callers (corruption builders), requiring every
   spec to share one cache prefix; its private `lineage` argument lets spectrogram corruption bundles built over a
   feature cache record the raw source's names, splits, descriptors, `pre_filter`, and backend versions, so DCASE split
-  guards and cache/replay keys still see them. `justdata.vision.eval_buckets` reuses `_prepare_source`,
-  `_bundle_from_setup`, `_compile_full_plan`, `_merge_backend_versions`, and `_validate_load_args` to build every
-  bucket's bundle from one setup. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's
-  digest is evaluated once per setup.
+  guards and cache/replay keys still see them, while `provenance` and `source_digest` stay the store's own.
+  `justdata.vision.eval_buckets` reuses `_prepare_source`, `_bundle_from_setup`, `_compile_full_plan`,
+  `_merge_backend_versions`, and `_validate_load_args` to build every bucket's bundle from one setup.
+  `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest is evaluated once per
+  setup.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.

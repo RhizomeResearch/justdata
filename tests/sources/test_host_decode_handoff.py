@@ -111,6 +111,38 @@ def test_decode_vision_image_emits_2d_masks_for_every_png_mode(
     np.testing.assert_array_equal(out["mask"], stored)
 
 
+def test_decode_vision_image_accepts_numpy_mask_dtypes_as_mode_names() -> None:
+    assert DecodeVisionImage(mask_key="mask", mask_dtype=np.uint8).mask_dtype == "uint8"
+    assert (
+        DecodeVisionImage(mask_key="mask", mask_dtype=np.dtype(np.uint16)).mask_dtype
+        == "uint16"
+    )
+    assert DecodeVisionImage(mask_key="mask", mask_dtype=np.uint16) == (
+        DecodeVisionImage(mask_key="mask", mask_dtype="uint16")
+    )
+    for bad in (np.int32, "int8", 8):
+        with pytest.raises(ValueError, match="mask dtype must be one of"):
+            DecodeVisionImage(mask_key="mask", mask_dtype=bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field", "cap"),
+    [("max_bytes", 256 * 1024**2), ("max_dim", 32_768), ("max_pixels", 64_000_000)],
+)
+def test_decode_vision_image_limits_can_only_tighten_the_caps(
+    field: str, cap: int
+) -> None:
+    DecodeVisionImage(**{field: cap})
+    for bad in (cap + 1, 0):
+        with pytest.raises(ValueError, match=field):
+            DecodeVisionImage(**{field: bad})
+
+
+def test_decode_vision_image_enforces_tightened_limits() -> None:
+    with pytest.raises(ValueError):
+        DecodeVisionImage(max_dim=2)({"image": encode_rgb_png_bytes(_rgb(1, 3))})
+
+
 def test_decode_vision_image_decodes_panoptic_rgb_and_skips_missing_masks() -> None:
     pan_rgb = np.array([[[11, 0, 0], [1, 0, 1]]], dtype=np.uint8)
     decode = DecodeVisionImage(mask_key="panoptic_mask", mask_dtype="panoptic")

@@ -88,7 +88,7 @@ unlabeled = from_folder("/data/unlabeled", layout="unlabeled")  # <root>/<file>
 - `layout="auto"` picks `"class_folders"` or `"unlabeled"` from the tree and fails closed on ambiguous structures.
 - With `split` set, the class vocabulary is the sorted union of class directories across sibling split directories, so a
   `val` split missing some classes keeps the same indices as `train`. Pass `classes=[...]` to pin it; unknown class
-  directories then raise `ValueError`.
+  directories then raise `ValueError`, as does `classes` on a tree that resolves to `"unlabeled"`.
 - Dotfiles are ignored. `extensions` defaults to common image and audio suffixes (`"all"` disables the filter). Symlinks
   are rejected unless `allow_symlinks=True`, which still confines them to `root`.
 - `example_id` is the POSIX path relative to `root`; metadata adds `filename`, `class_name`, and `class_index`.
@@ -231,7 +231,8 @@ TFDS can only restore `Audio` features with TensorFlow installed, so opening a d
 need only `[tfds]` and never import TensorFlow. With `[tfds-audio]`:
 
 - TensorFlow is the CPU-only `tensorflow-cpu` build on x86_64 Linux, which cannot use a GPU or TPU. Arm64 Linux and
-  macOS get `tensorflow`; Windows is unsupported (no `array-record` wheels).
+  Apple-silicon macOS get `tensorflow`; Intel macOS gets no TensorFlow (none is published for it), and Windows is
+  unsupported (no `array-record` wheels).
 - TensorFlow is imported only in the process that calls `from_tfds`, once, while TFDS reads the dataset's feature
   description (several seconds and roughly 0.5 GiB of RAM). justdata then reads records through `array_record` with
   stand-in features that store audio as plain tensors, so no TensorFlow op ever runs, TensorFlow never initializes a
@@ -317,10 +318,10 @@ adapter changes.
 
 Digests are portable: they hash relative paths, manifest bytes, Arrow footers, or dataset fingerprints, never absolute
 roots or `mtime_ns` (`from_records` / `from_columns` hash path cells relative to `base_dir`, or to the working directory
-when no `base_dir` is given). In-place edits that keep file sizes and footers unchanged are therefore invisible; use
-`stat_assets=True` for mutable trees, or `admit_inventory()` to pin content by SHA-256. `ExecutedConfig["source"]`
-records `provenance`, `source_digest`, and the source tree `descriptors`, and `PipelineBundle.describe()` prints them
-under `[Source]`.
+when no `base_dir` is given; `from_manifest` hashes its `base_dir` relative to the manifest's directory). In-place edits
+that keep file sizes and footers unchanged are therefore invisible; use `stat_assets=True` for mutable trees, or
+`admit_inventory()` to pin content by SHA-256. `ExecutedConfig["source"]` records `provenance`, `source_digest`, and the
+source tree `descriptors`, and `PipelineBundle.describe()` prints them under `[Source]`.
 
 ## Workers and PyTorch Datasets
 

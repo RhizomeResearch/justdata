@@ -100,9 +100,10 @@ def collect_backend_versions(
             extra, label="extra backend_versions"
         )
         for key, val in normalized_extra.items():
-            if key in versions:
+            if key in versions and versions[key] != val:
                 raise ValueError(
-                    f"extra backend_versions key {key!r} would shadow a core backend version."
+                    f"extra backend_versions reports {key}={val!r}, which contradicts "
+                    f"the core backend version {versions[key]!r}."
                 )
             versions[key] = val
     return dict(sorted(versions.items()))

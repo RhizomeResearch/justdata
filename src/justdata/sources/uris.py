@@ -58,11 +58,14 @@ def _load_tfds_uri(
     *,
     data_dir: str | os.PathLike[str] | None = None,
 ) -> list[Any]:
-    from justdata.sources.tfds import from_tfds
+    from justdata.sources.tfds import _open_tfds_leaf
 
     name = strip_uri_prefix(dataset_name, TFDS_PREFIX)
     tfds_dir = os.fspath(source_cache_dir(data_dir, "tfds"))
-    return [from_tfds(name, split=split, data_dir=tfds_dir) for split in splits]
+    return [
+        _open_tfds_leaf(name, split=split, data_dir=tfds_dir, by_name=True)
+        for split in splits
+    ]
 
 
 def register_builtin_uri_loaders() -> None:

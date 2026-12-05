@@ -457,6 +457,27 @@ def _check_worker_banned_modules() -> None:
         )
 
 
+def _check_worker_jax_backends() -> None:
+    # Read the backend cache directly: the public `jax.extend.backend.backends()`
+    # initializes XLA clients when none exist, so it cannot serve as a check.
+    xla_bridge = sys.modules.get("jax._src.xla_bridge")
+    if xla_bridge is None:
+        return
+    initialized = getattr(xla_bridge, "_backends", None)
+    if isinstance(initialized, Mapping):
+        non_cpu = [k for k in initialized if k != "cpu"]
+        if non_cpu:
+            raise RuntimeError(
+                f"Non-CPU JAX XLA backends initialized in Grain worker: {non_cpu}."
+            )
+
+
+def _check_worker_isolation() -> None:
+    """Read-only per-record form of ``assert_worker_isolation()`` (no config writes)."""
+    _check_worker_banned_modules()
+    _check_worker_jax_backends()
+
+
 def assert_worker_isolation() -> None:
     """Enforce banned-module isolation and CPU-only JAX configuration in a worker."""
     _check_worker_banned_modules()
@@ -467,17 +488,7 @@ def assert_worker_isolation() -> None:
         jax_config = getattr(jax_mod, "config", None)
         if jax_config is not None and hasattr(jax_config, "update"):
             jax_config.update("jax_platforms", "cpu")
-        # Read the backend cache directly: the public `jax.extend.backend.backends()`
-        # initializes XLA clients when none exist, so it cannot serve as a check.
-        xla_bridge = sys.modules.get("jax._src.xla_bridge")
-        if xla_bridge is not None:
-            initialized = getattr(xla_bridge, "_backends", None)
-            if isinstance(initialized, Mapping):
-                non_cpu = [k for k in initialized if k != "cpu"]
-                if non_cpu:
-                    raise RuntimeError(
-                        f"Non-CPU JAX XLA backends initialized in Grain worker: {non_cpu}."
-                    )
+        _check_worker_jax_backends()
 
 
 class _BannedWorkerReference(RuntimeError):
@@ -1148,7 +1159,7 @@ class _SlotExecuteTransform(_WorkerTransformBase):
 
         sample = self._read_source_record(global_record_index)
         if _IN_GRAIN_WORKER:
-            _check_worker_banned_modules()
+            _check_worker_isolation()
 
         sample = _apply_host_transforms(
             sample,
@@ -1165,7 +1176,7 @@ class _SlotExecuteTransform(_WorkerTransformBase):
             split_name=self._split_name,
         )
         if _IN_GRAIN_WORKER:
-            _check_worker_banned_modules()
+            _check_worker_isolation()
         metadata = sample.get("metadata")
         if (
             self._metadata_mode == "numeric_only"
@@ -1373,7 +1384,7 @@ class _CanonicalRecordTransform(_WorkerTransformBase):
         idx = int(index)
         sample = self._read_source_record(idx)
         if _IN_GRAIN_WORKER:
-            _check_worker_banned_modules()
+            _check_worker_isolation()
 
         sample = _apply_host_transforms(
             sample,
@@ -1390,7 +1401,7 @@ class _CanonicalRecordTransform(_WorkerTransformBase):
             split_name=self._split_name,
         )
         if _IN_GRAIN_WORKER:
-            _check_worker_banned_modules()
+            _check_worker_isolation()
         if self._use_shared_memory:
             return _ensure_large_arrays_contiguous(sample)
         return sample

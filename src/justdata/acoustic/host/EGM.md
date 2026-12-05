@@ -104,7 +104,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 - **Header Rate Wins, Then Fallbacks**: Encoded bytes, paths, and `{bytes, path}` payloads decode with a fallback rate
   used only when the container declares none: the payload's own rate, then its `"fallback_sample_rate"`, then the
   record's sample-rate field (`_decode_or_get_waveform(record_sample_rate=...)`, `AudioDecoder.decode_payload`,
-  `DecodeAudioTransform`'s path branch). A declared rate that contradicts the decoded header raises `ValueError`.
+  `DecodeAudioTransform`). A declared payload or record rate that contradicts the decoded header raises `ValueError`
+  (`AudioDecoder.decode_payload`'s `fallback_sample_rate` argument is a fallback, not a declaration). After a PyAV seek,
+  every frame must carry a timestamp.
 - **Static Batching & STFT Safety**:
   - `AudioEvalViewsTransform` and default `SegmentWaveformTransform(allow_sliding=False)` (as compiled by `AudioPreset`)
     reject `sliding` / `duration_policy="sliding_windows"` in static batched pipelines (direct host-level sliding

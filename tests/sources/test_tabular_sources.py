@@ -179,6 +179,12 @@ def test_from_folder_explicit_classes(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unique"):
         from_folder(tmp_path, classes=["a", "a", "b"])
 
+    flat = tmp_path / "flat"
+    _touch(flat / "3.png")
+    for layout in ("auto", "unlabeled"):
+        with pytest.raises(ValueError, match="'unlabeled' layout"):
+            from_folder(flat, layout=layout, classes=["a"])
+
 
 def test_from_folder_symlink_guards(tmp_path: Path) -> None:
     root = tmp_path / "root"
@@ -417,6 +423,19 @@ def test_from_manifest_digest_tracks_content_not_location(tmp_path: Path) -> Non
     (tmp_path / "b" / "m.csv").write_text("path,value\nx.png,2\n")
     assert from_manifest(tmp_path / "b" / "m.csv").source_digest() != (
         first.source_digest()
+    )
+    # The same manifest resolved against another base_dir serves other files; the
+    # base is hashed relative to the manifest, so it stays mount-independent.
+    for name in ("a", "b"):
+        (tmp_path / name / "media").mkdir()
+    rebased = from_manifest(tmp_path / "a" / "m.csv", base_dir=tmp_path / "a" / "media")
+    assert rebased.source_digest() != first.source_digest()
+    (tmp_path / "b" / "m.csv").write_text("path,value\nx.png,1\n")
+    assert (
+        rebased.source_digest()
+        == from_manifest(
+            tmp_path / "b" / "m.csv", base_dir=tmp_path / "b" / "media"
+        ).source_digest()
     )
 
 

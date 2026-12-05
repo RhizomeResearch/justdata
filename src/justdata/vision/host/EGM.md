@@ -14,8 +14,9 @@ and benchmark catalog record sources (Zenodo, WILDS).
   importing `justdata.vision.host` or any submodule (such as `sources.zenodo`) avoids eagerly loading Pillow or OpenCV.
 - **Bounded Decoding (`decode.py`)**:
   - Bomb guards `[decode.py:MAX_IMAGE_BYTES]` (`256 MiB`), `[decode.py:MAX_IMAGE_DIM]` (`32_768`),
-    `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`), and validators `[decode.py:validate_image_dimensions]`,
-    `[decode.py:validate_image_bytes]`, `[decode.py:validate_image_file]`.
+    `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`; `max_bytes`/`max_dim`/`max_pixels` arguments may only tighten them),
+    and validators `[decode.py:validate_image_dimensions]`, `[decode.py:validate_image_bytes]`,
+    `[decode.py:validate_image_file]`.
   - Decoders `[decode.py:normalize_rgb_array]`, `[decode.py:decode_rgb_bytes]`, `[decode.py:decode_rgb_file]`,
     `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`,
     `[decode.py:decode_panoptic_mask_payload]`, and `HostTransform` `[decode.py:DecodeVisionImage]` (default

@@ -266,11 +266,13 @@ def test_collect_backend_versions_raises_when_core_backend_metadata_is_missing(
 @pytest.mark.parametrize(
     "core_key", ["python", "grain", "numpy", "jax", "pyarrow", "justdata"]
 )
-def test_collect_backend_versions_rejects_extra_shadowing_core_key(
+def test_collect_backend_versions_rejects_extra_contradicting_core_key(
     core_key: str,
 ) -> None:
     with pytest.raises(ValueError, match=core_key):
         collect_backend_versions({core_key: "0"})
+    core = collect_backend_versions()
+    assert collect_backend_versions({core_key: core[core_key]}) == core
 
 
 class _VersionedSource(InMemoryRecordSource):

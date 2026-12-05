@@ -31,8 +31,26 @@ def _on_timeout(signum: int, frame: Any) -> None:
     raise TimeoutError(f"live source test exceeded {TIMEOUT_SECONDS} s")
 
 
+def _tree_bytes(root: Path) -> int:
+    return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_hf_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    # Hub files land under HF_HOME, not the dataset cache_dir; keep them in a temporary
+    # directory so the cache cap below counts them. Set before datasets is imported.
+    home = tmp_path_factory.mktemp("hf_home")
+    patch = pytest.MonkeyPatch()
+    patch.setenv("HF_HOME", os.fspath(home))
+    try:
+        yield home
+    finally:
+        patch.undo()
+
+
 @pytest.fixture(autouse=True)
-def _bounded_live_run(tmp_path: Path) -> Iterator[Path]:
+def _bounded_live_run(tmp_path: Path, _isolated_hf_home: Path) -> Iterator[Path]:
+    hub_before = _tree_bytes(_isolated_hf_home)
     previous_timeout = socket.getdefaulttimeout()
     previous_handler = signal.signal(signal.SIGALRM, _on_timeout)
     socket.setdefaulttimeout(TIMEOUT_SECONDS)
@@ -43,7 +61,7 @@ def _bounded_live_run(tmp_path: Path) -> Iterator[Path]:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous_handler)
         socket.setdefaulttimeout(previous_timeout)
-    used = sum(p.stat().st_size for p in tmp_path.rglob("*") if p.is_file())
+    used = _tree_bytes(tmp_path) + _tree_bytes(_isolated_hf_home) - hub_before
     assert used <= MAX_CACHE_BYTES, f"live cache used {used} bytes"
 
 

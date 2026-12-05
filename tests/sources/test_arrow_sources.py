@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
+import copy
 import json
 import multiprocessing
 import os
@@ -290,6 +291,38 @@ def test_rejects_streams_corrupt_files_and_schema_drift(tmp_path: Path) -> None:
         from_arrow(reserved)
 
 
+def test_cross_shard_schemas_ignore_nested_nullability_and_metadata(
+    tmp_path: Path,
+) -> None:
+    def _shard(name: str, nullable: bool, meta: dict[bytes, bytes] | None) -> Path:
+        item = pa.field("item", pa.int64(), nullable=nullable, metadata=meta)
+        point = pa.struct([pa.field("x", pa.float32(), nullable=nullable)])
+        schema = pa.schema(
+            [
+                ("example_id", pa.string()),
+                ("ids", pa.list_(item)),
+                ("point", point),
+                ("tags", pa.map_(pa.string(), pa.list_(item))),
+            ]
+        )
+        batch = pa.record_batch(
+            [
+                pa.array(["a"]),
+                pa.array([[1, 2]], type=schema.field("ids").type),
+                pa.array([{"x": 1.0}], type=point),
+                pa.array([[("k", [3])]], type=schema.field("tags").type),
+            ],
+            schema=schema,
+        )
+        return _write_ipc(tmp_path / name, schema, [batch])
+
+    strict = _shard("strict.arrow", nullable=False, meta={b"k": b"v"})
+    loose = _shard("loose.arrow", nullable=True, meta=None)
+    source = from_arrow([strict, loose])
+    assert len(source) == 2
+    assert source[1]["ids"].tolist() == [1, 2]
+
+
 def test_redirects_v2_stores_and_rejects_v1_artifacts(tmp_path: Path) -> None:
     store = tmp_path / "store"
     _write_shard(store / RECORDS_FILE, [2])
@@ -505,6 +538,49 @@ def test_read_errors_name_the_shard(tmp_path: Path) -> None:
     # Streaming metadata names the shard too (and the first row it could not read).
     with pytest.raises(RuntimeError, match=r"b\.arrow.*shard 1, local row 0"):
         list(source.iter_metadata_batches(["example_id"]))
+
+
+def test_close_is_final_for_metadata_free_reads_and_copies(tmp_path: Path) -> None:
+    schema = pa.schema([("x", pa.int64())])
+    path = _write_ipc(
+        tmp_path / "bare.arrow",
+        schema,
+        [pa.record_batch([pa.array([1, 2])], schema=schema)],
+    )
+    source = from_arrow(path)
+    clone = pickle.loads(pickle.dumps(source))
+    source.close()
+    assert clone[0]["x"] == 1
+    for closed in (source, pickle.loads(pickle.dumps(source)), copy.copy(source)):
+        with pytest.raises(RuntimeError, match="closed"):
+            closed.get_record_metadata(0)
+        with pytest.raises(RuntimeError, match="closed"):
+            closed[0]
+    bare = from_arrow(path, metadata_columns=[], drop_unmapped=True)
+    bare.source.close()  # type: ignore[union-attr]
+    with pytest.raises(RuntimeError, match="closed"):
+        bare[0]
+
+
+def test_metadata_decode_errors_name_the_shard_and_failing_row(tmp_path: Path) -> None:
+    schema = pa.schema([("x", pa.int64()), ("tag", pa.binary())])
+
+    def _shard(name: str, tags: list[bytes]) -> Path:
+        batch = pa.record_batch(
+            [pa.array(range(len(tags))), pa.array(tags, pa.binary())], schema=schema
+        )
+        return _write_ipc(tmp_path / name, schema, [batch])
+
+    first = _shard("a.arrow", [b"ok", b"ok"])
+    second = _shard("b.arrow", [b"ok", b"ok", b"\xff\xfe"])
+    source = from_arrow([first, second], metadata_columns=["tag"])
+    for read in (source.get_record_metadata, source.__getitem__):
+        with pytest.raises(
+            RuntimeError, match=r"b\.arrow.*shard 1, local row 2.*not valid UTF-8"
+        ):
+            read(4)
+    with pytest.raises(RuntimeError, match=r"b\.arrow.*shard 1, local row 2"):
+        list(source.iter_metadata_batches(["tag"]))
 
 
 def test_digest_is_portable_and_stat_assets_tracks_mtime(

@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 from justdata.core.protocols import RecordSource, get_source_provenance
+from justdata.core.sources import get_source_loader
 from justdata.sources import ProjectedRecordSource, TFDSRecordSource, from_tfds
 import justdata.sources.tfds as tfds_module
 
@@ -430,6 +431,7 @@ def test_metadata_columns_read_scalar_features(
         (["missing"], "not found"),
         ({"row_id": "label"}, "derived by the loader"),
         ({"split": "label"}, "derived by the loader"),
+        ({"metadata": "label"}, "derived by the loader"),
         ({"c": ""}, "non-empty"),
     ):
         with pytest.raises(ValueError, match=match):
@@ -539,6 +541,59 @@ def test_from_tfds_hides_accelerators_even_when_construction_fails(
     with pytest.raises(ValueError, match="no split 'missing'"):
         from_tfds(builder.data_dir, split="missing")
     assert hidden == ["GPU", "TPU"]
+
+
+def test_from_tfds_hides_accelerators_once_when_opening_fails(
+    fake_tfds: _FakeTFDS,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    def _initialized(devices: Any, kind: str) -> None:
+        calls.append(kind)
+        raise RuntimeError("Visible devices cannot be modified after being initialized")
+
+    def _open_after_importing_tensorflow(path: str) -> Any:
+        tensorflow = types.ModuleType("tensorflow")
+        tensorflow.config = types.SimpleNamespace(set_visible_devices=_initialized)
+        sys.modules["tensorflow"] = tensorflow
+        raise OSError("corrupt dataset_info.json")
+
+    monkeypatch.delitem(sys.modules, "tensorflow", raising=False)
+    monkeypatch.setattr(
+        sys.modules["tensorflow_datasets"],
+        "builder_from_directory",
+        _open_after_importing_tensorflow,
+    )
+    try:
+        with caplog.at_level("WARNING", logger=tfds_module.__name__):
+            with pytest.raises(OSError, match="corrupt"):
+                from_tfds(tmp_path, split="train")
+    finally:
+        sys.modules.pop("tensorflow", None)
+    assert calls == ["GPU", "TPU"]
+    warnings = [r for r in caplog.records if "stay visible" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "GPU/TPU" in warnings[0].getMessage()
+
+
+def test_tfds_uri_resolves_names_under_data_dir_not_the_working_directory(
+    fake_tfds: _FakeTFDS, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_media_builder(fake_tfds, tmp_path)
+    (tmp_path / "speech").mkdir(exist_ok=True)
+    monkeypatch.chdir(tmp_path)
+
+    (source,) = get_source_loader("tfds:speech")(
+        "tfds:speech", ["train"], data_dir="cache"
+    )
+    assert len(source) == 3
+    assert fake_tfds.from_directory_calls == []
+    assert fake_tfds.from_files_calls == [
+        ("speech", {"data_dir": os.fspath(Path("cache") / "tfds")})
+    ]
 
 
 def test_from_tfds_requires_array_record_before_opening(

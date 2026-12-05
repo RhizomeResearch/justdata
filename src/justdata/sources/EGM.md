@@ -19,14 +19,15 @@ decoding.
   field, so nested numeric lists keep their dtypes). Zero-column inputs raise `ValueError`.
   - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
     `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
-    when `split` is set, or sorted class directories.
+    when `split` is set, or sorted class directories (`classes` on a tree resolving to `"unlabeled"` raises).
   - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns and JSONL via
     streaming `json.loads` with a deterministic type-promotion lattice; path columns (explicit or inferred from
     `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir` (default: the manifest's directory);
     nested-object cells are rejected, and a `split` no row carries raises `ValueError` listing the available splits.
 - `[arrow.py:from_arrow]`, `[arrow.py:ArrowIPCRecordSource]` — Uncompressed Arrow IPC file shards (path, sorted glob, or
   sequence) indexed once at construction; records read through a per-process LRU handle pool (`max_open_shards`,
-  `pa.memory_map` or `OSFile` with `mmap=False`); `release_handles()` / `close()`.
+  `pa.memory_map` or `OSFile` with `mmap=False`); `release_handles()` / `close()` (final, surviving pickle and copy).
+  Cross-shard schemas compare names and types with nullability and field metadata ignored at every nesting depth.
 - `[wrapping.py:wrap]`, `[wrapping.py:WrappedRecordSource]` — Adapt any `__len__`/`__getitem__` object via `keys`, a
   picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata; duck-typed CPU tensors
   become NumPy arrays.
@@ -39,11 +40,12 @@ decoding.
   `<data_dir>/hf`) with every decodable feature recursively cast to `decode=False`; metadata reads Arrow through the
   active `_indices` mapping.
 - `[tfds.py:from_tfds]`, `[tfds.py:TFDSRecordSource]` — Prepared TFDS ArrayRecord split by name (under `data_dir`) or
-  builder directory; `SkipDecoding` for `Image`; `Audio` follows its public `lazy_decode` flag: kept files become
-  `{"bytes", "fallback_sample_rate"}` and PCM decoded at preparation becomes `{"array", "sampling_rate"}`. Records are
-  read by `[tfds.py:_ExampleReader]` (`array_record` + `deserialize_example_np`) over
-  `[tfds.py:_stand_in_features_json]`, whose `Audio` nodes are the plain tensors they are stored as, so reads need no
-  TensorFlow and never reopen the builder.
+  builder directory (the `tfds:` loader resolves names only, via `[tfds.py:_open_tfds_leaf]`, so a same-named working
+  directory folder never shadows `<data_dir>/tfds`); `SkipDecoding` for `Image`; `Audio` follows its public
+  `lazy_decode` flag: kept files become `{"bytes", "fallback_sample_rate"}` and PCM decoded at preparation becomes
+  `{"array", "sampling_rate"}`. Records are read by `[tfds.py:_ExampleReader]` (`array_record` +
+  `deserialize_example_np`) over `[tfds.py:_stand_in_features_json]`, whose `Audio` nodes are the plain tensors they are
+  stored as, so reads need no TensorFlow and never reopen the builder.
 - `[uris.py:register_builtin_uri_loaders]` — Registers `hf:` (`?config=`, `?revision=`; other options fail with
   `from_hf(..., columns=...)` guidance) and `tfds:` loaders with `exist_ok=True`; called on import of
   `justdata.sources`, `justdata.vision`, `justdata.acoustic`, and `justdata.jax.loader` (registration imports no
@@ -78,15 +80,17 @@ decoding.
   `"verified"`; `from_arrow_table` is `"unverified"` without a non-empty `fingerprint` (`"user_fingerprint"` with one).
   `wrap` is `"user_fingerprint"` with `fingerprint`, otherwise inherits a wrapped `RecordSource`'s mode unless an
   `adapter`/`metadata_fn` makes it `"unverified"`; projections inherit their child's mode. Digests exclude host-local
-  roots (relative keys, manifest bytes, Arrow footers; records/columns hash path cells relative to `base_dir`, else the
-  working directory at construction; TFDS omits `data_dir`); structural digests are memoized and `stat_assets=True`
-  re-stats files on every call. Both stream table cells in 4,096-row batches. `describe_source()` hooks read provenance
-  through `get_source_provenance`, so the loader's per-setup memo covers them.
+  roots (relative keys, manifest bytes plus `base_dir` relative to the manifest, Arrow footers; records/columns hash
+  path cells relative to `base_dir`, else the working directory at construction; TFDS omits `data_dir`); structural
+  digests are memoized and `stat_assets=True` re-stats files on every call. Both stream table cells in 4,096-row
+  batches. `describe_source()` hooks read provenance through `get_source_provenance`, so the loader's per-setup memo
+  covers them.
 - **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
   streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
   (`StorageError("unsupported_v1_format")`) are rejected; `mmap=False` with `drop_unmapped=True` reads only mapped
-  payload and metadata columns. Arrow read failures, from `__getitem__`, `get_record_metadata`, or streamed
-  `iter_metadata_batches`, raise `RuntimeError` naming the shard path, shard index, and local row.
+  payload and metadata columns. Arrow read and metadata-decode failures, from `__getitem__`, `get_record_metadata`, or
+  streamed `iter_metadata_batches`, raise `RuntimeError` naming the shard path, shard index, and local row (the failing
+  row for decode errors).
 - **Undecoded Media**: HF media features are always `decode=False` (zero `torchcodec`); custom-formatted, transform-
   wrapped, column-subsetted, streaming, and `DatasetDict` inputs are rejected. TFDS `int64` PCM is range-checked into
   `int16`; other non-native PCM dtypes raise `ValueError`; kept (`lazy_decode=True`) audio that does not read as bytes

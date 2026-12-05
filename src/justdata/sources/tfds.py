@@ -205,15 +205,18 @@ def _hide_accelerators_from_tensorflow() -> None:
     tf = sys.modules.get("tensorflow")
     if tf is None:
         return
+    visible: list[str] = []
     for device_type in ("GPU", "TPU"):
         try:
             tf.config.set_visible_devices([], device_type)
         except RuntimeError:
-            logger.warning(
-                "TensorFlow was initialized before from_tfds ran, so its %s devices "
-                "stay visible and it may hold accelerator memory that JAX needs.",
-                device_type,
-            )
+            visible.append(device_type)
+    if visible:
+        logger.warning(
+            "TensorFlow was initialized before from_tfds ran, so its %s devices "
+            "stay visible and it may hold accelerator memory that JAX needs.",
+            "/".join(visible),
+        )
 
 
 def _build_decoders(tree: Any, tfds: Any) -> Any:
@@ -333,7 +336,11 @@ def _resolve_tfds_metadata(
             raise ValueError(
                 f"{label}: metadata_columns names must be non-empty strings."
             )
-        if target in RESERVED_METADATA_KEYS or target in IDENTITY_METADATA_KEYS:
+        if (
+            target in RESERVED_METADATA_KEYS
+            or target in IDENTITY_METADATA_KEYS
+            or target == METADATA_KEY
+        ):
             raise ValueError(
                 f"{label}: metadata key {target!r} is derived by the loader or source; "
                 "map the feature to another name."
@@ -580,25 +587,13 @@ def from_tfds(
     ``ArrayRecordDataSource`` objects go through ``wrap(...)`` instead. Returns the
     leaf, or ``project(leaf, ...)`` when projection kwargs are given.
     """
-    if split is None:
-        raise ValueError("from_tfds requires split=..., e.g. split='train'.")
-    require_str(split, name="split", allow_empty=False)
-    tfds = _import_tfds()
-    try:
-        builder = _open_builder(dataset_or_dir, data_dir, tfds)
-    except ModuleNotFoundError as exc:
-        if exc.name != "tensorflow":
-            raise
-        raise ImportError(
-            "TFDS needs TensorFlow to restore this dataset's features (Audio, for "
-            "example); install it with pip install 'justdata[tfds-audio]', which adds a "
-            "CPU-only TensorFlow used only while opening the dataset."
-        ) from exc
-    leaf = TFDSRecordSource(
-        builder,
+    leaf = _open_tfds_leaf(
+        dataset_or_dir,
         split=split,
+        data_dir=data_dir,
         dataset_name=dataset_name,
         metadata_columns=metadata_columns,
+        by_name=False,
     )
     return maybe_project(
         leaf,
@@ -608,11 +603,59 @@ def from_tfds(
     )
 
 
+def _open_tfds_leaf(
+    dataset_or_dir: str | os.PathLike[str],
+    *,
+    split: str,
+    data_dir: str | os.PathLike[str] | None,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    by_name: bool,
+) -> TFDSRecordSource:
+    """Open the builder and its leaf; ``by_name`` resolves strings only under ``data_dir``.
+
+    The ``tfds:`` catalog passes ``by_name=True`` so a same-named folder in the working
+    directory never shadows the dataset prepared under ``<data_dir>/tfds``.
+    """
+    if split is None:
+        raise ValueError("from_tfds requires split=..., e.g. split='train'.")
+    require_str(split, name="split", allow_empty=False)
+    tfds = _import_tfds()
+    try:
+        builder = _open_builder(dataset_or_dir, data_dir, tfds, by_name=by_name)
+    except ModuleNotFoundError as exc:
+        _hide_accelerators_from_tensorflow()
+        if exc.name != "tensorflow":
+            raise
+        raise ImportError(
+            "TFDS needs TensorFlow to restore this dataset's features (Audio, for "
+            "example); install it with pip install 'justdata[tfds-audio]', which adds a "
+            "CPU-only TensorFlow used only while opening the dataset."
+        ) from exc
+    except BaseException:
+        # Opening may have imported TensorFlow before failing; TFDSRecordSource never
+        # runs then, so hide its accelerators here.
+        _hide_accelerators_from_tensorflow()
+        raise
+    return TFDSRecordSource(
+        builder,
+        split=split,
+        dataset_name=dataset_name,
+        metadata_columns=metadata_columns,
+    )
+
+
 def _open_builder(
-    dataset_or_dir: Any, data_dir: str | os.PathLike[str] | None, tfds: Any
+    dataset_or_dir: Any,
+    data_dir: str | os.PathLike[str] | None,
+    tfds: Any,
+    *,
+    by_name: bool,
 ) -> Any:
     if isinstance(dataset_or_dir, os.PathLike) or (
-        isinstance(dataset_or_dir, str) and Path(dataset_or_dir).expanduser().is_dir()
+        not by_name
+        and isinstance(dataset_or_dir, str)
+        and Path(dataset_or_dir).expanduser().is_dir()
     ):
         directory = Path(os.fspath(dataset_or_dir)).expanduser()
         if not directory.exists():

@@ -221,8 +221,45 @@ def _index_shard(path: Path, mmap: bool) -> tuple[pa.Schema, list[int]]:
     return schema, counts
 
 
+def _without_nested_field_flags(data_type: pa.DataType) -> pa.DataType:
+    """Rebuild nested types with nullable, metadata-free child fields."""
+    if pa.types.is_struct(data_type):
+        return pa.struct(
+            [
+                pa.field(child.name, _without_nested_field_flags(child.type))
+                for child in (data_type.field(i) for i in range(data_type.num_fields))
+            ]
+        )
+    if pa.types.is_map(data_type):
+        return pa.map_(
+            _without_nested_field_flags(data_type.key_type),
+            _without_nested_field_flags(data_type.item_type),
+            data_type.keys_sorted,
+        )
+    if pa.types.is_fixed_size_list(data_type):
+        return pa.list_(
+            _without_nested_field_flags(data_type.value_type), data_type.list_size
+        )
+    if pa.types.is_large_list(data_type):
+        return pa.large_list(_without_nested_field_flags(data_type.value_type))
+    if pa.types.is_list(data_type):
+        return pa.list_(_without_nested_field_flags(data_type.value_type))
+    return data_type
+
+
+def _first_undecodable_row(column: pa.Array, *, name: str) -> int:
+    """Locate the row a whole-column metadata decode rejected (error path only)."""
+    for row in range(len(column)):
+        try:
+            metadata_cell_value(column, row, name=name)
+        except ValueError:
+            return row
+    return 0
+
+
 def _schema_signature(schema: pa.Schema) -> list[tuple[str, pa.DataType]]:
-    return [(field.name, field.type) for field in schema]
+    # Nullability and field metadata are ignored at every depth, not just top level.
+    return [(field.name, _without_nested_field_flags(field.type)) for field in schema]
 
 
 class ArrowIPCRecordSource:
@@ -374,15 +411,17 @@ class ArrowIPCRecordSource:
             "_pool_pid",
             "_cached_key",
             "_cached_batch",
-            "_closed",
             "_finalizer",
         ):
             state.pop(key, None)
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
+        # close() is final, so a pickled or copied closed source stays closed.
+        closed = bool(state.pop("_closed", False))
         self.__dict__.update(state)
         self._init_runtime()
+        self._closed = closed
 
     def _with_included_fields(self, fields: tuple[int, ...]) -> ArrowIPCRecordSource:
         # copy.copy round-trips __getstate__/__setstate__, so the clone gets fresh handles.
@@ -450,6 +489,11 @@ class ArrowIPCRecordSource:
             evicted.close()
         return reader
 
+    def _check_open(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ArrowIPCRecordSource is closed.")
+
     def _batch(self, shard: int, batch_idx: int, metadata_only: bool) -> pa.RecordBatch:
         effective = metadata_only and not self._mmap
         key = (shard, batch_idx, effective)
@@ -490,11 +534,12 @@ class ArrowIPCRecordSource:
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         idx, shard, batch_idx, local = self._locate(index)
         if not self._metadata_fields:
+            self._check_open()
             return self._metadata_from_batch(None, local, idx, shard)
         try:
             batch = self._batch(shard, batch_idx, metadata_only=True)
             return self._metadata_from_batch(batch, local, idx, shard)
-        except (pa.ArrowException, OSError) as exc:
+        except (pa.ArrowException, OSError, ValueError) as exc:
             raise self._read_error(exc, shard, idx) from exc
 
     def __getitem__(self, index: int) -> dict[str, Any]:
@@ -509,7 +554,7 @@ class ArrowIPCRecordSource:
             }
             # Payload batches always carry the metadata columns (pruned reads include them).
             record[METADATA_KEY] = self._metadata_from_batch(batch, local, idx, shard)
-        except (pa.ArrowException, OSError) as exc:
+        except (pa.ArrowException, OSError, ValueError) as exc:
             raise self._read_error(exc, shard, idx) from exc
         return record
 
@@ -604,11 +649,12 @@ class ArrowIPCRecordSource:
                 arrays.append(example_id_column(start, num_rows, ids))
             else:
                 assert batch is not None
-                arrays.append(
-                    metadata_batch_column(
-                        batch.column(sources[name]), name=sources[name]
-                    )
-                )
+                column = batch.column(sources[name])
+                try:
+                    arrays.append(metadata_batch_column(column, name=sources[name]))
+                except ValueError as exc:
+                    row = _first_undecodable_row(column, name=sources[name])
+                    raise self._read_error(exc, shard, start + row) from exc
         if not arrays:
             return pa.record_batch({"_": pa.nulls(num_rows)}).select([])
         return pa.RecordBatch.from_arrays(arrays, names=requested)

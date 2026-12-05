@@ -605,6 +605,11 @@ def from_folder(
         )
 
     labeled = resolved_layout == "class_folders"
+    if class_list is not None and not labeled:
+        raise ValueError(
+            f"classes was given but {os.fspath(scan_root)!r} resolved to the "
+            "'unlabeled' layout; drop classes or use layout='class_folders'."
+        )
     class_to_index: dict[str, int] = {}
     if labeled:
         found_classes = {parts[0] for parts in files}
@@ -1043,6 +1048,7 @@ def from_manifest(
         stat_assets=stat_assets,
         digest_header={
             "manifest_sha256": _file_sha256(manifest_path),
+            "base_dir": _manifest_relative_base(base, manifest_path),
             "format": fmt,
             "split_column": split_column,
             "path_columns": resolved_paths,
@@ -1057,6 +1063,15 @@ def from_manifest(
         class_to_index=class_to_index,
         drop_unmapped=drop_unmapped,
     )
+
+
+def _manifest_relative_base(base: Path, manifest_path: Path) -> str:
+    """``base`` relative to the manifest directory, so the digest is mount-independent."""
+    try:
+        return Path(os.path.relpath(base, manifest_path.parent)).as_posix()
+    except ValueError:
+        # Windows paths on different drives have no relative form.
+        return base.as_posix()
 
 
 def _arrow_column(name: str, values: Any) -> pa.Array | pa.ChunkedArray:

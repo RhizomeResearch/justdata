@@ -9,6 +9,9 @@ test:
   variables:
     # Enable flakes & the nix-command interface required by devenv
     NIX_CONFIG: "accept-flake-config = true\nexperimental-features = nix-command flakes"
+    # The default suite runs the HF source tests on local fixtures; it must never reach the Hub.
+    HF_HUB_OFFLINE: "1"
+    HF_DATASETS_OFFLINE: "1"
   before_script:
     - git config --global --add safe.directory $CI_PROJECT_DIR
     # devenv 2.4.0. Keep the CLI in step with the devenv input in devenv.lock: an older CLI

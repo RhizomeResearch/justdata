@@ -17,7 +17,7 @@ from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
 from justdata.core.cache import CachePolicy
 from justdata.core.engine import HostWorkerError
 from justdata.core.metadata import MetadataSidecar
-from justdata.core.protocols import ArraySpec, BatchSchema
+from justdata.core.protocols import ArraySpec, BatchSchema, get_source_provenance
 from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
 from justdata.core.specs import (
     HostStage,
@@ -398,6 +398,13 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
 
     assert len(bundles) == 2
     assert len(spec.calls) == 1
+    store_provenance = get_source_provenance(bundles[0]._source)
+    for bundle in bundles:
+        recorded = bundle.config.to_dict()["source"]
+        assert recorded["provenance"] == store_provenance.mode == "verified"
+        assert recorded["source_digest"] == store_provenance.digest
+        assert recorded["source_digest"] != _base_source(2).source_digest()
+        assert recorded["descriptors"][0]["kind"] == "InMemoryRecordSource"
     assert len(bundles[0].device_transform.ops) == 0
     assert len(bundles[1].device_transform.ops) == 0
 

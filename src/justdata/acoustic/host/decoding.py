@@ -83,6 +83,23 @@ def _first_not_none(mapping: Mapping[str, Any], *keys: str, default: Any = None)
     return default
 
 
+def _is_encoded_payload(payload: Any) -> bool:
+    return isinstance(payload, (bytes, bytearray, memoryview, str, os.PathLike)) or (
+        isinstance(payload, Mapping)
+        and (payload.get("bytes") is not None or payload.get("path") is not None)
+    )
+
+
+def _reject_contradicting_rate(declared: Any, decoded: Any, *, source: str) -> None:
+    # The decoded rate is the container header's when it has one, so a declared rate
+    # that disagrees would mislabel the samples.
+    if declared is not None and int(declared) != int(decoded):
+        raise ValueError(
+            f"{source} declares sample rate {int(declared)}, which contradicts the "
+            f"decoded audio header sample rate {int(decoded)}."
+        )
+
+
 def _import_soundfile() -> Any:
     try:
         import soundfile as sf
@@ -387,8 +404,9 @@ def _decode_av_window(
             )
             seeked = True
         # Without timestamps, frames are positioned by a running sample counter, which
-        # is only anchored when decoding starts at the beginning of the stream.
-        position: int | None = None if seeked else 0
+        # is only anchored when decoding starts at the beginning of the stream; after a
+        # seek, every frame must carry its own timestamp.
+        position = 0
         sample_rate = 0
         done = False
         # demux(stream) yields only the selected stream's packets; others are dropped.
@@ -407,7 +425,7 @@ def _decode_av_window(
                 if frame.pts is not None and frame.time_base is not None:
                     frame_seconds = float(frame.pts * frame.time_base) - stream_origin
                     frame_start = int(round(frame_seconds * sample_rate))
-                elif position is not None:
+                elif not seeked:
                     frame_start = position
                 else:
                     raise ValueError(
@@ -735,8 +753,10 @@ class AudioDecoder:
     ) -> tuple[np.ndarray, np.int32]:
         """Decode bytes, file paths, HF ``Audio(decode=False)`` dicts, or raw arrays.
 
-        ``fallback_sample_rate`` (or a mapping's own ``"fallback_sample_rate"``) applies
-        only when an encoded container exposes no rate of its own.
+        When an encoded container exposes no rate of its own, a mapping's declared
+        ``"sampling_rate"`` / ``"sample_rate"`` applies, then its
+        ``"fallback_sample_rate"``, then ``fallback_sample_rate``. A declared mapping
+        rate that contradicts the container header raises ``ValueError``.
         """
         if isinstance(payload, (bytes, bytearray, memoryview)):
             return self.decode_bytes(
@@ -756,26 +776,34 @@ class AudioDecoder:
             raw_bytes = payload.get("bytes")
             raw_path = payload.get("path")
             hint = format_hint or (Path(str(raw_path)).suffix if raw_path else None)
+            declared_sr = _first_not_none(payload, "sampling_rate", SAMPLE_RATE)
             encoded_fallback = _first_not_none(
-                payload, FALLBACK_SAMPLE_RATE, default=fallback_sample_rate
+                payload,
+                "sampling_rate",
+                SAMPLE_RATE,
+                FALLBACK_SAMPLE_RATE,
+                default=fallback_sample_rate,
             )
-            if raw_bytes is not None:
-                return self.decode_bytes(
-                    raw_bytes,
-                    format_hint=hint,
-                    fallback_sample_rate=encoded_fallback,
-                    source=source,
-                )
-            if (
+            if raw_bytes is not None or (
                 raw_path is not None
                 and payload.get("array") is None
                 and payload.get(WAVEFORM) is None
             ):
-                return self.decode_file(
-                    raw_path,
-                    format_hint=hint,
-                    fallback_sample_rate=encoded_fallback,
-                )
+                if raw_bytes is not None:
+                    waveform, decoded_sr = self.decode_bytes(
+                        raw_bytes,
+                        format_hint=hint,
+                        fallback_sample_rate=encoded_fallback,
+                        source=source,
+                    )
+                else:
+                    waveform, decoded_sr = self.decode_file(
+                        raw_path,
+                        format_hint=hint,
+                        fallback_sample_rate=encoded_fallback,
+                    )
+                _reject_contradicting_rate(declared_sr, decoded_sr, source=source)
+                return waveform, decoded_sr
             array = _first_not_none(payload, "array", WAVEFORM)
             sr = _first_not_none(
                 payload, "sampling_rate", SAMPLE_RATE, default=fallback_sample_rate
@@ -964,24 +992,31 @@ class DecodeAudioTransform:
             allow_ffmpeg=self.allow_ffmpeg,
         )
         fallback_sr = _first_not_none(sample, self.sample_rate_key, "sampling_rate")
-        if self.output_key in sample and sample[self.output_key] is not None:
+        payload_key = next(
+            (
+                key
+                for key in (self.output_key, self.audio_key)
+                if sample.get(key) is not None
+            ),
+            None,
+        )
+        if payload_key is not None:
+            payload = sample[payload_key]
             waveform, sample_rate = decoder.decode_payload(
-                sample[self.output_key],
+                payload,
                 fallback_sample_rate=fallback_sr,
                 format_hint=self.format_hint,
+                source=payload_key,
             )
-        elif self.audio_key in sample and sample[self.audio_key] is not None:
-            waveform, sample_rate = decoder.decode_payload(
-                sample[self.audio_key],
-                fallback_sample_rate=fallback_sr,
-                format_hint=self.format_hint,
-            )
+            if _is_encoded_payload(payload):
+                _reject_contradicting_rate(fallback_sr, sample_rate, source="sample")
         elif self.path_key in sample and sample[self.path_key] is not None:
             waveform, sample_rate = decoder.decode_file(
                 sample[self.path_key],
                 format_hint=self.format_hint,
                 fallback_sample_rate=fallback_sr,
             )
+            _reject_contradicting_rate(fallback_sr, sample_rate, source="sample")
         else:
             raise ValueError(
                 f"Sample must contain '{self.output_key}', '{self.audio_key}', "

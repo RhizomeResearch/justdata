@@ -56,15 +56,18 @@ def _resolve_limits(
     max_dim: int | None,
     max_pixels: int | None,
 ) -> tuple[int, int, int]:
-    limit_bytes = _MAX_IMAGE_BYTES if max_bytes is None else int(max_bytes)
-    limit_dim = _MAX_IMAGE_DIM if max_dim is None else int(max_dim)
-    limit_pixels = _MAX_IMAGE_PIXELS if max_pixels is None else int(max_pixels)
-    if limit_bytes <= 0:
-        raise ValueError(f"max_bytes must be positive; got {limit_bytes}.")
-    if limit_dim <= 0:
-        raise ValueError(f"max_dim must be positive; got {limit_dim}.")
-    if limit_pixels <= 0:
-        raise ValueError(f"max_pixels must be positive; got {limit_pixels}.")
+    # Callers may tighten the untrusted-input caps but never raise them.
+    resolved: list[int] = []
+    for name, value, cap in (
+        ("max_bytes", max_bytes, _MAX_IMAGE_BYTES),
+        ("max_dim", max_dim, _MAX_IMAGE_DIM),
+        ("max_pixels", max_pixels, _MAX_IMAGE_PIXELS),
+    ):
+        limit = cap if value is None else int(value)
+        if not 0 < limit <= cap:
+            raise ValueError(f"{name} must be in [1, {cap}]; got {limit}.")
+        resolved.append(limit)
+    limit_bytes, limit_dim, limit_pixels = resolved
     return limit_bytes, limit_dim, limit_pixels
 
 
@@ -698,7 +701,7 @@ class DecodeVisionImage:
 
     image_key: str = "image"
     mask_key: str | None = None
-    mask_dtype: MaskDecodeMode = "auto"
+    mask_dtype: _MaskDtypeArg = "auto"
     max_bytes: int | None = None
     max_dim: int | None = None
     max_pixels: int | None = None
@@ -710,14 +713,14 @@ class DecodeVisionImage:
             not isinstance(self.mask_key, str) or not self.mask_key
         ):
             raise ValueError("mask_key must be a non-empty string or None.")
-        # Strings only: the op is hashed into cache fingerprints as canonical JSON.
-        if not isinstance(self.mask_dtype, str) or self.mask_dtype not in get_args(
-            MaskDecodeMode
-        ):
-            modes = ", ".join(repr(mode) for mode in get_args(MaskDecodeMode))
-            raise ValueError(
-                f"mask_dtype must be one of {modes}; got {self.mask_dtype!r}."
-            )
+        # Stored as the mode string: the op is hashed into cache fingerprints as
+        # canonical JSON, so np.uint8 / np.uint16 hash like "uint8" / "uint16".
+        object.__setattr__(
+            self,
+            "mask_dtype",
+            _normalize_mask_dtype(self.mask_dtype, allow_panoptic=True),
+        )
+        _resolve_limits(self.max_bytes, self.max_dim, self.max_pixels)
 
     @property
     def is_stochastic(self) -> bool:

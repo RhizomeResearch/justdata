@@ -1505,6 +1505,27 @@ def test_worker_record_reads_fail_closed_when_a_banned_module_appears(
         sys.modules.pop("tensorflow", None)
 
 
+def test_worker_record_reads_fail_closed_on_non_cpu_jax_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-record worker checks also catch a GPU backend initialized by a read."""
+    import types
+
+    import justdata.core.engine as engine
+
+    monkeypatch.setattr(engine, "_IN_GRAIN_WORKER", True)
+    # Earlier tests may have imported banned packages in this process; check backends only.
+    monkeypatch.setattr(engine, "_BANNED_WORKER_MODULES", ())
+    monkeypatch.setitem(
+        sys.modules,
+        "jax._src.xla_bridge",
+        types.SimpleNamespace(_backends={"cpu": object(), "gpu": object()}),
+    )
+    with pytest.raises(RuntimeError, match="Non-CPU JAX XLA backends") as err:
+        next(iter_canonical_records(_InMemorySource(2), ()))
+    assert not isinstance(err.value, HostWorkerError)
+
+
 def test_combinator_provenance_traversal_description_and_handle_release() -> None:
     """Combinators compose provenance monotonically and expose one canonical graph."""
     verified = _InMemorySource(2, prefix="a")

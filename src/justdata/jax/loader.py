@@ -1083,7 +1083,8 @@ def _load_bundles_for_specs(
     backend versions, and stochastic freeze), which is materialized or opened once.
     ``lineage`` is the setup of the raw source ``source`` was materialized from; the
     bundles then record that source (splits, descriptors, filter, backend versions) in
-    their config, as cache-hit bundles do, so split guards still see it.
+    their config, as cache-hit bundles do, so split guards still see it, while their
+    ``provenance`` and ``source_digest`` remain those of ``source`` itself.
     """
     from justdata.core.engine import preflight_worker_source
 
@@ -1110,9 +1111,14 @@ def _load_bundles_for_specs(
         cache=cache,
     )
     if lineage is not None:
+        # The store is the active source, so provenance and digest stay its own.
         setup = replace(
             setup,
-            descriptor=lineage.descriptor,
+            descriptor={
+                **lineage.descriptor,
+                "provenance": setup.provenance.mode,
+                "source_digest": setup.provenance.digest,
+            },
             pre_filter=lineage.pre_filter,
             pre_filter_digest=lineage.pre_filter_digest,
             source_name=lineage.source_name,

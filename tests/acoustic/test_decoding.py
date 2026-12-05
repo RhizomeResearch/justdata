@@ -162,6 +162,62 @@ def test_pyav_window_decoding_bounds_preroll_discards(tmp_path, write_wav_file):
         decoding._decode_av_window(path, max_preroll_samples=0, **kwargs)
 
 
+def test_pyav_window_rejects_every_untimestamped_frame_after_a_seek(monkeypatch):
+    """A later frame without pts is not placed by the sample counter after a seek."""
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    rate = 16000
+    time_base = Fraction(1, rate)
+
+    def _frame(pts):
+        return SimpleNamespace(
+            pts=pts,
+            time_base=time_base,
+            sample_rate=rate,
+            samples=4000,
+            layout=SimpleNamespace(channels=[0]),
+            format=SimpleNamespace(is_planar=True),
+            to_ndarray=lambda: np.zeros((1, 4000), dtype=np.float32),
+        )
+
+    stream = SimpleNamespace(
+        type="audio", rate=rate, channels=1, time_base=time_base, start_time=0
+    )
+
+    class _Container:
+        streams = [stream]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def seek(self, *args, **kwargs):
+            pass
+
+        def demux(self, selected):
+            for pts in (4000, None):
+                yield SimpleNamespace(decode=lambda pts=pts: [_frame(pts)])
+
+    monkeypatch.setattr(
+        decoding,
+        "_import_av",
+        lambda: SimpleNamespace(open=lambda source, mode: _Container()),
+    )
+    with pytest.raises(ValueError, match="without a timestamp after seeking"):
+        decoding._decode_av_window(
+            "clip.m4a",
+            label="clip.m4a",
+            max_samples=2 * rate,
+            desired_channels=None,
+            window=(0.5, 1.0),
+            fallback_sample_rate=None,
+            max_preroll_samples=2 * rate,
+        )
+
+
 def test_unseekable_soundfile_windows_fall_back_to_pyav(
     tmp_path, write_wav_file, monkeypatch
 ):
@@ -225,6 +281,51 @@ def test_record_level_rates_reach_encoded_audio_decoders(
         "decode_bytes",
     }
     assert all(rate == 8000 for _, rate in seen), seen
+
+
+def test_encoded_mapping_rates_fall_back_in_declared_order(make_wav_bytes, monkeypatch):
+    """A mapping's own rate wins over its fallback field, which wins over the caller's."""
+    seen: list[object] = []
+    original = AudioDecoder.decode_bytes
+
+    def _spy(self, payload, **kwargs):
+        seen.append(kwargs.get("fallback_sample_rate"))
+        return original(self, payload, **kwargs)
+
+    monkeypatch.setattr(AudioDecoder, "decode_bytes", _spy)
+    data = make_wav_bytes(np.zeros(8, np.int16), sample_rate=8000)
+    decoder = AudioDecoder()
+    decoder.decode_payload(
+        {"bytes": data, "sampling_rate": 8000, "fallback_sample_rate": 22050},
+        fallback_sample_rate=44100,
+    )
+    decoder.decode_payload(
+        {"bytes": data, "fallback_sample_rate": 8000}, fallback_sample_rate=44100
+    )
+    decoder.decode_payload({"bytes": data}, fallback_sample_rate=8000)
+    assert seen == [8000, 8000, 8000]
+
+
+def test_declared_rates_contradicting_the_header_raise(
+    tmp_path, write_wav_file, make_wav_bytes
+):
+    data = make_wav_bytes(np.zeros(8, np.int16), sample_rate=16000)
+    with pytest.raises(ValueError, match="contradicts"):
+        AudioDecoder().decode_payload({"bytes": data, "sampling_rate": 8000})
+    path = write_wav_file(
+        tmp_path / "clip.wav", np.zeros(8, dtype=np.int16), sample_rate=16000
+    )
+    for sample in (
+        {"path": str(path), "sample_rate": 8000},
+        {"audio": {"bytes": data}, "sample_rate": 8000},
+    ):
+        with pytest.raises(ValueError, match="contradicts"):
+            DecodeAudioTransform()(sample)
+    # A caller fallback is not a declaration, and arrays carry no header.
+    _, rate = AudioDecoder().decode_payload(data, fallback_sample_rate=8000)
+    assert int(rate) == 16000
+    out = DecodeAudioTransform()({"audio": np.zeros(4), "sample_rate": 8000})
+    assert int(out["sample_rate"]) == 8000
 
 
 def test_decoded_audio_budget_is_256_mib_of_float32_samples():

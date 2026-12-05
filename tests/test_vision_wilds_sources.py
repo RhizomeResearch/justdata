@@ -401,6 +401,23 @@ def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) ->
     assert "label" not in sample
     assert sample["metadata"]["split"] == "test_unlabeled"
 
+    bundle = justdata.load(
+        src,
+        VisionClassificationSpec.from_preset("wilds:camelyon17").replace(labeled=False),
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            seed=0,
+            num_workers=0,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready(prefetch=0) as it:
+        batch = next(it)
+    assert batch["image"].shape == (2, 3, 96, 96)
+    assert "label" not in batch
+
     with pytest.raises(ValueError, match=r"separate load\(\) calls"):
         load_wilds_vision_splits("wilds:camelyon17", ["train", "test_unlabeled"])
     with pytest.raises(ValueError, match="object detection"):

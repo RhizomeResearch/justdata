@@ -82,10 +82,11 @@ flowchart TD
 
 - **Input key selection:** every built-in spec prepends `SelectInputKeys(...)` at `HostStage.preprocess[0]`, stripping
   top-level source keys the spec does not consume. Every spec accepts `image`, `path`, and `metadata`; classification
-  also accepts `label`, segmentation `mask` and `annotation_valid_mask`, and panoptic `panoptic_mask`,
-  `annotation_valid_mask`, and `segments`. When a source reports `record_keys()`, `load()` checks them against the
-  required inputs (`image` or `path`, plus `panoptic_mask` and `segments` for panoptic) before spawning workers and
-  raises `ValueError` suggesting `justdata.sources.project(source, columns=...)` when one is missing.
+  also accepts `label` (unless `labeled=False`), segmentation `mask` and `annotation_valid_mask`, and panoptic
+  `panoptic_mask`, `annotation_valid_mask`, and `segments`. When a source reports `record_keys()`, `load()` checks them
+  against the required inputs (`image` or `path`, plus `label` for classification unless `labeled=False`, and
+  `panoptic_mask` and `segments` for panoptic) before spawning workers and raises `ValueError` suggesting
+  `justdata.sources.project(source, columns=...)` when one is missing.
 - **`host_preprocess`:** decode with header guards (256 MiB encoded file, 32,768 px per side, 64,000,000 decoded
   pixels), PNG IHDR mask checks, and RGB `uint8` conversion, followed by every deterministic view: `EvalViewConfig`
   views, eval crops, non-stochastic `crop_type` crops, and eval-mode dense geometry plus compact `int16`
@@ -175,6 +176,7 @@ Import `justdata.vision` to register all **20 built-in vision presets** and **5 
 | Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                           |
 | ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                             |
 | DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                            |
+| Embeddings or pseudo-labels, no labels     | Any classification preset with `.replace(labeled=False)` ([below](#unlabeled-data-and-embeddings)).                  |
 | WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).                    |
 | Non-recorded paired segmentation           | `VisionSegmentationSpec.from_preset("kitti_road")`.                                                                  |
 | Recorded semantic segmentation             | `VisionSegmentationSpec.from_preset("segmentation_a2")` (`a3` lighter, `a1` large scale jitter).                     |
@@ -184,7 +186,8 @@ Two preset families need specializing before `compile()` or `justdata.load()`:
 
 - **Classification label count:** `VisionClassificationSpec.compile()` raises `ValueError` when `num_classes` is `None`
   and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. Every CIFAR
-  and ImageNet preset enables Mixup/CutMix and label smoothing, so call `.replace(num_classes=...)` on them.
+  and ImageNet preset enables Mixup/CutMix and label smoothing, so call `.replace(num_classes=...)` on them (not needed
+  with `labeled=False`).
 - **Segmentation classes:** the `segmentation_a*` presets ship empty `geometry.class_values`, so compiling them raises
   `ValueError` until you call `spec.replace(geometry=spec.geometry.replace(class_values=...))`. They are
   `VisionSegmentationSpec` presets: `VisionPanopticSpec.from_preset("segmentation_a2")` raises `TypeError`, so build a
@@ -193,6 +196,40 @@ Two preset families need specializing before `compile()` or `justdata.load()`:
 See [docs/presets.md](presets.md) for the complete table of all 20 vision presets and defaults.
 
 ______________________________________________________________________
+
+### Unlabeled data and embeddings
+
+`VisionClassificationSpec(labeled=False)` runs a classification preset's preprocessing over images without labels, for
+example to extract embeddings with a pretrained model or to make pseudo-labels:
+
+```python
+import justdata
+from justdata.core.specs import LoaderOptions
+from justdata.sources import from_folder
+from justdata.vision.specs import VisionClassificationSpec
+
+spec = VisionClassificationSpec.from_preset("imagenet_resnet").replace(labeled=False)
+bundle = justdata.load(
+    from_folder("images/", layout="unlabeled"),
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=256, mode="eval", drop_remainder=False
+    ),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        embeddings = model(batch["image"])  # your model
+        keep = batch["padding_mask"]  # False on the final batch's padding rows
+        record_ids = batch["global_record_index"][keep]
+```
+
+With `labeled=False`, the spec requires only `image` or `path`, strips a `label` the source carries (so labelled sources
+work too), declares no `label` schema leaf, and skips label normalization, `PrepareLabelsOp`, and
+`keep_hard_label_in_metadata`. The label options (`num_classes`, `label_mode`, `one_hot_labels`, `label_smoothing`,
+`bce_target`) are ignored, so presets that train with them load in eval mode unchanged. Eval views, `augment_eval`, and
+train-mode image augmentation still apply. Mixup and CutMix mix images through their labels, so `compile()` raises
+`ValueError` when either would be active; set `mixup_alpha=0.0` and `cutmix_alpha=0.0` for unlabelled train mode.
+`global_record_index` (and `metadata` under `metadata_mode="full"`) joins each row back to its source record.
 
 ## 5. WILDS source loading
 

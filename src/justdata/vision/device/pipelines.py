@@ -148,6 +148,7 @@ def build_classification_device_stage(
     switch_prob: float = _UNSET,
     label_smoothing: float = _UNSET,
     bce_target: bool = _UNSET,
+    labeled: bool = _UNSET,
     label_mode: LabelMixMode = _UNSET,
     num_classes: int | None = _UNSET,
     one_hot_labels: bool = _UNSET,
@@ -192,6 +193,7 @@ def build_classification_device_stage(
         _resolve_field(spec, label_smoothing, "label_smoothing", 0.0)
     )
     eff_bce: bool = bool(_resolve_field(spec, bce_target, "bce_target", False))
+    eff_labeled: bool = bool(_resolve_field(spec, labeled, "labeled", True))
     eff_label_mode: LabelMixMode = _resolve_field(
         spec, label_mode, "label_mode", "single_label"
     )
@@ -247,6 +249,12 @@ def build_classification_device_stage(
 
     mix_active = apply_aug and (eff_mixup > 0.0 or eff_cutmix > 0.0)
     if mix_active:
+        if not eff_labeled:
+            raise ValueError(
+                "Mixup/CutMix mixes images through their labels and needs "
+                "labeled=True; set mixup_alpha=0.0 and cutmix_alpha=0.0 to load "
+                f"unlabeled data in mode={mode!r}."
+            )
         ops.append(
             MixupCutMixOp(
                 mixup_alpha=eff_mixup,
@@ -263,7 +271,7 @@ def build_classification_device_stage(
                 keep_hard_label_in_metadata=eff_keep_hard,
             )
         )
-    else:
+    elif eff_labeled:
         record_hard = eff_keep_hard
         eval_smoothing = eff_smoothing if apply_aug else 0.0
         eval_bce = eff_bce if apply_aug else False

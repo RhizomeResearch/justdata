@@ -69,7 +69,7 @@ _SUPPORTED_CUTPOINTS: tuple[str, ...] = HOST_CUTPOINTS
 # rest at HostStage.preprocess[0]. Sorted, as SelectInputKeys requires.
 _IMAGE_INPUT_GROUP: tuple[str, ...] = ("image", "path")
 _CLASSIFICATION_INPUT_KEYS: tuple[str, ...] = ("image", "label", "metadata", "path")
-_DINOV2_INPUT_KEYS: tuple[str, ...] = ("image", "metadata", "path")
+_IMAGE_ONLY_INPUT_KEYS: tuple[str, ...] = ("image", "metadata", "path")
 _SEGMENTATION_INPUT_KEYS: tuple[str, ...] = (
     "annotation_valid_mask",
     "image",
@@ -804,6 +804,7 @@ class VisionClassificationSpec(_VisionSpecMixin):
     switch_prob: float = 0.5
     label_smoothing: float = 0.0
     bce_target: bool = False
+    labeled: bool = True
     label_mode: LabelMode = "single_label"
     num_classes: int | None = None
     one_hot_labels: bool = False
@@ -925,6 +926,7 @@ class VisionClassificationSpec(_VisionSpecMixin):
             ),
         )
         _require_bool("bce_target", self.bce_target)
+        _require_bool("labeled", self.labeled)
         _require_literal("label_mode", self.label_mode, _VALID_LABEL_MODES)
         if self.num_classes is not None:
             object.__setattr__(
@@ -983,6 +985,28 @@ class VisionClassificationSpec(_VisionSpecMixin):
             interpolation=eval_cfg.interpolation,
         )
 
+    def _label_specs(self, use_augment: bool) -> tuple[ArraySpec, ArraySpec]:
+        """Return the host and device ``label`` leaves for ``label_mode``."""
+        if self.label_mode == "multi_label":
+            spec = ArraySpec((None, self.num_classes), "float32")
+            return spec, spec
+        if self.label_mode == "event_frames":
+            spec = ArraySpec((None, None, self.num_classes), "float32")
+            return spec, spec
+        mixing_active = use_augment and (
+            self.mixup_alpha > 0.0 or self.cutmix_alpha > 0.0
+        )
+        dense_device_label = (
+            mixing_active
+            or self.one_hot_labels
+            or (use_augment and (self.label_smoothing > 0.0 or self.bce_target))
+        )
+        if dense_device_label:
+            return ArraySpec((None,), "int64"), ArraySpec(
+                (None, self.num_classes), "float32"
+            )
+        return ArraySpec((None,), "int64"), ArraySpec((None,), "int64")
+
     def _build_schemas(
         self,
         *,
@@ -1006,38 +1030,15 @@ class VisionClassificationSpec(_VisionSpecMixin):
             leading=(None, num_views) if multi_view else (None,),
         )
 
-        mixing_active = use_augment and (
-            self.mixup_alpha > 0.0 or self.cutmix_alpha > 0.0
-        )
-        if self.label_mode == "multi_label":
-            host_label_spec = ArraySpec((None, self.num_classes), "float32")
-            device_label_spec = ArraySpec((None, self.num_classes), "float32")
-        elif self.label_mode == "event_frames":
-            host_label_spec = ArraySpec((None, None, self.num_classes), "float32")
-            device_label_spec = ArraySpec((None, None, self.num_classes), "float32")
-        else:
-            host_label_spec = ArraySpec((None,), "int64")
-            dense_device_label = (
-                mixing_active
-                or self.one_hot_labels
-                or (use_augment and (self.label_smoothing > 0.0 or self.bce_target))
-            )
-            if dense_device_label:
-                device_label_spec = ArraySpec((None, self.num_classes), "float32")
-            else:
-                device_label_spec = ArraySpec((None,), "int64")
-
         coord_fields = coordinate_schema_fields(include_repetition_index=include_rep)
-        host_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": host_image_spec,
-            "label": host_label_spec,
-            **coord_fields,
-        }
-        device_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": device_image_spec,
-            "label": device_label_spec,
-            **coord_fields,
-        }
+        host_fields: dict[str, ArraySpec | BatchSchema] = {"image": host_image_spec}
+        device_fields: dict[str, ArraySpec | BatchSchema] = {"image": device_image_spec}
+        if self.labeled:
+            host_fields["label"], device_fields["label"] = self._label_specs(
+                use_augment
+            )
+        host_fields.update(coord_fields)
+        device_fields.update(coord_fields)
         if has_eval_views:
             view_meta_schema = BatchSchema(
                 {
@@ -1074,10 +1075,14 @@ class VisionClassificationSpec(_VisionSpecMixin):
         mixing_active = use_augment and (
             self.mixup_alpha > 0.0 or self.cutmix_alpha > 0.0
         )
-        needs_num_classes = self.label_mode == "single_label" and (
-            mixing_active
-            or self.one_hot_labels
-            or (use_augment and (self.label_smoothing > 0.0 or self.bce_target))
+        needs_num_classes = (
+            self.labeled
+            and self.label_mode == "single_label"
+            and (
+                mixing_active
+                or self.one_hot_labels
+                or (use_augment and (self.label_smoothing > 0.0 or self.bce_target))
+            )
         )
         if needs_num_classes and self.num_classes is None:
             raise ValueError(
@@ -1104,8 +1109,14 @@ class VisionClassificationSpec(_VisionSpecMixin):
                 start_cutpoint=start_cutpoint,
             ),
             start_cutpoint=start_cutpoint,
-            accepted_keys=_CLASSIFICATION_INPUT_KEYS,
-            required_input_keys=(_IMAGE_INPUT_GROUP, ("label",)),
+            accepted_keys=(
+                _CLASSIFICATION_INPUT_KEYS if self.labeled else _IMAGE_ONLY_INPUT_KEYS
+            ),
+            required_input_keys=(
+                (_IMAGE_INPUT_GROUP, ("label",))
+                if self.labeled
+                else (_IMAGE_INPUT_GROUP,)
+            ),
         )
 
         from justdata.vision.device.pipelines import build_classification_device_stage
@@ -1156,9 +1167,10 @@ class VisionClassificationSpec(_VisionSpecMixin):
 
         if start_cutpoint is None:
             preprocess_ops.append(DecodeVisionImage())
-            preprocess_ops.append(
-                _NormalizeClassificationLabel(label_mode=self.label_mode)
-            )
+            if self.labeled:
+                preprocess_ops.append(
+                    _NormalizeClassificationLabel(label_mode=self.label_mode)
+                )
 
         if not use_augment:
             if start_cutpoint is None:
@@ -1395,7 +1407,7 @@ class VisionDINOv2Spec(_VisionSpecMixin):
         host_stage = _select_input_keys(
             self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
             start_cutpoint=start_cutpoint,
-            accepted_keys=_DINOV2_INPUT_KEYS,
+            accepted_keys=_IMAGE_ONLY_INPUT_KEYS,
             required_input_keys=(_IMAGE_INPUT_GROUP,),
         )
 

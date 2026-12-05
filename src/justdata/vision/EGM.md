@@ -26,8 +26,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `.compile(...)` into a `justdata.core.specs.PipelinePlan` with
     `supported_cutpoints=("host_preprocessed", "host_ready")` and a lazy `DeviceStage` builder. Full plans
     (`start_cutpoint=None`) prepend `justdata.core.specs.SelectInputKeys` and set `HostStage.required_input_keys`
-    (`image` or `path`; classification also `label`; panoptic also `panoptic_mask` and `segments`); segmentation decodes
-    masks with `mask_dtype="auto"` and panoptic with `mask_dtype="panoptic"`.
+    (`image` or `path`; classification also `label` unless `labeled=False`, which strips `label` and drops it from both
+    schemas and the host label normalization; panoptic also `panoptic_mask` and `segments`); segmentation decodes masks
+    with `mask_dtype="auto"` and panoptic with `mask_dtype="panoptic"`.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
   `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`,
   `wilds:rxrx1`) in `DATASET_REGISTRY`, registers lazy `zenodo:` and `wilds:` URI source loaders into

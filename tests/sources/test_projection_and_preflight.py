@@ -136,6 +136,12 @@ def test_missing_required_key_points_to_projection_before_any_read() -> None:
     with pytest.raises(ValueError, match=r"requires one of \['label'\]"):
         justdata.load(unlabeled, _spec(), loader_options=_options())
 
+    bundle = justdata.load(
+        unlabeled, _spec().replace(labeled=False), loader_options=_options()
+    )
+    with bundle.iter_ready(prefetch=0) as it:
+        assert "label" not in next(iter(it))
+
 
 def test_required_keys_fail_before_any_drop_warning() -> None:
     """Every branch is validated before projected-column warnings are logged."""
@@ -206,6 +212,7 @@ def test_full_plans_keep_optional_mix_and_validity_inputs() -> None:
             {AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM},
         ),
         (VisionSegmentationSpec.from_preset("kitti_road"), {"annotation_valid_mask"}),
+        (_spec(), {"label"}),
     ]
     for spec, optional in cases:
         for mode in ("train", "eval"):

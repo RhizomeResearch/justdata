@@ -65,6 +65,8 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   and `<= 1`-valid-row shards unchanged; `[mixing.py:RandomErasingOp]` masks erased pixels by `padding_mask`;
   `[mixing.py:PrepareLabelsOp]` and `[mixing.py:MixupCutMixOp]` require `num_classes` whenever
   `label_mode='single_label'` activates one-hot, smoothing, BCE, or mixing.
+  `[pipelines.py:build_classification_device_stage]` adds neither op with `labeled=False` and raises `ValueError` when
+  Mixup/CutMix would be active, since `MixupCutMixOp` silently skips image mixing on label-free batches.
 - **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_segmentation_device_stage]` and
   `[pipelines.py:build_panoptic_device_stage]` place `[targets.py:ExpandTargetIndexMapOp]` last in `DeviceStage` so 4D
   boolean `targets["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks

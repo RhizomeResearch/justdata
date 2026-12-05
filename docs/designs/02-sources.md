@@ -552,9 +552,10 @@ flowchart TD
   multi-column sources should either prepend `SelectInputKeys(...)` or pass `drop_unmapped=True` so unconsumed
   non-numeric columns do not reach `DevicePrefetcher` or `ArrowRecordWriter`.
 - **Built-in spec input contracts (exact key tuples in `justdata.vision.specs` and `justdata.acoustic.configs`):**
-  `VisionClassificationSpec` requires image/path + `"label"`; `VisionDINOv2Spec` requires image/path (subsuming its
-  label-drop transform); `VisionSegmentationSpec` requires image/path with optional mask/validity (permitting mask-free
-  eval); `VisionPanopticSpec` requires image/path + `"panoptic_mask"` + `"segments"`; `AudioPreset` requires
+  `VisionClassificationSpec` requires image/path + `"label"` (image/path only, with any `label` stripped, when
+  `labeled=False`); `VisionDINOv2Spec` requires image/path (subsuming its label-drop transform);
+  `VisionSegmentationSpec` requires image/path with optional mask/validity (permitting mask-free eval);
+  `VisionPanopticSpec` requires image/path + `"panoptic_mask"` + `"segments"`; `AudioPreset` requires
   waveform/audio/path with optional label, sample-rate/window metadata, and (on AST presets across train and eval)
   explicit AST mix-partner keys.
 - **Strict preflight ordering:** after validating the `pre_filter` type and resolving the source, `load()` (1) validates
@@ -773,8 +774,9 @@ flowchart TD
 - **Cutover & Compatibility:** Atomically remove `hf_audio:`, `local_audio:`, legacy modality source modules, and `hf:`
   column query options; standardize `(source, spec, *, split=None, ...)` signatures; unify HF cache under
   `<data_dir>/hf`; and keep existing `justdata.inventory.v2` snapshots readable and all 20 vision + 27 acoustic
-  `spec.preset_hash()` digests bit-identical (pre-redesign caches/replays fail closed via updated digests and
-  `backend_versions`).
+  `spec.preset_hash()` digests bit-identical under the source redesign (pre-redesign caches/replays fail closed via
+  updated digests and `backend_versions`). The later `VisionClassificationSpec.labeled` field re-pinned the 15
+  classification presets (including `wilds:*`); the DINOv2 and dense presets are unchanged.
 
 ## Risks & Limits
 

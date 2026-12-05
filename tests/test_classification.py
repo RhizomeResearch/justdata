@@ -402,6 +402,106 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     assert eval_batches[0]["image"].shape == (4, 3, 32, 32)
 
 
+def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():
+    import numpy as np
+
+    import justdata
+    from justdata.core.specs import LoaderOptions, SelectInputKeys, TopologySpec
+    import justdata.vision  # noqa: F401
+    from justdata.vision.device.mixing import MixupCutMixOp, PrepareLabelsOp
+    from justdata.vision.specs import (
+        EvalViewConfig,
+        VisionClassificationSpec,
+        _NormalizeClassificationLabel,
+    )
+
+    # imagenet_a1 trains with Mixup/CutMix and smoothing; eval needs no other replace.
+    labeled_spec = VisionClassificationSpec.from_preset("imagenet_a1").replace(
+        image_size=32, num_classes=5
+    )
+    spec = labeled_spec.replace(labeled=False)
+
+    labeled_plan = labeled_spec.compile("eval")
+    plan = spec.compile("eval")
+    assert "label" in labeled_plan.host_schema.fields
+    assert "label" not in plan.host_schema.fields
+    assert "label" not in plan.device_schema.fields
+    assert plan.host.required_input_keys == (("image", "path"),)
+    select = plan.host.preprocess[0]
+    assert isinstance(select, SelectInputKeys)
+    assert select.accepted_keys == ("image", "metadata", "path")
+    assert not any(
+        isinstance(op, _NormalizeClassificationLabel) for op in plan.host.preprocess
+    )
+    assert not any(
+        isinstance(op, (PrepareLabelsOp, MixupCutMixOp)) for op in plan.device.ops
+    )
+    assert [type(op) for op in plan.host.augment] == [
+        type(op) for op in labeled_plan.host.augment
+    ]
+
+    options = LoaderOptions(
+        global_batch_size=4,
+        mode="eval",
+        seed=0,
+        num_workers=0,
+        drop_remainder=False,
+    )
+    unlabeled_source = _make_v2_vision_source(num_examples=5, include_label=False)
+    labeled_source = _make_v2_vision_source(num_examples=5)
+    for src in (unlabeled_source, labeled_source):
+        bundle = justdata.load(
+            src, spec, loader_options=options, topology=TopologySpec()
+        )
+        with bundle.iter_ready() as it:
+            batches = list(it)
+        assert len(batches) == 2
+        assert batches[0]["image"].shape == (4, 3, 32, 32)
+        assert "label" not in batches[0]
+        assert "label" not in batches[1]
+        np.testing.assert_array_equal(
+            np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
+        )
+
+    flip_views = spec.replace(
+        eval_view_config=EvalViewConfig(
+            mode="center_crop", num_crops=1, include_flip=True
+        )
+    )
+    bundle = justdata.load(
+        unlabeled_source, flip_views, loader_options=options, topology=TopologySpec()
+    )
+    with bundle.iter_ready() as it:
+        batch = next(iter(it))
+    assert batch["image"].shape == (4, 2, 3, 32, 32)
+    assert "label" not in batch
+    assert np.asarray(batch["view_metadata"]["flip"]).shape == (4, 2)
+
+
+def test_v2_classification_unlabeled_rejects_label_mixing():
+    import pytest
+
+    from justdata.vision.device.pipelines import build_classification_device_stage
+    from justdata.vision.specs import VisionClassificationSpec
+
+    spec = VisionClassificationSpec.from_preset("imagenet_a1").replace(
+        num_classes=5, labeled=False
+    )
+    for compile_spec, mode in (
+        (spec, "train"),
+        (spec.replace(augment_eval=True), "eval"),
+    ):
+        with pytest.raises(ValueError, match="Mixup/CutMix .* needs labeled=True"):
+            compile_spec.compile(mode)
+    with pytest.raises(ValueError, match="needs labeled=True"):
+        build_classification_device_stage(mixup_alpha=0.2, labeled=False)
+
+    # Without mixing, unlabeled train keeps image augmentation and drops label ops.
+    plan = spec.replace(mixup_alpha=0.0, cutmix_alpha=0.0).compile("train")
+    assert "label" not in plan.host_schema.fields
+    assert plan.host.augment
+
+
 def test_v2_classification_augment_eval_multi_label_and_backend_versions():
     import numpy as np
 

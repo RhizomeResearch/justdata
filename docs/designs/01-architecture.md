@@ -1134,13 +1134,10 @@ to spawning workers).
     as they are, and their already-decoded PIL or array payloads get only the dimension and pixel caps) so raw
     `{bytes, path}` payloads always pass through
     [`justdata.vision.host.decode`](../../src/justdata/vision/host/decode.py) and `decode_mask_png` before Pillow
-    decoding. The registered `hf:` URI loader passes only `data_dir` and `require_label=False` to
-    `load_huggingface_vision_splits`, so label-free and image-and-mask-only splits load through `hf:` (records then omit
-    `label`, which the DINOv2 `_DropKeysTransform` drops only when present) and only a missing `image` column raises
-    `ValueError`; called directly, `load_huggingface_vision_splits` keeps `require_label=True` by default and then also
-    requires the label column. `HFVisionRecordSource.missing_record_keys()` maps `"label"` to a reason naming the absent
-    label column (an empty mapping when the column exists), so `load()` rejects a spec whose `host_schema` needs
-    `label`, such as classification, over a label-free split before iteration.
+    decoding. Label-free and image-and-mask-only splits load through `hf:` (records then omit `label`). `load()` checks
+    a source's `record_keys()` against each plan's `HostStage.required_input_keys` before iteration, so classification
+    over a label-free split raises `ValueError` unless the spec sets `labeled=False`, which requires only image/path,
+    strips any `label`, and drops `label` from both schemas.
   - **Classification `EvalViewConfig` & `wilds:rxrx1` parity:** `VisionClassificationSpec` supports `EvalViewConfig`
     (`center_crop`, `resize_crop`, and `multi_crop`—keying 5D `[B, V, H, W, 3]` output on `num_views > 1` so any `V=1`
     configuration, including `mode="multi_crop"` with `num_crops=1, include_flip=False`, emits 4D `[B, H, W, 3]`, while
@@ -1512,10 +1509,11 @@ to spawning workers).
     and `random_erasing_prob > 0.0`), classification-only zero-collective `[D, B_local]` `MixupCutMixOp` (or
     `PrepareLabelsOp` in [`src/justdata/vision/device/mixing.py`](../../src/justdata/vision/device/mixing.py) when
     mixing is inactive and `one_hot_labels`, `keep_hard_label_in_metadata`, or, when augmentation applies, positive
-    `label_smoothing` or `bce_target` is set; both ops record `metadata["hard_label"]` only when
-    `keep_hard_label_in_metadata=True` (the default), `label_mode == "single_label"`, and labels are sparse integer
-    `[B]` / `[B, 1]`, a leaf `device_schema` does not declare; `smooth_labels` lives in
-    [`src/justdata/jax/mixing.py`](../../src/justdata/jax/mixing.py)), and late `ExpandTargetIndexMapOp`.
+    `label_smoothing` or `bce_target` is set; neither when `labeled=False`, where active Mixup/CutMix raises
+    `ValueError`; both ops record `metadata["hard_label"]` only when `keep_hard_label_in_metadata=True` (the default),
+    `label_mode == "single_label"`, and labels are sparse integer `[B]` / `[B, 1]`, a leaf `device_schema` does not
+    declare; `smooth_labels` lives in [`src/justdata/jax/mixing.py`](../../src/justdata/jax/mixing.py)), and late
+    `ExpandTargetIndexMapOp`.
   - Dense recorded-geometry pipelines treat `photometric` (`PhotometricDistortionConfig`) and `color_jitter`
     (`ColorJitterConfig`) as mutually exclusive `DeviceStage` options (setting both raises `ValueError`, and
     `recorded_geometry=False` forbids both, in `VisionSegmentationSpec` and in `build_segmentation_device_stage`): in

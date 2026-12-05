@@ -502,6 +502,9 @@ def test_read_errors_name_the_shard(tmp_path: Path) -> None:
     second.write_bytes(b"\0" * size)
     with pytest.raises(RuntimeError, match=r"b\.arrow.*shard 1, local row 1"):
         source[3]
+    # Streaming metadata names the shard too (and the first row it could not read).
+    with pytest.raises(RuntimeError, match=r"b\.arrow.*shard 1, local row 0"):
+        list(source.iter_metadata_batches(["example_id"]))
 
 
 def test_digest_is_portable_and_stat_assets_tracks_mtime(

@@ -132,6 +132,23 @@ def test_missing_required_key_points_to_projection_before_any_read() -> None:
     ):
         justdata.load(source, _spec(), loader_options=_options())
 
+    unlabeled = from_columns({"img": [_png(0)]}, columns={"image": "img"})
+    with pytest.raises(ValueError, match=r"requires one of \['label'\]"):
+        justdata.load(unlabeled, _spec(), loader_options=_options())
+
+
+def test_required_keys_fail_before_any_drop_warning() -> None:
+    """Every branch is validated before projected-column warnings are logged."""
+    warned = from_columns(_image_columns(), columns={"image": "img", "text": "caption"})
+    broken = from_columns(_image_columns())
+    messages, handler = _capture_logs("WARNING")
+    try:
+        with pytest.raises(ValueError, match="requires one of"):
+            justdata.load([warned, broken], _spec(), loader_options=_options())
+    finally:
+        _remove_handler(handler)
+    assert messages == []
+
 
 def test_unconsumed_projection_targets_warn_and_unmapped_keys_log_at_debug() -> None:
     source = from_columns(_image_columns(), columns={"image": "img", "text": "caption"})
@@ -355,6 +372,9 @@ def _dcase_like_source(split: str) -> Any:
         def describe_source(self) -> dict[str, Any]:
             return {"kind": "dcase2025_task1", "split": self.split}
 
+        def backend_versions(self) -> dict[str, str]:
+            return {"dcase-reader": "1.0"}
+
     rng = np.random.default_rng(0)
     return _Source(
         records=tuple(
@@ -416,6 +436,7 @@ def test_spectrogram_corruption_bundles_keep_dcase_split_lineage(
     (tree,) = section["descriptors"]
     assert tree == {"kind": "dcase2025_task1", "split": "dev_test"}
     assert config["pre_filter"]["filter"] == pre_filter.to_dict()
+    assert config["backend_versions"]["dcase-reader"] == "1.0"
     with pytest.raises(SplitLeakageError):
         compute_feature_stats(bundle)
 

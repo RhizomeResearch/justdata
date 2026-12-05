@@ -14,12 +14,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import dataclasses
 import importlib
-from importlib.metadata import PackageNotFoundError, version as package_version
+from importlib.metadata import version as package_version
+import importlib.util
 import logging
 import os
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 
@@ -33,7 +34,11 @@ from justdata.sources._types import (
     decode_metadata_binary,
     require_str,
 )
-from justdata.sources.mapping import maybe_project
+from justdata.sources.mapping import (
+    KeepUnmapped,
+    ProjectedRecordSource,
+    maybe_project,
+)
 
 # Post-processing plan nodes (plain tuples so sources pickle without TFDS objects).
 _DICT = "dict"
@@ -55,6 +60,14 @@ def _import_tfds() -> Any:
             "from_tfds requires 'tensorflow-datasets' and 'array-record'; install them "
             "with pip install 'justdata[tfds]'."
         ) from exc
+    # Every read goes through array_record, so a missing install fails here rather than
+    # on the first record.
+    if importlib.util.find_spec("array_record") is None:
+        raise ImportError(
+            "from_tfds reads ArrayRecord shards with 'array-record', which is not "
+            "installed (it ships no Windows wheels); install it with "
+            "pip install 'justdata[tfds]'."
+        )
     return tfds
 
 
@@ -369,6 +382,9 @@ class TFDSRecordSource:
         dataset_name: str | None = None,
         metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
     ) -> None:
+        # Opening the builder may already have imported TensorFlow; hide its
+        # accelerators before any step below can raise.
+        _hide_accelerators_from_tensorflow()
         tfds = _import_tfds()
         require_str(split, name="split", allow_empty=False)
         info = builder.info
@@ -388,7 +404,6 @@ class TFDSRecordSource:
         decoder_tree, post = _feature_plan(features, tfds)
         features_json = _stand_in_features_json(features, tfds)
         instructions = _array_record_instructions(builder, split, tfds)
-        _hide_accelerators_from_tensorflow()
         config = getattr(builder, "builder_config", None)
         self._builder_name = str(builder.name)
         self._config_name = None if config is None else str(config.name)
@@ -514,13 +529,38 @@ class TFDSRecordSource:
         }
 
     def backend_versions(self) -> dict[str, str]:
-        versions = {"tensorflow-datasets": package_version("tensorflow-datasets")}
-        try:
-            versions["array-record"] = package_version("array-record")
-        except PackageNotFoundError:
-            # array-record ships no Windows wheels; TFDS then reads other formats.
-            pass
-        return versions
+        return {
+            "tensorflow-datasets": package_version("tensorflow-datasets"),
+            "array-record": package_version("array-record"),
+        }
+
+
+@overload
+def from_tfds(
+    dataset_or_dir: str | os.PathLike[str],
+    *,
+    split: str,
+    data_dir: str | os.PathLike[str] | None = None,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> TFDSRecordSource: ...
+
+
+@overload
+def from_tfds(
+    dataset_or_dir: str | os.PathLike[str],
+    *,
+    split: str,
+    data_dir: str | os.PathLike[str] | None = None,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> TFDSRecordSource | ProjectedRecordSource: ...
 
 
 def from_tfds(
@@ -533,7 +573,7 @@ def from_tfds(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> TFDSRecordSource | ProjectedRecordSource:
     """Serve a prepared TFDS split by dataset name (under ``data_dir``) or directory.
 
     ``split`` is required and may slice (``"train[:10%]"``). Pre-opened

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 
@@ -19,6 +19,11 @@ from justdata.core.protocols import (
 from justdata.sources._types import METADATA_KEY
 
 LABEL_KEY = "label"
+
+# ``drop_unmapped`` value under which builders return their leaf unwrapped.
+KeepUnmapped = Literal[False]
+
+_LeafT = TypeVar("_LeafT", bound=RecordSource)
 
 
 def _validate_columns(columns: Any) -> dict[str, str] | None:
@@ -312,12 +317,12 @@ def project(
 
 
 def maybe_project(
-    leaf: RecordSource,
+    leaf: _LeafT,
     *,
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> _LeafT | ProjectedRecordSource:
     """Return ``leaf`` unchanged for default kwargs, else ``project(leaf, ...)``."""
     if columns is None and class_to_index is None and drop_unmapped is False:
         return leaf
@@ -330,6 +335,7 @@ def maybe_project(
 
 
 __all__ = [
+    "KeepUnmapped",
     "ProjectedRecordSource",
     "SchemaProjection",
     "maybe_project",

@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, overload
 import weakref
 
 import numpy as np
@@ -45,7 +45,11 @@ from justdata.sources._types import (
     require_str,
     resolve_metadata_columns,
 )
-from justdata.sources.mapping import maybe_project
+from justdata.sources.mapping import (
+    KeepUnmapped,
+    ProjectedRecordSource,
+    maybe_project,
+)
 
 _ARROW_MAGIC = b"ARROW1"
 _STREAM_CONTINUATION = b"\xff\xff\xff\xff"
@@ -549,13 +553,22 @@ class ArrowIPCRecordSource:
     def _shard_metadata_batches(
         self, shard: int, start: int, requested: list[str], needed: list[int]
     ) -> Iterator[pa.RecordBatch]:
-        native = _open_native(self._paths[shard], self._mmap)
         try:
-            reader = ipc.open_file(
-                native, options=None if self._mmap else _read_options(needed)
-            )
+            native = _open_native(self._paths[shard], self._mmap)
+        except (pa.ArrowException, OSError) as exc:
+            raise self._read_error(exc, shard, start) from exc
+        try:
+            try:
+                reader = ipc.open_file(
+                    native, options=None if self._mmap else _read_options(needed)
+                )
+            except (pa.ArrowException, OSError) as exc:
+                raise self._read_error(exc, shard, start) from exc
             for batch_idx in range(reader.num_record_batches):
-                batch = reader.get_batch(batch_idx)
+                try:
+                    batch = reader.get_batch(batch_idx)
+                except (pa.ArrowException, OSError) as exc:
+                    raise self._read_error(exc, shard, start) from exc
                 if batch.num_rows == 0:
                     continue
                 yield self._metadata_arrays(
@@ -675,6 +688,24 @@ class ArrowIPCRecordSource:
         }
 
 
+@overload
+def from_arrow(
+    paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
+    base_dir: str | os.PathLike[str] | None = None,
+    mmap: bool = True,
+    max_open_shards: int = 16,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> ArrowIPCRecordSource: ...
+
+
+@overload
 def from_arrow(
     paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
@@ -688,7 +719,23 @@ def from_arrow(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> ArrowIPCRecordSource | ProjectedRecordSource: ...
+
+
+def from_arrow(
+    paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
+    base_dir: str | os.PathLike[str] | None = None,
+    mmap: bool = True,
+    max_open_shards: int = 16,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> ArrowIPCRecordSource | ProjectedRecordSource:
     """Open one or more uncompressed Arrow IPC files (a path, sorted glob, or sequence).
 
     IPC streams and ``justdata`` inventory/cache store directories are rejected with

@@ -100,6 +100,7 @@ build:distribution:
     - lint
     - package-support
     - sources-optional
+    - sources-tfds-audio
   script:
     - uv build --clear --no-sources
   artifacts:

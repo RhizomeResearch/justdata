@@ -221,22 +221,27 @@ def _validate_source_input_keys(
         if None in accepted_sets
         else frozenset().union(*(a for a in accepted_sets if a is not None))
     )
-    dropped: set[str] = set()
-    for branch in _schema_branches(source):
-        keys = get_record_keys(branch)
-        if keys is not None:
-            for required in required_groups:
-                for group in required:
-                    if not any(key in keys for key in group):
-                        available = sorted(keys - {"metadata"})
-                        raise ValueError(
-                            f"{type(branch).__name__} emits top-level keys "
-                            f"{available}, but the spec requires one of {list(group)}. "
-                            "Rename a column with justdata.sources.project(source, "
-                            f"columns={{{group[0]!r}: '<column>'}})."
-                        )
-        if accepted is None:
+    branches = [
+        (branch, get_record_keys(branch)) for branch in _schema_branches(source)
+    ]
+    # Every branch is validated before any drop warning, so a failing load logs nothing.
+    for branch, keys in branches:
+        if keys is None:
             continue
+        for required in required_groups:
+            for group in required:
+                if not any(key in keys for key in group):
+                    available = sorted(keys - {"metadata"})
+                    raise ValueError(
+                        f"{type(branch).__name__} emits top-level keys "
+                        f"{available}, but the spec requires one of {list(group)}. "
+                        "Rename a column with justdata.sources.project(source, "
+                        f"columns={{{group[0]!r}: '<column>'}})."
+                    )
+    if accepted is None:
+        return
+    dropped: set[str] = set()
+    for branch, keys in branches:
         mapped: set[str] = set()
         # Explicit mapping targets are known even when the child's keys are not.
         if isinstance(branch, ProjectedRecordSource):
@@ -1077,8 +1082,8 @@ def _load_bundles_for_specs(
     With a cache, every spec must share one upstream cache prefix (cutpoint, plan,
     backend versions, and stochastic freeze), which is materialized or opened once.
     ``lineage`` is the setup of the raw source ``source`` was materialized from; the
-    bundles then record that source (splits, descriptors, filter) in their config, as
-    cache-hit bundles do, so split guards still see it.
+    bundles then record that source (splits, descriptors, filter, backend versions) in
+    their config, as cache-hit bundles do, so split guards still see it.
     """
     from justdata.core.engine import preflight_worker_source
 
@@ -1112,6 +1117,7 @@ def _load_bundles_for_specs(
             pre_filter_digest=lineage.pre_filter_digest,
             source_name=lineage.source_name,
             split_name=lineage.split_name,
+            source_backend_versions=lineage.source_backend_versions,
         )
     run_key = make_run_key(loader_options.seed, loader_options.view)
     versions = [

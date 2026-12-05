@@ -257,6 +257,7 @@ class PreprocessWaveformTransform:
                 allow_ffmpeg=self.allow_ffmpeg,
                 start_time=start_time,
                 end_time=end_time,
+                record_sample_rate=_get(sample, SAMPLE_RATE, "sampling_rate"),
             )
         )
         sample_rate = _resolve_sample_rate(

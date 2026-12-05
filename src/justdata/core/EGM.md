@@ -158,7 +158,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   any record read, raising `RuntimeError` on `torch`/`torchvision`/`torchaudio`/`torchcodec`/`tensorflow` or `justdata`
   device-package references, `TypeError` on unpicklable members, and warning above 256 MiB or 25% of available RAM
   across workers; `[engine.py:assert_worker_isolation]` (and a `sys.modules` check after every worker record read and
-  host-transform pass) rejects those banned modules and non-CPU XLA backends while `[engine.py:check_dev_shm_preflight]`
+  host-transform pass) rejects those banned modules and non-CPU XLA backends (both errors point to `num_workers=0`,
+  `justdata.sources.from_records`/`from_columns`, or a local Arrow cache) while `[engine.py:check_dev_shm_preflight]`
   fails fast on Linux when `/dev/shm` cannot hold `num_workers * per_worker_buffer_size * estimated_shm_batch_bytes`.
 - **Arrow IPC v2 Integrity, Atomic Publication & v1 Rejection**: `[_storage.py:ArrowRecordWriter]` writes uncompressed
   little-endian C-contiguous `records.arrow` (`col_0`, `col_1`, ...) and single-RecordBatch `metadata.arrow` into

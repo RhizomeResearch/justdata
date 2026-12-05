@@ -94,12 +94,17 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 - **256 MiB Decoded Audio Budget**: `AudioDecoder` enforces `MAX_DECODED_AUDIO_SAMPLES = 67_108_864` (256 MiB of
   `float32`) by inspecting container headers first and reading in bounded chunks (`65_536` frames) before allocating the
   concatenated waveform, routing WAV/FLAC/OGG via `soundfile` and MP4/M4A/AAC/WebM containers via optional `av`
-  (`allow_ffmpeg=True`). `decode_window` checks only the requested window against the budget (seeking with `soundfile`;
-  seeking the selected PyAV stream and discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, 2_000_000))`
-  pre-roll samples); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)` output) are checked whole against the resolved
+  (`allow_ffmpeg=True`). `decode_window` checks only the requested window against the budget (seeking with `soundfile`,
+  falling back to PyAV via `[decoding.py:_UnseekableWindowError]` when the file has no seekable frame count; seeking the
+  selected PyAV stream and discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, 2_000_000))` pre-roll
+  samples); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)` output) are checked whole against the resolved
   `max_samples` budget before windowing, since they are converted to `float32` in full; windows are validated once
   (non-negative finite seconds, `end > start`; a `0`/`None` start means `0.0` and a `0`/`None` end means the clip end,
   because float manifest columns encode a missing end as `0.0`) and never sliced twice.
+- **Header Rate Wins, Then Fallbacks**: Encoded bytes, paths, and `{bytes, path}` payloads decode with a fallback rate
+  used only when the container declares none: the payload's own rate, then its `"fallback_sample_rate"`, then the
+  record's sample-rate field (`_decode_or_get_waveform(record_sample_rate=...)`, `AudioDecoder.decode_payload`,
+  `DecodeAudioTransform`'s path branch). A declared rate that contradicts the decoded header raises `ValueError`.
 - **Static Batching & STFT Safety**:
   - `AudioEvalViewsTransform` and default `SegmentWaveformTransform(allow_sliding=False)` (as compiled by `AudioPreset`)
     reject `sliding` / `duration_policy="sliding_windows"` in static batched pipelines (direct host-level sliding

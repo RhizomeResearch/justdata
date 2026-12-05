@@ -275,6 +275,10 @@ def test_from_manifest_split_handling(tmp_path: Path) -> None:
     assert train.get_record_metadata(0)["split"] == "train"
     with pytest.raises(ValueError, match=r"split-tagged .*\['train', 'val'\]"):
         from_manifest(tagged)
+    with pytest.raises(
+        ValueError, match=r"no rows with 'split' == 'tset' .*\['train', 'val'\]"
+    ):
+        from_manifest(tagged, split="tset")
 
     mixed = tmp_path / "mixed.csv"
     mixed.write_text("value,split\n1,train\n2,\n")

@@ -307,8 +307,12 @@ def _decode_or_get_waveform(
     allow_ffmpeg: bool = True,
     start_time: Any = None,
     end_time: Any = None,
+    record_sample_rate: Any = None,
 ) -> tuple[np.ndarray, int | None, Any | None, LayoutHint | None, bool]:
     """Return ``(waveform, decoded_sr, payload_sr, layout, already_windowed)``.
+
+    ``record_sample_rate`` (the sample's own rate field) is the last fallback for
+    encoded audio whose container declares no rate.
 
     Encoded bytes/paths decode only the ``[start_time, end_time)`` window, so
     ``already_windowed`` is ``True``; in-memory arrays come back whole for the caller
@@ -339,12 +343,20 @@ def _decode_or_get_waveform(
         fallback_sr = (
             payload.get(FALLBACK_SAMPLE_RATE) if isinstance(payload, Mapping) else None
         )
+        fallback = next(
+            (
+                sr
+                for sr in (payload_sr, fallback_sr, record_sample_rate)
+                if sr is not None
+            ),
+            None,
+        )
         decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
         waveform, sr = decoder.decode_window(
             payload,
             start_time=start_time,
             end_time=end_time,
-            fallback_sample_rate=payload_sr if payload_sr is not None else fallback_sr,
+            fallback_sample_rate=fallback,
         )
         return waveform, int(sr), payload_sr, "tc", True
 
@@ -356,7 +368,10 @@ def _decode_or_get_waveform(
 
     decoder = AudioDecoder(max_samples=max_samples, allow_ffmpeg=allow_ffmpeg)
     waveform, decoded_sr = decoder.decode_window(
-        path, start_time=start_time, end_time=end_time
+        path,
+        start_time=start_time,
+        end_time=end_time,
+        fallback_sample_rate=record_sample_rate,
     )
     return waveform, int(decoded_sr), None, "tc", True
 
@@ -401,6 +416,7 @@ def adapt_acoustic_sample(
             allow_ffmpeg=allow_ffmpeg,
             start_time=start_time,
             end_time=end_time,
+            record_sample_rate=_get(sample, sample_rate_key, "sampling_rate"),
         )
     )
     input_dtype = waveform.dtype

@@ -23,7 +23,7 @@ decoding.
   - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns and JSONL via
     streaming `json.loads` with a deterministic type-promotion lattice; path columns (explicit or inferred from
     `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir` (default: the manifest's directory);
-    nested-object cells are rejected.
+    nested-object cells are rejected, and a `split` no row carries raises `ValueError` listing the available splits.
 - `[arrow.py:from_arrow]`, `[arrow.py:ArrowIPCRecordSource]` — Uncompressed Arrow IPC file shards (path, sorted glob, or
   sequence) indexed once at construction; records read through a per-process LRU handle pool (`max_open_shards`,
   `pa.memory_map` or `OSFile` with `mmap=False`); `release_handles()` / `close()`.
@@ -32,7 +32,9 @@ decoding.
   become NumPy arrays.
 - `[mapping.py:project]`, `[mapping.py:SchemaProjection]`, `[mapping.py:ProjectedRecordSource]` — Rename/fan-out
   (`columns={target: source}`), `drop_unmapped`, and `class_to_index` string-label mapping to `int64`; every builder's
-  `columns`/`class_to_index`/`drop_unmapped` kwargs route through `[mapping.py:maybe_project]`.
+  `columns`/`class_to_index`/`drop_unmapped` kwargs route through `[mapping.py:maybe_project]`. Each projecting builder
+  has two `@overload`s: without projection kwargs (`drop_unmapped: [mapping.py:KeepUnmapped]`) it is typed as its leaf,
+  otherwise as `Leaf | ProjectedRecordSource`.
 - `[hf.py:from_hf]`, `[hf.py:HFRecordSource]` — Map-style `datasets.Dataset` (or repository name + `split` loaded into
   `<data_dir>/hf`) with every decodable feature recursively cast to `decode=False`; metadata reads Arrow through the
   active `_indices` mapping.
@@ -56,9 +58,11 @@ decoding.
   lazily inside `tfds.py` (`tests/test_import_firewall.py`).
 - **TensorFlow Containment**: TFDS imports TensorFlow (`[tfds-audio]`, CPU-only `tensorflow-cpu` on x86_64 Linux) only
   while restoring `Audio` features in the process that calls `from_tfds`; a missing TensorFlow raises `ImportError`
-  naming the extra. `[tfds.py:_hide_accelerators_from_tensorflow]` then hides GPUs/TPUs from it via `sys.modules`
-  (warning when TensorFlow was initialized earlier). No TensorFlow op runs and Grain workers never import it; the
-  stand-in features must serialize exactly like the dataset's (`RuntimeError` otherwise), and datasets without an
+  naming the extra. `[tfds.py:_hide_accelerators_from_tensorflow]` runs first in `TFDSRecordSource.__init__`, before any
+  check that can raise, and hides GPUs/TPUs via `sys.modules` (warning when TensorFlow was initialized earlier).
+  `[tfds.py:_import_tfds]` also requires an importable `array_record` (`ImportError` naming `[tfds]`), so a missing
+  install fails at construction rather than on the first read. No TensorFlow op runs and Grain workers never import it;
+  the stand-in features must serialize exactly like the dataset's (`RuntimeError` otherwise), and datasets without an
   `array_record` format raise `ValueError`.
 - **Metadata Contract**: Every record carries `metadata` with `dataset`, `split`, and `example_id` (tabular, Arrow, and
   HF leaves use a non-null `example_id` column when present, else the record index); Arrow shards add `path` and
@@ -76,12 +80,13 @@ decoding.
   `adapter`/`metadata_fn` makes it `"unverified"`; projections inherit their child's mode. Digests exclude host-local
   roots (relative keys, manifest bytes, Arrow footers; records/columns hash path cells relative to `base_dir`, else the
   working directory at construction; TFDS omits `data_dir`); structural digests are memoized and `stat_assets=True`
-  re-stats files on every call. `describe_source()` hooks read provenance through `get_source_provenance`, so the
-  loader's per-setup memo covers them.
+  re-stats files on every call. Both stream table cells in 4,096-row batches. `describe_source()` hooks read provenance
+  through `get_source_provenance`, so the loader's per-setup memo covers them.
 - **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
   streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
   (`StorageError("unsupported_v1_format")`) are rejected; `mmap=False` with `drop_unmapped=True` reads only mapped
-  payload and metadata columns.
+  payload and metadata columns. Arrow read failures, from `__getitem__`, `get_record_metadata`, or streamed
+  `iter_metadata_batches`, raise `RuntimeError` naming the shard path, shard index, and local row.
 - **Undecoded Media**: HF media features are always `decode=False` (zero `torchcodec`); custom-formatted, transform-
   wrapped, column-subsetted, streaming, and `DatasetDict` inputs are rejected. TFDS `int64` PCM is range-checked into
   `int16`; other non-native PCM dtypes raise `ValueError`; kept (`lazy_decode=True`) audio that does not read as bytes

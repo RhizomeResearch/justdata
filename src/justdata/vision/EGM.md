@@ -26,8 +26,8 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `.compile(...)` into a `justdata.core.specs.PipelinePlan` with
     `supported_cutpoints=("host_preprocessed", "host_ready")` and a lazy `DeviceStage` builder. Full plans
     (`start_cutpoint=None`) prepend `justdata.core.specs.SelectInputKeys` and set `HostStage.required_input_keys`
-    (`image` or `path`; panoptic also `panoptic_mask` and `segments`); segmentation decodes masks with
-    `mask_dtype="auto"` and panoptic with `mask_dtype="panoptic"`.
+    (`image` or `path`; classification also `label`; panoptic also `panoptic_mask` and `segments`); segmentation decodes
+    masks with `mask_dtype="auto"` and panoptic with `mask_dtype="panoptic"`.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
   `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`,
   `wilds:rxrx1`) in `DATASET_REGISTRY`, registers lazy `zenodo:` and `wilds:` URI source loaders into
@@ -44,12 +44,16 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   or `"host_preprocessed"`); default Mini-C versions come from `[host/corruptions/registry.py:_MINIC_VERSIONS]`.
 - **Bucketed Dense Evaluation (`eval_buckets.py`)**: `[eval_buckets.py:MAX_EVAL_BUCKETS]` (`6`) and
   `[eval_buckets.py:load_bucketed_eval]` partition recorded-geometry dense eval datasets into fixed-canvas
-  `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels.
+  `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels. The source is prepared once through
+  `justdata.jax.loader._prepare_source` (input keys and provenance checked before the metadata scan, one worker
+  preflight), and each bucket's bundle is built with `_bundle_from_setup` over an `IndexedRecordSource`, recording the
+  caller's source plus `ExecutedConfig["source"]["eval_bucket_digest"]`.
 - **Dense File Loader (`pipelines.py`)**: `[pipelines.py:load_dense_from_files]` routes the lazy path source and
   `DecodeAndDenseGeometryTransform` from `[host/geometry.py:dense_views_from_files]` through `justdata.load`'s bundle
   builder (so `CachePolicy`, sidecars, and worker preflight apply); explicit `mask_dtype` swaps the plan's
   `DecodeVisionImage` (hashed into cache fingerprints), and explicit per-file `seeds` (cache-incompatible) compile a
-  replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`.
+  replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`. Symlinked files are rejected unless
+  `allow_symlinks=True`.
 - **Subdirectories**:
   - `./host/EGM.md`: JAX-free CPU decode, crops, Pillow RA/TA auto-augment, dense/panoptic geometry and targets,
     compositing, Poisson blending, corruptions, and record sources.

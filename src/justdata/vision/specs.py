@@ -1105,7 +1105,7 @@ class VisionClassificationSpec(_VisionSpecMixin):
             ),
             start_cutpoint=start_cutpoint,
             accepted_keys=_CLASSIFICATION_INPUT_KEYS,
-            required_input_keys=(_IMAGE_INPUT_GROUP,),
+            required_input_keys=(_IMAGE_INPUT_GROUP, ("label",)),
         )
 
         from justdata.vision.device.pipelines import build_classification_device_stage

@@ -9,6 +9,7 @@ ArrayRecord read layer so they run without the optional backend. The
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import io
 import os
 from pathlib import Path
@@ -205,6 +206,9 @@ def fake_tfds(monkeypatch: pytest.MonkeyPatch) -> _FakeTFDS:
     monkeypatch.setitem(
         sys.modules, "tensorflow_datasets.core.read_only_builder", read_only
     )
+    array_record = types.ModuleType("array_record")
+    array_record.__spec__ = importlib.machinery.ModuleSpec("array_record", None)
+    monkeypatch.setitem(sys.modules, "array_record", array_record)
     # The ArrayRecord read layer is exercised against real TFDS in the optional tests.
     monkeypatch.setattr(tfds_module, "_stand_in_features_json", lambda f, t: None)
     monkeypatch.setattr(
@@ -518,16 +522,33 @@ def test_describe_source_and_backend_versions(
     }
 
     versions = {"tensorflow-datasets": "4.9.10", "array-record": "0.9.0"}
-
-    def _version(name: str) -> str:
-        if name not in versions:
-            raise tfds_module.PackageNotFoundError(name)
-        return versions[name]
-
-    monkeypatch.setattr(tfds_module, "package_version", _version)
+    monkeypatch.setattr(tfds_module, "package_version", versions.__getitem__)
     assert source.backend_versions() == versions
-    del versions["array-record"]
-    assert source.backend_versions() == {"tensorflow-datasets": "4.9.10"}
+
+
+def test_from_tfds_hides_accelerators_even_when_construction_fails(
+    fake_tfds: _FakeTFDS, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = _add_media_builder(fake_tfds, tmp_path)
+    hidden: list[str] = []
+    tensorflow = types.ModuleType("tensorflow")
+    tensorflow.config = types.SimpleNamespace(
+        set_visible_devices=lambda devices, kind: hidden.append(kind)
+    )
+    monkeypatch.setitem(sys.modules, "tensorflow", tensorflow)
+    with pytest.raises(ValueError, match="no split 'missing'"):
+        from_tfds(builder.data_dir, split="missing")
+    assert hidden == ["GPU", "TPU"]
+
+
+def test_from_tfds_requires_array_record_before_opening(
+    fake_tfds: _FakeTFDS, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = _add_media_builder(fake_tfds, tmp_path)
+    monkeypatch.setitem(sys.modules, "array_record", None)
+    with pytest.raises(ImportError, match=r"array-record.*justdata\[tfds\]"):
+        from_tfds(builder.data_dir, split="train")
+    assert fake_tfds.from_directory_calls == []
 
 
 def test_from_tfds_resolves_names_and_directories(

@@ -583,10 +583,11 @@ Direct host helpers in `justdata.vision.host.geometry`:
   rejects palette, RGB, and JPEG masks); `justdata.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also
   accepts paths, `{bytes, path}` mappings, grayscale PIL images, and integer arrays, always returning 2-D `[H, W]`, with
   `MaskDecodeMode` `"uint8"`, `"uint16"`, `"auto"`, or `"panoptic"` (`int64` panoptic ids)
-- `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype="auto", seeds=None, eval_canvas=None, fixed_eval_canvas=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
+- `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype="auto", seeds=None, eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
   (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes then
   applies dense geometry) and
-  `justdata.vision.pipelines.load_dense_from_files(..., mask_dtype="auto") -> PipelineBundle` (wrapped bundle builder).
+  `justdata.vision.pipelines.load_dense_from_files(..., mask_dtype="auto", allow_symlinks=False) -> PipelineBundle`
+  (wrapped bundle builder). Both reject symlinked image or mask files unless `allow_symlinks=True`.
 
 ### Semantic class-mask targets (compact `int16` transport)
 

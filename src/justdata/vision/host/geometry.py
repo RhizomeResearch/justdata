@@ -1422,6 +1422,7 @@ def dense_views_from_files(
     seeds: Sequence[Any] | np.ndarray | None = None,
     eval_canvas: tuple[int, int] | None = None,
     fixed_eval_canvas: bool = False,
+    allow_symlinks: bool = False,
 ) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]:
     """Build a JAX-free ``(TabularRecordSource, DecodeAndDenseGeometryTransform)`` pair.
 
@@ -1431,6 +1432,7 @@ def dense_views_from_files(
     for ``seeds[i]`` (when ``seeds`` is provided) or the evaluation record (when
     ``seeds`` is ``None``). Masks decode through ``decode_mask_payload`` with
     ``mask_dtype`` (``"auto"``, ``"uint8"``/``np.uint8``, or ``"uint16"``/``np.uint16``).
+    Symlinked files are rejected unless ``allow_symlinks=True``.
     """
     from justdata.sources.tabular import from_columns
     from justdata.vision.host.decode import DecodeVisionImage, _normalize_mask_dtype
@@ -1451,7 +1453,7 @@ def dense_views_from_files(
     source = from_columns(
         columns,
         path_columns=tuple(columns),
-        allow_symlinks=True,
+        allow_symlinks=allow_symlinks,
         dataset_name="files",
     )
 

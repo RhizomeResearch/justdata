@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import pickle
 from typing import get_type_hints
 
@@ -608,6 +609,18 @@ def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encod
     )
     with pytest.raises(ValueError, match="8-bit grayscale PNG"):
         transform(source[0], None)
+
+
+def test_file_views_reject_symlinked_files_unless_allowed(tmp_path):
+    image_path, mask_path = _write_mask_pair(tmp_path, "uint16")
+    link = tmp_path / "linked.png"
+    os.symlink(image_path, link)
+    with pytest.raises(ValueError, match="allow_symlinks=True"):
+        dense_views_from_files([link], _config(), mask_paths=[mask_path])
+    source, _ = dense_views_from_files(
+        [link], _config(), mask_paths=[mask_path], allow_symlinks=True
+    )
+    assert len(source) == 1
 
 
 @pytest.mark.parametrize("encoding", ["rgb", "jpeg"])

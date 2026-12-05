@@ -162,6 +162,71 @@ def test_pyav_window_decoding_bounds_preroll_discards(tmp_path, write_wav_file):
         decoding._decode_av_window(path, max_preroll_samples=0, **kwargs)
 
 
+def test_unseekable_soundfile_windows_fall_back_to_pyav(
+    tmp_path, write_wav_file, monkeypatch
+):
+    path = write_wav_file(tmp_path / "ramp.wav", np.arange(8, dtype=np.int16))
+    decoded = (np.zeros((4, 1), np.float32), np.int32(16000))
+    av_calls: list[object] = []
+
+    def _unseekable(*args, **kwargs):
+        raise decoding._UnseekableWindowError("ramp.wav has no seekable frame count")
+
+    def _av(self, source, **kwargs):
+        av_calls.append(kwargs["window"])
+        return decoded
+
+    monkeypatch.setattr(decoding, "_decode_soundfile", _unseekable)
+    monkeypatch.setattr(AudioDecoder, "_decode_av_source", _av)
+    assert AudioDecoder().decode_window(path, start_time=0.25, end_time=0.5) is decoded
+    assert av_calls == [(0.25, 0.5)]
+    with pytest.raises(ValueError, match="no seekable frame count"):
+        AudioDecoder(allow_ffmpeg=False).decode_window(
+            path, start_time=0.25, end_time=0.5
+        )
+
+
+def test_record_level_rates_reach_encoded_audio_decoders(
+    tmp_path, write_wav_file, make_wav_bytes, monkeypatch
+):
+    """Header-less containers can only decode with the rate the record carries."""
+    path = write_wav_file(
+        tmp_path / "clip.wav", np.arange(8, dtype=np.int16), sample_rate=8000
+    )
+    seen: list[tuple[str, object]] = []
+
+    def _spy(name):
+        original = getattr(AudioDecoder, name)
+
+        def wrapper(self, payload, **kwargs):
+            seen.append((name, kwargs.get("fallback_sample_rate")))
+            return original(self, payload, **kwargs)
+
+        return wrapper
+
+    for name in ("decode_window", "decode_file", "decode_bytes"):
+        monkeypatch.setattr(AudioDecoder, name, _spy(name))
+
+    PreprocessWaveformTransform(target_sample_rate=16000)(
+        {"path": str(path), "sample_rate": 8000}
+    )
+    DecodeAudioTransform()({"path": str(path), "sample_rate": 8000})
+    AudioDecoder().decode_payload(
+        {
+            "bytes": make_wav_bytes(np.zeros(8, np.int16), sample_rate=8000),
+            "fallback_sample_rate": 8000,
+        }
+    )
+    AudioDecoder().decode_payload(str(path), fallback_sample_rate=8000)
+    # Nested calls (decode_window delegating to decode_file) must forward it too.
+    assert {name for name, _ in seen} == {
+        "decode_window",
+        "decode_file",
+        "decode_bytes",
+    }
+    assert all(rate == 8000 for _, rate in seen), seen
+
+
 def test_decoded_audio_budget_is_256_mib_of_float32_samples():
     assert MAX_DECODED_AUDIO_SAMPLES * 4 == MAX_DECODED_AUDIO_BYTES == 256 * 1024**2
 

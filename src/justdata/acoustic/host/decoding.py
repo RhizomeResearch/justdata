@@ -20,6 +20,7 @@ import numpy as np
 
 from justdata.acoustic.host.adapters import (
     AUDIO,
+    FALLBACK_SAMPLE_RATE,
     PATH,
     SAMPLE_RATE,
     WAVEFORM,
@@ -181,6 +182,10 @@ def _apply_desired_channels(
     )
 
 
+class _UnseekableWindowError(ValueError):
+    """libsndfile cannot seek this file to a time window; PyAV may still decode it."""
+
+
 def _decode_soundfile(
     source: str | os.PathLike[str] | io.BytesIO,
     *,
@@ -208,7 +213,7 @@ def _decode_soundfile(
                 )
         else:
             if header_frames <= 0 or not handle.seekable():
-                raise ValueError(
+                raise _UnseekableWindowError(
                     f"{label} has no seekable frame count, so a time window cannot be read."
                 )
             start, end = audio_window_frames(window, sample_rate, header_frames)
@@ -541,8 +546,10 @@ class AudioDecoder:
                 desired_channels=self.desired_channels,
                 window=window,
             )
-        except sf.LibsndfileError as exc:
+        except (sf.LibsndfileError, _UnseekableWindowError) as exc:
             if not self.allow_ffmpeg:
+                if isinstance(exc, _UnseekableWindowError):
+                    raise
                 raise ValueError(f"Failed to decode {label}: {exc}") from exc
             try:
                 return self._decode_av_source(
@@ -726,24 +733,49 @@ class AudioDecoder:
         format_hint: str | None = None,
         source: str = "audio",
     ) -> tuple[np.ndarray, np.int32]:
-        """Decode bytes, file paths, HF ``Audio(decode=False)`` dicts, or raw arrays."""
+        """Decode bytes, file paths, HF ``Audio(decode=False)`` dicts, or raw arrays.
+
+        ``fallback_sample_rate`` (or a mapping's own ``"fallback_sample_rate"``) applies
+        only when an encoded container exposes no rate of its own.
+        """
         if isinstance(payload, (bytes, bytearray, memoryview)):
-            return self.decode_bytes(payload, format_hint=format_hint, source=source)
+            return self.decode_bytes(
+                payload,
+                format_hint=format_hint,
+                fallback_sample_rate=fallback_sample_rate,
+                source=source,
+            )
         if isinstance(payload, (str, os.PathLike)):
-            return self.decode_file(payload, format_hint=format_hint)
+            return self.decode_file(
+                payload,
+                format_hint=format_hint,
+                fallback_sample_rate=fallback_sample_rate,
+            )
 
         if isinstance(payload, Mapping):
             raw_bytes = payload.get("bytes")
             raw_path = payload.get("path")
             hint = format_hint or (Path(str(raw_path)).suffix if raw_path else None)
+            encoded_fallback = _first_not_none(
+                payload, FALLBACK_SAMPLE_RATE, default=fallback_sample_rate
+            )
             if raw_bytes is not None:
-                return self.decode_bytes(raw_bytes, format_hint=hint, source=source)
+                return self.decode_bytes(
+                    raw_bytes,
+                    format_hint=hint,
+                    fallback_sample_rate=encoded_fallback,
+                    source=source,
+                )
             if (
                 raw_path is not None
                 and payload.get("array") is None
                 and payload.get(WAVEFORM) is None
             ):
-                return self.decode_file(raw_path, format_hint=hint)
+                return self.decode_file(
+                    raw_path,
+                    format_hint=hint,
+                    fallback_sample_rate=encoded_fallback,
+                )
             array = _first_not_none(payload, "array", WAVEFORM)
             sr = _first_not_none(
                 payload, "sampling_rate", SAMPLE_RATE, default=fallback_sample_rate
@@ -948,6 +980,7 @@ class DecodeAudioTransform:
             waveform, sample_rate = decoder.decode_file(
                 sample[self.path_key],
                 format_hint=self.format_hint,
+                fallback_sample_rate=fallback_sr,
             )
         else:
             raise ValueError(

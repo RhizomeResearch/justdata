@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 import hashlib
 import math
 import operator
@@ -11,11 +12,20 @@ from typing import Any
 
 import numpy as np
 
-from justdata.core.engine import IndexedRecordSource
+from justdata.core.engine import IndexedRecordSource, preflight_worker_source
 from justdata.core.executed_config import canonical_config_sha256
 from justdata.core.protocols import RecordSource, release_source_handles
 from justdata.core.specs import LoaderOptions, PipelineSpec, TopologySpec
-from justdata.jax.loader import PipelineBundle, _resolve_sources, load
+from justdata.jax.loader import (
+    PipelineBundle,
+    _bundle_from_setup,
+    _compile_full_plan,
+    _merge_backend_versions,
+    _prepare_source,
+    _SourceSetup,
+    _validate_load_args,
+)
+from justdata.jax.prng import make_run_key
 from justdata.vision.host.geometry import eval_resized_size
 from justdata.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
 
@@ -161,7 +171,8 @@ def load_bucketed_eval(
     Uses manifest ``(H, W)`` dimensions from ``source.get_record_metadata(idx)`` to assign
     every record deterministically across hosts without decoding pixels, omits empty buckets
     consistently across hosts, and preserves caller bucket order so all hosts iterate
-    ``[(canvas, bundle), ...]`` in lockstep.
+    ``[(canvas, bundle), ...]`` in lockstep. The source is resolved, key-checked, and
+    provenance-checked once; each bundle records it with its ``eval_bucket_digest``.
     """
     if not isinstance(spec, PipelineSpec):
         raise TypeError(f"`spec` must be a PipelineSpec, got {type(spec).__name__}.")
@@ -195,10 +206,28 @@ def load_bucketed_eval(
     eval_upscale = bool(getattr(geometry, "eval_upscale", False))
     normalized_buckets = _normalize_buckets(buckets, patch_size=patch_size)
 
-    raw_source = _resolve_sources(source, split, data_dir=data_dir).source
+    # Canvases change geometry only, so any bucket's plan carries the spec's input keys.
+    probe_spec = spec.replace(eval_canvas=normalized_buckets[0])
+    probe_plan = _compile_full_plan(
+        probe_spec,
+        loader_options,
+        _validate_load_args(
+            probe_spec, loader_options=loader_options, topology=topology, sidecar=None
+        ),
+    )
+    setup = _prepare_source(
+        source,
+        (probe_plan,),
+        split=split,
+        data_dir=data_dir,
+        pre_filter=None,
+        cache=None,
+    )
     try:
+        if loader_options.num_workers > 0:
+            preflight_worker_source(setup.raw_source, loader_options.num_workers)
         return _load_buckets(
-            raw_source,
+            setup,
             spec,
             normalized_buckets,
             loader_options=loader_options,
@@ -207,11 +236,11 @@ def load_bucketed_eval(
             eval_upscale=eval_upscale,
         )
     finally:
-        release_source_handles(raw_source)
+        release_source_handles(setup.raw_source)
 
 
 def _load_buckets(
-    raw_source: RecordSource,
+    setup: _SourceSetup,
     spec: VisionSegmentationSpec | VisionPanopticSpec,
     normalized_buckets: tuple[tuple[int, int], ...],
     *,
@@ -220,6 +249,8 @@ def _load_buckets(
     eval_long_side: int,
     eval_upscale: bool,
 ) -> list[tuple[tuple[int, int], PipelineBundle]]:
+    raw_source = setup.raw_source
+    run_key = make_run_key(loader_options.seed, loader_options.view)
     bucket_indices: list[list[int]] = [[] for _ in normalized_buckets]
     for idx in range(len(raw_source)):
         meta = raw_source.get_record_metadata(idx)
@@ -258,11 +289,24 @@ def _load_buckets(
             pre_filter_digest=bucket_digest,
         )
         bucket_spec = spec.replace(eval_canvas=canvas)
-        bundle = load(
-            bucket_source,
+        resolved_topology = _validate_load_args(
+            bucket_spec, loader_options=loader_options, topology=topology, sidecar=None
+        )
+        bundle = _bundle_from_setup(
+            replace(setup, active_source=bucket_source),
             bucket_spec,
+            _compile_full_plan(bucket_spec, loader_options, resolved_topology),
+            active_source=bucket_source,
+            resolution=None,
+            cache=None,
             loader_options=loader_options,
-            topology=topology,
+            topology=resolved_topology,
+            sidecar=None,
+            run_key=run_key,
+            backend_versions=_merge_backend_versions(
+                bucket_spec, setup.source_backend_versions
+            ),
+            extra_source_fields={"eval_bucket_digest": bucket_digest},
         )
         result.append((canvas, bundle))
     return result

@@ -10,7 +10,7 @@ from collections.abc import Iterator, Mapping, Sequence
 import dataclasses
 from importlib.metadata import version as package_version
 import os
-from typing import Any
+from typing import Any, overload
 
 import pyarrow as pa
 import pyarrow.compute as _pc
@@ -29,7 +29,11 @@ from justdata.sources._types import (
     require_str,
     resolve_metadata_columns,
 )
-from justdata.sources.mapping import maybe_project
+from justdata.sources.mapping import (
+    KeepUnmapped,
+    ProjectedRecordSource,
+    maybe_project,
+)
 
 # Arrow generates most compute kernels at import time, so static checkers cannot see them.
 pc: Any = _pc
@@ -324,6 +328,23 @@ def _validate_dataset(ds: Any, datasets_mod: Any) -> None:
         )
 
 
+@overload
+def from_hf(
+    dataset_or_name: Any,
+    *,
+    split: str | None = None,
+    config_name: str | None = None,
+    revision: str | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> HFRecordSource: ...
+
+
+@overload
 def from_hf(
     dataset_or_name: Any,
     *,
@@ -336,7 +357,22 @@ def from_hf(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> HFRecordSource | ProjectedRecordSource: ...
+
+
+def from_hf(
+    dataset_or_name: Any,
+    *,
+    split: str | None = None,
+    config_name: str | None = None,
+    revision: str | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> HFRecordSource | ProjectedRecordSource:
     """Serve a Hugging Face dataset split with undecoded ``Image``/``Audio`` features.
 
     A repository name loads ``split`` (required) into ``<data_dir>/hf``; an open

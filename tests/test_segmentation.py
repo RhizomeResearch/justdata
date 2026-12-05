@@ -576,6 +576,28 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
             for batch in it:
                 seen_ids.extend(batch["metadata"]["example_id"])
     assert seen_ids == ["dense-0", "dense-2", "dense-1"]
+    # Every bundle records the caller's source plus its own bucket identity.
+    configs = [bundle.config.to_dict()["source"] for _, bundle in bundles]
+    assert [c["sources"] for c in configs] == [["InMemoryRecordSource"]] * 2
+    assert configs[0]["source_digest"] == source.source_digest()
+    assert configs[0]["eval_bucket_digest"] != configs[1]["eval_bucket_digest"]
+
+    # Missing required inputs fail before any record metadata is scanned.
+    class _NoImage(InMemoryRecordSource):
+        def record_keys(self) -> frozenset[str]:
+            return frozenset({"mask", "metadata"})
+
+        def get_record_metadata(self, index: int) -> dict[str, object]:
+            raise AssertionError("metadata scanned before input-key preflight")
+
+    with pytest.raises(ValueError, match=r"requires one of \['image', 'path'\]"):
+        jv.load_bucketed_eval(
+            _NoImage(records=source.records, name="no-image"),
+            spec,
+            loader_options=opts,
+            buckets=[(16, 48)],
+            topology=TopologySpec(),
+        )
 
     # Reject > 6 buckets, non-eval mode, and non-recorded spec.
     with pytest.raises(ValueError, match="between 1 and 6"):

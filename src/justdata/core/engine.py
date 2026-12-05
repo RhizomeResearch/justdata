@@ -450,8 +450,10 @@ def _check_worker_banned_modules() -> None:
         raise RuntimeError(
             f"Banned modules leaked into a Grain CPU worker process: {sorted(leaked)}. "
             "Keep torch/tensorflow and device imports out of __main__ and "
-            "RecordSource/HostTransform graphs; use num_workers=0, or materialize the "
-            "records to a local Arrow cache or admitted inventory with num_workers=0."
+            "RecordSource/HostTransform graphs; use num_workers=0, rebuild the source "
+            "from plain paths or arrays (justdata.sources.from_records/from_columns), "
+            "or materialize the records to a local Arrow cache or admitted inventory "
+            "with num_workers=0."
         )
 
 
@@ -552,8 +554,10 @@ def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
         raise RuntimeError(
             f"RecordSource {type(source).__name__} references {exc}, which spawned "
             f"Grain workers (num_workers={num_workers}) must never import. Use "
-            "num_workers=0, or materialize the records once with num_workers=0 into a "
-            "local Arrow cache (CachePolicy) or admitted inventory."
+            "num_workers=0, rebuild the source from plain paths or arrays "
+            "(justdata.sources.from_records/from_columns), or materialize the records "
+            "once with num_workers=0 into a local Arrow cache (CachePolicy) or "
+            "admitted inventory."
         ) from None
     except (pickle.PicklingError, TypeError, AttributeError) as exc:
         raise TypeError(

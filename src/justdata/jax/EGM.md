@@ -22,9 +22,11 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `None` for `RecordSource`s, and mixed sequences raise `ValueError`. `[loader.py:_load_bundles_for_specs]` resolves the
   source, `pre_filter`, cache, and worker preflight once for multi-spec callers (corruption builders), requiring every
   spec to share one cache prefix; its private `lineage` argument lets spectrogram corruption bundles built over a
-  feature cache record the raw source's names, splits, descriptors, and `pre_filter`, so DCASE split guards still see
-  them. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest is evaluated once
-  per setup.
+  feature cache record the raw source's names, splits, descriptors, `pre_filter`, and backend versions, so DCASE split
+  guards and cache/replay keys still see them. `justdata.vision.eval_buckets` reuses `_prepare_source`,
+  `_bundle_from_setup`, `_compile_full_plan`, `_merge_backend_versions`, and `_validate_load_args` to build every
+  bucket's bundle from one setup. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's
+  digest is evaluated once per setup.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
@@ -94,19 +96,20 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
   `[loader.py:_validate_source_input_keys]` checks `get_record_keys` (through schema-transparent `ConcatRecordSource` /
   `IndexedRecordSource`) against each plan's `HostStage.required_input_keys` before any record read, pointing to
-  `justdata.sources.project(...)` on a miss, warning on explicit `project(columns=...)` targets the leading
-  `SelectInputKeys` strips (even when the child's keys are unknown), and logging other stripped keys at DEBUG;
-  `[loader.py:_build_bundle]` evaluates `get_source_provenance(raw_source)` once (recording its digest, possibly `None`,
-  as `ExecutedConfig["source"]["source_digest"]`), raises `CacheError("unverified_source_provenance")` for unverified
-  sources with a `CachePolicy` (`ReplayError("unsupported_replay", "unverified_source_provenance")` under
-  `load_replay_epoch`) and logs a warning otherwise, propagates `HostStage.op_index_offset` on `"host_preprocessed"`
-  cache tails, excludes `"jax"` from `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds
-  stochastic-freeze caches to `_bound_epoch = 0` (raising `ValueError` on `epoch != 0`); `[loader.py:load_replay_epoch]`
-  forbids `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies exact `ReplayState` parity, and
-  rejects mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:materialize_device_cache]`
-  builds the full cache on each host, while `[etl.py:iter_valid_device_batches]` and `[stats.py:compute_feature_stats]`
-  require `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]`
-  JIT-compiles `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
+  `justdata.sources.project(...)` on a miss; only after every branch passes does it warn on explicit
+  `project(columns=...)` targets the leading `SelectInputKeys` strips (even when the child's keys are unknown), and
+  logging other stripped keys at DEBUG; `[loader.py:_build_bundle]` evaluates `get_source_provenance(raw_source)` once
+  (recording its digest, possibly `None`, as `ExecutedConfig["source"]["source_digest"]`), raises
+  `CacheError("unverified_source_provenance")` for unverified sources with a `CachePolicy`
+  (`ReplayError("unsupported_replay", "unverified_source_provenance")` under `load_replay_epoch`) and logs a warning
+  otherwise, propagates `HostStage.op_index_offset` on `"host_preprocessed"` cache tails, excludes `"jax"` from
+  `upstream_backend_versions` for `HOST_CUTPOINTS` cache fingerprints, and binds stochastic-freeze caches to
+  `_bound_epoch = 0` (raising `ValueError` on `epoch != 0`); `[loader.py:load_replay_epoch]` forbids
+  `CachePolicy(allow_stochastic_freeze=True)` and mutable sidecars, verifies exact `ReplayState` parity, and rejects
+  mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:materialize_device_cache]` builds the
+  full cache on each host, while `[etl.py:iter_valid_device_batches]` and `[stats.py:compute_feature_stats]` require
+  `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]` JIT-compiles
+  `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
 
 ## Side Effects
 

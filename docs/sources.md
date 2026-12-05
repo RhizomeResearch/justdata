@@ -113,8 +113,9 @@ esc50_fold5 = from_manifest(
   reader; ID, path, and split columns stay strings (`"0042"` keeps its leading zeros), empty cells are nulls, and
   timestamps are never inferred. JSONL streams line by line with a deterministic type-promotion lattice and supports
   list cells (for example multi-label `[0, 5]`).
-- Splits: rows carry `split_column` (default `"split"`). A split-tagged manifest requires `split=`; a manifest with some
-  untagged rows is rejected; pass `split_column=None` for split-less manifests.
+- Splits: rows carry `split_column` (default `"split"`). A split-tagged manifest requires `split=`, and a `split` no row
+  carries raises `ValueError` listing the available splits; a manifest with some untagged rows is rejected; pass
+  `split_column=None` for split-less manifests.
 - Paths: path columns (explicit `path_columns`, or inferred from columns mapped to `path`, `image`, `mask`,
   `panoptic_mask`, or `audio`) resolve against `base_dir` (default: the manifest's directory). Paths escaping `base_dir`
   and symlinks are rejected unless `allow_external_paths=True` / `allow_symlinks=True`. Empty path cells stay `None`
@@ -209,7 +210,8 @@ speech = from_tfds(
 ```
 
 - Reads **prepared** TFDS ArrayRecord splits by name (under `data_dir`) or builder directory; it never downloads or
-  prepares data. `split` is required and supports slices.
+  prepares data. `split` is required and supports slices. A missing `array-record` raises `ImportError` when the source
+  is built, not on the first read.
 - Encoded `Image` features stay raw bytes, decoded on the host by justdata.
 - `Audio` features follow how the dataset stored them:
   - `lazy_decode=True` keeps the original file. It is emitted as `{"bytes": ..., "fallback_sample_rate": rate}` and

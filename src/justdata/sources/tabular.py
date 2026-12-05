@@ -11,7 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, get_args, overload
 
 import numpy as np
 import pyarrow as pa
@@ -46,7 +46,11 @@ from justdata.sources._types import (
     validate_literal,
     validate_split_name,
 )
-from justdata.sources.mapping import maybe_project
+from justdata.sources.mapping import (
+    KeepUnmapped,
+    ProjectedRecordSource,
+    maybe_project,
+)
 
 # Arrow generates most compute kernels at import time, so static checkers cannot see them.
 pc: Any = _pc
@@ -308,9 +312,9 @@ class TabularRecordSource:
 
     def _iter_stat_entries(self) -> Iterable[Any]:
         for name in self._path_columns:
-            column = self.table.column(name)
-            for chunk in column.chunks:
-                for path in chunk.to_pylist():
+            column = self.table.select([name])
+            for batch in column.to_batches(max_chunksize=_DIGEST_ROW_CHUNK):
+                for path in batch.column(0).to_pylist():
                     if path is not None:
                         yield [name, *_stat_entry(path, self._stat_root)]
 
@@ -837,6 +841,28 @@ def _resolve_path_columns(
     return table
 
 
+@overload
+def from_manifest(
+    path: str | os.PathLike[str],
+    *,
+    split: str | None = None,
+    base_dir: str | os.PathLike[str] | None = None,
+    format: ManifestFormat = "auto",
+    split_column: str | None = "split",
+    path_columns: Sequence[str] | None = None,
+    string_columns: Sequence[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> TabularRecordSource: ...
+
+
+@overload
 def from_manifest(
     path: str | os.PathLike[str],
     *,
@@ -854,7 +880,27 @@ def from_manifest(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> TabularRecordSource | ProjectedRecordSource: ...
+
+
+def from_manifest(
+    path: str | os.PathLike[str],
+    *,
+    split: str | None = None,
+    base_dir: str | os.PathLike[str] | None = None,
+    format: ManifestFormat = "auto",
+    split_column: str | None = "split",
+    path_columns: Sequence[str] | None = None,
+    string_columns: Sequence[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str | None = None,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> TabularRecordSource | ProjectedRecordSource:
     """Load a CSV, TSV (``.tsv``/``.tab``), or JSONL manifest as a ``TabularRecordSource``.
 
     Relative paths in ``path_columns`` (inferred from columns named or mapped to
@@ -952,13 +998,18 @@ def from_manifest(
         if table.num_rows == 0:
             split_label = split or ""
         elif null_count == 0:
+            available = sorted(set(pc.unique(split_values).to_pylist()))
             if split is None:
-                available = sorted(set(pc.unique(split_values).to_pylist()))
                 raise ValueError(
                     f"Manifest {os.fspath(manifest_path)!r} is split-tagged "
                     f"({split_column!r}: {available}); pass split=..."
                 )
             table = table.filter(pc.equal(split_values, split))
+            if table.num_rows == 0:
+                raise ValueError(
+                    f"Manifest {os.fspath(manifest_path)!r} has no rows with "
+                    f"{split_column!r} == {split!r} (available: {available})."
+                )
             split_label = split
         elif split is not None:
             raise ValueError(
@@ -1096,6 +1147,25 @@ def _python_table_source(
     )
 
 
+@overload
+def from_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "records",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> TabularRecordSource: ...
+
+
+@overload
 def from_records(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -1110,7 +1180,24 @@ def from_records(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> TabularRecordSource | ProjectedRecordSource: ...
+
+
+def from_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "records",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> TabularRecordSource | ProjectedRecordSource:
     """Build a ``TabularRecordSource`` from record dicts (missing keys become ``None``).
 
     Values must be Arrow-representable (scalars, strings, bytes, flat lists); use
@@ -1148,6 +1235,25 @@ def from_records(
     )
 
 
+@overload
+def from_columns(
+    columns_map: Mapping[str, Any],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "columns",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> TabularRecordSource: ...
+
+
+@overload
 def from_columns(
     columns_map: Mapping[str, Any],
     *,
@@ -1162,7 +1268,24 @@ def from_columns(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> TabularRecordSource | ProjectedRecordSource: ...
+
+
+def from_columns(
+    columns_map: Mapping[str, Any],
+    *,
+    path_columns: Sequence[str] = (),
+    base_dir: str | os.PathLike[str] | None = None,
+    allow_symlinks: bool = False,
+    allow_external_paths: bool = False,
+    stat_assets: bool = False,
+    dataset_name: str = "columns",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> TabularRecordSource | ProjectedRecordSource:
     """Build a ``TabularRecordSource`` from equal-length columns (lists, arrays, Arrow)."""
     if not isinstance(columns_map, Mapping):
         raise TypeError(
@@ -1189,6 +1312,21 @@ def from_columns(
     )
 
 
+@overload
+def from_arrow_table(
+    table: pa.Table,
+    *,
+    fingerprint: str | None = None,
+    dataset_name: str = "arrow_table",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: None = None,
+    class_to_index: None = None,
+    drop_unmapped: KeepUnmapped = False,
+) -> TabularRecordSource: ...
+
+
+@overload
 def from_arrow_table(
     table: pa.Table,
     *,
@@ -1199,7 +1337,20 @@ def from_arrow_table(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> Any:
+) -> TabularRecordSource | ProjectedRecordSource: ...
+
+
+def from_arrow_table(
+    table: pa.Table,
+    *,
+    fingerprint: str | None = None,
+    dataset_name: str = "arrow_table",
+    split: str = "",
+    metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+    columns: Mapping[str, str] | None = None,
+    class_to_index: Mapping[str, int] | None = None,
+    drop_unmapped: bool = False,
+) -> TabularRecordSource | ProjectedRecordSource:
     """Serve a caller-owned ``pyarrow.Table`` (e.g. ``pq.read_table(...)``) as records.
 
     The table is not hashed: a non-empty ``fingerprint`` names its content

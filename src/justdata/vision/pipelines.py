@@ -47,6 +47,7 @@ def load_dense_from_files(
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
+    allow_symlinks: bool = False,
 ) -> PipelineBundle:
     """Load local image (and mask) files into a dense ``PipelineBundle``.
 
@@ -54,7 +55,8 @@ def load_dense_from_files(
     Files are decoded once, inside ``HostStage.preprocess``; ``mask_dtype`` (``"auto"``
     by default, ``None`` meaning ``"auto"``) selects the mask decoder and is hashed into
     cache fingerprints. Explicit per-file ``seeds`` replay deterministic training geometry
-    in input order and do not support ``cache``. All JAX / device imports stay strictly
+    in input order and do not support ``cache``. Symlinked files are rejected unless
+    ``allow_symlinks=True``. All JAX / device imports stay strictly
     lazy inside this function so importing ``justdata.vision.pipelines`` preserves host
     firewall isolation.
     """
@@ -129,6 +131,7 @@ def load_dense_from_files(
         seeds=seeds,
         eval_canvas=spec.eval_canvas,
         fixed_eval_canvas=True,
+        allow_symlinks=allow_symlinks,
     )
     resolved_options = (
         LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)

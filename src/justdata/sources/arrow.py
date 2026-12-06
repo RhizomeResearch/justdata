@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 import copy
@@ -58,6 +59,11 @@ _MIN_FILE_BYTES = 18
 _EXAMPLE_ID = "example_id"
 _GLOB_CHARS = frozenset("*?[")
 _SHARD_IDENTITY_KEYS = (*IDENTITY_METADATA_KEYS, "path")
+# Batches that are zero-copy views of a memory-mapped shard cost no heap, so caching
+# several spares shuffled reads a batch decode per record. Heap-backed batches (OSFile
+# reads, decompressed LZ4/ZSTD shards) evict every other cached batch, so at most one
+# is ever held.
+_MMAP_CACHED_BATCHES = 32
 
 
 def _close_pool(pool: OrderedDict[Any, tuple[Any, Any]]) -> None:
@@ -191,6 +197,16 @@ def _smallest_scalar_field(schema: pa.Schema) -> int | None:
 
 def _open_native(path: str, mmap: bool) -> pa.NativeFile:
     return pa.memory_map(path, "r") if mmap else pa.OSFile(path, "rb")
+
+
+def _owns_heap(batch: pa.RecordBatch) -> bool:
+    # Views into a read-only memory map are immutable; decompressed or realigned buffers
+    # are mutable heap allocations.
+    return any(
+        buf is not None and buf.size and buf.is_mutable
+        for column in batch.columns
+        for buf in column.buffers()
+    )
 
 
 def _read_options(fields: Sequence[int] | None) -> ipc.IpcReadOptions | None:
@@ -359,9 +375,9 @@ class ArrowIPCRecordSource:
         self._footers = tuple(footers)
         self._shard_rows = tuple(shard_rows)
         self._shard_starts = tuple(np.cumsum([0, *shard_rows[:-1]]).tolist())
-        self._batch_starts = np.asarray([*batch_starts, total], dtype=np.int64)
-        self._batch_shards = np.asarray(batch_shards, dtype=np.int64)
-        self._batch_indices = np.asarray(batch_indices, dtype=np.int64)
+        self._batch_starts = (*batch_starts, total)
+        self._batch_shards = tuple(batch_shards)
+        self._batch_indices = tuple(batch_indices)
         self._num_rows = total
         self._schema = schema
         self._mmap = mmap
@@ -389,6 +405,7 @@ class ArrowIPCRecordSource:
             )
         )
         self._included_fields = _included_fields
+        self._payload_columns = self._payload_names()
         self._memo_digest: str | None = None
         self._init_runtime()
 
@@ -398,8 +415,9 @@ class ArrowIPCRecordSource:
             Any, tuple[pa.NativeFile, ipc.RecordBatchFileReader]
         ] = OrderedDict()
         self._pool_pid: int | None = None
-        self._cached_key: tuple[int, int, bool] | None = None
-        self._cached_batch: pa.RecordBatch | None = None
+        self._batches: OrderedDict[tuple[int, int, bool], pa.RecordBatch] = (
+            OrderedDict()
+        )
         self._closed = False
         self._finalizer = weakref.finalize(self, _close_pool, self._pool)
 
@@ -409,8 +427,7 @@ class ArrowIPCRecordSource:
             "_lock",
             "_pool",
             "_pool_pid",
-            "_cached_key",
-            "_cached_batch",
+            "_batches",
             "_finalizer",
         ):
             state.pop(key, None)
@@ -427,6 +444,7 @@ class ArrowIPCRecordSource:
         # copy.copy round-trips __getstate__/__setstate__, so the clone gets fresh handles.
         clone = copy.copy(self)
         clone._included_fields = fields
+        clone._payload_columns = clone._payload_names()
         return clone
 
     @property
@@ -440,20 +458,20 @@ class ArrowIPCRecordSource:
     def __len__(self) -> int:
         return self._num_rows
 
-    def _payload_names(self) -> list[str]:
+    def _payload_names(self) -> tuple[str, ...]:
+        names = self._schema.names
         if self._included_fields is None:
-            return list(self._schema.names)
-        return [self._schema.names[i] for i in self._included_fields]
+            return tuple(names)
+        return tuple(names[i] for i in self._included_fields)
 
     def _locate(self, index: int) -> tuple[int, int, int, int]:
         idx = normalize_record_index(index, self._num_rows)
-        pos = int(np.searchsorted(self._batch_starts, idx, side="right")) - 1
-        shard = int(self._batch_shards[pos])
+        pos = bisect_right(self._batch_starts, idx) - 1
         return (
             idx,
-            shard,
-            int(self._batch_indices[pos]),
-            idx - int(self._batch_starts[pos]),
+            self._batch_shards[pos],
+            self._batch_indices[pos],
+            idx - self._batch_starts[pos],
         )
 
     def _reader(self, shard: int, metadata_only: bool) -> ipc.RecordBatchFileReader:
@@ -461,8 +479,7 @@ class ArrowIPCRecordSource:
         if self._pool_pid != pid:
             # Handles inherited through fork belong to the parent; drop without closing.
             self._pool.clear()
-            self._cached_key = None
-            self._cached_batch = None
+            self._batches.clear()
             self._pool_pid = pid
         key: Any = shard if self._mmap else (shard, metadata_only)
         entry = self._pool.get(key)
@@ -481,11 +498,9 @@ class ArrowIPCRecordSource:
         self._pool[key] = (native, reader)
         while len(self._pool) > self._max_open_shards:
             evicted_key, (evicted, _) = self._pool.popitem(last=False)
-            if self._cached_key is not None and (
-                self._cached_key[0] == (evicted_key if self._mmap else evicted_key[0])
-            ):
-                self._cached_key = None
-                self._cached_batch = None
+            evicted_shard = evicted_key if self._mmap else evicted_key[0]
+            for cached in [k for k in self._batches if k[0] == evicted_shard]:
+                del self._batches[cached]
             evicted.close()
         return reader
 
@@ -500,11 +515,15 @@ class ArrowIPCRecordSource:
         with self._lock:
             if self._closed:
                 raise RuntimeError("ArrowIPCRecordSource is closed.")
-            if self._cached_key == key and self._cached_batch is not None:
-                return self._cached_batch
+            batch = self._batches.get(key)
+            if batch is not None:
+                self._batches.move_to_end(key)
+                return batch
             batch = self._reader(shard, effective).get_batch(batch_idx)
-            self._cached_key = key
-            self._cached_batch = batch
+            self._batches[key] = batch
+            limit = _MMAP_CACHED_BATCHES if self._mmap and not _owns_heap(batch) else 1
+            while len(self._batches) > limit:
+                self._batches.popitem(last=False)
             return batch
 
     def _read_error(self, exc: Exception, shard: int, idx: int) -> RuntimeError:
@@ -550,7 +569,7 @@ class ArrowIPCRecordSource:
             batch = self._batch(shard, batch_idx, metadata_only=False)
             record = {
                 name: arrow_cell_value(batch.column(name), local)
-                for name in self._payload_names()
+                for name in self._payload_columns
             }
             # Payload batches always carry the metadata columns (pruned reads include them).
             record[METADATA_KEY] = self._metadata_from_batch(batch, local, idx, shard)
@@ -665,15 +684,13 @@ class ArrowIPCRecordSource:
     def release_handles(self) -> None:
         """Close pooled handles; the source stays usable and reopens lazily."""
         with self._lock:
-            self._cached_key = None
-            self._cached_batch = None
+            self._batches.clear()
             _close_pool(self._pool)
 
     def close(self) -> None:
         """Close pooled handles and reject further reads."""
         with self._lock:
-            self._cached_key = None
-            self._cached_batch = None
+            self._batches.clear()
             _close_pool(self._pool)
             self._closed = True
 

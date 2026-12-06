@@ -166,7 +166,9 @@ class HFRecordSource:
         return idx if indices is None else int(indices[idx].as_py())
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = normalize_record_index(index, self._length)
+        return self._metadata_row(normalize_record_index(index, self._length))
+
+    def _metadata_row(self, idx: int) -> dict[str, Any]:
         row = self._physical(idx)
         table = self._table()
         raw_id = (
@@ -189,7 +191,7 @@ class HFRecordSource:
     def __getitem__(self, index: int) -> dict[str, Any]:
         idx = normalize_record_index(index, self._length)
         record = dict(self._dataset[idx])
-        record[METADATA_KEY] = dict(self.get_record_metadata(idx))
+        record[METADATA_KEY] = self._metadata_row(idx)
         return record
 
     def _metadata_keys(self) -> tuple[str, ...]:

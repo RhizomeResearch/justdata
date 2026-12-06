@@ -244,8 +244,15 @@ class MetadataSidecar:
             raise TypeError("Sidecar metadata must be a mapping.")
         if identity is not None and not isinstance(identity, Mapping):
             raise TypeError("Sidecar identity must be a mapping.")
-        metadata = json_value(metadata)
-        identity = None if identity is None else json_value(identity)
+        self._add_clean(
+            example_id,
+            json_value(metadata),
+            None if identity is None else json_value(identity),
+        )
+
+    def _add_clean(
+        self, example_id: int, metadata: dict, identity: dict | None
+    ) -> None:
         existing = self.records.get(example_id)
         previous_identity = self.identities.get(example_id)
         if existing is not None and previous_identity is None and identity is not None:
@@ -290,8 +297,12 @@ class MetadataSidecar:
     @staticmethod
     def view_key(metadata: Mapping[str, Any]) -> int:
         """Derive a stable numeric key from complete dynamic view metadata."""
+        return MetadataSidecar._clean_view_key(json_value(metadata))
+
+    @staticmethod
+    def _clean_view_key(metadata: dict) -> int:
         encoded = json.dumps(
-            json_value(metadata),
+            metadata,
             ensure_ascii=False,
             sort_keys=True,
             allow_nan=False,
@@ -311,6 +322,46 @@ class MetadataSidecar:
         view_metadata: Mapping[str, Any] | None = None,
     ) -> tuple[int, int]:
         """Validate or buffer one main-process record and optional view descriptor."""
+        row_id = self._record_row(metadata)
+        view_id = 0
+        if view_metadata is not None:
+            clean_view, view_id = self._clean_view(view_metadata)
+            if view_id:
+                self._record_view(row_id, view_id, clean_view)
+        return row_id, view_id
+
+    def record_batch(
+        self,
+        source: Any,
+        global_record_indices: Sequence[Any] | Any,
+        padding_mask: Sequence[Any] | Any,
+        *,
+        view_metadata: Mapping[str, Any] | None = None,
+    ) -> tuple[list[int], list[int]]:
+        """Record valid rows of one batch in main-process order and return ``(row_ids, view_ids)``."""
+        batch_size = len(global_record_indices)
+        row_ids = [0] * batch_size
+        view_ids = [0] * batch_size
+        # Cleaned and keyed lazily after the first valid row, where record_metadata
+        # would first surface view errors, then reused for the rest of the batch.
+        view: tuple[dict, int] | None = None
+        for i in range(batch_size):
+            if bool(padding_mask[i]):
+                rec_idx = int(global_record_indices[i])
+                if rec_idx >= 0:
+                    meta = source.get_record_metadata(rec_idx)
+                    row_id = self._record_row(meta)
+                    row_ids[i] = row_id
+                    if view_metadata is not None:
+                        if view is None:
+                            view = self._clean_view(view_metadata)
+                        clean_view, view_id = view
+                        if view_id:
+                            self._record_view(row_id, view_id, clean_view)
+                        view_ids[i] = view_id
+        return row_ids, view_ids
+
+    def _record_row(self, metadata: Mapping[str, Any]) -> int:
         clean = json_value(metadata)
         if not isinstance(clean, dict):
             raise TypeError("Sidecar metadata must be a mapping.")
@@ -332,47 +383,28 @@ class MetadataSidecar:
                 if self.records[row_id].get(name) != value:
                     raise ValueError(f"Conflicting metadata for sidecar ID {row_id}.")
         else:
-            self.add(row_id, clean, identity=identity)
+            # json_value is idempotent and _sidecar_example_id yields an in-range
+            # int, so add()'s validation and re-cleaning would be no-ops here.
+            self._add_clean(int(row_id), clean, identity)
+        return row_id
 
-        view_id = 0
-        if view_metadata is not None:
-            clean_view = json_value(view_metadata)
-            if not isinstance(clean_view, dict):
-                raise TypeError("View metadata must be a mapping.")
-            if clean_view:
-                view_id = self.view_key(clean_view)
-                if self.immutable:
-                    if self.view_records.get((row_id, view_id)) != clean_view:
-                        raise ValueError(
-                            f"Unknown or conflicting sidecar view {(row_id, view_id)}."
-                        )
-                else:
-                    self.add_view(row_id, view_id, clean_view)
-        return row_id, view_id
+    @staticmethod
+    def _clean_view(view_metadata: Mapping[str, Any]) -> tuple[dict, int]:
+        clean_view = json_value(view_metadata)
+        if not isinstance(clean_view, dict):
+            raise TypeError("View metadata must be a mapping.")
+        if not clean_view:
+            return clean_view, 0
+        return clean_view, MetadataSidecar._clean_view_key(clean_view)
 
-    def record_batch(
-        self,
-        source: Any,
-        global_record_indices: Sequence[Any] | Any,
-        padding_mask: Sequence[Any] | Any,
-        *,
-        view_metadata: Mapping[str, Any] | None = None,
-    ) -> tuple[list[int], list[int]]:
-        """Record valid rows of one batch in main-process order and return ``(row_ids, view_ids)``."""
-        batch_size = len(global_record_indices)
-        row_ids = [0] * batch_size
-        view_ids = [0] * batch_size
-        for i in range(batch_size):
-            if bool(padding_mask[i]):
-                rec_idx = int(global_record_indices[i])
-                if rec_idx >= 0:
-                    meta = source.get_record_metadata(rec_idx)
-                    row_id, view_id = self.record_metadata(
-                        meta, view_metadata=view_metadata
-                    )
-                    row_ids[i] = row_id
-                    view_ids[i] = view_id
-        return row_ids, view_ids
+    def _record_view(self, row_id: int, view_id: int, clean_view: dict) -> None:
+        if self.immutable:
+            if self.view_records.get((row_id, view_id)) != clean_view:
+                raise ValueError(
+                    f"Unknown or conflicting sidecar view {(row_id, view_id)}."
+                )
+            return
+        self.add_view(row_id, view_id, clean_view)
 
     def flush(self) -> None:
         """Atomically persist buffered updates to ``self.path`` if file-backed."""

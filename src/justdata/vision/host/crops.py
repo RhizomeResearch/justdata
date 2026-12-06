@@ -753,15 +753,13 @@ class EvalViewTransform:
         )
 
         crops_list = [
-            np.ascontiguousarray(resized[y : y + ch, x : x + cw])
-            for y, x, ch, cw in crop_boxes.tolist()
+            resized[y : y + ch, x : x + cw] for y, x, ch, cw in crop_boxes.tolist()
         ]
         crops = np.stack(crops_list, axis=0)
         flip = np.zeros((crops.shape[0],), dtype=np.bool_)
 
         if self.include_flip:
-            flipped = np.ascontiguousarray(crops[:, :, ::-1, :])
-            crops = np.concatenate([crops, flipped], axis=0)
+            crops = np.concatenate([crops, crops[:, :, ::-1, :]], axis=0)
             crop_boxes = np.concatenate([crop_boxes, crop_boxes], axis=0)
             flip = np.concatenate([flip, np.ones_like(flip)], axis=0)
 

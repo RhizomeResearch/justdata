@@ -642,6 +642,23 @@ def _categorical_fields(
     return checked
 
 
+def _nearest_indices(
+    shape: tuple[int, ...],
+    size: np.ndarray,
+    start: np.ndarray,
+    stop: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Source rows and columns of window ``[start, stop)`` for an HW ``shape`` resized to ``size``."""
+    indices: list[np.ndarray] = []
+    for axis in (0, 1):
+        length = int(shape[axis])
+        centers = np.arange(int(start[axis]), int(stop[axis]), dtype=np.float64) + 0.5
+        scale = float(length) / float(size[axis])
+        nearest = np.floor(centers * scale).astype(np.int64)
+        indices.append(np.minimum(nearest, length - 1))
+    return indices[0], indices[1]
+
+
 def _nearest(
     array: np.ndarray,
     size: np.ndarray,
@@ -649,14 +666,8 @@ def _nearest(
     stop: np.ndarray,
 ) -> np.ndarray:
     """Sample rows and columns ``[start, stop)`` of ``array`` resized to ``size``."""
-    indices: list[np.ndarray] = []
-    for axis in (0, 1):
-        length = int(array.shape[axis])
-        centers = np.arange(int(start[axis]), int(stop[axis]), dtype=np.float64) + 0.5
-        scale = float(length) / float(size[axis])
-        nearest = np.floor(centers * scale).astype(np.int64)
-        indices.append(np.minimum(nearest, length - 1))
-    return np.ascontiguousarray(array[indices[0]][:, indices[1]])
+    rows, cols = _nearest_indices(array.shape, size, start, stop)
+    return np.ascontiguousarray(array[rows][:, cols])
 
 
 def _constant_pad(
@@ -846,15 +857,29 @@ def _replay_spatial(
     image = _pad_rgb_uint8(image, pre_padding, record)
     image = _pad_rgb_uint8(crop_flip(image), record["post_padding"], record)
 
-    def categorical(arr: np.ndarray, fill: int | bool) -> np.ndarray:
-        sampled = _nearest(arr, resized, start, stop)
+    # Every categorical map of one record shares its HW, so the gather indices are
+    # computed once per HW instead of once per field.
+    indices_by_hw: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}
+
+    def nearest_indices(hw: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+        if hw not in indices_by_hw:
+            indices_by_hw[hw] = _nearest_indices(hw, resized, start, stop)
+        return indices_by_hw[hw]
+
+    def pad_crop_flip(sampled: np.ndarray, fill: int | bool) -> np.ndarray:
         padded = _constant_pad(sampled, pre_padding, fill)
         return _constant_pad(crop_flip(padded), record["post_padding"], fill)
 
-    support = categorical(
-        np.ones(tuple(int(d) for d in record["original_size"]), dtype=np.bool_),
-        False,
+    def categorical(arr: np.ndarray, fill: int | bool) -> np.ndarray:
+        rows, cols = nearest_indices((arr.shape[0], arr.shape[1]))
+        return pad_crop_flip(np.ascontiguousarray(arr[rows][:, cols]), fill)
+
+    # Nearest resampling of an all-True map is all-True with one row and column
+    # per sampled index, so the full-resolution map is never built.
+    rows, cols = nearest_indices(
+        (int(record["original_size"][0]), int(record["original_size"][1]))
     )
+    support = pad_crop_flip(np.ones((rows.size, cols.size), dtype=np.bool_), False)
     result = dict(sample) | {
         "image": image,
         "geometry": record,
@@ -1661,11 +1686,8 @@ class PairedSegmentationEvalTransform:
         )
 
         if self.patch_align:
-            interp: InterpolationMode = (
-                "bicubic" if self.interpolation == "bicubic" else "bilinear"
-            )
             resized_img, _ = resize_short_side_uint8(
-                image, self.image_size, interpolation=interp
+                image, self.image_size, interpolation=self.interpolation
             )
             rh, rw = int(resized_img.shape[0]), int(resized_img.shape[1])
             assert self.eval_canvas is not None
@@ -1674,7 +1696,9 @@ class PairedSegmentationEvalTransform:
                 scale = min(float(th) / rh, float(tw) / rw)
                 rh = max(1, min(th, int(round(rh * scale))))
                 rw = max(1, min(tw, int(round(rw * scale))))
-                resized_img = resize_rgb_uint8(image, (rh, rw), interpolation=interp)
+                resized_img = resize_rgb_uint8(
+                    image, (rh, rw), interpolation=self.interpolation
+                )
             pad_widths = np.array([0, th - rh, 0, tw - rw], dtype=np.int32)
             out_img = _constant_pad(resized_img, pad_widths, 0)
             if mask is not None:

@@ -161,6 +161,7 @@ def apply_corruption_at(
     )
     record = _record(
         descriptor,
+        descriptor.identity,
         validated_strength,
         parameters,
         arr,
@@ -186,6 +187,7 @@ def apply_corruption_stack(
     return _apply_resolved_stack(
         image,
         steps=_resolve_steps(steps),
+        identities={},
         seed=seed,
         episode_seed=episode_seed,
         depth_m=depth_m,
@@ -198,6 +200,7 @@ def _apply_resolved_stack(
     image: np.ndarray,
     *,
     steps: Sequence[_ResolvedStep],
+    identities: dict[int, str],
     seed: SeedLike,
     episode_seed: SeedLike | None,
     depth_m: np.ndarray | None,
@@ -225,8 +228,14 @@ def _apply_resolved_stack(
             if name in descriptor.auxiliary_inputs
         }
         parameters = _interpolate(descriptor, strength)
+        # ``identities`` memoizes each step's descriptor digest across calls because
+        # rebuilding it per record dominates cheap renders; filling it lazily here
+        # keeps an unserializable identity failing at the same point as before.
+        identity = identities.get(index)
+        if identity is None:
+            identity = identities[index] = descriptor.identity
         if strength > 0.0:
-            salt = stable_int64_hash(f"{index}:{descriptor.identity}") % (2**31)
+            salt = stable_int64_hash(f"{index}:{identity}") % (2**31)
             image01 = _render(
                 fn,
                 descriptor,
@@ -241,6 +250,7 @@ def _apply_resolved_stack(
         records.append(
             _record(
                 descriptor,
+                identity,
                 strength,
                 parameters,
                 arr,
@@ -295,6 +305,10 @@ class VisionCorruptionStackTransform:
         # registry lacks registrations made only in the main process.
         return _resolve_steps(self.steps)
 
+    @cached_property
+    def _step_identities(self) -> dict[int, str]:
+        return {}
+
     @property
     def is_stochastic(self) -> bool:
         return any(
@@ -344,6 +358,7 @@ class VisionCorruptionStackTransform:
         result = _apply_resolved_stack(
             sample[self.image_key],
             steps=self._resolved_steps,
+            identities=self._step_identities,
             seed=seed_key,
             episode_seed=None,
             depth_m=depth_m,
@@ -447,6 +462,7 @@ def _render(
 
 def _record(
     descriptor: CorruptionDescriptor,
+    identity: str,
     strength: float,
     parameters: Mapping[str, float],
     image: np.ndarray,
@@ -457,7 +473,7 @@ def _record(
     return CorruptionRecord(
         name=descriptor.name,
         version=descriptor.version,
-        identity=descriptor.identity,
+        identity=identity,
         strength=strength,
         parameters=tuple(parameters.items()),
         spatial_scale_policy=descriptor.spatial_scale_policy,

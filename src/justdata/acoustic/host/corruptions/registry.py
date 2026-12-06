@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 import re
 import threading
 from typing import Any, TypeVar, get_args
@@ -50,6 +50,11 @@ class RegisteredAudioCorruption:
 
 def _registry_key(name: str, version: str) -> str:
     return f"{name}@{version}"
+
+
+@lru_cache(maxsize=256)
+def _identity_salt(key: str) -> int:
+    return stable_int64_hash(key)
 
 
 def _validate_version(version: Any) -> str:
@@ -491,7 +496,7 @@ class AudioCorruptionTransform:
             raw = rng.integers(0, _MAX_SEED, size=2, dtype=np.int64)
             # The record rng is shared by every corruption applied to a record,
             # so the corruption identity keeps their noise draws independent.
-            identity_salt = stable_int64_hash(_registry_key(self.name, self.version))
+            identity_salt = _identity_salt(_registry_key(self.name, self.version))
             base_seed: SeedKey = (
                 int(raw[0]),
                 int(raw[1]),

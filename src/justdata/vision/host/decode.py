@@ -269,6 +269,17 @@ def normalize_rgb_array(
     return np.ascontiguousarray(array.astype(np.uint8))
 
 
+def _as_rgb_image(image: Any) -> Any:
+    """Return ``image.convert("RGB")`` without Pillow's same-mode full copy."""
+    pil_image, _ = _import_pil_image()
+    if isinstance(image, pil_image.Image):
+        # ICO, ICNS, and JPEG 2000 plugins settle the mode only while loading.
+        image.load()
+        if image.mode == "RGB":
+            return image
+    return image.convert("RGB")
+
+
 def _pil_to_rgb_uint8(
     image: Any,
     *,
@@ -284,8 +295,7 @@ def _pil_to_rgb_uint8(
         max_dim=max_dim,
         max_pixels=max_pixels,
     )
-    rgb = image.convert("RGB")
-    return np.array(rgb, dtype=np.uint8, copy=True)
+    return np.array(_as_rgb_image(image), dtype=np.uint8, copy=True)
 
 
 def decode_rgb_bytes(
@@ -665,7 +675,7 @@ def decode_panoptic_mask_payload(
 
     if _is_pil_image(value):
         if value.mode in ("RGB", "RGBA"):
-            value = np.array(value.convert("RGB"), dtype=np.uint8)
+            value = np.array(_as_rgb_image(value), dtype=np.uint8)
         elif value.mode in _GRAYSCALE_PIL_MODES:
             value = np.array(value, copy=True)
         else:

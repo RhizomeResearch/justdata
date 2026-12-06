@@ -440,13 +440,16 @@ def constant_string_column(value: str, num_rows: int) -> pa.Array:
     return pa.DictionaryArray.from_arrays(indices, pa.array([value], pa.large_string()))
 
 
-def example_id_column(start: int, num_rows: int, ids: pa.Array | None) -> pa.Array:
-    """Return row identifiers: non-null ``ids`` stringified, else the record index."""
-    positions = pc.cast(
+def _record_index_strings(start: int, num_rows: int) -> pa.Array:
+    return pc.cast(
         pa.array(np.arange(start, start + num_rows, dtype=np.int64)), pa.large_string()
     )
+
+
+def example_id_column(start: int, num_rows: int, ids: pa.Array | None) -> pa.Array:
+    """Return row identifiers: non-null ``ids`` stringified, else the record index."""
     if ids is None:
-        return positions
+        return _record_index_strings(start, num_rows)
     if (
         pa.types.is_integer(ids.type)
         or pa.types.is_string(ids.type)
@@ -460,6 +463,9 @@ def example_id_column(start: int, num_rows: int, ids: pa.Array | None) -> pa.Arr
             [None if value is None else str(value) for value in ids.to_pylist()],
             type=pa.large_string(),
         )
+    if as_text.null_count == 0:
+        return as_text
+    positions = _record_index_strings(start, num_rows)
     return pc.if_else(pc.is_null(as_text), positions, as_text)
 
 

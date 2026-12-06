@@ -267,7 +267,10 @@ def _decode_soundfile(
                 )
             chunks.append(np.ascontiguousarray(chunk, dtype=np.float32))
 
-    if chunks:
+    # A lone chunk is soundfile's own fresh buffer unless a short read sliced it.
+    if len(chunks) == 1 and chunks[0].base is None:
+        waveform = chunks[0]
+    elif chunks:
         waveform = np.concatenate(chunks, axis=0)
     else:
         waveform = np.zeros((0, channels), dtype=np.float32)

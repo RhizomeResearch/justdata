@@ -2110,6 +2110,10 @@ class ArrowRecordStore:
         self._record_batch_size: int | None = None
         self._cached_batch_idx: int = -1
         self._cached_batch_fields: list[tuple[pa.Array, pa.Array]] | None = None
+        # Shuffled reads hop between batches; under mmap the extracted fields are
+        # zero-copy views, so keeping every visited batch avoids re-reading IPC
+        # batch metadata on nearly every record.
+        self._mmap_batch_fields: dict[int, list[tuple[pa.Array, pa.Array]]] = {}
         self._metadata_source: pa.NativeFile | None = None
         self._metadata_batch: pa.RecordBatch | None = None
         self._metadata_arrays: list[pa.Array] | None = None
@@ -2254,6 +2258,7 @@ class ArrowRecordStore:
             self._record_batch_size = None
             self._cached_batch_idx = -1
             self._cached_batch_fields = None
+            self._mmap_batch_fields.clear()
             self._metadata_source = None
             self._metadata_batch = None
             self._metadata_arrays = None
@@ -2296,6 +2301,8 @@ class ArrowRecordStore:
         self._record_batch_size = batch_size
         self._cached_batch_idx = 0
         self._cached_batch_fields = self._extract_batch_fields(first_batch)
+        if self._mmap:
+            self._mmap_batch_fields[0] = self._cached_batch_fields
         self._open_pid = os.getpid()
 
     def _extract_batch_fields(
@@ -2410,15 +2417,20 @@ class ArrowRecordStore:
                     batch_idx != self._cached_batch_idx
                     or self._cached_batch_fields is None
                 ):
-                    if batch_idx >= self._records_reader.num_record_batches:
-                        raise StorageError(
-                            "corrupt_artifact",
-                            f"Record batch {batch_idx} missing from records.arrow.",
-                            path=self._path / RECORDS_FILE,
-                        )
-                    batch = self._records_reader.get_batch(batch_idx)
+                    batch_fields = self._mmap_batch_fields.get(batch_idx)
+                    if batch_fields is None:
+                        if batch_idx >= self._records_reader.num_record_batches:
+                            raise StorageError(
+                                "corrupt_artifact",
+                                f"Record batch {batch_idx} missing from records.arrow.",
+                                path=self._path / RECORDS_FILE,
+                            )
+                        batch = self._records_reader.get_batch(batch_idx)
+                        batch_fields = self._extract_batch_fields(batch)
+                        if self._mmap:
+                            self._mmap_batch_fields[batch_idx] = batch_fields
                     self._cached_batch_idx = batch_idx
-                    self._cached_batch_fields = self._extract_batch_fields(batch)
+                    self._cached_batch_fields = batch_fields
                 fields = self._cached_batch_fields
                 for (path, le_dtype, native_dtype), (data_arr, shape_arr) in zip(
                     self._col_decode_specs, fields, strict=True
@@ -2458,6 +2470,7 @@ class ArrowRecordStore:
     def _release_handles_locked(self) -> None:
         self._cached_batch_idx = -1
         self._cached_batch_fields = None
+        self._mmap_batch_fields.clear()
         self._records_reader = None
         self._record_batch_size = None
         self._metadata_batch = None

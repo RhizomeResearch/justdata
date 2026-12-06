@@ -251,14 +251,36 @@ def _coerce_arrow_scalar(
     return False, None
 
 
+def _membership_value_set(
+    expected: Sequence[Any], col_type: Any, pa: Any
+) -> tuple[Any, bool]:
+    """Return the ``col_type`` Arrow array of matchable values (or ``None``) and ``match_null``."""
+    match_null = False
+    typed_values: list[Any] = []
+    for opt in expected:
+        if opt is None:
+            match_null = True
+            continue
+        ok, coerced = _coerce_arrow_scalar(opt, col_type, pa)
+        if ok:
+            typed_values.append(coerced)
+    value_set = pa.array(typed_values, type=col_type) if typed_values else None
+    return value_set, match_null
+
+
 def _eval_arrow_criterion(
     col: Any,
     membership: bool,
     expected: Any,
     pa: Any,
     pc: Any,
+    value_sets: dict[Any, tuple[Any, bool]],
 ) -> Any:
-    """Return a non-null Arrow bool mask, ``None`` (all true), ``_ALL_FALSE``, or ``_FALLBACK``."""
+    """Return a non-null Arrow bool mask, ``None`` (all true), ``_ALL_FALSE``, or ``_FALLBACK``.
+
+    ``value_sets`` memoizes membership value arrays by column type for one criterion
+    over one filter pass, so large ``*_in`` sets are coerced once rather than per batch.
+    """
     if membership and not expected:
         return _ALL_FALSE
     col = _normalize_arrow_column(col, pa)
@@ -272,20 +294,16 @@ def _eval_arrow_criterion(
         return None if matches_null else _ALL_FALSE
 
     if membership:
-        match_null = False
-        typed_values: list[Any] = []
-        for opt in expected:
-            if opt is None:
-                match_null = True
-                continue
-            ok, coerced = _coerce_arrow_scalar(opt, col_type, pa)
-            if ok:
-                typed_values.append(coerced)
-        if not typed_values and not match_null:
+        cached = value_sets.get(col_type)
+        if cached is None:
+            cached = value_sets[col_type] = _membership_value_set(
+                expected, col_type, pa
+            )
+        value_set, match_null = cached
+        if value_set is None and not match_null:
             return _ALL_FALSE
         mask: Any = None
-        if typed_values:
-            value_set = pa.array(typed_values, type=col_type)
+        if value_set is not None:
             mask = pc.fill_null(pc.is_in(col, value_set=value_set), False)
         if match_null:
             null_mask = pc.is_null(col)
@@ -305,18 +323,23 @@ def _eval_chunk_mask(
     chunk: _ArrowChunk,
     pa: Any,
     pc: Any,
+    value_sets: Sequence[dict[Any, tuple[Any, bool]]],
 ) -> tuple[Any, bool]:
     """AND vectorizable criteria; report whether others need per-record evaluation."""
     combined: Any = None
     needs_rows = False
-    for key, membership, expected in criteria:
+    for (key, membership, expected), criterion_value_sets in zip(
+        criteria, value_sets, strict=True
+    ):
         col = chunk.columns[key]
         if col is _MISSING_COLUMN:
             return _ALL_FALSE, False
         if col is _UNSUPPORTED_COLUMN:
             needs_rows = True
             continue
-        mask = _eval_arrow_criterion(col, membership, expected, pa, pc)
+        mask = _eval_arrow_criterion(
+            col, membership, expected, pa, pc, criterion_value_sets
+        )
         if mask is _ALL_FALSE:
             return _ALL_FALSE, False
         if mask is _FALLBACK:
@@ -330,6 +353,7 @@ def _select_indices_streaming(flt: MetadataFilter, source: RecordSource) -> np.n
     criteria = flt._flat_criteria()
     keys = sorted({key for key, _membership, _expected in criteria})
     has_predicate = flt._has_predicate()
+    value_sets: list[dict[Any, tuple[Any, bool]]] = [{} for _ in criteria]
     parts: list[np.ndarray] = []
     for chunk in _iter_key_chunks(source, keys):
         if isinstance(chunk, _RowsChunk):
@@ -344,7 +368,7 @@ def _select_indices_streaming(flt: MetadataFilter, source: RecordSource) -> np.n
         import pyarrow as pa
         import pyarrow.compute as pc
 
-        mask, needs_rows = _eval_chunk_mask(criteria, chunk, pa, pc)
+        mask, needs_rows = _eval_chunk_mask(criteria, chunk, pa, pc, value_sets)
         if mask is _ALL_FALSE:
             continue
         local = (

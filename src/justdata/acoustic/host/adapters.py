@@ -76,17 +76,20 @@ def to_float32_waveform(
             f"Unsupported integer audio dtype {dtype}; expected int16, int32, or uint8 "
             "PCM, or floating-point samples."
         )
-    out = arr.astype(np.float32, copy=True)
+    # The single owned C-order copy; scaling and clipping then run in place on it.
+    out = arr.astype(np.float32, order="C", copy=True)
 
     if dtype in _PCM_SCALES:
         offset, scale = _PCM_SCALES[dtype]
-        out = (out - np.float32(offset)) / np.float32(scale)
+        np.subtract(out, np.float32(offset), out=out)
+        np.divide(out, np.float32(scale), out=out)
 
     if clip_value is not None:
         limit = np.float32(clip_value)
-        out = np.clip(out, -limit, limit)
+        np.clip(out, -limit, limit, out=out)
 
-    return np.ascontiguousarray(out, dtype=np.float32)
+    # No-op for rank >= 1; keeps the rank-0 -> shape (1,) promotion.
+    return np.ascontiguousarray(out)
 
 
 def standardize_waveform_layout(

@@ -95,7 +95,8 @@ def estimate_airlight(image: np.ndarray) -> np.ndarray:
     dark-channel order, whose grey value equals their median grey value.
     """
     img = np.asarray(image, dtype=np.float32)
-    dark = np.min(img, axis=-1)
+    # Chained minimum is much faster than a reduction over a length-3 axis.
+    dark = np.minimum(np.minimum(img[..., 0], img[..., 1]), img[..., 2])
     eroded = cv2.erode(
         dark,
         _DARK_CHANNEL_KERNEL,
@@ -107,7 +108,17 @@ def estimate_airlight(image: np.ndarray) -> np.ndarray:
     count = int(math.floor(float(flat_eroded.size) * BRIGHTEST_DARK_CHANNEL_FRACTION))
     count = count + ((count + 1) % 2)
     count = min(max(count, 1), flat_eroded.size)
-    order = np.argsort(-flat_eroded, kind="stable")[:count]
+    negated = -flat_eroded
+    # Stable-sorting only the values up to the count-th smallest yields the
+    # same prefix as a full stable argsort: every tie with that value sorts
+    # after all strictly smaller ones, still by ascending index. A NaN there
+    # means fewer than count non-NaN values, so fall back to the full sort.
+    kth = np.partition(negated, count - 1)[count - 1]
+    if np.isnan(kth):
+        order = np.argsort(negated, kind="stable")[:count]
+    else:
+        candidates = np.flatnonzero(negated <= kth)
+        order = candidates[np.argsort(negated[candidates], kind="stable")[:count]]
     gray = pixels[order] @ _GRAY_WEIGHTS_ARR
     median = np.sort(gray)[count // 2]
     first = int(np.argmax(gray == median))

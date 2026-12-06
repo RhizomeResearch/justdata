@@ -856,6 +856,12 @@ class VisionCorruptionTransform:
     def descriptor(self) -> CorruptionDescriptor:
         return _entry_descriptor(self._entry)
 
+    @cached_property
+    def _identity_salt(self) -> int:
+        # Rebuilding the descriptor identity digest costs hundreds of microseconds,
+        # so derive the salt once per instance rather than once per stochastic record.
+        return stable_int64_hash(self.descriptor.identity) % (2**31 - 1)
+
     @property
     def is_stochastic(self) -> bool:
         return self.descriptor.uses_randomness
@@ -891,8 +897,7 @@ class VisionCorruptionTransform:
                     "is stochastic and requires a record-addressed PCG64 rng."
                 )
             raw = rng.integers(0, 2**31 - 1, size=2, dtype=np.int64)
-            identity_salt = stable_int64_hash(descriptor.identity) % (2**31 - 1)
-            base_entropy = [int(raw[0]), int(raw[1]), identity_salt]
+            base_entropy = [int(raw[0]), int(raw[1]), self._identity_salt]
         else:
             base_entropy = [0, 0]
 

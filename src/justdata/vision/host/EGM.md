@@ -16,7 +16,10 @@ and benchmark catalog record sources (Zenodo, WILDS).
   - Bomb guards `[decode.py:MAX_IMAGE_BYTES]` (`256 MiB`), `[decode.py:MAX_IMAGE_DIM]` (`32_768`),
     `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`; `max_bytes`/`max_dim`/`max_pixels` arguments may only tighten them),
     and validators `[decode.py:validate_image_dimensions]`, `[decode.py:validate_image_bytes]`,
-    `[decode.py:validate_image_file]`.
+    `[decode.py:validate_image_file]`. `decode.__all__` also exports the private originals `_MAX_IMAGE_BYTES`,
+    `_MAX_IMAGE_DIM`, and `_MAX_IMAGE_PIXELS` that the public caps alias.
+  - `[decode.py:_resolve_limits]` resolves the optional overrides against those caps (`ValueError` outside `[1, cap]`)
+    and is shared with `./sources/wilds.py`, which calls it to fail fast at source construction.
   - Decoders `[decode.py:normalize_rgb_array]`, `[decode.py:decode_rgb_bytes]`, `[decode.py:decode_rgb_file]`,
     `[decode.py:decode_rgb_payload]`, `[decode.py:decode_mask_png]`, `[decode.py:decode_mask_payload]`,
     `[decode.py:decode_panoptic_mask_payload]`, and `HostTransform` `[decode.py:DecodeVisionImage]` (default
@@ -94,17 +97,69 @@ and benchmark catalog record sources (Zenodo, WILDS).
   PNG signature and IHDR header to accept only 8-bit or 16-bit grayscale masks without lossy conversion; `"auto"` keeps
   materialized `uint8`/`uint16`/`int16`/`int32`/`int64` masks (including negative ignore ids) unchanged, and
   `"panoptic"` decodes COCO RGB/RGBA PNGs as `R + 256*G + 65536*B` (`int64`). `normalize_rgb_array` raises on
-  non-finite, negative, or `> 255` pixels instead of clipping.
+  non-finite, negative, or `> 255` pixels instead of clipping. `_as_rgb_image` calls `image.load()` before checking the
+  Pillow mode, because the ICO, ICNS, and JPEG 2000 plugins settle their mode only while loading;
+  `[decode.py:_pil_to_rgb_uint8]` validates an already-decoded PIL image's dimensions against the caps before RGB
+  conversion.
+- **Mask Payload Acceptance**: `[decode.py:decode_mask_payload]` (`"auto"`) decodes PNG bytes, paths, and
+  `{bytes, path}` mappings via single-channel `decode_mask_png`; PIL images must be grayscale `L`/`I;16`/`I;16B`/
+  `I;16L`/`I`; `[H, W]` or `[H, W, 1]` arrays are squeezed to 2-D, bool arrays cast to `uint8`, and non-integer arrays
+  or dtypes other than `uint8`/`uint16`/`int16`/`int32`/`int64` raise `ValueError`.
+  `[decode.py:decode_panoptic_mask_payload]` decodes 8-bit RGB/RGBA PNGs, RGB/RGBA PIL images, and `uint8[H, W, 3|4]`
+  arrays via `decode_panoptic_rgb`, casts 8/16-bit grayscale PNGs, grayscale PIL images, and integer arrays to `int64`,
+  and raises `ValueError` for any other PIL mode (`P` included), bool array, or non-integer array.
+- **Crop Placement**: `[crops.py:_eval_view_crop_boxes]` places `multi_crop` views as one center crop at `num_crops=1`,
+  4 corners + center at `num_crops=5`, otherwise `np.linspace`-spaced crops in one row (column) when only `W` (`H`)
+  exceeds the crop size, else a `ceil(sqrt(num_crops))`-column grid read row-major and truncated to `num_crops`.
+  `[crops.py:DINOv2MultiCropTransform]` resizes each sampled RandomResizedCrop box to the crop size in a single Pillow
+  `resize(..., box=...)` call.
 - **Recorded-Geometry Safety**:
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
     (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling
     (`apply_to_mask=True`) only for non-recorded segmentation.
   - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `"geometry"` sample payloads, and
     `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` (chunked at 512 channels) while enforcing
-    `is_training=False`, unflipped, no pre-pad, and full eval crop.
+    `is_training=False`, unflipped, no pre-pad, and full eval crop. `[geometry.py:_bilinear_window_no_antialias]`
+    (`image_antialias=False`) resizes a full window by converting the `uint8` image to `float32`, applying
+    `cv2.INTER_LINEAR`, and rounding (`np.rint`, clipped to `[0, 255]`) back to `uint8`; partial windows apply the same
+    half-pixel bilinear grid in NumPy.
+  - `[geometry.py:DenseGeometryConfig.validate]` and `[geometry.py:PanopticGeometryConfig.validate]` require positive
+    integer `train_crop_size`, `eval_long_side`, and `patch_size`, exactly one of `train_resize_range` (two ordered
+    positive ints) and `train_scale_range` (two ordered positive finite numbers), `horizontal_flip_probability` in
+    `[0, 1]`, boolean `eval_upscale` and `image_antialias`, an `eval_canvas` (when set) of two positive integers
+    divisible by `patch_size`, an `image_pad_mode` in `PadMode`, and three finite `image_pad_value` entries in
+    `[0, 255]`; `DenseGeometryConfig` with empty `class_values` requires an `int32` `ignore_value`.
+  - `[geometry.py:_normalize_seed_pair]` masks int64-range seed values to `uint64` words before `SeedSequence` (so equal
+    `int32`/`int64` seeds match), and `[geometry.py:_resolve_rng]` accepts at most one of `seed`/`rng`.
+    `[geometry.py:validate_dense_sample]` also raises when `ignore_value` lies outside the mask dtype range.
+    `[geometry.py:center_dense_crop]` scales the original-frame point to the resized frame in `float64`, shifts it by
+    `pre_padding`, sets the corner to `floor(point - size / 2 + 0.5)` plus the integer `offset`, and clips it to valid
+    corners.
+  - `[geometry.py:replay_panoptic_geometry]` raises `ValueError` for a record with non-empty `class_values` or a
+    `mask_fill_value` other than `void_value`, and `TypeError` when `mask_fill_value` is not `int64`; rebuilt `segments`
+    carry `int32` pixel-count `area`.
+  - In training, `[geometry.py:DenseGeometryTransform]` with `record_seeds` looks up
+    `record_seeds[int(metadata["example_id"])]`, else `record_seeds[global_record_index]`, else raises `ValueError`; its
+    `is_stochastic` is `is_training and record_seeds is None`, while `[geometry.py:PanopticGeometryTransform]` (no
+    `record_seeds`) has `is_stochastic == is_training`.
   - `semantic_targets.py` (sparse `class_values` slot indices `0..len(class_values)-1`) and `panoptic_targets.py`
     (contiguously packed active target indices `0..count-1`) store masks as compact `int16[H, W]` `target_index_map`
     arrays (`-1` for void, cap `32767` targets); `decode_panoptic_rgb` uses exact `R + 256*G + 65536*B` (`int64`).
+    `[semantic_targets.py:expand_target_index_map]` requires a positive `int` `max_targets` and an integer rank-2
+    (`[H, W] -> [T, H, W]`) or rank-3 (`[B, H, W] -> [B, T, H, W]`) map, raising `ValueError` or `TypeError` otherwise.
+    `[panoptic_targets.py:validate_panoptic_sample]` requires a positive `[H, W, 3]` image, a non-negative
+    `uint8`/`uint16`/`int16`/`int32`/`int64` `[H, W]` `panoptic_mask` of the image size, an optional boolean
+    `annotation_valid_mask` of that size, and `segments` holding exactly `segment_ids`, `category_ids`, `is_crowd`,
+    `valid_mask` (or those plus both `area` and `bbox`) as equal-length 1-D arrays.
+- **Non-Recorded Paired Segmentation**: `[geometry.py:PairedSegmentationCropTransform]` modes: `"none"` resizes to the
+  `image_size` square without RNG; `random_resized` and `random_resized_hvflip` crop one shared box; `random_pad` first
+  resizes to the square when either padded side is shorter than `image_size`, pads the image with `pad_mode` and the
+  mask with `mask_fill_value`, then crops one shared window; `random_hflip` and `resize_random_hflip` resize to the
+  square; `random_rot90_hflip` rotates by `k` quarter turns before the square resize. Every mode except `"none"` applies
+  one shared `horizontal_flip_probability` draw (before the resize for `random_rot90_hflip`), and
+  `random_resized_hvflip` adds a shared `vertical_flip_probability` draw.
+  `[geometry.py:PairedSegmentationEvalTransform]` with `patch_align=True` and no `eval_canvas` stores the resolved
+  patch-aligned square back into `eval_canvas`.
 - **Non-Mutating Numerical Primitives**: `poisson.py` solves 2D Dirichlet Poisson systems in pure-NumPy `float64` DST-I
   (`ERODE_ITERATIONS = 3`) without mutating caller masks; `filters.py` uses reflect-101 padding (`cv2.filter2D` / 2D
   `rfft`) preserving input dtypes; `compositing.py` (`COMPOSITE_VERSION = "2.1.0"`) runs stateless PCG64
@@ -113,9 +168,10 @@ and benchmark catalog record sources (Zenodo, WILDS).
 
 ## Side Effects
 
-- `decode_rgb_file`, `validate_image_file`, `decode_rgb_payload`, `decode_mask_payload`, `read_original_mask`, and
-  `dense_views_from_files` perform read-only local filesystem I/O (whereas `decode_mask_png` operates strictly on
-  in-memory `bytes | bytearray | memoryview`).
+- `decode_rgb_file`, `validate_image_file`, `decode_rgb_payload`, `decode_mask_payload`, `decode_panoptic_mask_payload`
+  (path and `{path}` mapping payloads), `read_original_mask`, `dense_views_from_files`, and the `DecodeVisionImage` /
+  `DecodeAndDenseGeometryTransform` transforms (when given a path) perform read-only local filesystem I/O (whereas
+  `decode_mask_png` operates strictly on in-memory `bytes | bytearray | memoryview`).
 - All other host transforms and numerical primitives are pure in-memory NumPy/Pillow/OpenCV computations with zero
   global state mutation.
 

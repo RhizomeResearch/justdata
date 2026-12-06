@@ -15,12 +15,15 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
   `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
   `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits). Its constructor validates
   `max_bytes`/`max_dim`/`max_pixels` overrides eagerly via `justdata.vision.host.decode._resolve_limits` (`ValueError`
-  outside `[1, cap]`), so bad caps fail in the main process rather than on a worker's first read.
+  outside `[1, cap]`) and checks in-memory `images` once with `validate_image_dimensions` (they never reach decode), so
+  bad caps or oversized arrays fail in the main process rather than on a worker's first read; `is_path_backed` reports
+  whether records come from `image_paths` rather than in-memory `images`.
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
   verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
-  scanning each split via `justdata.sources.from_folder(layout="class_folders")` against the archive-wide vocabulary.
-  The empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is
-  reported as empty.
+  scanning each split via `justdata.sources.from_folder(layout="class_folders", extensions=sorted(_IMAGE_EXTENSIONS))`
+  against the archive-wide vocabulary and header-validating every image in the main process via
+  `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The empty-split check
+  ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported as empty.
 
 ## Invariants
 
@@ -32,16 +35,24 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
   `source_metadata` (`category`, `y`), restrict `source_metadata` to `fmow` `('location_id', 'timestamp')` requiring
   explicit UTC/timezone offsets and unique `dataset.full_idxs`, and keep `wilds`/`torch`/`pandas` strictly out of
   `WILDSVisionRecordSource` instances passed to Grain workers.
+- **WILDS Image Path Resolution**: `[wilds.py:_wilds_disk_path_candidates]` resolves each image to the first existing
+  candidate among `dataset.image_paths[i]`; for FMoW `<root>/rgb_img_<r>.png` then `<_data_dir>/images/rgb_img_<r>.png`
+  with `r = dataset.full_idxs[i]` (`r = i` without `full_idxs`); then `_input_array[i]` as given, then (iWildCam)
+  `<_data_dir>/train/<entry>` and `<_data_dir>/images/<entry>`, then `<_data_dir>/<entry>`. No existing candidate raises
+  `FileNotFoundError` listing the paths tried.
 - **Untrusted Zenodo Archive & Image Security Bounds**: `[zenodo.py:_parse_zenodo_spec]`,
   `[zenodo.py:_validate_zenodo_download_url]`, `[zenodo.py:_download_file]`, `[zenodo.py:_preflight_zip]`,
   `[zenodo.py:_preflight_tar]`, and `[zenodo.py:_validate_image_file]` enforce numeric record IDs, basename-only
   `?file=` names, `https://zenodo.org` origin only (port `None`/`443`, no credentials), transfer timeouts (`60 s` socket
   / `3600 s` total), `<= 20 GiB` archive size, exact declared size and checksum matching, ZIP/TAR preflight
   (`<= 100,000` members, `<= 100 GiB` extracted, free disk space check, no duplicates, no path traversal, no
-  symlinks/hardlinks/special files, `tarfile` `filter="data"`), archive-wide sorted class vocabularies, and Pillow
-  header caps (`<= 256 MiB`, `<= 32,768` px/side, `<= 64,000,000` pixels).
+  symlinks/hardlinks/special files, `tarfile` `filter="data"` when `tarfile.data_filter` exists, else unfiltered
+  extraction behind the preflight), archive-wide sorted class vocabularies, and Pillow header caps (`<= 256 MiB`,
+  `<= 32,768` px/side, `<= 64,000,000` pixels).
 - **Deterministic Provenance & Index Normalization**: Both `RecordSource` classes implement `__len__`, `__getitem__`
-  (rejecting `bool` indices), `get_record_metadata`, and canonical SHA-256 `source_digest()`.
+  (rejecting `bool` indices), `get_record_metadata`, and canonical SHA-256 `source_digest()`;
+  `ZenodoImageFolderRecordSource.source_digest()` hashes `kind`, dataset, record id, archive, checksum, split, and an
+  N-entry `[example_id, label]` list.
 
 ## Side Effects
 
@@ -52,7 +63,8 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
 - **Third-Party Dataset Downloads & Temporary Monkeypatch**: `[wilds.py:load_wilds_vision_splits]` lazily imports the
   optional `wilds` package and reads/downloads datasets into
   `justdata.core.sources.source_cache_dir(data_dir, "wilds")`; `[wilds.py:_wilds_fmow_datetime_compat]` temporarily
-  wraps `pandas.to_datetime` around `'fmow'` dataset loading and restores it on exit.
+  wraps `pandas.to_datetime` around `'fmow'` dataset loading (retrying a call on a `timestamp`-named argument without an
+  explicit `format` with `format="ISO8601"` after a "match format" `ValueError`) and restores it on exit.
 - **Lazy Disk Decoding**: `__getitem__` on `WILDSVisionRecordSource` and `ZenodoImageFolderRecordSource` reads image
   files on demand during iteration.
 

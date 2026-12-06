@@ -499,6 +499,15 @@ class EvalViewConfig(_SerializableConfig):
         return self.num_views > 1
 
 
+def _validate_classification_color_jitter(augment_type: str, color_jitter: Any) -> None:
+    if color_jitter is not None and augment_type != "color_jitter":
+        raise ValueError(
+            "color_jitter is applied only when augment_type='color_jitter'; got "
+            f"augment_type={augment_type!r}. Set color_jitter=None or "
+            "augment_type='color_jitter'."
+        )
+
+
 def _validate_trivial_augment_consistency(
     augment_type: str,
     ta_config: TrivialAugmentConfig | None,
@@ -881,6 +890,7 @@ class VisionClassificationSpec(_VisionSpecMixin):
             "color_jitter",
             _coerce_nested_config("color_jitter", ColorJitterConfig, self.color_jitter),
         )
+        _validate_classification_color_jitter(self.augment_type, self.color_jitter)
         object.__setattr__(
             self,
             "eval_view_config",

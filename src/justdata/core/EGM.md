@@ -52,11 +52,19 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   — URI prefix `RecordSource` loader protocol (`exist_ok=True` makes re-registration a no-op), longest-prefix resolver,
   `~/.cache/justdata` cache directory helper, and shared index/stat/URI/digest utilities (`split_uri_options` splits
   `<prefix><name>?k=v` and rejects unknown, duplicate, or empty options; `stream_sha256_entries` hashes length-prefixed
-  canonical JSON entries in `O(1)` RAM).
+  canonical JSON entries in `O(1)` RAM). The removed pre-2.0 prefixes in `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`,
+  `local_audio:`) are never registered; `get_source_loader` only names them in its lookup `ValueError` hint, pointing
+  callers at `hf:` and the `justdata.sources` builders.
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
   `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
   `[executed_config.py:normalize_backend_versions]` — Frozen `schema_version=2` canonical JSON execution snapshot
-  (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`).
+  (`from_dict`, `from_v2`, `to_dict`, `to_json`, `to_bytes`, `sha256`). The `build_executed_config_v2` payload holds
+  `schema_version=2`; `pipeline` (`spec_type` as the module-qualified class name, `preset_hash`, `spec`); `source`;
+  `pre_filter` (`{filter, digest}` or `None`); `loader_options` (plus `effective_drop_remainder`); `topology` (plus
+  `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`); `mixing_scope` (validated
+  against `MixingScope`); `normalize_backend_versions` output; and optional `cache`, `sidecar`, `replay`, `host_schema`,
+  and `device_schema`. `justdata.jax.loader` passes cache descriptors `{cutpoint, fingerprint, froze_stochastic, path}`
+  and sidecar descriptors `{immutable, path, policy}`.
 - `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
   `[filters.py:groupby_metadata]`, `[filters.py:hashable_metadata_value]`, `[filters.py:lookup_metadata_key]`,
   `[filters.py:normalize_group_keys]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
@@ -66,7 +74,11 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   back to `RecordSource.get_record_metadata` for predicates, nested keys, unsupported Arrow types, and non-columnar
   sources, with deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`,
   `digest`), plus shared metadata key/group normalization helpers; each `*_in` value set is coerced to an Arrow array
-  once per column type per filter pass (`[filters.py:_membership_value_set]`).
+  once per column type per filter pass (`[filters.py:_membership_value_set]`). `MetadataFilter` holds `name`, `version`,
+  `predicate`, `criteria`, and `children: tuple[MetadataFilter, ...] = ()`; `to_dict()` emits `kind` `"and"` (children
+  under `"filters"`), `"predicate"`, or `"criteria"`. `select_indices` and `groupby_metadata` share
+  `[filters.py:_iter_key_chunks]`, which streams concat children with running row offsets and monotonic index views
+  through their parent with a cursor.
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
   `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
@@ -87,7 +99,13 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `V1_SCHEMAS`, `DEFAULT_RECORD_BATCH_SIZE`, `SUPPORTED_ARRAY_DTYPES`, `SUPPORTED_METADATA_DTYPES`, `MANIFEST_FILE`,
   `METADATA_FILE`, `RECORDS_FILE`, `LEGACY_RECORDS_FILE`) — Internal Arrow IPC v2 record storage, non-blocking locked
   atomic publisher, and manifest/Arrow integrity verifier; `ArrowRecordStore` is a verified `ColumnarMetadataSource`
-  with `record_keys`, `describe_source`, and non-destructive `release_handles`.
+  with `record_keys`, `describe_source`, and non-destructive `release_handles`. `StorageError` (a `RuntimeError`)
+  carries `.code`, `.message`, `.path`, and `.details`, with codes `concurrent_build`, `corrupt_artifact`,
+  `invalid_path`, `invalid_schema`, `missing_artifact`, `quota_exceeded`, `snapshot_exists`, and
+  `unsupported_v1_format`. `SUPPORTED_ARRAY_DTYPES` adds `int8`, `uint32`, and `uint64` to `CANONICAL_ARRAY_DTYPES` and
+  excludes the device-only `bfloat16`; `SUPPORTED_METADATA_DTYPES` covers `string`, `bool`, the integer dtypes except
+  `uint64`, and `float16`/`float32`/`float64`; nested metadata paths are stored under synthetic `__meta_<n>` column IDs;
+  `DEFAULT_RECORD_BATCH_SIZE = 256`.
 - `[cache.py:CachePolicy]`, `[cache.py:CacheError]`, `[cache.py:CacheCutpoint]`, `[cache.py:ResolvedCutpoint]`,
   `[cache.py:resolve_cache_cutpoint]`, `[cache.py:describe_upstream_host_plan]`, `[cache.py:compute_cache_fingerprint]`,
   `[cache.py:open_cached_store]`, `[cache.py:materialize_host_cache]`, `[cache.py:inspect_cache]`,
@@ -108,7 +126,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[replay.py:collect_source_backend_versions]`, `[replay.py:count_real_examples]` — Committed-batch replay cursor
   (`justdata.replay.v2`), exact compatibility checking, monotonic `with_next_batch` advancement, import-free backend
   version collection (plus conflict-checked `backend_versions()` merged across a source graph), and `padding_mask`
-  valid-row counting.
+  valid-row counting; `cache.py` reuses the private `[replay.py:_is_positive_int]` and `[replay.py:_is_nonnegative_int]`
+  validators.
 - `[stats.py:WelfordAccumulator]`, `[stats.py:accumulate_batch_stats]`, `[stats.py:resolve_batch_axes]` — Layout-aware
   pure-NumPy `float64` Chan/Welford population mean/std accumulators returning `float32` summaries.
 - `[engine.py:build_host_iterator]`, `[engine.py:iter_canonical_records]`, `[engine.py:HostBatchIterator]`,
@@ -119,6 +138,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   block-interleaved sharding, 4-round Feistel shuffling, record-addressed `PCG64` RNG, shared-memory transport
   (`>= 64 KiB`), worker thread clamping, and a Protocol 5 worker-source preflight; the combinators implement
   `child_sources`, monotonic `provenance`, `describe_source`, and `record_keys`.
+- `trace_span: Callable[[str], AbstractContextManager[Any]] | None = None` on `[engine.py:build_host_iterator]` and
+  `[engine.py:HostBatchIterator]` — Optional profiling hook: each host batch fetch runs inside
+  `trace_span("justdata.host.next")`, and no span opens when it is `None`; `justdata.jax.loader` and `justdata.jax.etl`
+  pass `jax.profiler.TraceAnnotation`, so the core engine stays JAX-free.
 
 ## Invariants
 
@@ -129,22 +152,31 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing `justdata.core` or `justdata.core.engine` leaves
   both `grain` and `jax` out of `sys.modules`.
 - **Static Schemas, Topology & Loader Validation**: `[protocols.py:ArraySpec]` restricts dtypes to
-  `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves; `[specs.py:PipelinePlan]`
-  forbids `dtype='bfloat16'` in `host_schema` (restricting `bfloat16` to `device_schema`); `[protocols.py:BatchSchema]`
-  stores sorted nested fields in `MappingProxyType` with pickle-safe `__getstate__`/`__setstate__`;
-  `[specs.py:TopologySpec]` requires `0 <= effective_dp_process_index < effective_dp_process_count <= process_count`,
-  `effective_data_shards % effective_dp_process_count == 0`, and `global_batch_size` divisible by both
-  `effective_data_shards` and `effective_dp_process_count`; `[specs.py:LoaderOptions]` defaults
-  `effective_drop_remainder` to `mode == 'train'`.
+  `ALLOWED_ARRAY_DTYPES` and confines `dtype='string'` to scalar `shape=()` metadata leaves;
+  `[specs.py:PipelinePlan.__post_init__]` raises `TypeError` unless `host` is a `HostStage`, `device` is callable with a
+  boolean `is_stochastic`, both schemas are `BatchSchema`s, `supported_cutpoints` is a non-string sequence, and
+  `view_descriptors` is a non-string sequence of mappings (frozen into `MappingProxyType`s), and raises `ValueError` for
+  a `bfloat16` leaf in `host_schema` (restricting `bfloat16` to `device_schema`), a non-integer or `< 1` `num_repeats`,
+  a non-string, empty, or duplicate cutpoint, and a `layout` that is neither `None` nor a non-empty `str`;
+  `[protocols.py:BatchSchema]` stores sorted nested fields in `MappingProxyType` with pickle-safe
+  `__getstate__`/`__setstate__`; `[specs.py:TopologySpec]` requires
+  `0 <= effective_dp_process_index < effective_dp_process_count <= process_count` and
+  `effective_data_shards % effective_dp_process_count == 0`, and `[specs.py:TopologySpec.validate_global_batch_size]`
+  requires `global_batch_size` divisible by `effective_data_shards` (hence by `effective_dp_process_count`);
+  `[specs.py:LoaderOptions]` defaults `effective_drop_remainder` to `mode == 'train'`.
 - **Thread-Safe Duplicate-Rejecting Registries**: `[registry.py:Registry]` synchronizes mutations under `threading.Lock`
   and rejects duplicate keys, self-referential aliases, and key/alias collisions; `[sources.py:register_source_loader]`
   and `[sources.py:get_source_loader]` guard `_SOURCE_LOADERS` with `_SOURCE_LOCK`, reject duplicate prefixes unless
   `exist_ok=True` (which keeps the first loader), and dispatch by longest registered URI prefix.
 - **Monotonic Provenance & Canonical Source Graphs**: `[protocols.py:SourceProvenance]` carries a non-empty digest iff
   its mode is not `"unverified"`; `ConcatRecordSource` and `IndexedRecordSource` take the dominant child mode
-  (`unverified` > `user_fingerprint` > `verified`) and keep their pre-provenance digest payloads for verified children;
-  `[protocols.py:walk_record_sources]` yields each node once in pre-order, preferring `child_sources()` over legacy
-  `.sources`/`._source`, and every core safety, backend-version, and handle-release walk goes through it.
+  (`unverified` > `user_fingerprint` > `verified`) and keep their pre-provenance digest payloads for verified children,
+  so existing cache fingerprints stay valid: `[engine.py:ConcatRecordSource.provenance]` digests
+  `canonical_config_sha256({"kind": "concat", "sources": [...]})` with one `{digest, length}` entry per child (plus
+  `split` when `split_names` is set; an empty concat hashes an empty list), `[engine.py:IndexedRecordSource.provenance]`
+  digests `{"kind": "indexed", "source_digest", "pre_filter_digest", "count"}`, and `source_digest()` returns these
+  digests; `[protocols.py:walk_record_sources]` yields each node once in pre-order, preferring `child_sources()` over
+  legacy `.sources`/`._source`, and every core safety, backend-version, and handle-release walk goes through it.
 - **Fail-Closed Unverified Caching & Replay**: `justdata.jax.loader` and `justdata.acoustic.corruptions` read
   `[protocols.py:get_source_provenance]` once per load (the loader's source setup runs under
   `memoize_source_provenance()`, and combinator `describe_source()` hooks go through `get_source_provenance`);
@@ -159,13 +191,59 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `supervision_valid=False`) reconciled against dynamic `None` dimensions, and never transmits string metadata over
   multiprocessing IPC (joining `metadata_mode='full'` in the main process); with `num_workers > 0`,
   `[engine.py:preflight_worker_source]` pickles the source graph once (Protocol 5, buffers counted out-of-band) before
-  any record read, raising `RuntimeError` on `torch`/`torchvision`/`torchaudio`/`torchcodec`/`tensorflow` or `justdata`
-  device-package references, `TypeError` on unpicklable members, and warning above 256 MiB or 25% of available RAM
-  across workers; `[engine.py:assert_worker_isolation]` (and its read-only `[engine.py:_check_worker_isolation]` after
-  every worker record read and host-transform pass) rejects those banned modules and non-CPU XLA backends (both errors
-  point to `num_workers=0`, `justdata.sources.from_records`/`from_columns`, or a local Arrow cache) while
-  `[engine.py:check_dev_shm_preflight]` fails fast on Linux when `/dev/shm` cannot hold
+  any record read, raising `RuntimeError` on `torch`/`torchvision`/`torchaudio`/`torchcodec`/`tensorflow`,
+  `justdata.jax`, or `justdata.{vision,acoustic}.device` references, `TypeError` on unpicklable members, and warning
+  above 256 MiB or 25% of available RAM across workers; `[engine.py:assert_worker_isolation]` (and its read-only
+  `[engine.py:_check_worker_isolation]` after every worker record read and host-transform pass) rejects those banned
+  modules (pointing to `num_workers=0`, `justdata.sources.from_records`/`from_columns`, or a local Arrow cache) and
+  non-CPU XLA backends while `[engine.py:check_dev_shm_preflight]` fails fast on Linux when `/dev/shm` cannot hold
   `num_workers * per_worker_buffer_size * estimated_shm_batch_bytes`.
+- **Host Batch Assembly**: `[engine.py:build_host_iterator]` maps one `[engine.py:_SlotExecuteTransform]` call per slot
+  over `grain.MapDataset.range(total_slots)` through `[engine.py:_grain_map]` (a lazily defined `grain.transforms.Map`
+  wrapper), batches with `[engine.py:_batch_samples_with_sentinel_reconciliation]`, and maps
+  `[engine.py:_PostBatchTransform]`, which pops the internal `_batch_index` and attaches rank-0 `epoch` (`int32`),
+  `view` (`int32`), and `batch_index` (`int64`). The slot map keeps canonical order outside `mode="train"`, sends every
+  slot to record `0` when `N == 1`, and otherwise calls `index_shuffle(index=perm_pos, max_index=N - 1, ...)`. Host
+  transforms run in `_SlotExecuteTransform` (batches) and `[engine.py:_CanonicalRecordTransform]` (the per-record
+  `iter_canonical_records` stream feeding cache materialization, called inline when `num_workers == 0`); both inherit
+  `[engine.py:_WorkerTransformBase]` (unpickling isolation, thread clamping, attributed source reads) and call
+  `[engine.py:_apply_host_transforms]` with their own `op_index_offset`, which derives the per-record `make_host_rng`
+  generators. With `num_workers > 0`, `[engine.py:_PostBatchTransform]` (per batch) and `_CanonicalRecordTransform` (per
+  record) make non-object numeric leaves of `>= SHM_MIN_NBYTES` (65,536 bytes) C-contiguous via
+  `[engine.py:_ensure_large_arrays_contiguous]` for Grain's `copy_to_shm`, and `[engine.py:_start_grain_mp_iterator]`
+  chains `.to_iter_dataset(...)` (`num_threads=0`, `prefetch_buffer_size=0`),
+  `grain.experimental.WithOptionsIterDataset` with `DatasetOptions(min_shm_size=SHM_MIN_NBYTES)`, and
+  `.mp_prefetch(..., worker_init_fn=_WorkerInitFn(...))`.
+- **Worker Isolation Entry Points & Thread Clamping**: `[engine.py:_BANNED_WORKER_MODULES]` is `tensorflow`, `torch`,
+  `torchaudio`, `torchcodec`, `torchvision`, `justdata.jax`, `justdata.vision.device`, and `justdata.acoustic.device`
+  (with submodules). `preflight_worker_source` detects them in `[engine.py:_WorkerPreflightPickler.reducer_override]`
+  from a module object's name, every class in a type's MRO, or an instance's `__module__` plus its type's MRO;
+  `build_host_iterator(..., skip_worker_preflight=True)` skips the repeat for `iter_host` / `iter_device`, whose bundle
+  already ran it. In each worker the picklable `[engine.py:_WorkerInitFn]` sets `_IN_GRAIN_WORKER = True`, runs
+  `assert_worker_isolation()`, then applies the `compute_worker_intra_op_threads` budget via
+  `[engine.py:_apply_worker_thread_limits]`; `[engine.py:_WorkerTransformBase.__setstate__]` re-runs
+  `assert_worker_isolation()` and re-applies the limits on every worker unpickle; and
+  `[engine.py:_ensure_current_worker_thread_clamped]` clamps each new OS thread once (tracked in
+  `_CLAMPED_WORKER_THREAD_IDS`). `threadpoolctl` limiter handles stay alive in `_WORKER_THREADPOOL_LIMITERS` because
+  libgomp stores `num_threads` per thread. The read-only `_check_worker_isolation` (banned modules plus
+  `[engine.py:_check_worker_jax_backends]`) runs only inside workers.
+- **`/dev/shm` Preflight Sizing**: `[engine.py:check_dev_shm_preflight]`
+  `(*, num_workers, per_worker_buffer_size, estimated_shm_batch_bytes, shm_path="/dev/shm")` compares against `statvfs`
+  `f_bavail * f_frsize` and is a no-op off Linux, when `num_workers <= 0` or the estimate is `<= 0`, or when `shm_path`
+  is missing. `[engine.py:estimate_shm_batch_bytes]` `(host_schema, host_batch_size, *, record=None)` raises
+  `ValueError` for a dynamic inner dimension without `record`; `build_host_iterator` measures host slot 0 in the main
+  process as that record when the schema has a dynamic leaf, `num_workers > 0`, and Linux `/dev/shm` exists.
+  `iter_canonical_records` accepts `estimated_shm_record_bytes` (a non-negative int or `None`); without it, the full
+  transform chain runs on record 0 in the main process when Linux `/dev/shm` exists, and elsewhere the estimate is 0,
+  which skips the preflight.
+- **Sentinel Metadata Template & Static View IDs**: `[engine.py:_build_sentinel_metadata_template]` is built only under
+  `"numeric_only"`: it combines the `host_schema`'s batched non-string `metadata.*` leaves (dynamic dims as `0`) with
+  record 0's numeric metadata leaves (from `source.get_record_metadata(0)`, whose exceptions propagate from
+  `build_host_iterator`), adds `int64` `row_id`/`view_id` scalars whenever any metadata or a sidecar is present, and
+  raises `ValueError` on a record-0 `view_id` key. Collation zero-fills sentinel rows that miss a key or mismatch the
+  first valid row's leaf shape or dtype. `[engine.py:_derive_static_view_id]` hashes
+  `combined_view_metadata(plan.view_descriptors)` via `MetadataSidecar.view_key`, yielding 0 without descriptors.
+  Standalone `[metadata.py:apply_metadata_mode]` drops empty `metadata` without injecting `row_id`/`view_id`.
 - **Arrow IPC v2 Integrity, Atomic Publication & v1 Rejection**: `[_storage.py:ArrowRecordWriter]` writes uncompressed
   little-endian C-contiguous `records.arrow` (`col_0`, `col_1`, ...) and single-RecordBatch `metadata.arrow` into
   `.<name>.tmp.<pid>` under a non-blocking `FileLock(f"{path}.lock", timeout=0)`, enforces `max_examples` and
@@ -173,26 +251,80 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   inodes; `[_storage.py:verify_store]` and `[_storage.py:detect_v1_artifact]` reject legacy `records.tfrecord` or `*.v1`
   manifests with `code="unsupported_v1_format"`; `[_storage.py:ArrowRecordStore]` pickles only `(path, manifest, mmap)`
   and re-opens handles lazily per PID/fork; with `mmap=True` it keeps every visited record batch's zero-copy fields
-  keyed by batch index (so shuffled reads skip IPC batch re-reads), cleared on fork reset and `release_handles`/`close`.
+  keyed by batch index (so shuffled reads skip IPC batch re-reads), cleared on fork reset and `release_handles`/`close`,
+  while with `mmap=False` it caches only the current `records.arrow` batch's fields.
+  `[_storage.py:ArrowRecordWriter.commit]` publishes a new target with a single `os.replace(staging, path)`; for an
+  existing target with `reject_if_exists=False` (the default, also for `write_arrow_store`) it renames the live path to
+  a `.<name>.old.<pid>.<hex8>` backup, runs `os.replace(staging, path)`, restores the backup on failure, and removes it
+  after success, while `reject_if_exists=True` raises `StorageError("snapshot_exists")`. `verify_store` with
+  `verify_sha256=True` checks full SHA-256 and requires every non-final `records.arrow` RecordBatch to match the first
+  batch's row count; with `verify_sha256=False` (the `CachePolicy` open path) it checks manifest structure, byte sizes,
+  Arrow magic/footer, and schemas, reconciling only the first and last RecordBatch row counts with `count`. Both modes
+  require the manifest-derived Arrow schemas and exactly one `metadata.arrow` RecordBatch of `count` rows (0 rows when
+  the manifest declares no metadata columns). `[_storage.py:ArrowRecordStore.iter_metadata_batches]` checks store state
+  (`RuntimeError` when closed) and column names (`KeyError`) when called, not on the first `next()`, then yields
+  zero-copy slices of at most `[_storage.py:_METADATA_SLICE_ROWS]` (65,536) `metadata.arrow` rows without opening
+  `records.arrow`; `AdmittedInventory` forwards to it.
 - **Auto-Gated Caching & Narrow Fingerprints**: `[cache.py:resolve_cache_cutpoint]` rejects cutpoints downstream of
   stochastic host or pre-frontend device ops unless `allow_stochastic_freeze=True`
   (`CacheError("stochastic_upstream")`); `[cache.py:compute_cache_fingerprint]` hashes only
   `(schema, source_digest, pre_filter_digest, upstream_stage_plan_json, upstream_backend_versions, cutpoint)` (adding
   `stochastic_freeze: (run_seed, epoch=0, view)` only when `froze_stochastic=True`) so changing downstream
-  augmentations, batch size, or worker counts never invalidates a deterministic cache.
+  augmentations, batch size, or worker counts never invalidates a deterministic cache. The `"cutpoint"` key is added
+  only when `cutpoint` is not `None`: `justdata.jax.loader` passes the resolved cutpoint and the acoustic
+  spectrogram-corruption base cache passes `"spectrogram_eval_full"`.
+- **Cache Cutpoint Resolution & Build Lifecycle**: with `cutpoint="auto"`, a stochastic `host_preprocess` under
+  `allow_stochastic_freeze=True` freezes at `"host_preprocessed"` when supported, else at the plan's first supported
+  cutpoint, and raises `CacheError("invalid_cutpoint")` when the plan declares none; a stochastic `host_augment` without
+  a `"host_preprocessed"` cutpoint also raises `"invalid_cutpoint"`.
+  `[cache.py:_detect_pre_frontend_stochastic_device_op]` scans `plan.device.ops` in order up to and including the first
+  op tagged `cutpoint == "device_frontend"`, so every stochastic device op counts when no op carries that tag.
+  `[cache.py:_materialize_cache_store]` is the shared double-checked writer lifecycle behind every `CachePolicy` build
+  (`materialize_host_cache` and `justdata.jax.etl.materialize_device_cache`, which the acoustic spectrogram-corruption
+  base cache also uses): it returns a compatible existing store first, then raises `CacheError("invalid_path")` before
+  building when the cache path's parent directory is missing instead of creating it.
+  `[cache.py:translate_cache_storage_error]` maps `StorageError` `concurrent_build` to `"concurrent_multihost_build"`
+  (naming the shared path when `process_count > 1`, else the other lock holder), passes `unsupported_v1_format`,
+  `quota_exceeded`, and `invalid_path` through unchanged, and maps any other code to `"corrupt"`.
 - **Inventory Admission, Replay & Sidecar Safety**: `[inventory.py:admit_inventory]` verifies every asset's 64-hex
   SHA-256 digest before `reader`/`adapter`/`validate`/`InventoryFilter`, enforces unique `record_id` and
   `metadata.example_id` equality, rejects (`"invalid_schema"`) `metadata.*` schema leaves that are non-scalar or outside
   `_storage.SUPPORTED_METADATA_DTYPES`, commits `report.json` whose SHA-256 is stored as `manifest.fingerprint`, and
   re-verifies via `[inventory.py:open_inventory]`; `[replay.py:ReplayState]` rejects `justdata.replay.v1`
   (`"unsupported_v1_format"`), requires exact equality across all fields except `next_batch`, and enforces monotonic
-  `with_next_batch`; `[metadata.py:validate_sidecar_usage]` requires `metadata_mode == "numeric_only"`, forbids mutable
-  `MetadataSidecar` when `process_count > 1`, and rejects reserved `RESERVED_METADATA_KEYS` (`row_id`,
+  `with_next_batch`; `[metadata.py:validate_sidecar_usage]` requires `metadata_mode == "numeric_only"` and forbids
+  mutable `MetadataSidecar` when `process_count > 1`; `[metadata.py:MetadataSidecar._record_row]` and
+  `[metadata.py:MetadataSidecar.from_inventory]` reject rows carrying reserved `RESERVED_METADATA_KEYS` (`row_id`,
   `row_fingerprint`, `view_id`, `view_fingerprint`).
+- **Inventory Reopening & Replay Error Reasons**: `[inventory.py:open_inventory]` fails with `InventoryLoadError`
+  `"invalid_snapshot"` on an empty manifest `fingerprint` and, with `verify_sha256=True`, with
+  `"snapshot_digest_mismatch"` when the `report.json` SHA-256 differs from it; the `report.json` snapshot digests and
+  the `metadata.arrow` `example_id` identities/order are checked whatever `verify_sha256` is.
+  `[inventory.py:AdmittedInventory.__getstate__]` pickles `(path, report, manifest, schema.to_dict(), mmap)` and
+  `__setstate__` rebuilds the schema via `BatchSchema.from_dict`, so spawned workers never pickle `MappingProxyType`.
+  `[replay.py:ReplayState]` reports reason `"state_format"` under status `"incompatible_replay"` for a malformed
+  `source_digest`/`config_digest`, `mixing_scope`, `data_shards`, `backend_versions`, field set, or JSON, and under
+  `"invalid_replay_cursor"` for a malformed `run_seed`/`epoch`/`view`/`total_batches`/`next_batch` or an invalid batch
+  position (`global_batch_size`, `drop_remainder`, `next_batch > total_batches`).
+- **Shared Identity Hash & Sidecar Verification**: `[metadata.py:stable_int64_hash]` is the shared 63-bit hash behind
+  `row_id`/`view_id`, sidecar example keys, the acoustic `MetadataEncoder` `source_id_hash`/`example_id` fields,
+  `corruption_identity_hash`, the vision and acoustic corruption `identity_salt`, and the vision continuous-stack
+  per-step salt. `[metadata.py:MetadataSidecar.record_batch]` runs in the main process from
+  `[engine.py:HostBatchIterator.__next__]` and the `justdata.jax.loader` sidecar tracking handler. `from_inventory`
+  reads `metadata.arrow` through `ArrowRecordStore` and, like `record_metadata`, keys each retained row with
+  `[metadata.py:_sidecar_example_id]` plus `[metadata.py:_identity]` (the composite `(dataset, split, clip_id)` when
+  present, else `example_id`). Immutable verification compares `identities[row_id]` and
+  `view_records[(row_id, view_id)]` exactly but checks `records[row_id]` per supplied key.
 - **Canonical JSON & Population Statistics**: `[executed_config.py:canonical_config_json]` and
-  `[_storage.py:canonical_json_bytes]` emit UTF-8 sorted-key compact JSON with `allow_nan=False`;
-  `[specs.py:PipelineSpec.preset_hash]` hashes `"justdata.preset.v2:" + canonical_config_json(self.to_dict())` to a
-  64-hex SHA-256 digest; `[stats.py:WelfordAccumulator]` always includes batch axis `0`, merges moments in `float64`,
+  `[_storage.py:canonical_json_bytes]` emit UTF-8 sorted-key compact JSON with `allow_nan=False`; `canonical_json_bytes`
+  (behind `[inventory.py:AdmittedInventory.source_digest]`) and `[metadata.py:MetadataSidecar._clean_view_key]` (behind
+  `view_key`, returning `stable_int64_hash(encoded) or 1`) use `ensure_ascii=False` and emit byte-equivalent UTF-8,
+  while `[metadata.py:MetadataSidecar.digest]` keeps the default `ensure_ascii=True` and escapes non-ASCII characters;
+  `[specs.py:_SerializableConfig.to_dict]` serializes fields through `[specs.py:_serialize_config_value]`, which
+  recurses into nested `_SerializableConfig` via their `to_dict`, other dataclass instances field by field, and
+  mappings, tuples, and lists (not `dataclasses.asdict`), feeding `to_json`, `hash`, and
+  `[specs.py:PipelineSpec.preset_hash]`, which hashes `"justdata.preset.v2:" + canonical_config_json(self.to_dict())` to
+  a 64-hex SHA-256 digest; `[stats.py:WelfordAccumulator]` always includes batch axis `0`, merges moments in `float64`,
   and returns `float32` population `mean`/`std`.
 
 ## Side Effects
@@ -202,11 +334,16 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   and mutate process-global registration/lock tables.
 - **Worker Process & Native Threadpool Mutation**: `[engine.py:build_host_iterator]` and
   `[engine.py:iter_canonical_records]` spawn Grain multiprocessing workers when `num_workers > 0`, allocate and unlink
-  POSIX `/dev/shm` `SharedMemoryArray` buffers (flushed via `SharedMemoryArray._del_thread_pool` on close/finalizer),
-  set `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
-  `sys.modules.get("jax")` in `[engine.py:assert_worker_isolation]`, and clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP
-  (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`, `pa.set_io_thread_count(1)`) thread pools inside
-  worker processes.
+  POSIX `/dev/shm` `SharedMemoryArray` buffers (on close, early abort, or finalization,
+  `[engine.py:_finalize_raw_iterator]` works around Grain's `close()` leaving already-started shard iterators open: it
+  takes `_prefetch_ds_iter._buffer` under `_prefetch_ds_iter._lock` and cancels its pending futures, shuts down
+  `_prefetch_ds_iter._executor` with `cancel_futures=True`, closes completed shard iterators, `_iterators_in_use`,
+  `_exhausted_iterators`, and their `_maybe_nonnative_parent` chains, drains each `_buffer` via `get_nowait()` while
+  releasing leaves through `SharedMemoryArray.unlink_on_del()` / `close_and_unlink_shm()`, and flushes
+  `SharedMemoryArray._del_thread_pool`), set `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus
+  `jax_config.update("jax_platforms", "cpu")` via `sys.modules.get("jax")` in `[engine.py:assert_worker_isolation]`, and
+  clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`,
+  `pa.set_io_thread_count(1)`) thread pools inside worker processes.
 - **Locked Disk I/O & Atomic File/Directory Replacement**: `[_storage.py:ArrowRecordWriter]`,
   `[cache.py:materialize_host_cache]`, and `[inventory.py:admit_inventory]` create sibling `.lock` files and
   `.<name>.tmp.<pid>` staging directories, write `records.arrow`, `metadata.arrow`, `manifest.json`, and optional

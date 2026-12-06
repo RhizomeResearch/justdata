@@ -24,14 +24,16 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
     `[patchout.py:unstructured_patchout]`, `[patchout.py:passt_patchout]`.
   - Per-sample `DeviceOp` `[patchout.py:Patchout]` (alias `[patchout.py:PatchoutOp]`).
 - **Scoped Batch Mixers (`batch.py`)**:
-  - Types `[batch.py:CutMixAxes]` (`"time"`, `"frequency"`, `"time_frequency"`) and `[batch.py:MixStyleMode]`
-    (`"global"`, `"frequency"`, `"channel"`).
+  - Re-exported types `[../../configs.py:CutMixAxes]` (`"time"`, `"frequency"`, `"time_frequency"`) and
+    `[../../configs.py:MixStyleMode]` (`"global"`, `"frequency"`, `"channel"`).
   - Batch `DeviceOp`s `[batch.py:WavMix]` (`[batch.py:WavMixOp]`), `[batch.py:AudioMixup]` (`[batch.py:AudioMixupOp]`),
     `[batch.py:AudioCutMix]` (`[batch.py:AudioCutMixOp]`, `[batch.py:AudioCutMixSpecOp]`), `[batch.py:BatchMixStyle]`
     (`[batch.py:BatchMixStyleOp]`).
   - Functional wrappers `[batch.py:audio_wavmix]` (`[batch.py:wavmix]`), `[batch.py:audio_mixup]` (`[batch.py:mixup]`),
     `[batch.py:audio_cutmix_spec]` (`[batch.py:cutmix_spec]`), `[batch.py:audio_batch_mixstyle]`
-    (`[batch.py:batch_mixstyle]`, `[batch.py:mixstyle]`, `[batch.py:frequency_mixstyle]`).
+    (`[batch.py:batch_mixstyle]`, `[batch.py:mixstyle]`, `[batch.py:frequency_mixstyle]`); `audio_wavmix`,
+    `audio_cutmix_spec`, and `audio_batch_mixstyle` type `input_kind` as `[../../configs.py:AudioDomain]` (`"waveform"`,
+    `"spectrogram"`) and reject the domain they do not support.
 
 ## Invariants
 
@@ -43,7 +45,22 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
   - Per-sample spectrogram ops leave `padding_mask == False` rows unmodified; `Patchout` keeps the leading indices of
     padded rows instead of a random subset and emits sentinel `-1` dropped indices for them when `debug=True`.
   - Batch mixers select partners exclusively from `padding_mask == True` rows via `sample_valid_partner_indices` and
-    zero sparse padded label slots.
+    prepare labels through `[../labels.py:prepare_batch_labels_for_mixing]` (`prepare_labels_for_mixing` followed by
+    `justdata.jax.mixing.mask_prepared_labels`), which zeroes padded rows when labels were sparse class indices and
+    keeps their raw values when preparation left shape and dtype unchanged.
+- **Sampling Mechanics**:
+  - Spectrogram masks draw a width uniformly from the integers in `[0, min(max_width, size)]` (the full axis for a
+    `None` width) and a start uniformly from `[0, size - width]`; `"mean"` / `"min"` fills are computed over the whole
+    sample.
+  - `SpectrogramTimeRollOp` / `MelBinShiftOp` use a fixed `shift` when given, else an integer offset uniform in
+    `[-min(limit, size), min(limit, size)]`.
+  - `RandomEQOp` multiplies `num_bands` bands, each with width uniform in `[min(min_band_width, W), W]` (`W` the
+    frequency size `F`, or `min(max_band_width, F)`) and gain uniform in `[min_db, max_db]` dB applied as
+    `10 ** (dB / 20)`; overlapping bands compound.
+  - `AudioCutMix` widths are `round(T * (1 - lam))` time bins (`"time"`), the frequency analogue (`"frequency"`), or
+    `round(size * sqrt(1 - lam))` on both axes (`"time_frequency"`), each clamped to `[1, size]` with a uniform start.
+  - `BatchMixStyle` standardizes with mean and `sqrt(var + eps)` over `(T, F, C)` (`"global"`), `(T, C)`
+    (`"frequency"`), or `(T, F)` (`"channel"`), and returns a shard of `<= 1` rows unchanged.
 - **Pre-STFT WavMix & Length Semantics**: `WavMix` executes before frontend extraction with `is_stochastic=True`
   (blocking automatic `device_frontend` caching) and updates `waveform_length = jnp.maximum(len_a, len_b)` when applied.
 - **Event-Frame & Area-Exact CutMix**: `AudioCutMix` blends `event_frames` labels frame-by-frame when `axes="time"`

@@ -12,7 +12,7 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 - **Package Re-Exports (`__init__.py`)**: Re-exports all symbols from `ast.py` and `efficientat.py`.
 - **AST Recipe Ops (`ast.py`)**:
   - Explicit partner batch keys `[ast.py:AST_MIX_WAVEFORM]`, `[ast.py:AST_MIX_LABEL]`, `[ast.py:AST_MIX_LAMBDA]`
-    (imported from the JAX-free `justdata.acoustic.presets`, their single definition).
+    (defined once in the JAX-free `../../schema.py` and imported through its `justdata.acoustic.presets` re-export).
   - Functional primitives `[ast.py:ast_waveform_buffer_length]` (re-exported from `../../host/segment.py`),
     `[ast.py:ast_kaldi_fbank]` (re-exported from `../frontends/ast.py`), `[ast.py:ast_pad_or_crop_fbank]`,
     `[ast.py:ast_normalize_fbank]`, `[ast.py:ast_frequency_mask]`, `[ast.py:ast_time_mask]`, `[ast.py:ast_specaugment]`,
@@ -35,13 +35,20 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 - **Minimal Compatibility Surface**: Only AST and EfficientAT/DyMN/PaSST live under `justdata.acoustic.device.compat`
   (no separate `ced.py`, `panns.py`, or `passt.py` modules).
 - **Exact AST Stage Semantics**:
-  - `ast_mix_waveforms` subtracts valid-span means over `[0, len_a)` / `[0, len_b)` before mixing, aligns partner
-    samples to the primary clip's valid span `len_a`, subtracts the post-mix valid-span mean, and keeps tail samples
-    `>= len_a` strictly `0.0`.
+  - `ast_mix_waveforms` subtracts valid-span means over `[0, len_a)` / `[0, len_b)` before mixing (via the private
+    `[ast.py:_masked_zero_mean]`), aligns partner samples to the primary clip's valid span `len_a`, subtracts the
+    post-mix valid-span mean, and keeps tail samples `>= len_a` strictly `0.0`. Without `waveform_length` /
+    `partner_length`, `len_a` defaults to the buffer length and `len_b` to the partner's own length capped at the
+    buffer; `ASTMixWaveformsOp`'s explicit `AST_MIX_WAVEFORM` partner path passes no partner length, so that partner is
+    centered over its whole (capped) buffer.
   - `ASTMixWaveformsOp` executes before `ASTKaldiFbankOp` with `is_stochastic=True` (blocking automatic
     `device_frontend` caching when active), supports both explicit partner keys and zero-collective scoped batch mixing
     (`apply_scoped_batch_mix`, `sample_valid_partner_indices`, `sample_beta`), and leaves `padding_mask == False` slots
     untouched.
+  - Private helper reuse: `ast_frequency_mask` / `ast_time_mask` apply spans via `../augment/spectrogram.py`'s
+    `_apply_span_mask_1d`, `ASTSpecAugmentOp` / `ASTAddNoiseAndRollOp` skip padded rows via its
+    `_apply_per_sample_masked`, and `ASTKaldiFbankOp` uses `../frontends/stft.py`'s `_vmap_waveform_frontend` view
+    dispatch.
   - `ast_normalize_fbank` computes `(fbank - mean) / (std * 2.0)` without epsilon, matching the upstream AST contract.
   - `ASTPadOrCropFbankOp` marks the `device_frontend` cutpoint after Kaldi fbank extraction and before
     `ASTSpecAugmentOp`, `ASTNormalizeFbankOp`, and `ASTAddNoiseAndRollOp`.

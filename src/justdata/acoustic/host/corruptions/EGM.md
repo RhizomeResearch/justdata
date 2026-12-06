@@ -37,7 +37,7 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
   - **Dynamics (`dynamics.py`)**: `[dynamics.py:clipping]`, `[dynamics.py:dynamic_range_compression]` (deterministic;
     tables `CLIPPING_THRESHOLD`, `DRC_THRESHOLD_DB`, `DRC_RATIO`).
   - **Codec & Resampling (`codec.py`)**: `[codec.py:codec_compression]` (mu-law quantization, `CODEC_MULAW_LEVELS`; the
-    module also exports the unused v1.7.0 `CODEC_BITRATE_KBPS` table), `[codec.py:resampling_degradation]` (antialiased
+    module also exports the unused `CODEC_BITRATE_KBPS` table), `[codec.py:resampling_degradation]` (antialiased
     downsample/upsample roundtrip, `RESAMPLING_INTERMEDIATE_HZ_32K`).
   - **Device IR (`device.py`)**: `[device.py:device_ir]` (deterministic 5-tap or custom IR convolution,
     `DEVICE_IR_SET`).
@@ -63,9 +63,35 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
 - **Thread-Safe Versioned Duplicate-Rejecting Registration**: `register_audio_corruption(..., version="2.0.0")`
   validates semantic `X.Y.Z` versions and registers `RegisteredAudioCorruption` entries into
   `justdata.core.registry.ACOUSTIC_CORRUPTION_REGISTRY` under `f"{name}@{version}"` (adding unversioned alias `name` on
-  first registration) under `_META_LOCK`; duplicate `name@version` keys fail with a descriptive `ValueError`.
-- **Record-Addressed Seeding**: Stochastic corruptions (`is_stochastic=True`) require an explicit `np.random.Generator`
-  in `AudioCorruptionTransform.__call__` and derive deterministic `PCG64` streams via `SeedSequence`.
+  first registration) under `_META_LOCK`; duplicate `name@version` keys fail with a descriptive `ValueError`, as does a
+  `max_input_rank` that is a bool, a non-int, or `< 1` (only positive ints or `None` are accepted).
+- **Operator Algorithms (`2.0.0`)**:
+  - `[codec.py:codec_compression]` clips input to `[-1, 1]` (in the spectrogram domain too), round-trips mu-law with
+    `mu = levels - 1` over `CODEC_MULAW_LEVELS[severity]` levels (config `levels`), and clips the output to `[-1, 1]`;
+    `[codec.py:resampling_degradation]` resizes to `round(T * intermediate_hz / sample_rate)` samples and back with
+    `[../_signal.py:_resize_time]` (config `intermediate_sample_rate`).
+  - `[device.py:device_ir]` convolves with the 5-tap `DEVICE_IR_SET` FIR (or config `ir`) at the centered
+    `(len(ir) - 1) // 2` offset.
+  - `[dynamics.py:clipping]` hard-clips at `±CLIPPING_THRESHOLD`; `[dynamics.py:dynamic_range_compression]` applies a
+    static per-sample dB gain curve above the threshold, without attack/release.
+  - `[filters.py:low_pass]` / `[filters.py:high_pass]` / `[filters.py:band_pass]` multiply the full-length rFFT by a
+    brick-wall 0/1 mask over bins spanning `0..sample_rate / 2`; `[filters.py:equalization_tilt]` multiplies it by
+    `10^(tilt * log2(max(f, 20) / reference_hz) / 20)` clipped to `[0.125, 4.0]` (config `reference_hz`, default
+    `1000`).
+  - White, pink (`1/sqrt(f)`-shaped), and brown (cumulative-sum) noise is unit-RMS and mixed at the table SNR over the
+    clip's global power; `[noise.py:background_noise]` mixes pink noise plus a 0.25-amplitude sine hum of
+    `uniform(1, 8)` cycles per clip (or config `background`).
+  - `[reverb.py:reverb_rir]` builds a unit impulse followed by an `N(0, 0.05)` tail under `10^(-3 t / RT60)` decay with
+    `min(max(round(RT60 * sample_rate), 2), max_ir_samples)` taps (config `max_ir_samples`, default `4096`; or config
+    `rir`), L2-normalizes it, and convolves with peak-delay compensation.
+  - `[timefreq.py:time_stretch]` / `[timefreq.py:pitch_shift]` resize to `round(T * factor)` /
+    `round(T / 2^(semitones / 12))` samples (config `factor` / `semitones`) with `_resize_time` and trim or zero-pad
+    back to `T`; `[timefreq.py:packet_dropout_gaps]` zeroes `gap_ms`-long segments, each dropped with
+    `PACKET_DROPOUT_PROBABILITY` (config `probability`, `gap_ms`), forcing one randomly chosen segment to drop when none
+    is drawn.
+- **Record-Addressed Seeding**: Stochastic corruptions (registered with `uses_randomness=True`, surfaced as
+  `AudioCorruptionTransform.is_stochastic`) require an explicit `np.random.Generator` in
+  `AudioCorruptionTransform.__call__` and derive deterministic `PCG64` streams via `SeedSequence`.
 
 ## Side Effects
 

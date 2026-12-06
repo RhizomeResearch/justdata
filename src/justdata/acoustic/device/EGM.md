@@ -54,15 +54,21 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   - Starting from `start_cutpoint="device_frontend"` returns `full_stage.suffix_after("device_frontend")` so cached
     frontend features feed directly into post-frontend normalization, augmentation, layout, and mixing without
     recomputing STFT/mel.
-- **Compile-Time Validation, `augment_eval`, Inert Mixers & Sliding Views**: `build_acoustic_device_stage` validates
-  declared device augmentation specs in both `"train"` and `"eval"` modes (rejecting generic spectrogram/batch specs on
-  AST presets, rejecting spectrogram/Patchout ops on `raw_waveform` presets, and rejecting a `layout` other than `"tfc"`
-  or `None` (which infers `"tfc"` from the rank-3 per-sample features) or a `feature_key` other than `"features"` on
-  every spectrogram op but `Patchout`, since those run on the canonical features before `ConvertAudioLayoutOp`), rejects
-  `sliding` / `sliding_windows` segmentation, enables training augmentations and label smoothing in `"eval"` mode when
-  `preset.augment_eval=True` (disabling them whenever multi-crop eval views `[B, V, ...]` are active), and skips
-  emitting `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` so inert mixers do not suppress
-  `PrepareAudioLabelsOp` or consume `label_smoothing`.
+- **Compile-Time Validation, `augment_eval`, Inert Mixers & Sliding Views**: In both `"train"` and `"eval"` modes,
+  `build_acoustic_device_stage` rejects generic spectrogram/batch specs on AST presets, spectrogram/Patchout ops on
+  `raw_waveform` presets, and a `layout` other than `"tfc"` or `None` (which infers `"tfc"` from the rank-3 per-sample
+  features) or a `feature_key` other than `"features"` on every spectrogram op but `Patchout` (those run on the
+  canonical features before `ConvertAudioLayoutOp`). Unknown spectrogram/batch augmentation names and `AudioCutMix` /
+  `BatchMixStyle` on `raw_waveform` presets are rejected only while building the ops, i.e. when augmentation applies
+  without a view axis. It also rejects `sliding` / `sliding_windows` segmentation, enables training augmentations and
+  label smoothing in `"eval"` mode when `preset.augment_eval=True` (disabling both whenever multi-crop eval views
+  `[B, V, ...]` are active, so `PrepareAudioLabelsOp` is built with `apply_smoothing=False`), and skips emitting
+  `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` so inert mixers do not suppress `PrepareAudioLabelsOp` or
+  consume `label_smoothing`.
+- **Multi-Crop View-Axis Detection**: Under multi-crop eval views, `[layouts.py:ConvertAudioLayoutOp]`,
+  `[normalization.py:FeatureNormalizationOp]`, and `[compat/ast.py:ASTPadOrCropFbankOp]` detect the leading view axis
+  from input rank (sample rank + 2), whereas the frontend ops (`AcousticFrontendOp`, `EfficientATLogMelOp`,
+  `ASTKaldiFbankOp`) key on `has_view_axis` or a rank-4 waveform.
 - **Label Provenance & Padding Safety**: `PrepareAudioLabelsOp` records sparse integer labels into
   `metadata["hard_label"]` when `keep_hard_label_in_metadata=True`, zeros padded (`padding_mask == False`) label slots
   when converting originally sparse integer labels (`was_sparse=True` and `mode != "index"`), passes `mode="text"`
@@ -81,3 +87,5 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
 
 - Stage compiler, normalization, layouts, labels, batching, and static shapes:
   `uv run pytest tests/acoustic/test_pipeline_contracts.py tests/acoustic/test_normalization.py tests/acoustic/test_layouts.py tests/acoustic/test_labels.py tests/acoustic/test_batching.py tests/acoustic/test_static_shapes.py tests/acoustic/test_ast_pipeline.py`
+- Label smoothing off for multi-crop `augment_eval` views (standard and AST paths):
+  `uv run pytest tests/acoustic/test_batch_mixup.py::test_augment_eval_label_smoothing_is_off_for_multi_crop_views`

@@ -287,7 +287,7 @@ def _build_ast_stage(
         ops.append(
             PrepareAudioLabelsOp.from_config(
                 label_transform,
-                apply_smoothing=apply_aug,
+                apply_smoothing=apply_aug and not has_view_axis,
             )
         )
 
@@ -545,7 +545,7 @@ def build_acoustic_device_stage(
         ops.append(
             PrepareAudioLabelsOp.from_config(
                 label_transform,
-                apply_smoothing=apply_aug,
+                apply_smoothing=apply_aug and not has_view_axis,
             )
         )
 

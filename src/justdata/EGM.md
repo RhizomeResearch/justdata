@@ -27,21 +27,26 @@ flowchart TD
     Root --> Vision
     Root --> Acoustic
     Jax --> Core
+    Jax --> Sources
     Sources --> Core
     Vision --> Core
     Vision --> Jax
+    Vision --> Sources
     Vision --> VisionHost
     Vision --> VisionDev
     VisionHost --> Core
+    VisionHost --> Sources
     VisionHost --> Vision
     VisionDev --> Jax
     VisionDev --> Core
     VisionDev --> Vision
     Acoustic --> Core
     Acoustic --> Jax
+    Acoustic --> Sources
     Acoustic --> AcousticHost
     Acoustic --> AcousticDev
     AcousticHost --> Core
+    AcousticHost --> Sources
     AcousticHost --> Acoustic
     AcousticDev --> Jax
     AcousticDev --> Core
@@ -63,6 +68,8 @@ flowchart TD
   - `[_lazy.py:bind_lazy_exports]`: Shared internal PEP 562 `__getattr__`/`__dir__` helper backing lazy package facades
     across `justdata`, `justdata.core`, `justdata.sources`, `justdata.vision`, `justdata.vision.host`,
     `justdata.vision.host.sources`, `justdata.acoustic`, `justdata.acoustic.host`, and `justdata.acoustic.host.sources`.
+    Every resolved submodule or attribute is written back into the package globals, so later lookups skip `__getattr__`;
+    `__dir__` lists the package globals plus all mapped exports, lazy submodules, and `__all__`.
   - `py.typed`: PEP 561 type-checker marker.
 - **Local Invariants**:
   - Top-level `import justdata` stays strictly lazy and must never import `jax`, `jaxlib`, `scipy`, `grain`,
@@ -117,12 +124,16 @@ flowchart TD
   `justdata.vision`/`justdata.acoustic` entrypoints enforce a zero-`jax`/`jaxlib`/`scipy` firewall (enforced statically
   by Ruff `TID251` and dynamically by subprocess import tests). `grain` is imported strictly lazily inside
   `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `sources/tfds.py`.
+- **Static Typing of Optional Backends**: `pyproject.toml` has no `replace-imports-with-any` entries;
+  `[tool.ty.analysis] allowed-unresolved-imports` tolerates only the optional backends `av`, `array_record`, `datasets`,
+  `tensorflow_datasets` (with their submodules where listed), and `wilds` being absent from the environment.
 - **Acyclic Layering & Firewall Boundaries**: `justdata.core` never imports `justdata.jax`, `justdata.sources`,
-  `justdata.vision`, or `justdata.acoustic`; `justdata.sources` imports only `justdata.core`; `justdata.jax` never
-  imports modality packages; host packages never import device packages. Within each modality, `host` and `device`
-  subpackages may import shared JAX-free config/spec/schema modules from their modality root (and
-  `justdata.acoustic.device.compat.ast` imports `ast_waveform_buffer_length` from `justdata.acoustic.host.segment`;
-  `justdata.vision.device.normalize` imports `justdata.vision.specs`, which transitively loads
+  `justdata.vision`, or `justdata.acoustic`; `justdata.sources` imports only `justdata.core` (plus the root
+  `justdata._lazy` helper); `justdata.jax` imports `justdata.core` and `justdata.sources` but never modality packages;
+  host packages never import device packages. Within each modality, `host` and `device` subpackages may import shared
+  JAX-free config/spec/schema modules from their modality root (and `justdata.acoustic.device.compat.ast` imports
+  `ast_waveform_buffer_length` from `justdata.acoustic.host.segment`; `justdata.vision.device.normalize` imports
+  `justdata.vision.specs`, which transitively loads
   `justdata.vision.host.{geometry,panoptic_targets,semantic_targets}`), while modality root builders lazily import
   `justdata.jax`.
 - **Deterministic Reproducibility & Provenance**: Host stochasticity uses record-addressed `PCG64` seeded by

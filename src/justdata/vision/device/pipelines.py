@@ -57,7 +57,6 @@ def _append_photometric_or_jitter(
     *,
     photometric: Any = None,
     color_jitter: Any = None,
-    allow_color_jitter: bool = True,
     image_pad_mode: PadMode = "CONSTANT",
     image_pad_value: tuple[float, ...] | float | None = None,
 ) -> None:
@@ -77,7 +76,7 @@ def _append_photometric_or_jitter(
                     image_pad_value=image_pad_value,
                 )
             )
-    if allow_color_jitter and _has_active_color_jitter(color_jitter):
+    if _has_active_color_jitter(color_jitter):
         ops.append(
             ColorJitterOp(
                 brightness=float(get_config_field(color_jitter, "brightness", 0.0)),
@@ -166,6 +165,12 @@ def build_classification_device_stage(
 
     eff_augment_type: str = _resolve_field(spec, augment_type, "augment_type", "none")
     eff_color_jitter = _resolve_field(spec, color_jitter, "color_jitter", None)
+    if eff_color_jitter is not None and eff_augment_type != "color_jitter":
+        raise ValueError(
+            "color_jitter is applied only when augment_type='color_jitter'; got "
+            f"augment_type={eff_augment_type!r}. Set color_jitter=None or "
+            "augment_type='color_jitter'."
+        )
     eff_photometric = _resolve_field(spec, photometric, "photometric", None)
     eff_augment_eval: bool = bool(
         _resolve_field(spec, augment_eval, "augment_eval", False)
@@ -225,7 +230,6 @@ def build_classification_device_stage(
             ops,
             photometric=eff_photometric,
             color_jitter=eff_color_jitter,
-            allow_color_jitter=(eff_augment_type == "color_jitter"),
             image_pad_mode=eff_pad_mode,
             image_pad_value=eff_pad_value,
         )

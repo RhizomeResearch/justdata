@@ -32,9 +32,14 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
 
 - **Host-`float64` Precomputation & `Precision.HIGHEST`**: STFT windows (`hann`, `hamming`, `povey`, `rectangular`), Mel
   filterbanks (`kaldi_compatible`, `slaney`, `htk`, `torchaudio`, `efficientat_kaldi`), AST Kaldi mel banks, and DCT-II
-  bases are computed in host `np.float64`, cast to `np.float32`, and cached via `@lru_cache(maxsize=64)`. All
-  spectrum-to-mel and mel-to-MFCC projections enforce `jax.lax.Precision.HIGHEST` to preserve golden parity on
-  TensorCore/TPU hardware.
+  bases are computed in host `np.float64`, cast to `np.float32`, and cached via `@lru_cache(maxsize=64)` in the private
+  builders `[stft.py:_precomputed_window_np]`, `[mel.py:_mel_weight_matrix_np]`, `[mfcc.py:_dct_ii_basis_np]`, and
+  `[ast.py:_ast_mel_banks_np]`; their public callers convert the cached array with `jnp.asarray` on each call.
+  `_mel_weight_matrix_np` owns the `efficientat_kaldi` Nyquist handling (it builds `n_fft // 2` bins and zero-pads one
+  trailing row). All spectrum-to-mel and mel-to-MFCC projections enforce `jax.lax.Precision.HIGHEST` to preserve golden
+  parity on TensorCore/TPU hardware, at exactly three matmul sites: `[mel.py:apply_mel_filterbank]` (also used by
+  `mel_spectrogram` and `../compat/efficientat.py:efficientat_logmel`), `[mfcc.py:mfccs_from_log_mel_spectrograms]`, and
+  `[ast.py:ast_kaldi_fbank]`.
 - **Static-Shape Framing & Reflection Safety**: `frame_signal` uses `pad_end=False` via `jax.vmap` over
   `jax.lax.dynamic_slice_in_dim`; `reflect_or_constant_pad` falls back to constant zero padding when `T <= pad`;
   `mel_spectrogram` requires `onesided=True` and `f_max <= sample_rate / 2`.
@@ -48,7 +53,9 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
 - **Multi-View Support**: `AcousticFrontendOp` dispatches cleanly over both single-view `[B, T]`/`[B, T, C]` and
   multi-view `[B, V, T]`/`[B, V, T, C]` batches via single or nested `jax.vmap` (treating rank-3 inputs as multi-view
   `[B, V, T]` only when `has_view_axis=True`, and otherwise as single-view `[B, T, C]`), emitting canonical
-  `[B, (V,) T_frames, F, C]` features (or `[B, (V,) T, C]` for `raw_waveform`, and `C=1` for `ast_kaldi_fbank`).
+  `[B, (V,) T_frames, F, C]` features (or `[B, (V,) T, C]` for `raw_waveform`, and `C=1` for `ast_kaldi_fbank`). The
+  private `[stft.py:_vmap_waveform_frontend]` owns this dispatch (including per-clip `[B]` or per-view `[B, V]`
+  `waveform_length` broadcasting) and is shared with `../compat/`'s `EfficientATLogMelOp` and `ASTKaldiFbankOp`.
 
 ## Side Effects
 

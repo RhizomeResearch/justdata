@@ -177,11 +177,10 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 - **When:** The user copies shards once to local NVMe (`gcloud storage cp` / `aws s3 cp`)—or mounts the bucket with
   `gcsfuse` / Mountpoint for S3, opens with `from_arrow(..., mmap=False)` (or `tfds:`), and runs a one-time staging pass
   `load(..., loader_options=LoaderOptions(..., num_workers=1), cache=CachePolicy(local_nvme_path, ...))`, which eagerly
-  materializes the cache at the resolved cutpoint ([`_materialize_cache`](../../src/justdata/jax/loader.py):
-  [`materialize_host_cache`](../../src/justdata/core/cache.py) for host cutpoints,
-  [`materialize_device_cache`](../../src/justdata/jax/etl.py) for `device_frontend`)—then trains at `num_workers=4` from
-  local NVMe (over the copy, or over the same source and `CachePolicy`, whose fingerprint excludes worker count, so
-  workers read the local cache store).
+  materializes the cache at the resolved cutpoint (`materialize_host_cache` for host cutpoints,
+  `materialize_device_cache` for `device_frontend`)—then trains at `num_workers=4` from local NVMe (over the copy, or
+  over the same source and `CachePolicy`, whose fingerprint excludes worker count, so workers read the local cache
+  store).
 - **Then:** Startup computes a portable `mtime_ns`-free digest with no per-record HTTP HEAD requests; staging writes
   strictly to local NVMe (never FUSE mounts); and training runs global Feistel shuffling, multi-worker `mmap` reading,
   background H2D prefetching, and `jax.jit`.
@@ -214,10 +213,9 @@ flowchart TD
 
 - **`justdata.core`** holds only schema-neutral primitives and never imports `justdata.sources`.
 - **`justdata.sources`** is exposed lazily via PEP 562 `__getattr__`. Importing `justdata.sources` registers built-in
-  `hf:` and `tfds:` URI loaders through `justdata.core.sources` (which loads `justdata.core`'s eager, schema-neutral
-  modules: executed_config, filters, metadata, protocols, registry, replay, specs, and stats) while keeping `pyarrow`,
-  `datasets`, `tensorflow_datasets`, `grain`, `jax`, `jaxlib`, `scipy`, `PIL`, `cv2`, `soundfile`, `soxr`, `av`,
-  `torch`, and `tensorflow` unimported.
+  `hf:` and `tfds:` URI loaders in the `justdata.core.sources` registry while keeping `pyarrow`, `datasets`,
+  `tensorflow_datasets`, `grain`, `jax`, `jaxlib`, `scipy`, `PIL`, `cv2`, `soundfile`, `soxr`, `av`, `torch`, and
+  `tensorflow` unimported.
 - **Firewall ownership:** `justdata.sources` sits inside the strict host import firewall; `justdata.sources.tfds` is the
   sole module allowed to lazily import `tensorflow_datasets`, and `grain` stays confined to `justdata.core.engine`.
   justdata never imports `tensorflow` itself: TFDS imports it to restore `Audio` features, and `justdata.sources.tfds`
@@ -254,37 +252,34 @@ class SourceProvenance:
 - **Monotonic composition:** Pure combinators (`ConcatRecordSource`, `IndexedRecordSource`, `ProjectedRecordSource`)
   compose provenance monotonically (`unverified` dominates `user_fingerprint`, which dominates `verified`), hashing
   child digests plus combinator configuration via `canonical_config_sha256` whenever all children have non-`None`
-  digests. `ConcatRecordSource` hashes `{"kind": "concat", "sources": [...]}` with each entry's digest and length, plus
-  its split whenever the concat carries split names (as every loader-built concat does), so an empty concat hashes an
-  empty `sources` list; the key predates this design and is kept so existing cache fingerprints stay valid.
-- **Fail-closed caching and replay:** One shared source setup (`justdata.jax.loader._prepare_source`, used by `load()`,
+  digests. `ConcatRecordSource` hashes each child's digest and length (plus its split name whenever the concat carries
+  split names, as every loader-built concat does) in a stable payload, so existing cache fingerprints stay valid.
+- **Fail-closed caching and replay:** One shared source setup in `justdata.jax.loader` (used by `load()`,
   `load_replay_epoch()`, multi-spec corruption loops, and acoustic spectrogram base-cache materialization) checks
   `SourceProvenance` before `MetadataFilter` runs: on `"unverified"` it raises
   `CacheError("unverified_source_provenance", ...)` when a cache is requested and
   `ReplayError("unsupported_replay", "unverified_source_provenance", ...)` for replay; otherwise it logs a warning.
-  Provenance is memoized per node for the whole setup (`memoize_source_provenance()`), so the check and the descriptor
-  tree evaluate each digest once. The setup records `"sources"` (URIs, or `RecordSource` type names), `"splits"` (the
-  requested URI splits, even when a catalog loader's entries are renamed `"<uri>[<i>]"`; empty for `RecordSource`
-  inputs), `"provenance"`, `"source_digest"`, pre-filter `"num_examples"`, `"is_admitted_inventory"`, and
-  `"descriptors"` in `ExecutedConfig["source"]`; internal callers may add fields (`record_seeds_sha256` for seeded dense
-  files, `eval_bucket_digest` for bucketed eval), and a collision with a canonical key raises `ValueError`.
-  `PipelineBundle.describe()` renders the provenance, digest, and `num_examples` under `[Source]`.
-- **Cached-store lineage:** The spectrogram corruption path prepares the raw source once, builds or opens its base
-  cache, and then sets up that cached `ArrowRecordStore` as its own leaf. Bundles served from the store keep the raw
+  Provenance is memoized per node for the whole setup, so each digest is evaluated once. The setup records `"sources"`
+  (URIs, or `RecordSource` type names), `"splits"` (the requested URI splits, even when a catalog loader's entries are
+  renamed `"<uri>[<i>]"`; empty for `RecordSource` inputs), `"provenance"`, `"source_digest"`, pre-filter
+  `"num_examples"`, `"is_admitted_inventory"`, and `"descriptors"` in `ExecutedConfig["source"]`; seeded dense files add
+  `record_seeds_sha256` and bucketed eval adds `eval_bucket_digest`, and an added field that collides with a canonical
+  key raises `ValueError`. `PipelineBundle.describe()` renders the provenance, digest, and `num_examples` under
+  `[Source]`.
+- **Cached-store lineage:** Spectrogram corruption bundles served from their cached base `ArrowRecordStore` keep the raw
   source's lineage (descriptors, filter, source/split names, and backend versions); their provenance is the store's,
   since it identifies the active source.
 
 #### Canonical Source-Graph Traversal and Handle Lifecycle (`justdata.core.protocols`)
 
 - Add optional `child_sources() -> tuple[RecordSource, ...]`, canonical pre-order
-  `walk_record_sources(source: RecordSource) -> Iterator[RecordSource]` (preferring `child_sources()` over legacy
-  wrapper attributes so no node is visited twice; `AdmittedInventory` remains a leaf without `child_sources()`), and
-  non-destructive `release_source_handles(source)` invoking optional `release_handles()` on handle-owning leaves
-  (`ArrowRecordStore`, `AdmittedInventory`, `ArrowIPCRecordSource`, `TFDSRecordSource`) without permanently closing them
-  for multi-epoch reuse.
+  `walk_record_sources(source: RecordSource) -> Iterator[RecordSource]` (discovering children through `child_sources()`,
+  else legacy wrapper attributes, and visiting each node once; `AdmittedInventory` remains a leaf without
+  `child_sources()`), and non-destructive `release_source_handles(source)` invoking optional `release_handles()` on
+  handle-owning leaves (`ArrowRecordStore`, `AdmittedInventory`, `ArrowIPCRecordSource`, `TFDSRecordSource`) without
+  permanently closing them for multi-epoch reuse.
 - All safety, provenance, backend-version, and handle-release walks—including `AdmittedInventory` `pre_filter` blocking,
-  DCASE `SplitLeakageError` checks, and `finally:` handle cleanup across filters, eval buckets, stats, canonical
-  materialization, and iterators—route through `walk_record_sources`.
+  DCASE `SplitLeakageError` checks, and `finally:` handle cleanup—route through `walk_record_sources`.
 - `ConcatRecordSource` and `IndexedRecordSource` are schema-transparent during preflight (validating each branch /
   unwrapping subsets), whereas `ProjectedRecordSource` and `WrappedRecordSource` are schema-transforming (stopping
   preflight unwrapping and owning their emitted `record_keys()`).
@@ -297,19 +292,17 @@ class SourceProvenance:
   - `metadata_column_paths() -> Mapping[str, tuple[str, ...]] | None` (returning `None` when a wrapper wraps a
     non-columnar child, triggering fallback).
   - `iter_metadata_batches(columns: Sequence[str]) -> Iterator[Any]`: streams requested metadata columns in `O(1)` open
-    FDs and `O(batch)` RAM without reading media payloads. `ArrowRecordStore` (and so `AdmittedInventory`) validates
-    open-store state and column names when called, then yields zero-copy slices of its single metadata batch.
+    FDs and `O(batch)` RAM without reading media payloads.
 - **`justdata.core.filters`:** Replaces concrete store lookups with `ColumnarMetadataSource` streaming, applies
   type-safe Arrow comparisons with automatic per-column fallback to `get_record_metadata(idx)` on unsupported types,
   evaluates `ConcatRecordSource` per child (preserving missing-key vs. `None` semantics), and streams monotonic
-  `IndexedRecordSource` subsets in `O(batch)` RAM. When the parent of a monotonic subset cannot stream columns, the
-  filter reads `get_record_metadata` for the selected rows only.
+  `IndexedRecordSource` subsets in `O(batch)` RAM; when a subset's parent cannot stream columns, it reads
+  `get_record_metadata` for the selected rows only.
 - **Optional introspection hooks:** `describe_source()` / `describe_source_tree(source)` (recorded in
   `ExecutedConfig["source"]["descriptors"]` from the pre-cache raw source and rendered under `[Source]` in
   `PipelineBundle.describe()`), `record_keys() -> frozenset[str] | None` (validated before worker spawn), and
-  `backend_versions() -> Mapping[str, str]` (gathered via `walk_record_sources` by `collect_source_backend_versions()`,
-  then merged with the spec's own versions into `collect_backend_versions()`; two nodes, or the spec and a node,
-  reporting different versions of one package raise `ValueError`).
+  `backend_versions() -> Mapping[str, str]` (merged across the source graph with the spec's own versions; two reports of
+  different versions of one package raise `ValueError`).
 
 ### 3. Declarative Payload Projection and Leaf Metadata Retention (`justdata.sources.mapping`)
 
@@ -338,11 +331,10 @@ class SchemaProjection:
   `project(..., columns={"custom_target": "label"})`). `ProjectedRecordSource` delegates `get_record_metadata`,
   `metadata_column_paths`, and `iter_metadata_batches` verbatim to its child, hashes `SchemaProjection.to_dict()` into
   `source_digest()`, and propagates provenance monotonically. Chained `project(project(src, p1), p2)` validates `p2`
-  against the inner `ProjectedRecordSource.record_keys()` (`p1.output_keys(...)` over the child's keys) without
-  algebraic fusion. `SchemaProjection` also exposes `sha256()`, `output_keys()`, `validate_input_keys()`, and `apply()`;
-  its `__post_init__` raises `TypeError` for a non-mapping or non-string `columns` and non-integer indices, and
-  `ValueError` for empty names, an empty `class_to_index`, and negative indices. `justdata.sources.mapping` also exports
-  `KeepUnmapped` and `maybe_project`, and `ProjectedRecordSource` exposes `.source` and `.projection`.
+  against `p1`'s output keys without algebraic fusion. `SchemaProjection` validates its fields at construction
+  (`TypeError` on wrong types, `ValueError` on invalid values) and also exposes `sha256()`, `output_keys()`,
+  `validate_input_keys()`, and `apply()`. `justdata.sources.mapping` also exports `KeepUnmapped` and `maybe_project`,
+  and `ProjectedRecordSource` exposes `.source` and `.projection`.
 - **Leaf-only `metadata_columns` extraction:** Export
   `justdata.core.metadata.RESERVED_METADATA_KEYS = frozenset({"row_id", "row_fingerprint", "view_id", "view_fingerprint"})`
   as the single source of truth. The seven leaf-backed builders (`from_manifest`, `from_records`, `from_columns`,
@@ -350,21 +342,21 @@ class SchemaProjection:
   `metadata_columns: Sequence[str] | Mapping[str, str] | None = None` directly and hash it into each leaf's
   `source_digest()`, guaranteeing identical keys across `get_record_metadata(idx)`, `sample["metadata"]`, and
   `ColumnarMetadataSource`:
-  - Columnar leaves (`TabularRecordSource`, `ArrowIPCRecordSource`, `HFRecordSource`) share one resolver helper:
-    `metadata_columns=None` retains primitive scalar columns (excluding binary and nested types, and the path columns of
-    tabular builders) while auto-skipping `RESERVED_METADATA_KEYS` with one warning per skipped column; explicit
-    `metadata_columns` (including `()` or `{"src_row_id": "row_id"}`) extracts and renames directly before auto-skip
-    runs, accepts scalar columns and short binary identifiers only (valid UTF-8 of at most 256 bytes; nested, list, and
-    struct columns raise `ValueError`), and raises `ValueError` on reserved *output* keys.
+  - Columnar leaves (`TabularRecordSource`, `ArrowIPCRecordSource`, `HFRecordSource`): `metadata_columns=None` retains
+    primitive scalar columns (excluding binary and nested types, and the path columns of tabular builders) while
+    auto-skipping `RESERVED_METADATA_KEYS` with one warning per skipped column; explicit `metadata_columns` (including
+    `()` or `{"src_row_id": "row_id"}`) extracts and renames directly before auto-skip runs, accepts scalar columns and
+    short binary identifiers only (valid UTF-8 of at most 256 bytes; nested, list, and struct columns raise
+    `ValueError`), and raises `ValueError` on reserved *output* keys.
   - Source-owned keys are never taken through `metadata_columns`: `dataset`, `split`, `example_id`, and `metadata` (plus
     `path` for `from_arrow` and `filename` for media-bearing `from_hf`, which derives it from the first media column's
     `path`). Explicit `metadata_columns` targeting them raise `ValueError` (in every leaf, `from_tfds` included); under
     `metadata_columns=None` they are skipped without a warning. The one exception is identity: a columnar leaf's data
     column named `example_id` supplies each record's `example_id`, and a null or absent cell falls back to `str(idx)`,
-    the row index in the built source (after `from_manifest` split filtering). Streamed `iter_metadata_batches` columns
-    stringify each cell exactly as per-row reads do (`str(cell.as_py())`), so float, bool, and binary `example_id`
-    columns give the same identity on both paths. A data column (or TFDS feature) named `metadata` would be overwritten
-    by source metadata, so every leaf rejects it at construction with `ValueError`, whatever `metadata_columns` is.
+    the row index in the built source (after `from_manifest` split filtering). Streamed and per-row metadata reads
+    stringify `example_id` cells identically (`str(cell.as_py())`), so float, bool, and binary `example_id` columns give
+    the same identity on both paths. A data column (or TFDS feature) named `metadata` would be overwritten by source
+    metadata, so every leaf rejects it at construction with `ValueError`, whatever `metadata_columns` is.
   - `TFDSRecordSource` emits identity-only metadata when `metadata_columns=None` and reads only opted-in scalar fields
     across both paths when explicit `metadata_columns` is provided.
 
@@ -391,37 +383,35 @@ implementing `ColumnarMetadataSource` and memoized structural digests (`stat_ass
     `ValueError`.
   - Uses single-source `FolderLayout = Literal["auto", "class_folders", "unlabeled"]` and
     `FolderExtensions = Sequence[str] | Literal["all"] | None`. Ignores dotfiles, defaults to modality-neutral media
-    extensions (`DEFAULT_MEDIA_EXTENSIONS`, internal to `justdata.sources._types` and not re-exported), fails closed on
-    ambiguous directory structures under `layout="auto"`, builds deterministic cross-split class vocabularies across
-    validated sibling splits (or fails closed against explicit `classes`), enforces symlink containment, sets
-    `example_id` to POSIX root-relative path, and hashes structure by default (`stat_assets=True` stats files
-    unmemoized).
+    extensions, fails closed on ambiguous directory structures under `layout="auto"`, builds deterministic cross-split
+    class vocabularies across validated sibling splits (or fails closed against explicit `classes`), enforces symlink
+    containment, sets `example_id` to POSIX root-relative path, and hashes structure by default (`stat_assets=True`
+    stats files unmemoized).
 - **`from_manifest(path, *, split=None, base_dir=None, format="auto", split_column="split", path_columns=None, string_columns=None, allow_symlinks=False, allow_external_paths=False, stat_assets=False, dataset_name=None, metadata_columns=None, **projection_kwargs) -> TabularRecordSource | ProjectedRecordSource`**
   - Uses single-source `ManifestFormat = Literal["auto", "csv", "tsv", "jsonl"]`. Preserves string ID/path/split columns
     in hardened CSV/TSV parsing (`string_columns`, when given, replaces the default ID list `id`, `example_id`,
     `clip_id`, `source_id`, `filename`; the label column stays a string only when `class_to_index` is given, so numeric
-    labels parse as integers), streams JSONL via stdlib JSON with deterministic Arrow type promotion (preserving
-    multi-label lists and arbitrary line lengths; the pinned string columns apply to JSONL too, where a list cell in one
-    raises `ValueError`). With `path_columns=None`, string columns named `path`, `image`, `mask`, `panoptic_mask`, or
-    `audio` (directly, or as the `columns` source of one of these targets) are treated as paths; a canonical-named
-    column renamed to a non-canonical target is not. `split_column=None` disables split handling. It rejects mixed
-    split-tagged/split-less rows, an omitted `split` on split-tagged manifests, a `split` value no row carries (listing
-    the available splits), and any `split` when no row carries a split value (including `split_column=None`); a
-    header-only CSV/TSV manifest is the exception, yielding an empty source labelled with the requested `split`, while a
-    JSONL manifest without rows raises `ValueError`. It resolves relative paths strictly against `base_dir` (default
-    `manifest_path.parent`) with independent `allow_external_paths` and `allow_symlinks` guards, defaults `example_id`
-    to row index `str(idx)` when absent, and hashes manifest bytes plus options, including `base_dir` relative to the
-    manifest's directory (`stat_assets=True` stats referenced paths unmemoized). Cells must be scalars or homogeneous
-    lists: nested objects are rejected.
+    labels parse as integers), streams JSONL with deterministic Arrow type promotion (preserving multi-label lists and
+    arbitrary line lengths; the pinned string columns apply to JSONL too, where a list cell in one raises `ValueError`).
+    With `path_columns=None`, string columns named `path`, `image`, `mask`, `panoptic_mask`, or `audio` (directly, or as
+    the `columns` source of one of these targets) are treated as paths; a canonical-named column renamed to a
+    non-canonical target is not. `split_column=None` disables split handling. It rejects mixed split-tagged/split-less
+    rows, an omitted `split` on split-tagged manifests, a `split` value no row carries (listing the available splits),
+    and any `split` when no row carries a split value (including `split_column=None`); a header-only CSV/TSV manifest is
+    the exception, yielding an empty source labelled with the requested `split`, while a JSONL manifest without rows
+    raises `ValueError`. It resolves relative paths strictly against `base_dir` (default `manifest_path.parent`) with
+    independent `allow_external_paths` and `allow_symlinks` guards, defaults `example_id` to row index `str(idx)` when
+    absent, and hashes manifest bytes plus options, including `base_dir` relative to the manifest's directory
+    (`stat_assets=True` stats referenced paths unmemoized). Cells must be scalars or homogeneous lists: nested objects
+    are rejected.
 - **`from_records(records, *, path_columns=(), base_dir=None, allow_symlinks=False, allow_external_paths=False, stat_assets=False, dataset_name="records", split="", metadata_columns=None, **projection_kwargs) -> TabularRecordSource | ProjectedRecordSource`**
   and **`from_columns(columns_map, *, ..., dataset_name="columns", ...)`**
-  - Builds a `TabularRecordSource` from explicit Python record dicts or column lists (replacing `FilePairRecordSource`
-    and backing dense vision helpers). Enforces `allow_external_paths=False` only when `base_dir is not None`, while
-    `allow_symlinks=False` rejects symlinked leaf files unconditionally and symlinked directories below `base_dir` when
-    one is set. The memoized digest hashes every column, with path cells relative to `base_dir` (else the working
-    directory) so it does not depend on the mount point (`stat_assets=True` unmemoized). Struct cells extract field by
-    field, so numeric lists inside them (such as a panoptic `segments` table) keep their dtypes. Empty input and columns
-    of unequal length raise `ValueError`.
+  - Builds a `TabularRecordSource` from explicit Python record dicts or column lists (backing dense vision helpers).
+    Enforces `allow_external_paths=False` only when `base_dir is not None`, while `allow_symlinks=False` rejects
+    symlinked leaf files unconditionally and symlinked directories below `base_dir` when one is set. The memoized digest
+    hashes every column, with path cells relative to `base_dir` (else the working directory) so it does not depend on
+    the mount point (`stat_assets=True` stats files unmemoized). Numeric lists inside struct cells (such as a panoptic
+    `segments` table) keep their dtypes. Empty input and columns of unequal length raise `ValueError`.
 - **`from_arrow_table(table, *, fingerprint=None, dataset_name="arrow_table", split="", metadata_columns=None, **projection_kwargs) -> TabularRecordSource | ProjectedRecordSource`**
   - Wraps a caller-owned `pyarrow.Table` (covering small local Parquet files via `pq.read_table(...)`). Provenance is
     `"user_fingerprint"` when non-empty `fingerprint` is supplied (`""` raises `ValueError`), else `"unverified"`. A
@@ -430,26 +420,24 @@ implementing `ColumnarMetadataSource` and memoized structural digests (`stat_ass
 #### Sharded Arrow IPC Source (`justdata.sources.arrow`)
 
 - **`from_arrow(paths, *, base_dir=None, mmap=True, max_open_shards=16, stat_assets=False, dataset_name=None, split="", metadata_columns=None, **projection_kwargs) -> ArrowIPCRecordSource | ProjectedRecordSource`**
-  - Accepts a path, sequence of paths, or sorted glob (a `str` that names no existing file; directories and repeated
-    shards raise `ValueError`); validates Arrow IPC file format (rejecting IPC streams with `ValueError`); rejects v1
-    store directories via the shared core `detect_v1_artifact` (`StorageError("unsupported_v1_format")`) and
-    `justdata.inventory.v2` / `justdata.cache.v2` store directories (read from their `manifest.json` against core's
-    schema constants), and the `records.arrow` / `metadata.arrow` files inside them, with a `ValueError` pointing to
-    `open_inventory(...)` / `CachePolicy`; and validates cross-shard schema equivalence on field names and types
-    (ignoring nullability and field metadata at every nesting depth, and schema metadata). `base_dir` roots the digest's
-    relative shard keys (a shard outside it raises `ValueError`; by default the shards' common path), and
-    `dataset_name=None` falls back to the single shard's stem or the shards' common parent directory name.
-    `ArrowIPCRecordSource` exposes `.paths` and `.schema`.
-  - **PyArrow C++ batch indexing & lazy LRU handle pool:** Indexes non-uniform `RecordBatch` row offsets strictly via
-    PyArrow C++ `pa.ipc.open_file` (faulting zero binary payload pages under default `mmap=True` and pruning to a single
-    scalar column under `mmap=False` when available), then closes all handles before returning. Reopens lazily per
-    worker PID inside a bounded LRU pool (`max_open_shards=16`), streams `iter_metadata_batches` one shard at a time
-    (`O(1)` open FDs, `O(batch)` RAM), and raises read and metadata-decode failures, streamed metadata reads included,
-    as `RuntimeError` naming the shard path, shard index, and local row index (the failing row for decode errors, the
-    batch's first row for unreadable batches; the engine wraps them in `HostWorkerError`). Under `mmap=False` with
-    `drop_unmapped=True`, payload reads prune to the mapped and metadata columns. `release_handles()` drops pooled
-    handles but keeps the source reusable; `close()` is final (pickled or copied closed sources stay closed), and later
-    reads raise `RuntimeError`.
+  - Accepts a path, sequence of paths, or sorted glob (a `str` containing `*`, `?`, or `[` that names no existing file;
+    a missing plain path or a glob matching nothing raises `FileNotFoundError`, and directories and repeated shards
+    raise `ValueError`); validates Arrow IPC file format (rejecting IPC streams with `ValueError`); rejects v1 store
+    directories via the shared core `detect_v1_artifact` (`StorageError("unsupported_v1_format")`) and
+    `justdata.inventory.v2` / `justdata.cache.v2` store directories, and the `records.arrow` / `metadata.arrow` files
+    inside them, with a `ValueError` pointing to `open_inventory(...)` / `CachePolicy`; and validates cross-shard schema
+    equivalence on field names and types (ignoring nullability and field metadata at every nesting depth, and schema
+    metadata). `base_dir` roots the digest's relative shard keys (a shard outside it raises `ValueError`; by default the
+    shards' common path), and `dataset_name=None` falls back to the single shard's stem or the shards' common parent
+    directory name. `ArrowIPCRecordSource` exposes `.paths` and `.schema`.
+  - **Batch indexing & lazy LRU handle pool:** Indexes non-uniform `RecordBatch` row offsets once at construction
+    through PyArrow's IPC file reader, then closes all handles before returning. Reopens lazily per worker PID inside a
+    bounded LRU pool (`max_open_shards=16`), streams `iter_metadata_batches` one shard at a time (`O(1)` open FDs,
+    `O(batch)` RAM), and raises read and metadata-decode failures, streamed metadata reads included, as `RuntimeError`
+    naming the shard path, shard index, and local row index (the engine wraps them in `HostWorkerError`). Under
+    `mmap=False` with `drop_unmapped=True`, payload reads prune to the mapped and metadata columns. `release_handles()`
+    drops pooled handles but keeps the source reusable; `close()` is final (pickled or copied closed sources stay
+    closed), and later reads raise `RuntimeError`.
   - **Digest policy:** Portable by default (`stat_assets=False`, memoized): streams SHA-256 over mount-independent
     `(rel_key, file_size, shard_row_count, footer_sha256)`, schema, `metadata_columns`, total row count, and the
     `dataset` / `split` names every record's metadata carries (`stat_assets=True` adds `mtime_ns` unmemoized).
@@ -460,9 +448,10 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
 
 - **`wrap(source, *, keys=None, adapter=None, metadata_fn=None, fingerprint=None, dataset_name=None, split="") -> WrappedRecordSource`**
   - Duck-types strictly on `__len__` and `__getitem__` (zero `import grain` or `torch`), accepting Python sequences,
-    Grain `RandomAccessDataSource`s (`ArrayRecordDataSource`, `ArrayRecordReader`, `bagz.Reader`), and PyTorch map-style
-    `Dataset`s, exposing the wrapped object as `WrappedRecordSource.source`. Callers needing post-hoc projection compose
-    `project(...)`.
+    Grain `RandomAccessDataSource`s (`ArrayRecordDataSource`, `bagz.Reader`), and PyTorch map-style `Dataset`s, exposing
+    the wrapped object as `WrappedRecordSource.source`; an object lacking either method raises `TypeError`. A bare
+    `array_record` `ArrayRecordReader` defines neither, so callers open `ArrayRecordDataSource` instead or wrap the
+    reader in their own sequence object. Callers needing post-hoc projection compose `project(...)`.
   - Adapts tuple or list items via `keys=(...)` or arbitrary items via picklable `adapter` (not both; `keys` may not
     contain `"metadata"`), and passes mapping items through; converts CPU tensor leaves via `.detach().cpu().numpy()`
     while rejecting GPU tensors or `requires_grad=True`; never calls `source[idx]` inside `get_record_metadata(idx)`
@@ -479,16 +468,14 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     `adapter`/`metadata_fn` is set, and otherwise propagates child provenance monotonically.
   - **Unconditional zero-`torch` worker isolation & uniform Protocol 5 preflight:** After cache resolution, when
     `num_workers > 0`, `justdata.core.engine` runs one uniform Pickle Protocol 5 preflight over the active
-    `RecordSource` graph (host transforms are pickled later by Grain and covered by the in-worker checks below; zero
-    type special cases, zero `core -> sources` imports, zero buffer copies for NumPy and PyArrow tables). One pass
-    rejects unpicklable closures (`TypeError`), warns when `num_workers * est_bytes > 256 MiB` (or `> 25%` available
-    RAM), and rejects transitive `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, `justdata.jax`, and
-    `justdata` device-package references (`RuntimeError`)—including inside mixed combinators—while allowing
-    `num_workers=0`-warmed caches to train at `num_workers=4` on cache hits. Preflight runs once per bundle (not
-    repeated across epochs). Inside spawned workers, `assert_worker_isolation()` checks the full banned module set and
-    non-CPU XLA backends at init and unpickle, and its read-only form repeats both checks after every `__getitem__` and
-    host-transform pass, directing PyTorch callers to `num_workers=0`, `from_records`/`from_columns`, or local Arrow
-    staging.
+    `RecordSource` graph (zero type special cases and zero `core -> sources` imports). One pass rejects unpicklable
+    closures (`TypeError`), warns when `num_workers * est_bytes > 256 MiB` (or `> 25%` available RAM), and rejects
+    transitive `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, `justdata.jax`, and `justdata`
+    device-package references (`RuntimeError`)—including inside mixed combinators—while allowing `num_workers=0`-warmed
+    caches to train at `num_workers=4` on cache hits. Preflight runs once per bundle (not repeated across epochs).
+    Inside spawned workers, `assert_worker_isolation()` checks the full banned module set and non-CPU XLA backends at
+    init and unpickle, and its read-only form repeats both checks after every `__getitem__` and host-transform pass,
+    directing PyTorch callers to `num_workers=0`, `from_records`/`from_columns`, or local Arrow staging.
 
 #### Unified Hugging Face Source (`justdata.sources.hf`, `[hf]` extra)
 
@@ -521,17 +508,15 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     path, otherwise it is a dataset name, resolved under `data_dir` or, when `data_dir=None`, TFDS's own default data
     directory. The `tfds:` loader always resolves names under `<data_dir>/tfds`, so a same-named folder in the working
     directory never shadows the catalog. Combining `data_dir` with a directory raises `ValueError`.
-  - Requires `array_record` at construction (`ImportError` naming `justdata[tfds]`; it ships no Windows wheels), since
-    every read goes through it.
-  - Inspects dataset metadata without opening ArrayRecord shard FDs at construction, builds recursive undecoded feature
-    decoders (`SkipDecoding` for `Image`), and lazily opens the split per worker PID on first record access.
-  - **TensorFlow-free reads:** construction records the split's ArrayRecord file instructions (after selecting the
-    `array_record` format, failing closed with `ValueError` when the dataset was not prepared in it) and a stand-in of
-    `features.to_json()` in which every `Audio` node becomes the `Tensor` it is stored as: a scalar string when
-    `lazy_decode=True`, else the PCM tensor's shape, dtype, and encoding. The stand-in must serialize exactly like the
-    dataset's own features or construction raises `RuntimeError`. Every process, workers included, reads records with
-    `array_record`'s `ArrayRecordDataSource` and the stand-in's `deserialize_example_np`, so no TensorFlow op ever runs
-    and reads never reopen the TFDS builder.
+  - Requires `array_record` at construction (`ImportError` naming `justdata[tfds]`), since every read goes through it.
+  - Inspects dataset metadata without opening ArrayRecord shard FDs at construction, keeps `Image` features undecoded
+    (`SkipDecoding`) at any nesting depth, and lazily opens the split per worker PID on first record access.
+  - **TensorFlow-free reads:** construction records the split's ArrayRecord file instructions (failing closed with
+    `ValueError` when the dataset was not prepared in the `array_record` format) and a stand-in of the dataset's
+    features in which every `Audio` node becomes the plain tensor it is stored as; the stand-in must serialize exactly
+    like the dataset's own features or construction raises `RuntimeError`. Every process, workers included, reads
+    records through `array_record` and that stand-in, so no TensorFlow op ever runs and reads never reopen the TFDS
+    builder.
   - **Audio by stored form:** the public `to_json_content().lazy_decode` flag decides the output. Files kept with
     `lazy_decode=True` must read as bytes (else `TypeError`) and become `{"bytes", "fallback_sample_rate"}` (or
     `{"bytes"}` when `feature.sample_rate` is `None`) so justdata's decoder applies its guards and container headers
@@ -541,12 +526,11 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     `{"array": pcm_array}` when `None`).
   - **TensorFlow containment (`[tfds-audio]`):** TFDS needs TensorFlow to construct `Audio` features, so opening such a
     dataset imports it once in the calling process; a missing TensorFlow raises `ImportError` naming `[tfds-audio]`. The
-    extra installs CPU-only `tensorflow-cpu` on x86_64 Linux (`tensorflow` on arm64 Linux and Apple-silicon macOS;
-    TensorFlow publishes no Intel macOS wheels). As the first step of `TFDSRecordSource` construction, before any check
-    that can raise, `justdata.sources.tfds` hides `GPU` and `TPU` devices from that TensorFlow
-    (`tf.config.set_visible_devices([], ...)`), logging one warning when TensorFlow was already initialized and its
-    devices can no longer be hidden; `from_tfds` also hides them when opening the dataset fails after TensorFlow was
-    imported. Grain workers never import TensorFlow, so the worker ban stays unconditional.
+    extra installs CPU-only `tensorflow-cpu` on x86_64 Linux. As the first step of `TFDSRecordSource` construction,
+    before any check that can raise, `justdata.sources.tfds` hides `GPU` and `TPU` devices from that TensorFlow, logging
+    one warning when TensorFlow was already initialized and its devices can no longer be hidden; `from_tfds` also hides
+    them when opening the dataset fails after TensorFlow was imported. Grain workers never import TensorFlow, so the
+    worker ban stays unconditional.
   - Defaults to identity-only metadata across both paths with opt-in `metadata_columns`, records `ClassLabel` names in
     `describe_source()` (keyed by slash-joined feature path), always reports `"verified"` provenance, omits host-local
     `data_dir` from `source_digest()` but hashes `dataset_name`, which every record's `metadata["dataset"]` carries (so
@@ -588,40 +572,37 @@ flowchart TD
 - **`SelectInputKeys` & `HostStage` contracts:** Add a frozen deterministic `HostTransform`,
   `SelectInputKeys(accepted_keys: tuple[str, ...])`, at `HostStage.preprocess[0]` on full (`start_cutpoint is None`)
   built-in plans (omitted on cache-hit tail plans and custom `PipelineSpec`s), exposing read-only
-  `HostStage.accepted_input_keys`. `accepted_keys` is any sequence of strings, stored as a tuple, that must be
-  non-empty, unique, sorted, free of empty strings, and include `"metadata"` (`ValueError` otherwise; a bare string,
-  non-sequence, or non-string entry raises `TypeError`). Because it lives in `HostStage.preprocess`, batched iteration,
-  canonical cache materialization, device ETL, and corruption wrappers enforce it uniformly (the spectrogram corruption
-  plan runs over a base cache whose plan already applied it, so its own plan carries none) and hash it into
-  `describe_upstream_host_plan()` without changing any pinned `preset_hash()`. Custom `PipelineSpec` authors consuming
-  multi-column sources should either prepend `SelectInputKeys(...)` or pass `drop_unmapped=True` so unconsumed
-  non-numeric columns do not reach `DevicePrefetcher` or `ArrowRecordWriter`.
+  `HostStage.accepted_input_keys`. `accepted_keys` must be a non-empty, unique, sorted sequence of non-empty strings
+  that includes `"metadata"` (`ValueError` otherwise; a bare string, non-sequence, or non-string entry raises
+  `TypeError`). Because it lives in `HostStage.preprocess`, batched iteration, canonical cache materialization, device
+  ETL, and corruption wrappers enforce it uniformly and hash it into `describe_upstream_host_plan()` without changing
+  any pinned `preset_hash()`. Custom `PipelineSpec` authors consuming multi-column sources should either prepend
+  `SelectInputKeys(...)` or pass `drop_unmapped=True` so unconsumed non-numeric columns do not reach `DevicePrefetcher`
+  or `ArrowRecordWriter`.
 - **Built-in spec input contracts (exact key tuples in `justdata.vision.specs` and `justdata.acoustic.configs`):**
   `VisionClassificationSpec` requires image/path + `"label"` (image/path only, with any `label` stripped, when
   `labeled=False`, which raises `ValueError` when Mixup or CutMix alpha is above `0`); `VisionDINOv2Spec` requires
-  image/path (subsuming its label-drop transform); `VisionSegmentationSpec` requires image/path with optional
-  mask/validity (permitting mask-free eval); `VisionPanopticSpec` requires image/path + `"panoptic_mask"` + `"segments"`
-  with optional validity (`annotation_valid_mask`); `AudioPreset` requires waveform/audio/path with optional label,
-  sample-rate/window metadata, and (on AST presets across train and eval) explicit AST mix-partner keys.
+  image/path (stripping any label); `VisionSegmentationSpec` requires image/path with optional mask/validity (permitting
+  mask-free eval); `VisionPanopticSpec` requires image/path + `"panoptic_mask"` + `"segments"` with optional validity
+  (`annotation_valid_mask`); `AudioPreset` requires waveform/audio/path with optional label, sample-rate/window
+  metadata, and (on AST presets across train and eval) explicit AST mix-partner keys.
 - **Strict preflight ordering:** after validating the `pre_filter` type and resolving the source, `load()` (1) validates
   `record_keys()` across schema-transparent combinators against `HostStage.required_input_keys`, raising `ValueError`
   with the needed `columns={...}` rename; (2) logs a `WARNING` when an explicitly mapped `SchemaProjection.columns`
-  target key falls outside `accepted_input_keys`, even when the child's keys are unknown (logging remaining dropped keys
-  once at `DEBUG`); (3) rejects a `pre_filter` on an `AdmittedInventory`; (4) evaluates `get_source_provenance()` once,
-  failing closed for unverified sources when a cache or replay is requested; (5) applies `MetadataFilter`; (6) resolves
-  `CachePolicy`; and (7) runs uniform Protocol 5 worker pickle preflight once on `active_source` when `num_workers > 0`
-  (and on cache-miss materialization). Later passes over the bundle's source (iteration, `compute_feature_stats`) skip
-  the repeat preflight.
+  target key falls outside `accepted_input_keys`, even when the child's keys are unknown; (3) rejects a `pre_filter` on
+  an `AdmittedInventory`; (4) evaluates `get_source_provenance()` once, failing closed for unverified sources when a
+  cache or replay is requested; (5) applies `MetadataFilter`; (6) resolves `CachePolicy`; and (7) runs uniform Protocol
+  5 worker pickle preflight once on `active_source` when `num_workers > 0` (and on cache-miss materialization), which
+  later passes over the bundle's source (iteration, `compute_feature_stats`) do not repeat.
 
 #### Vision and Acoustic Host Decoding
 
 - **Vision (`justdata.vision.host.decode`, `geometry`, `pipelines`, `specs`):**
   - Declare single-source `MaskDecodeMode = Literal["uint8", "uint16", "auto", "panoptic"]` (beside the narrower
     `MaskDtype = Literal["uint8", "uint16"]` and PNG-only `PngMaskDecodeMode = Literal["uint8", "uint16", "auto"]`; mask
-    arguments also accept `np.uint8` / `np.uint16`), default mask decoders to `mask_dtype="auto"` returning unified
-    contiguous 2-D `[H, W]` masks across all modes (strict 8/16-bit grayscale PNG decoding and COCO RGB/RGBA/grayscale
-    panoptic PNG decoding inside `justdata.vision.host.decode`, preserving materialized integer masks with negative
-    ignore values and skipping `mask=None`).
+    arguments also accept `np.uint8` / `np.uint16`), and default mask decoders to `mask_dtype="auto"`, returning
+    contiguous 2-D `[H, W]` masks in every mode: strict 8/16-bit grayscale PNGs, COCO RGB/RGBA/grayscale panoptic PNGs,
+    and materialized integer masks (negative ignore values preserved); `mask=None` is skipped.
   - Add `"path"` fallback in `DecodeVisionImage`: top-level `"path"` is always stripped and recorded as
     `metadata["path"]` / `metadata["filename"]` unless the record's metadata already carries those keys (which then
     win). Wire mask/panoptic decoding in `VisionSegmentationSpec` and `VisionPanopticSpec` with zero new `Vision*Spec`
@@ -629,24 +610,21 @@ flowchart TD
     integer arrays alike. Float arrays with a maximum `<= 1.0` are read as `[0, 1]` images and scaled by 255; conversion
     to `uint8` truncates. `uint8` input passes unchecked, bool arrays read as 0/1, integer arrays are never rescaled, a
     CHW-looking array (`shape[0] <= 4 < shape[-1]`) is transposed to HWC, and channels beyond 3 are dropped.
-  - Keep `DenseGeometryTransform` pure geometry (zero decoding calls or cache-plan drift). `dense_views_from_files`
-    defaults to `mask_dtype="auto"` and returns `(TabularRecordSource, DecodeAndDenseGeometryTransform)`. Both dense
-    helpers take PNG mask modes only (`"panoptic"` is rejected), and `load_dense_from_files` also accepts
-    `mask_dtype=None` as `"auto"`. Both reject symlinked files unless `allow_symlinks=True`. `load_dense_from_files`
-    defaults to `mask_dtype="auto"`, builds its `TabularRecordSource` via `dense_views_from_files` (which calls
-    `from_columns(...)`), and routes both `seeds=[...]` and non-`"auto"` `mask_dtype` with `seeds=None` through
-    `justdata.jax.loader`'s compiled-plan helper with `DecodeVisionImage(mask_key=..., mask_dtype=resolved_mode)` in
-    `HostStage.preprocess` (zero upfront main-process file opens, single worker decode, `describe_upstream_host_plan()`
-    hashing `mask_dtype` automatically, unmodified `preset_hash()`).
+  - Keep `DenseGeometryTransform` pure geometry (zero decoding calls or cache-plan drift). `dense_views_from_files` and
+    `load_dense_from_files` default to `mask_dtype="auto"` (the latter also accepts `None` as `"auto"`), take PNG mask
+    modes only (`"panoptic"` is rejected), and reject symlinked files unless `allow_symlinks=True`;
+    `dense_views_from_files` returns `(TabularRecordSource, DecodeAndDenseGeometryTransform)`. `load_dense_from_files`
+    decodes each file once, in the worker's `HostStage.preprocess` via `DecodeVisionImage` with the resolved mask mode
+    (with or without `seeds=[...]`): zero upfront main-process file opens, `mask_dtype` hashed into
+    `describe_upstream_host_plan()`, and `preset_hash()` unchanged.
 - **Acoustic (`justdata.acoustic.host.decoding`, `adapters`, `preprocessing`, `configs`):**
   - Add bounded-seek `AudioDecoder.decode_window(...)` (libsndfile frame seeking on seekable files with a known length;
-    PyAV demuxing only the selected stream + bounded seek/slice) with strict `(start_time, end_time)` validation and a
-    bounded pre-roll discard ceiling (`min(67,108,864, max(max_samples, 2,000,000))` samples) preventing keyframe-loop
-    CPU DoS. A windowed read that libsndfile cannot seek (no frame count, or a non-seekable file) falls back to PyAV
-    when it is allowed, as libsndfile decode errors do. Because float window columns cannot hold `None`,
-    `end_time == 0.0` means "to the end of the clip" for any start, and a window starting past the clip end yields an
-    empty `(0, C)` waveform. After a seek, PyAV frames without a timestamp fail closed instead of being aligned by a
-    sample counter.
+    otherwise, and on libsndfile decode errors, PyAV demuxing only the selected stream + bounded seek/slice when
+    allowed) with strict `(start_time, end_time)` validation and a bounded pre-roll discard ceiling
+    (`min(67,108,864, max(max_samples, 2,000,000))` samples) preventing keyframe-loop CPU DoS. Because float window
+    columns cannot hold `None`, `end_time == 0.0` means "to the end of the clip" for any start, and a window starting
+    past the clip end yields an empty `(0, C)` waveform. After a seek, PyAV frames without a timestamp fail closed
+    instead of being aligned by a sample counter.
   - Apply the decoded-sample budget (`max_samples`) to in-memory arrays (HF arrays, TFDS raw PCM, `wrap(...)` output) as
     well as to decoded files. Arrays are converted whole before windowing, so the budget bounds the full array.
   - Forward `fallback_sample_rate` only when no container header rate is decoded, for bytes, paths, and `{bytes, path}`
@@ -663,59 +641,53 @@ flowchart TD
   `create_audio_corruption_datasets`, `load_bucketed_eval`, and `create_corruption_datasets` to accept homogeneous
   `source: str | RecordSource | Sequence[str] | Sequence[RecordSource]` with
   `(..., source, spec, *, split=None, loader_options, ...)` (`load_inventory(admitted, spec, *, loader_options, ...)`
-  takes an `AdmittedInventory` and no `split`), raising `ValueError` on mixed URI/`RecordSource` sequences, `split=None`
-  with URIs, or non-`None` `split` with `RecordSource`s. An empty `source` sequence raises `ValueError` and a
-  non-string, non-`RecordSource` item raises `TypeError`. For URIs, `split` may also be a sequence of splits, which are
-  concatenated; when a catalog loader returns a different number of sources than splits requested, the entries are named
-  `"<uri>[<i>]"`. Several resolved sources become one `ConcatRecordSource` carrying those split names. Keep DCASE
-  helpers `make_source_dataset` and `make_target_dataset` at their domain-defaulted public signatures. Resolve shared
-  source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`; `19× -> 1×` for full
-  Mini-C). `load_bucketed_eval` likewise prepares its source once (input-key and provenance checks before scanning
-  per-record `(H, W)` metadata, plus one worker preflight) and builds each bucket's bundle from that shared setup over
-  an `IndexedRecordSource` subset, recording the caller's source and an `eval_bucket_digest` in
-  `ExecutedConfig["source"]`.
+  takes an `AdmittedInventory` and no `split`), raising `ValueError` on empty or mixed URI/`RecordSource` sequences,
+  `split=None` with URIs, or non-`None` `split` with `RecordSource`s, and `TypeError` on any other item type. For URIs,
+  `split` may also be a sequence of splits (entries are named `"<uri>[<i>]"` when a catalog loader returns a different
+  number of sources than splits requested); several resolved sources become one `ConcatRecordSource` carrying their
+  split names. Keep DCASE helpers `make_source_dataset` and `make_target_dataset` at their domain-defaulted public
+  signatures. Resolve shared source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`;
+  `19× -> 1×` for full Mini-C). `load_bucketed_eval` likewise prepares its source once and builds each bucket's bundle
+  from that shared setup, recording the caller's source and an `eval_bucket_digest` in `ExecutedConfig["source"]`.
 - **Catalog-only generic URI registration:** `justdata.sources.uris.register_builtin_uri_loaders()` registers `hf:` and
-  `tfds:` idempotently without importing optional libraries and is invoked from `justdata.sources.__init__`,
-  `justdata.vision.datasets`, `justdata.acoustic.datasets`, and `justdata.jax.loader._resolve_sources()`, preserving
-  JAX-free eager registration on modality import. The generic layer registers no local-path prefix, so `folder:`,
-  `manifest:`, `arrow:`, and other unregistered or removed prefixes (`hf_audio:`, `local_audio:`) raise `ValueError`
-  from [`get_source_loader`](../../src/justdata/core/sources.py) listing active prefixes and directing local files to
+  `tfds:` (exported as `HF_PREFIX` and `TFDS_PREFIX`) idempotently without importing optional libraries; importing
+  `justdata.sources` or either modality package, and every loader source resolution, invokes it, preserving JAX-free
+  eager registration on modality import. The generic layer registers no local-path prefix, so `folder:`, `manifest:`,
+  `arrow:`, and other unregistered or removed prefixes (`hf_audio:`, `local_audio:`) raise `ValueError` from
+  [`get_source_loader`](../../src/justdata/core/sources.py) listing active prefixes and directing local files to
   `justdata.sources` Python builders. Modality domain adapters register their own dataset loaders:
   [`justdata.vision.datasets`](../../src/justdata/vision/datasets.py) registers the `zenodo:` and `wilds:` catalogs, and
   [`justdata.acoustic.datasets`](../../src/justdata/acoustic/datasets.py) registers `dcase2025:` and the bare
   `dcase2025_task1` name. `dcase2025:<path>` is the single local-path URI: it names a DCASE manifest file or directory
-  (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`;
-  [`_resolve_manifest_path`](../../src/justdata/acoustic/host/sources/dcase2025.py)). It stays a domain loader rather
-  than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir` fallback and yields
-  `DCASE2025RecordSource` nodes whose `dcase2025` source labels and `dcase2025_task1` descriptors feed the
-  `SplitLeakageError` guard below.
+  (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`). It stays a domain
+  loader rather than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir`
+  fallback and yields `DCASE2025RecordSource` nodes whose `dcase2025` source labels and `dcase2025_task1` descriptors
+  feed the `SplitLeakageError` guard below.
 - **Domain adapter rebasing & cached split-leakage guard:**
-  - `zenodo.py` keeps all archive security guards and composes folder scanning over
-    `from_folder(..., layout="class_folders", extensions=sorted(_IMAGE_EXTENSIONS))` while preserving direct
-    `source[idx]["image"]` decoding and archive metadata/digests. It remains an in-memory exception to the streaming
-    goals: building a split header-validates every image in the main process, keeps per-record metadata as a tuple of
-    dicts, and hashes an N-entry `[example_id, label]` list into `source_digest()`.
+  - `zenodo.py` keeps all archive security guards and scans folders via `from_folder(..., layout="class_folders")` while
+    preserving direct `source[idx]["image"]` decoding and archive metadata/digests. It remains an in-memory exception to
+    the streaming goals: building a split header-validates every image in the main process and holds per-record metadata
+    and an `O(N)` digest payload in memory.
   - `wilds.py` keeps main-process `torch`/`wilds`/`pandas` isolation, `full_idxs` alignment, split guards, and nested
     dicts while adding `provenance()`, `describe_source()`, and `record_keys()`.
-  - `dcase2025.py` backs its index with a `from_columns` `TabularRecordSource` (reading manifests via `from_manifest`
-    while preserving DCASE split aliases, `data_dir` fallback, `decode_audio=True` via `decode_window`, and
-    `manifest_path=None` structural digests). Manifest-backed digests hash the manifest bytes plus dataset, split,
-    length, and `decode_audio`, not the host-local `data_dir` that fallback paths resolve against.
-    `justdata.acoustic.stats` validates DCASE splits across `ExecutedConfig["source"]["splits"]`, live source traversal,
-    **and** recursive pre-cache `ExecutedConfig["source"]["descriptors"]` so cached pre-built DCASE bundles cannot
-    bypass `SplitLeakageError`. The guard is deliberately conservative: a recorded split bearing a DCASE split name is
-    checked whatever the source, and once any source label contains `dcase2025` every recorded split must be a known
-    DCASE split.
+  - `dcase2025.py` indexes manifests read via `from_manifest` in a `TabularRecordSource` while preserving DCASE split
+    aliases, `data_dir` fallback, `decode_audio=True` via `decode_window`, and `manifest_path=None` structural digests.
+    Manifest-backed digests hash the manifest bytes plus dataset, split, length, and `decode_audio`, not the host-local
+    `data_dir` that fallback paths resolve against. `justdata.acoustic.stats` validates DCASE splits across
+    `ExecutedConfig["source"]["splits"]`, live source traversal, **and** recursive pre-cache
+    `ExecutedConfig["source"]["descriptors"]` so cached pre-built DCASE bundles cannot bypass `SplitLeakageError`. The
+    guard is deliberately conservative: a recorded split bearing a DCASE split name is checked whatever the source, and
+    once any source label contains `dcase2025` every recorded split must be a known DCASE split.
 - **Cloud staging & observability:** `CachePolicy.path`, `MetadataSidecar.path`, and `admit_inventory(snapshot_dir=...)`
   require local storage (e.g., NVMe), never FUSE mounts; this is a documented requirement, not a runtime filesystem
   check. `iter_canonical_records` stays at `B = 1` in v2.0.0; GCS/S3 workflows use one-time NVMe copies or a
   `num_workers=1` `CachePolicy` warmup over `mmap=False` mounts. `ExecutedConfig["source"]` records the keys listed in
   Section 2, including `provenance`, `source_digest`, and recursive `descriptors`; `PipelineBundle.describe()` renders
-  `[Source]`; and `HostWorkerError` wraps source read failures (`stage="source_getitem"`), whose message carries the
-  shard path, shard index, and local row index from the source's own error. `HostWorkerError.path` comes from the
-  top-level source's `path` attribute only, so it is `None` for sharded and composed sources. Source read failures carry
-  no sample, so `HostWorkerError.record_id` is the row index in the iterated source (the filtered `IndexedRecordSource`
-  when a `pre_filter` is set), not an `example_id`.
+  `[Source]`; and `HostWorkerError` wraps source read failures (`stage="source_getitem"`), keeping the source's own
+  error message (for Arrow shards: shard path, shard index, and local row). Its `path` comes only from the top-level
+  source's `path` attribute (`None` for sharded and composed sources), and, since a failed read carries no sample, its
+  `record_id` is the row index in the iterated source (the filtered `IndexedRecordSource` when a `pre_filter` is set),
+  not an `example_id`.
 
 ### 7. Packaging and Verification Contract
 
@@ -727,19 +699,14 @@ flowchart TD
   installed, that the TFDS and `array_record` read entrypoints work without TensorFlow, and that `jax`, `jaxlib`,
   `scipy`, and `grain` remain unimported on host package import).
 - **Offline PR CI + non-gating live smoke (`-m live_sources`):** Required PR jobs run offline without `torch`, adding an
-  isolated `[vision,acoustic,hf,tfds]` job running realistic local fixtures modeled on CIFAR-10 (Arrow, Parquet, HF,
-  TFDS, `wrap`), ImageNet, COCO panoptic, LaRS, ESC-50, Speech Commands, and AudioSet (DCASE and WILDS keep their own
-  domain suites). A separate `[vision,acoustic,tfds-audio]` job runs the `tfds_audio`-marked tests (excluded by default)
-  over TFDS datasets storing audio both ways, including a Grain worker run that fails if TensorFlow reaches the worker.
-  Live upstream smoke tests run only in a manual/weekly `allow_failure: true` job installing `[vision,acoustic,hf]`
-  (Hugging Face Hub and an opt-in Zenodo URI; no live TFDS), triaging upstream drift separately from library/decoder
-  regressions. Catalog tests read `<= 16` examples per dataset (the Zenodo smoke, gated on `JUSTDATA_LIVE_ZENODO_URI`
-  with its split from `JUSTDATA_LIVE_ZENODO_SPLIT`, default `val`, downloads its whole archive). Each test runs under a
-  `120 s` `SIGALRM` and socket timeout, and asserts after the run that its temporary cache, Hugging Face Hub files
-  included, stayed within `256 MiB`. `huggingface_hub` reads `HF_HOME` once at import, and collection imports
-  `datasets`, so `tests/conftest.py` points `HF_HOME` at a temporary directory before any test module loads, and the
-  live suite fails if the Hub cache resolves outside it. The weekly run is a pipeline schedule configured outside the
-  repository. The `sources-optional` and `sources-tfds-audio` jobs both gate the distribution build.
+  isolated `[vision,acoustic,hf,tfds]` job over realistic local fixtures modeled on CIFAR-10 (Arrow, Parquet, HF, TFDS,
+  `wrap`), ImageNet, COCO panoptic, LaRS, ESC-50, Speech Commands, and AudioSet (DCASE and WILDS keep their own domain
+  suites) and a separate `[vision,acoustic,tfds-audio]` job over TFDS datasets storing audio both ways, which fails if
+  TensorFlow reaches a Grain worker; both gate the distribution build. Live upstream smoke tests (Hugging Face Hub and
+  an opt-in Zenodo URI; no live TFDS) run only in a manual/weekly `allow_failure: true` job installing
+  `[vision,acoustic,hf]`, triaging upstream drift separately from library/decoder regressions. They stay bounded: each
+  test reads `<= 16` examples per dataset (the Zenodo smoke still downloads its whole archive), runs under a `120 s`
+  timeout, and fails if its temporary cache, Hugging Face Hub files included, grows past `256 MiB`.
 
 ## Alternatives Considered
 
@@ -841,10 +808,10 @@ flowchart TD
   active worker sources.
 - **Cutover & Compatibility:** Atomically remove `hf_audio:`, `local_audio:`, legacy modality source modules, and `hf:`
   column query options; standardize `(source, spec, *, split=None, ...)` signatures; unify HF cache under
-  `<data_dir>/hf`; and keep existing `justdata.inventory.v2` snapshots readable and all 20 vision + 27 acoustic
-  `spec.preset_hash()` digests bit-identical under the source redesign (pre-redesign caches/replays fail closed via
-  updated digests and `backend_versions`). The later `VisionClassificationSpec.labeled` field re-pinned the 15
-  classification presets (including `wilds:*`); the DINOv2 and dense presets are unchanged.
+  `<data_dir>/hf`; and keep existing `justdata.inventory.v2` snapshots readable and the 27 acoustic and 5 DINOv2/dense
+  vision `spec.preset_hash()` digests bit-identical under the source redesign (pre-redesign caches/replays fail closed
+  via updated digests and `backend_versions`). The 15 vision classification presets (including `wilds:*`) are pinned to
+  digests that include the `VisionClassificationSpec.labeled` field.
 
 ## Risks & Limits
 

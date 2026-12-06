@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import justdata.vision  # noqa: F401
 
 
@@ -685,6 +687,26 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
     assert all_pad["label"].shape == (2, 0)
     np.testing.assert_array_equal(all_pad["padding_mask"], [False, False])
     np.testing.assert_array_equal(all_pad["global_record_index"], [-1, -1])
+
+
+@pytest.mark.parametrize("augment_type", ["rand_augment", "trivial_augment", "none"])
+def test_v2_classification_rejects_color_jitter_it_would_ignore(augment_type):
+    from justdata.vision.device.pipelines import build_classification_device_stage
+    from justdata.vision.specs import ColorJitterConfig, VisionClassificationSpec
+
+    jitter = ColorJitterConfig(0.4, 0.4, 0.4, 0.1, 0.8)
+    match = "color_jitter is applied only when augment_type='color_jitter'"
+    with pytest.raises(ValueError, match=match):
+        VisionClassificationSpec(augment_type=augment_type, color_jitter=jitter)
+    with pytest.raises(ValueError, match=match):
+        build_classification_device_stage(
+            augment_type=augment_type, color_jitter=jitter
+        )
+
+    plan = VisionClassificationSpec(
+        augment_type="color_jitter", color_jitter=jitter
+    ).compile("train")
+    assert any(type(op).__name__ == "ColorJitterOp" for op in plan.device.ops)
 
 
 def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():

@@ -12,9 +12,12 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 - **Lazy Package Facade (`__init__.py`)**: Lazily re-exports the primary host transforms, functions, constants,
   corruptions, and sources via PEP 562 `__getattr__`, ensuring importing `justdata.acoustic.host` loads zero `jax`,
-  `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, `librosa`, `grain`, `soundfile`, or `soxr` (submodule-only
-  type aliases, `VALID_*` sets, `_signal._EPS`, and selected corruption helpers `DEFAULT_AUDIO_CORRUPTION_VERSION`,
-  `corruption_max_input_rank`, `resolve_audio_corruption_version` remain on their defining submodules).
+  `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, `librosa`, `grain`, `soundfile`, or `soxr`. The facade
+  re-exports `LayoutHint`, `ChannelStrategy`, `VALID_CHANNEL_STRATEGIES`, `ResampleMethod`, and
+  `VALID_RESAMPLE_METHODS`; other type aliases (segment, eval-view, metadata, preprocessing, waveform-augment, and
+  `AudioWindow`), the segment `VALID_*` sets, `VALID_METADATA_MODES`, `FALLBACK_SAMPLE_RATE`, `resolve_audio_window`,
+  `audio_window_frames`, `_signal._EPS`, and selected corruption helpers `DEFAULT_AUDIO_CORRUPTION_VERSION`,
+  `corruption_max_input_rank`, `resolve_audio_corruption_version` remain on their defining submodules.
 - **Canonical Adapters (`adapters.py`)**:
   - 18 schema/metadata key constants (`AUDIO`, `WAVEFORM`, `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `ORIGINAL_SAMPLE_RATE`,
     `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`, `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`,
@@ -30,10 +33,12 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias `[adapters.py:NormalizeAcousticRecord]`).
 - **Bounded Decoding (`decoding.py`)**: `[decoding.py:MAX_DECODED_AUDIO_BYTES]` (`256 MiB`),
   `[decoding.py:MAX_DECODED_AUDIO_SAMPLES]` (`67_108_864`), `[decoding.py:SOUNDFILE_EXTENSIONS]`,
-  `[decoding.py:AV_EXTENSIONS]`, `[decoding.py:AudioDecoder]` (including bounded-seek
-  `[decoding.py:AudioDecoder.decode_window]`), functional wrappers (`[decoding.py:decode_wav_bytes]`,
-  `[decoding.py:decode_wav_file]`, `[decoding.py:decode_audio_bytes]`, `[decoding.py:decode_audio_file]`,
-  `[decoding.py:decode_audio_payload]`), and `HostTransform` `[decoding.py:DecodeAudioTransform]`.
+  `[decoding.py:AV_EXTENSIONS]`, the `[decoding.py:AudioWindow]` alias (`(start_seconds, end_seconds | None)`),
+  `[decoding.py:AudioDecoder]` (including bounded-seek `[decoding.py:AudioDecoder.decode_window]`), functional wrappers
+  (`[decoding.py:decode_wav_bytes]`, `[decoding.py:decode_wav_file]`, `[decoding.py:decode_audio_bytes]`,
+  `[decoding.py:decode_audio_file]`, `[decoding.py:decode_audio_payload]`), and `HostTransform`
+  `[decoding.py:DecodeAudioTransform]`. `decoding.__all__` also lists the private `_MAX_DECODED_AUDIO_BYTES` /
+  `_MAX_DECODED_AUDIO_SAMPLES` aliases of the public budget constants; the lazy package facade does not export them.
 - **Resampling & Channels (`resampling.py`, `channel.py`)**:
   - `[resampling.py:ResampleMethod]` (`"soxr"` | `"identity"`), `[resampling.py:VALID_RESAMPLE_METHODS]`,
     `[resampling.py:resample_waveform]`, `[resampling.py:resample_sample]`, `[resampling.py:ResampleAudioTransform]`.
@@ -59,8 +64,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[eval_views.py:generate_eval_views]`, `[eval_views.py:AudioEvalViewsTransform]` (aliases
     `[eval_views.py:EvalViewsTransform]`, `[eval_views.py:MultiCropEvalViewsTransform]`),
     `[eval_views.py:make_eval_views]`.
-- **Numeric Metadata Encoding (`metadata.py`)**: `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
-  `[metadata.py:python_value]`, `[metadata.py:stable_int64_hash]`, `[metadata.py:numeric_metadata]`,
+- **Numeric Metadata Encoding (`metadata.py`)**: re-exports `MetadataMode`, `VALID_METADATA_MODES`, `python_value`,
+  `stable_int64_hash`, and `numeric_metadata` from `justdata.core.metadata`, and defines
   `[metadata.py:apply_metadata_mode]`, `[metadata.py:MetadataEncoder]`, `[metadata.py:project_acoustic_metadata]`,
   `[metadata.py:EncodeAcousticMetadataTransform]`.
 - **Waveform Augmentations (`waveform_augment.py`, `_signal.py`)**:
@@ -95,14 +100,29 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   are imported strictly lazily inside decode/resample calls.
 - **256 MiB Decoded Audio Budget**: `AudioDecoder` enforces `MAX_DECODED_AUDIO_SAMPLES = 67_108_864` (256 MiB of
   `float32`) by inspecting container headers first and reading in bounded chunks (`65_536` frames) before allocating the
-  concatenated waveform, routing WAV/FLAC/OGG via `soundfile` and MP4/M4A/AAC/WebM containers via optional `av`
-  (`allow_ffmpeg=True`). `decode_window` checks only the requested window against the budget (seeking with `soundfile`,
-  falling back to PyAV via `[decoding.py:_UnseekableWindowError]` when the file has no seekable frame count; seeking the
-  selected PyAV stream and discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, 2_000_000))` pre-roll
-  samples); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)` output) are checked whole against the resolved
-  `max_samples` budget before windowing, since they are converted to `float32` in full; windows are validated once
-  (non-negative finite seconds, `end > start`; a `0`/`None` start means `0.0` and a `0`/`None` end means the clip end,
-  because float manifest columns encode a missing end as `0.0`) and never sliced twice.
+  concatenated waveform. Whole-file header checks compare `frames * channels` in `[decoding.py:_decode_soundfile]` (when
+  `frames > 0`) and estimate `int(duration * time_base * sample_rate) * channels` in `[decoding.py:_decode_av]` (when
+  the stream exposes a duration, a time base, a positive rate, and a channel count). A `max_samples` argument may only
+  lower this budget: values above it, non-positive values, and non-integers raise `ValueError`. `decode_window` checks
+  only the requested window against the budget (seeking with `soundfile`, or seeking the selected PyAV stream and
+  discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, _MIN_PREROLL_DISCARD_SAMPLES))` pre-roll samples,
+  where `[decoding.py:_MIN_PREROLL_DISCARD_SAMPLES]` is `2_000_000`); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)`
+  output) are checked whole against the resolved `max_samples` budget before windowing, since they are converted to
+  `float32` in full; windows are validated once (non-negative finite seconds, `end > start`; a `0`/`None` start means
+  `0.0` and a `0`/`None` end means the clip end, because float manifest columns encode a missing end as `0.0`) and never
+  sliced twice.
+- **Backend Routing & PyAV Fallback**: Files take their extension from `format_hint`, else the file suffix; byte
+  payloads use `format_hint` only (both normalized by `[decoding.py:_normalize_format_hint]`).
+  `[decoding.py:_sniff_container_magic]` maps the first 16 bytes (`RIFF`/`RF64` + `WAVE` -> `.wav`, `fLaC` -> `.flac`,
+  `OggS` -> `.ogg`, `ftyp` at offset 4 -> `.mp4`, EBML `1A 45 DF A3` -> `.webm`, ADTS `0xFFF` sync -> `.aac`). Byte
+  payloads are always sniffed; files only when the extension is missing or outside `SOUNDFILE_EXTENSIONS`
+  (`[decoding.py:AudioDecoder._decode_encoded_file]`). `[decoding.py:AudioDecoder._decode_with_fallback]`, shared by
+  whole-file and windowed decodes, sends an `AV_EXTENSIONS` (MP4/M4A/AAC/WebM/Opus/MKV/MKA/WMA/MOV) extension or magic
+  to PyAV (`ValueError` when `allow_ffmpeg=False`; `ImportError` from `[decoding.py:_import_av]` when `av` is missing).
+  Otherwise `soundfile` decodes it (`SOUNDFILE_EXTENSIONS`: WAV/FLAC/OGG/AIFF/AU/CAF/RF64/W64), and on `LibsndfileError`
+  or `[decoding.py:_UnseekableWindowError]` (a `ValueError` subclass raised when a windowed read finds no frame count or
+  a non-seekable file) it retries with PyAV when `allow_ffmpeg=True` (an `ImportError` there becomes `ValueError`); with
+  `allow_ffmpeg=False` a `LibsndfileError` becomes `ValueError` and `_UnseekableWindowError` propagates unwrapped.
 - **Header Rate Wins, Then Fallbacks**: Encoded bytes, paths, and `{bytes, path}` payloads decode with a fallback rate
   used only when the container declares none: the payload's own rate, then its `"fallback_sample_rate"`, then the
   record's sample-rate field (`_decode_or_get_waveform(record_sample_rate=...)`, `AudioDecoder.decode_payload`,
@@ -124,10 +144,10 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 ## Side Effects
 
-- `AudioDecoder.decode_file`, `AudioDecoder.decode_payload`, `decode_audio_file`, `decode_wav_file`,
-  `decode_audio_payload`, `DecodeAudioTransform`, `adapt_acoustic_sample`, `AdaptAcousticRecordTransform`, and
-  `PreprocessWaveformTransform` (via `_decode_or_get_waveform`) perform read-only local filesystem reads when given path
-  or `{"path": ...}` payloads.
+- `AudioDecoder.decode_file`, `AudioDecoder.decode_window`, `AudioDecoder.decode_payload`, `decode_audio_file`,
+  `decode_wav_file`, `decode_audio_payload`, `DecodeAudioTransform`, `adapt_acoustic_sample`,
+  `AdaptAcousticRecordTransform`, and `PreprocessWaveformTransform` (via `_decode_or_get_waveform`) perform read-only
+  local filesystem reads when given path or `{"path": ...}` payloads.
 - All resampling, channel selection, standalone preprocessing helpers (`remove_dc_offset`, `normalize_waveform`,
   `clip_value`), segmentation, metadata projection, and waveform augmentation transforms are pure in-memory
   computations.

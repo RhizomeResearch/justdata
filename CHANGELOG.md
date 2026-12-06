@@ -75,6 +75,9 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
   - `soxr` resampling validates `quality` against `ResampleQuality` and raises `ValueError` for any other value.
   - The waveform-augmentation `from_config` constructors raise `ValueError` for mapping keys they do not accept instead
     of dropping them.
+  - `AudioPreprocessConfig` raises `ValueError` when `cache_after_resample` is not `True`. No pipeline read it (caching
+    is configured with `CachePolicy`), so a v1.7.0 `cache_after_resample=False` validated and was silently ignored; the
+    field remains only so preset hashes stay stable.
 - **Catalog-only URIs and Python source builders:** URIs name catalog datasets only: `hf:<repo>` (one backend for vision
   and audio; only `?config=` and `?revision=` options), `tfds:<name>`, `zenodo:`, `wilds:`, and `dcase2025:` /
   `dcase2025_task1`. `hf_audio:`, `local_audio:`, and Hugging Face column query options (`?image_column=`, ...) are
@@ -171,6 +174,18 @@ See [the v2.0 migration guide](docs/migration_v2.md) for a complete API-by-API u
 - `justdata.acoustic.configs.__all__` now lists every acoustic `Literal` alias the module declares.
 - `ArraySpec` accepts the device-only `bfloat16` dtype. `PipelinePlan` raises `ValueError` for a `bfloat16` leaf in
   `host_schema`, and Arrow IPC caches cannot store it.
+- **`[tfds-audio]` extra for TFDS `Audio` datasets:** TFDS restores `Audio` features only with TensorFlow, so
+  `from_tfds` and `tfds:` need `justdata[tfds-audio]` for datasets that have them and otherwise raise `ImportError`
+  naming the extra. It installs the CPU-only `tensorflow-cpu` on x86_64 Linux and `tensorflow` on arm64 Linux and
+  Apple-silicon macOS. TensorFlow is imported only in the process that calls `from_tfds`, with GPUs and TPUs hidden from
+  it; records are read through `array_record` with stand-in features, so no TensorFlow op runs and Grain workers never
+  import it. Image-only and tensor datasets need only `[tfds]`, which requires `tensorflow-datasets>=4.9.10` (the first
+  release that restores datasets under protobuf 7).
+- **Unlabeled classification (`VisionClassificationSpec(labeled=False)`):** Runs a classification preset's preprocessing
+  over images without labels, for example to extract embeddings or make pseudo-labels. The spec requires only `image` or
+  `path`, strips a source's `label`, declares no `label` schema leaf, and ignores the label options; `compile()` raises
+  `ValueError` when Mixup or CutMix would be active. The new field changes the `preset_hash()` of every built-in
+  `VisionClassificationSpec` preset.
 
 ### Changed
 
@@ -194,9 +209,10 @@ Behavior refined on `main` before the 2.0.0 tag; "previously" refers to earlier 
   a custom descriptor or frontend mapping with a non-finite value now raises `ValueError` when its identity or hash is
   computed instead of encoding `NaN` / `Infinity`, and a custom descriptor with non-ASCII strings gets a new identity
   because they are no longer `\uXXXX`-escaped.
-- **`hf:` accepts label-free splits:** Hugging Face sources no longer require a label column, so DINOv2 and other
-  label-free specs run over image-only Hugging Face datasets. `load()` raises `ValueError` before spawning workers when
-  a source cannot emit a key the spec requires (such as `image` or `path` for classification), naming the
+- **`hf:` accepts label-free splits:** Hugging Face sources no longer require a label column, so DINOv2,
+  `VisionClassificationSpec(labeled=False)`, and other label-free specs run over image-only Hugging Face datasets.
+  `load()` raises `ValueError` before spawning workers when a source cannot emit a key the spec requires (such as
+  `image` or `path`, plus `label` for a labeled classification spec), naming the
   `justdata.sources.project(source, columns=...)` fix, instead of failing at the first device batch.
 - **`num_workers=0` alone runs synchronously:** `PipelineBundle.iter_device()` / `iter_ready()` take
   `prefetch: int | None = None`, resolving to `0` when `LoaderOptions.num_workers == 0` and to `2` otherwise, so
@@ -209,7 +225,11 @@ Behavior refined on `main` before the 2.0.0 tag; "previously" refers to earlier 
   without a sidecar, naming the offending record.
 - `collect_backend_versions` always records `grain`, `jax`, and `pyarrow`, raising `PackageNotFoundError` when one is
   not installed instead of omitting it, and raises `ValueError` when an `extra` key (such as one returned by
-  `PipelineSpec.backend_versions()`) would shadow a core key; such a key previously overrode the core version silently.
+  `PipelineSpec.backend_versions()`) reports a different version than the core key it names; such a key previously
+  overrode the core version silently. An `extra` entry equal to the core version is accepted.
+- `VisionClassificationSpec` and `build_classification_device_stage` raise `ValueError` for a `color_jitter` config when
+  `augment_type` is not `"color_jitter"`. Only that augment type adds `ColorJitterOp`, so the config was previously
+  accepted and silently ignored (for example under the default `"rand_augment"`).
 - `build_segmentation_device_stage(recorded_geometry=False)` raises `ValueError` for `photometric` or `color_jitter`,
   passed as keywords or through the spec. Previously `photometric` was silently dropped and `color_jitter` was applied.
 - `build_dinov2_device_stage` raises `ValueError` when `global_blur_probs` or `global_solarize_probs` passed as keywords
@@ -217,6 +237,32 @@ Behavior refined on `main` before the 2.0.0 tag; "previously" refers to earlier 
   required for specs.
 - Train-mode `build_dinov2_device_stage` scales a carried `local_crops` leaf to `float32` whatever `n_local_crops` is;
   with `n_local_crops=0` the leaf previously reached `DINOv2PhotometricOp` unscaled.
+- **Spectrogram corruptions never create cache directories:**
+  `create_audio_corruption_datasets(corruption_domain="spectrogram")` created the base cache's parent directory
+  (`cache_dir` itself when `cache_dir` is given). As with `load()`, a missing parent now raises
+  `CacheError("invalid_path")`; create the directory first.
+- **Source builders reject inputs they cannot serve:** `from_manifest` raises `ValueError` listing the available splits
+  when no row carries the requested `split`, instead of returning an empty source; `from_folder` raises `ValueError`
+  when `classes` is given for a tree that resolves to the `"unlabeled"` layout, where it was ignored; `from_arrow_table`
+  rejects a zero-column table; and `from_tfds` raises `ImportError` when `array-record` is missing at construction
+  instead of on the first read.
+- **Dense file loaders reject symlinks by default:** `dense_views_from_files` and `load_dense_from_files` take
+  `allow_symlinks: bool = False` and reject symlinked image or mask files unless it is `True`; they previously accepted
+  them.
+- **Image decode caps can only be tightened:** `max_bytes`, `max_dim`, and `max_pixels` on the vision decoders,
+  `DecodeVisionImage`, and `WILDSVisionRecordSource` raise `ValueError` outside `[1, cap]` (256 MiB, 32,768 px, and
+  64,000,000 pixels) instead of loosening the untrusted-input guards. `DecodeVisionImage` and `WILDSVisionRecordSource`
+  check them at construction, and `DecodeVisionImage` also accepts `np.uint8` / `np.uint16` for `mask_dtype`, hashing
+  them like `"uint8"` / `"uint16"`.
+- **`load_bucketed_eval` prepares its source once:** The source is resolved, key-checked, and provenance-checked once
+  before the metadata scan, with one worker preflight, instead of once per bucket through `load()`. Each bucket bundle's
+  `ExecutedConfig["source"]` records the caller's source plus an `eval_bucket_digest`.
+- **Faster loading and iteration:** Deterministic device stages reuse one JAX trace across iterators over the same stage
+  instead of recompiling per iterator. `from_arrow` sources keep up to 32 memory-mapped record batches (at most one
+  heap-backed batch) and v2 stores keep every visited memory-mapped batch, so shuffled reads stop re-reading batches.
+  Each `load()` evaluates every source node's provenance once, metadata filters stream `metadata.arrow` in 65,536-row
+  slices and read only the selected rows of an `IndexedRecordSource` whose parent cannot stream columns, and
+  `compute_feature_stats` skips the worker preflight its bundle already ran.
 
 ### Fixed
 
@@ -366,9 +412,9 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
   outputs for mixed batches.
 
 - **Decoded header sample rates are authoritative:** For bytes or path audio, a record-level `sample_rate` /
-  `sampling_rate` replaced the decoded header rate, mislabelling the samples. `adapt_acoustic_sample` and
-  `PreprocessWaveformTransform` now use the header rate and raise `ValueError` when a declared record or payload rate
-  contradicts it; in-memory arrays keep their declared rate.
+  `sampling_rate` replaced the decoded header rate, mislabelling the samples. `adapt_acoustic_sample`,
+  `PreprocessWaveformTransform`, `AudioDecoder.decode_payload`, and `DecodeAudioTransform` now use the header rate and
+  raise `ValueError` when a declared record or payload rate contradicts it; in-memory arrays keep their declared rate.
 
 - **Stochastic waveform helpers require `rng` or `seed`:** The functional waveform augmentations, `make_colored_noise`,
   `pad_waveform`, and `segment_waveform` fell back to a fixed `PCG64(0)` stream when called without `rng` or `seed`,
@@ -386,6 +432,71 @@ Fixes made on `main` before the 2.0.0 tag; "previously" refers to earlier 2.0 de
 - **`admit_inventory` rejects unsupported metadata schema leaves up front:** A non-scalar or unsupported-dtype (for
   example `complex64` or `bfloat16`) `metadata.*` leaf in `output_signature` now raises `InventoryLoadError` with code
   `"invalid_schema"` before any record is read, instead of failing later with `"snapshot_io"`.
+
+- **Multi-crop eval views keep unsmoothed labels:** With `AudioPreset.augment_eval=True` and
+  `segment.eval_mode="multi_crop"`, `PrepareAudioLabelsOp` smoothed the labels of `[B, V, ...]` eval batches although
+  every augmentation and mixer is omitted under the view axis. Label smoothing is now off there too; train mode, and
+  eval mode with `augment_eval=True` and no view axis, still smooth labels.
+
+- **Spectrogram corruption bundles keep the raw source's lineage:** Bundles from
+  `create_audio_corruption_datasets(corruption_domain="spectrogram")` recorded only the feature cache as their source,
+  so DCASE split guards such as `compute_feature_stats`'s `SplitLeakageError` could not see the raw splits. They now
+  record the raw source's names, splits, descriptors, `pre_filter`, and backend versions, while `provenance` and
+  `source_digest` stay the cache's own.
+
+- **In-memory audio arrays respect the decode budget:** Hugging Face arrays, TFDS PCM, and `wrap(...)` waveforms are
+  converted to `float32` whole before windowing but skipped the 67,108,864-sample budget (or a lower `max_samples`). An
+  array over the budget now raises `ValueError`.
+
+- **Encoded audio without a container rate uses declared rates:** For bytes or path audio whose container declares no
+  sample rate, `adapt_acoustic_sample` and `PreprocessWaveformTransform` fall back to the payload's own rate, then its
+  `fallback_sample_rate`, then the record's `sample_rate` / `sampling_rate`, and `AudioDecoder.decode_payload` and
+  `DecodeAudioTransform` pass their fallback rate to bytes and path payloads, instead of raising that the audio exposes
+  no valid sample rate. Windowed reads of files without a seekable frame count fall back to PyAV when
+  `allow_ffmpeg=True` instead of raising `ValueError`.
+
+- **Spectrogram augmentations reject a non-canonical `layout` or `feature_key`:** Every spectrogram augmentation except
+  `Patchout` runs on the canonical `tfc` `"features"` tensor before `ConvertAudioLayoutOp`, but a spec's `layout` or
+  `feature_key` override was honored and read the wrong axes or tensor. `build_acoustic_device_stage` now raises
+  `ValueError` for a `layout` other than `"tfc"` or `None` or a `feature_key` other than `"features"`.
+
+- **Source digests cover what records carry, not host roots:** `from_records` / `from_columns` hashed absolute path
+  cells, so the same records on another mount got a new digest; they now hash them relative to `base_dir` (else the
+  working directory). `from_manifest` also hashes its `base_dir` relative to the manifest, so one manifest resolved
+  against different trees no longer shares a digest, and `from_tfds` digests include `dataset_name`, which every
+  record's `metadata["dataset"]` carries. With `stat_assets=True`, a `base_dir` containing `..` segments keys stat
+  entries relatively instead of by host-absolute path. Cache fingerprints over these sources change; rebuild existing
+  caches.
+
+- **Record identities agree across read paths:** Streamed `example_id` metadata from float or bool id columns used
+  Arrow's string casts (`"1"`, `"true"`) while per-record reads gave `"1.0"` and `"True"`, so a `MetadataFilter` on
+  `example_id` selected different records depending on the path; both now stringify as Python does. `derive_row_id`
+  normalizes identity values (including an explicit `row_id`) with `python_value` as `MetadataSidecar` does, so worker
+  and sidecar `row_id`s agree.
+
+- **Tabular, Arrow, and Hugging Face source edge cases:** A CSV/TSV manifest starting with a UTF-8 BOM no longer hides
+  its first pinned string column (an ID, path, or split column was parsed with inferred types). Struct cells, such as
+  panoptic `segments` tables stored in Arrow, are extracted field by field and keep their `int32` / `bool` dtypes.
+  Multi-shard `from_arrow` accepts shards whose nested fields differ only in nullability or field metadata, Arrow read
+  and metadata-decode failures raise `RuntimeError` naming the shard path and row, and a closed `ArrowIPCRecordSource`
+  stays closed when pickled or copied. A Hugging Face `metadata_columns` target named `__example_id` or `__path` no
+  longer collides with internal helper columns.
+
+- **`tfds:` and `zenodo:` ignore stray local files:** `tfds:<name>` resolved a same-named directory in the working
+  directory before `<data_dir>/tfds`; it now resolves names only under `<data_dir>/tfds`. The `zenodo:` empty-split
+  check counted images under dot-prefixed paths, which `from_folder` skips, and now reports a split holding only such
+  images as empty.
+
+- **`dense_views_from_files` accepts integer seeds:** Explicit `seeds` were normalized twice, so integer seeds and seed
+  pairs with negative words raised `ValueError`; raw seeds now reach `DenseGeometryTransform`, which normalizes them
+  once.
+
+- **Direct standard corruption calls validate severity:** Calling `gaussian_blur`, `gaussian_noise`, `jpeg_compression`,
+  `contrast_reduction`, or `brightness_reduction` directly with a severity of `0` or below indexed the severity table
+  from its end and applied the strongest levels; it now raises `ValueError`.
+
+- **Benchmark `/dev/shm` leak gate cannot pass on missing counts:** `benchmarks/compare_v1_vs_v2.py` treated a missing
+  `leaked_shm_segments` or `total_leaked_segments` count as zero; a missing count now fails the gate.
 
 ### Compatibility
 

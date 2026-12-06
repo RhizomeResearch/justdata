@@ -52,13 +52,17 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   invalid border pixels; `[normalize.py:normalize_per_image]` floors per-channel std at `1 / sqrt(H * W)` and maps
   constant channels to `0.0`; `[normalize.py:NormalizeImage]` supports 3D, 4D, and 5D (`[B, V, H, W, C]`) channel-last
   inputs; `[normalize.py:permute_nhwc_to_nchw]` requires rank >= 3.
+- **Op-Owned Multi-View Handling**: Multi-view `[B, V, H, W, C]` eval batches are handled inside each `DeviceOp`
+  (rank-generic broadcasting, nested `jax.vmap` over samples then views, or axis-aware transposes); `DeviceStage` adds
+  no `vmap`.
 - **Branchless Photometric & Blur Execution**: `[photometric.py:gaussian_blur_9x9]` executes an unconditional dense
   2-pass 9-tap separable convolution (`sigma == 0.0` yields an exact Dirac delta kernel) across `REFLECT`, `SYMMETRIC`,
   or `CONSTANT` padding; `[photometric.py:PhotometricDistortionOp]` computes contrast luminance mean strictly over
   `source_valid_mask` (with empty-mask guard) and restores `CONSTANT` border pixels;
   `[pipelines.py:_build_dense_device_stage_common]` forbids setting both `photometric` and `color_jitter`, and
   `[pipelines.py:build_segmentation_device_stage]` forbids both `photometric` and `color_jitter` when
-  `recorded_geometry=False`.
+  `recorded_geometry=False`; `[pipelines.py:build_classification_device_stage]` raises `ValueError` for a `color_jitter`
+  (keyword or spec) unless `augment_type="color_jitter"`.
 - **Zero-Collective Scoped Mixing & Padding Safety**: `[mixing.py:MixupCutMixOp]` delegates to
   `justdata.jax.mixing.apply_scoped_batch_mix` with `sample_beta` and `sample_valid_partner_indices` so `per_device`
   mixing emits zero cross-device collectives, zero-fills converted sparse labels on padded rows, and leaves padded rows
@@ -73,6 +77,17 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   `padding_mask == False` sentinel rows to `-1` (all-`False`) before expansion;
   `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer `canvas_size` to
   avoid dynamic-shape XLA recompilations.
+  - `[targets.py:ExpandTargetIndexMapOp]` reads `target_index_map` from the `targets_key` (`"targets"`) mapping when it
+    holds `index_map_key` (`"target_index_map"`), else from the top-level batch, returning the batch unchanged when
+    neither holds it; it masks only when `padding_mask` is a `[B]` vector matching the map's batch dimension, writes the
+    `-1`-masked map back to each place that held it, stores masks under `masks_key` (`"masks"`) in a copy of the targets
+    mapping (creating `{masks_key: masks}` when `batch[targets_key]` is not a mapping), and never passes
+    `target_valid_mask` to the kernel because host-built maps hold only active slot indices.
+  - `[targets.py:expand_target_index_map]` raises `ValueError` for a non-positive or non-`int` `max_targets` or a map of
+    rank other than 2 or 3, and `TypeError` for a non-integer dtype. `[geometry.py:upsample_logits_to_canvas]` raises
+    `ValueError` unless `canvas_size` is a pair of positive `int`s, `method` is a non-empty string, and logits are 3D/4D
+    with positive dimensions, and `TypeError` for non-`bool` `channels_first`/`antialias` or non-floating logits; it
+    returns input already at the canvas shape unchanged, else calls `jax.image.resize`.
 
 ## Side Effects
 

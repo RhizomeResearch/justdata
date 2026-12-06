@@ -25,8 +25,13 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   - Core config dataclasses `[configs.py:AudioPreprocessConfig]`, `[configs.py:SegmentStrategyConfig]`,
     `[configs.py:STFTConfig]`, `[configs.py:MelConfig]`, `[configs.py:LogCompressionConfig]`,
     `[configs.py:FeatureNormConfig]`, `[configs.py:FrontendConfig]`, `[configs.py:LabelTransformConfig]`. Hash-only
-    fixed-value fields (e.g. `AudioPreprocessConfig.cache_after_resample`, which must stay `True`) raise `ValueError`
-    when set otherwise so they cannot silently change `preset_hash()`.
+    fixed-value fields (`AudioPreprocessConfig.cache_after_resample`, which must stay `True`;
+    `LabelTransformConfig.num_frames` / `frame_hop_seconds` / `hop_length` / `sample_rate`, which must stay `None`; and
+    `AudioPreset.eval_views`, which must stay empty) raise `ValueError` when set otherwise so they cannot silently
+    change `preset_hash()`. `MelConfig.validate` pins each `filterbank_impl` to its `mel_scale` / `mel_norm` (`slaney`
+    requires `slaney`/`slaney`; `htk` requires `htk` and is the only filterbank that reads `mel_norm`;
+    `kaldi_compatible`, `torchaudio`, and `efficientat_kaldi` require `htk`/`none`) and raises `ValueError` for any
+    other combination.
   - Augmentation config dataclasses `[configs.py:RandomGainConfig]`, `[configs.py:RandomTimeShiftConfig]`,
     `[configs.py:AdditiveNoiseConfig]`, `[configs.py:RandomClippingConfig]`,
     `[configs.py:DynamicRangeCompressionConfig]`, `[configs.py:RIRConvolutionConfig]`,
@@ -34,6 +39,16 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     `[configs.py:AudioCutMixSpecConfig]`, `[configs.py:AudioWavMixConfig]`, `[configs.py:AudioBatchMixStyleConfig]`.
   - Shape & key helpers `[configs.py:compute_num_frames]`, `[configs.py:unbatched_shape_for_layout]`,
     `[configs.py:frontend_output_kind]`, `[configs.py:default_output_key]`, `[configs.py:expected_audio_static_shape]`.
+  - Shared private helpers: `[configs.py:_extract_device_aug_specs]` returns `(spectrogram_specs, batch_specs)` for both
+    `device.pipelines.build_acoustic_device_stage` and `AudioPreset._build_schemas` (which takes Patchout specs from
+    it). `[configs.py:_normalize_aug_specs]` maps `None` / `False` to no spec, a string to `{"name": s}`, a mapping with
+    `"name"` to one spec, a name-keyed mapping to one spec per key (skipping `None` / `False`, `True` meaning defaults,
+    merging a mapping or dataclass value, storing any other value under `"config"`), and a sequence to the
+    concatenation, raising `TypeError` otherwise; `[configs.py:_unwrap_spec_kwargs]` expands a nested `"config"`
+    dataclass or mapping and overlays the non-`None` top-level keys. `[configs.py:_frontend_time_frequency]` computes
+    the `(time, frequency)` extent for both `AudioPreset._build_schemas` and `expected_audio_static_shape`, counting
+    `max(num_samples - 1, 0)` samples with `win_length=n_fft` for `efficientat_logmel` (pre-emphasis consumes one
+    sample).
   - Config field `Literal` aliases, including `[configs.py:PresetChannelStrategy]`,
     `[configs.py:WaveformNormalization]`, `[configs.py:WindowKind]`, `[configs.py:STFTPadMode]`,
     `[configs.py:MelScale]`, `[configs.py:MelNorm]`, `[configs.py:LogKind]`, and `[configs.py:FrontendName]`, which
@@ -51,24 +66,30 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   `hf_audio:` and `local_audio:` prefixes fail in `justdata.core.sources.get_source_loader` with replacement guidance.
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
-    `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata & AST
-    mix constants re-exported from `schema.py` (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `AST_MIX_LABEL`,
-    `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`, `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`), and 20 preset factory functions
-    (`ast_*`, `ced_*`, `dcase2025_task1_*`, `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported from
-    `justdata.acoustic`.
+    `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata
+    constants (`AST_REFERENCE_COMMIT`, `AST_RECIPE_CONFIGS`, `DCASE_CLASSES`, `PATCH_GRID`, `PATCHOUT`), AST mix keys
+    re-exported from `schema.py` (`AST_MIX_LABEL`, `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`), and 20 preset factory
+    functions (`ast_*`, `ced_*`, `dcase2025_task1_*`, `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported
+    from `justdata.acoustic`.
   - Registers 27 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
     native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, and AST recipes.
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
-  - `[dcase2025.py:make_source_dataset]` (defaults `mode="train"`, `split="dev_train_25"`, `allow_stats=True`),
-    `[dcase2025.py:make_target_dataset]` (defaults `mode="eval"`, `allow_stats=False`), plus re-exported host DCASE
-    helpers.
+  - `[dcase2025.py:make_source_dataset]` (defaults `split="dev_train_25"`, `allow_stats=True`) and
+    `[dcase2025.py:make_target_dataset]` (defaults `split="dev_test"`, `allow_stats=False`), plus re-exported host DCASE
+    helpers. Neither takes a `mode`: with `loader_options=None` they build `LoaderOptions` in `mode="train"` only for
+    the source builder on `dev_train_25` and in `mode="eval"` otherwise.
   - Pure-NumPy metrics `[evals.py:macro_classwise_accuracy]`, `[evals.py:per_device_accuracy]`,
     `[evals.py:per_scene_accuracy]`, `[evals.py:confusion_matrix]`.
   - Split-guarded `[stats.py:compute_feature_stats]` delegating lazily to `justdata.jax.stats.compute_feature_stats`.
 - **Acoustic Corruption Suites (`corruptions.py`)**: `[corruptions.py:CorruptedAudioSpec]`,
   `[corruptions.py:CorruptedSpectrogramSpec]`, and `[corruptions.py:create_audio_corruption_datasets]` supporting both
   `corruption_domain="waveform"` and cached single-host `eval`-only `corruption_domain="spectrogram"`, plus re-exported
-  host corruption registry functions.
+  host corruption registry functions. `CorruptedAudioSpec.validate` rejects `corruption_domain="spectrogram"`, and
+  `CorruptedAudioSpec.compile` skips injecting its corruption when `start_cutpoint` is `host_ready` or
+  `device_frontend`. `CorruptedSpectrogramSpec.compile` accepts only `mode="eval"` and a `None` / `"host_ready"` start
+  cutpoint, declares `supported_cutpoints=("host_ready",)`, and emits a `HostStage` with an empty `preprocess` (no
+  leading `SelectInputKeys`): it runs over the spectrogram base cache, whose full eval plan already applied the
+  input-key selector.
 - **Subdirectories**:
   - `./host/EGM.md`: JAX-free CPU decoding, `soxr` resampling, preprocessing, segmentation, metadata encoding, waveform
     augmentations, corruptions, and record sources.
@@ -83,24 +104,31 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   `soxr`, and `av` via `importlib.metadata` without importing C extensions or JAX.
 - **Explicit Namespace**: `justdata.audio` has been removed; all acoustic imports go through `justdata.acoustic.*`.
 - **Three-Cutpoint Compilation**: `AudioPreset.compile(...)` supports
-  `("host_preprocessed", "host_ready", "device_frontend")`, validates
-  `target_sample_rate == preprocess.target_sample_rate`, rejects `sliding`/`sliding_windows` in static batched
+  `("host_preprocessed", "host_ready", "device_frontend")`, rejects `sliding`/`sliding_windows` in static batched
   pipelines, and keeps pre-STFT mixing (`WavMix`, `ASTMixWaveformsOp`) stochastic before `device_frontend` so automatic
-  caching never freezes stochastic mixing.
+  caching never freezes stochastic mixing. `AudioPreset.validate()` enforces
+  `target_sample_rate == preprocess.target_sample_rate` at construction.
 - **DCASE Split-Safety & Spectrogram Corruption Guardrails**:
   - `compute_feature_stats` enforces `assert_stats_allowed` on DCASE splits (`dev_train_25` allowed; `dev_test`/`eval`
     raise `SplitLeakageError` unless `allow_override=True`).
   - `create_audio_corruption_datasets(..., corruption_domain="waveform")` rejects `cache_dir` and validates any `cache`
     via `justdata.core.cache._corruption_base_cache` (`cutpoint` in `{"auto", "host_preprocessed"}`).
   - `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` is restricted to single-host `mode="eval"`,
-    rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`,
-    raises `CacheError("unverified_source_provenance")` for sources without a digest, validates per-example spectrogram
-    rank against `corruption_max_input_rank` before materialization, materializes the deterministic eval `DeviceStage`
-    once via `justdata.jax.etl.materialize_device_cache` (reusing a matching store first, and raising
+    rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`
+    (mapped to a `<cache_dir>/spectrogram_base` policy with a 32 GiB / 1,000,000-example quota; `cache_dir` must already
+    exist, since nothing creates it), raises `ValueError` when the base eval plan is stochastic, raises
+    `CacheError("unverified_source_provenance")` for sources without a digest, validates per-example spectrogram rank
+    against `corruption_max_input_rank` before materialization, materializes the deterministic eval `DeviceStage` once
+    via `justdata.jax.etl.materialize_device_cache` (reusing a matching store first, and raising
     `CacheError("invalid_path")` without creating directories when the cache parent is missing), and wraps the resulting
     `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`. Bundles built over that feature cache carry the raw
     source's lineage (names, splits, descriptors, `pre_filter`), so `compute_feature_stats` still raises
     `SplitLeakageError` on DCASE test splits.
+  - `[corruptions.py:_require_spectrogram_input_rank]` (run by `create_audio_corruption_datasets` before materialization
+    and by `CorruptedSpectrogramSpec.compile`) raises `ValueError` naming the feature key and the schema's field names
+    when the compiled eval `device_schema` has no `ArraySpec` for that key; otherwise it compares the per-example rank
+    (field rank minus the batch axis) with each operator's `corruption_max_input_rank`, raising `ValueError` naming the
+    operator `name@version`, its maximum rank, the key, the example rank, and the batch shape.
 
 ## Side Effects
 

@@ -101,9 +101,9 @@ flowchart TD
   static waveform buffer.
 - The device stage is pure JAX, with `Precision.HIGHEST` on spectrum-by-mel and DCT matmuls. The AST fbank zero-masks
   frames past `valid_frames`, which is derived from `waveform_length`.
-- Pre-STFT mixing, spectrogram augmentations, `Patchout`, and batch mixers compile only when `mode == "train"` or
-  `AudioPreset.augment_eval=True`, and are omitted when a multi-crop view axis is present. `WavMix` precedes standard
-  frontends and `ASTMixWaveformsOp` precedes `ASTKaldiFbankOp`.
+- Pre-STFT mixing, spectrogram augmentations, `Patchout`, batch mixers, and label smoothing apply only when
+  `mode == "train"` or `AudioPreset.augment_eval=True`, and are all omitted when a multi-crop view axis is present.
+  `WavMix` precedes standard frontends and `ASTMixWaveformsOp` precedes `ASTKaldiFbankOp`.
 - `ConvertAudioLayoutOp` permutes to the preset `layout` (`bt`, `btc`, `btf`, `bft`, `bcft`, `btfc`) and renames
   `"features"` to `output_key`.
 - Batch mixers are zero-collective over `[D, B_local]` and `padding_mask`-aware.
@@ -166,8 +166,8 @@ flowchart TD
   - `eval_mode="multi_crop"` runs per-sample on host emitting `[V, T]` / `[V, T, C]` (batched `[B, V, ...]`) while each
     device op handles `V` itself (`AcousticFrontendOp`, `ASTKaldiFbankOp`, and `EfficientATLogMelOp` key on
     `has_view_axis` or a rank-4 waveform, `ConvertAudioLayoutOp`, `FeatureNormalizationOp`, and `ASTPadOrCropFbankOp` on
-    input rank, and device augmentations and batch mixers are omitted under `has_view_axis`; `DeviceStage` adds no
-    `vmap`) with zero startup scan.
+    input rank, and device augmentations, batch mixers, and label smoothing are omitted under `has_view_axis`, even with
+    `augment_eval=True`; `DeviceStage` adds no `vmap`) with zero startup scan.
   - Views apply only when `segment.duration_policy="none"`. Any other policy (`keep_1s`, `pad_to_model_duration`,
     `repeat_pad_to_model_duration`, `tile_to_model_duration`) takes precedence and silently ignores
     `eval_mode="multi_crop"`. This affects the 8 `dcase2025_task1_*` presets other than `dcase2025_task1_native_44k_1s`,
@@ -292,9 +292,10 @@ non-`None` `rir_dataset` at construction because dataset loading is not implemen
 
 ### Configuring augmentations (`train_augment`)
 
-`AudioPreset.train_augment` is a mapping that `spec.compile(mode)` reads. Augmentations compile only when
-`mode == "train"` or `AudioPreset.augment_eval=True`, and never under a multi-crop view axis. Eval mode with the default
-`augment_eval=False` ignores them.
+`AudioPreset.train_augment` is a mapping that `spec.compile(mode)` reads. Augmentations and label smoothing apply only
+when `mode == "train"` or `AudioPreset.augment_eval=True`, and never under a multi-crop view axis, so multi-crop eval
+views keep unsmoothed labels even with `augment_eval=True`. Eval mode with the default `augment_eval=False` ignores
+them.
 
 | Group                    | Names (aliases)                                                                                                                                                                                                                   | Where it runs                                                                   |
 | :----------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------ |

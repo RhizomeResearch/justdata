@@ -190,8 +190,8 @@ def _put_batch_to_device(
         return jax.tree_util.tree_map(_assemble_multihost, batch, leaf_shardings)
 
 
-def _close_quietly(resource: Any) -> None:
-    close_fn = getattr(resource, "close", None)
+def _close_iterator(iterator: Any) -> None:
+    close_fn = getattr(iterator, "close", None)
     if callable(close_fn):
         close_fn()
 
@@ -209,7 +209,7 @@ class _HostIteratorCloser:
             if self._closed:
                 return
             self._closed = True
-        _close_quietly(self._host_iterator)
+        _close_iterator(self._host_iterator)
 
 
 def _enqueue(

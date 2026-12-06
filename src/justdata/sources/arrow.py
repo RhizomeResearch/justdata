@@ -45,6 +45,7 @@ from justdata.sources._types import (
     require_bool,
     require_str,
     resolve_metadata_columns,
+    schema_entries,
 )
 from justdata.sources.mapping import (
     KeepUnmapped,
@@ -700,7 +701,7 @@ class ArrowIPCRecordSource:
             "dataset": self._dataset_name,
             "split": self._split,
             "num_rows": self._num_rows,
-            "schema": [[field.name, str(field.type)] for field in self._schema],
+            "schema": schema_entries(self._schema),
             "metadata_columns": [list(pair) for pair in self._metadata_pairs],
         }
 

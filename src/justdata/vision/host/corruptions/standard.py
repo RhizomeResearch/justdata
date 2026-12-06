@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from justdata.vision.host.corruptions.registry import (
+    _DETERMINISTIC_SEED_CONTRACT,
     CorruptionDescriptor,
     SeedKey,
     _validate_descriptor_severity,
@@ -28,19 +29,17 @@ CONTRAST_CENTER = 127.5
 BRIGHTNESS_FACTOR = (0.9, 0.8, 0.7, 0.6, 0.5)
 
 _SEVERITIES = (1, 2, 3, 4, 5)
-_UINT8_INPUT = "decoded_srgb_rgb_uint8_hwc_0_255"
-_UINT8_OUTPUT = "decoded_srgb_rgb_uint8_hwc_0_255"
+_UINT8_DOMAIN = "decoded_srgb_rgb_uint8_hwc_0_255"
 _STATELESS_SEED = (
     "caller_supplied_stateless_seed; no_global_rng; numpy_seedsequence_pcg64"
 )
-_DETERMINISTIC_SEED = "caller_supplied_stateless_seed; accepted_validated_and_ignored"
 
 GAUSSIAN_BLUR_DESCRIPTOR = CorruptionDescriptor(
     name="gaussian_blur",
     version="2.0.0",
-    input_domain=_UINT8_INPUT,
+    input_domain=_UINT8_DOMAIN,
     input_dtypes=("uint8",),
-    output_domain=_UINT8_OUTPUT,
+    output_domain=_UINT8_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=_SEVERITIES,
@@ -49,7 +48,7 @@ GAUSSIAN_BLUR_DESCRIPTOR = CorruptionDescriptor(
         for level, sigma in enumerate(GAUSSIAN_BLUR_SIGMA, start=1)
     ),
     uses_randomness=False,
-    seed_contract=_DETERMINISTIC_SEED,
+    seed_contract=_DETERMINISTIC_SEED_CONTRACT,
     clipping_policy="clip_float32_to_closed_interval_0_255",
     rounding_policy="clip_then_round_half_to_even",
     implementation="justdata_numpy_gaussian_blur_v2",
@@ -67,9 +66,9 @@ GAUSSIAN_BLUR_DESCRIPTOR = CorruptionDescriptor(
 GAUSSIAN_NOISE_DESCRIPTOR = CorruptionDescriptor(
     name="gaussian_noise",
     version="2.0.0",
-    input_domain=_UINT8_INPUT,
+    input_domain=_UINT8_DOMAIN,
     input_dtypes=("uint8",),
-    output_domain=_UINT8_OUTPUT,
+    output_domain=_UINT8_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=_SEVERITIES,
@@ -98,9 +97,9 @@ GAUSSIAN_NOISE_DESCRIPTOR = CorruptionDescriptor(
 JPEG_COMPRESSION_DESCRIPTOR = CorruptionDescriptor(
     name="jpeg_compression",
     version="2.0.0",
-    input_domain=_UINT8_INPUT,
+    input_domain=_UINT8_DOMAIN,
     input_dtypes=("uint8",),
-    output_domain=_UINT8_OUTPUT,
+    output_domain=_UINT8_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=_SEVERITIES,
@@ -109,7 +108,7 @@ JPEG_COMPRESSION_DESCRIPTOR = CorruptionDescriptor(
         for level, quality in enumerate(JPEG_QUALITY, start=1)
     ),
     uses_randomness=False,
-    seed_contract=_DETERMINISTIC_SEED,
+    seed_contract=_DETERMINISTIC_SEED_CONTRACT,
     clipping_policy="codec_native_uint8_closed_interval_0_255",
     rounding_policy="codec_native_uint8_decode",
     implementation="justdata_pillow_jpeg_roundtrip_v2",
@@ -130,9 +129,9 @@ JPEG_COMPRESSION_DESCRIPTOR = CorruptionDescriptor(
 CONTRAST_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
     name="contrast_reduction",
     version="2.0.0",
-    input_domain=_UINT8_INPUT,
+    input_domain=_UINT8_DOMAIN,
     input_dtypes=("uint8",),
-    output_domain=_UINT8_OUTPUT,
+    output_domain=_UINT8_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=_SEVERITIES,
@@ -141,7 +140,7 @@ CONTRAST_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
         for level, factor in enumerate(CONTRAST_FACTOR, start=1)
     ),
     uses_randomness=False,
-    seed_contract=_DETERMINISTIC_SEED,
+    seed_contract=_DETERMINISTIC_SEED_CONTRACT,
     clipping_policy="clip_float32_to_closed_interval_0_255",
     rounding_policy="clip_then_round_half_to_even",
     implementation="justdata_numpy_contrast_reduction_v2",
@@ -151,9 +150,9 @@ CONTRAST_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
 BRIGHTNESS_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
     name="brightness_reduction",
     version="2.0.0",
-    input_domain=_UINT8_INPUT,
+    input_domain=_UINT8_DOMAIN,
     input_dtypes=("uint8",),
-    output_domain=_UINT8_OUTPUT,
+    output_domain=_UINT8_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=_SEVERITIES,
@@ -162,7 +161,7 @@ BRIGHTNESS_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
         for level, factor in enumerate(BRIGHTNESS_FACTOR, start=1)
     ),
     uses_randomness=False,
-    seed_contract=_DETERMINISTIC_SEED,
+    seed_contract=_DETERMINISTIC_SEED_CONTRACT,
     clipping_policy="clip_float32_to_closed_interval_0_255",
     rounding_policy="clip_then_round_half_to_even",
     implementation="justdata_numpy_brightness_reduction_v2",

@@ -47,7 +47,6 @@ _ENCODED_AUDIO = "encoded_audio"
 _PCM_AUDIO = "pcm_audio"
 _NATIVE_PCM_DTYPES = frozenset({"int16", "int32", "uint8", "float32"})
 _INT16_MIN, _INT16_MAX = -32768, 32767
-_ARRAY_RECORD = "array_record"
 
 logger = logging.getLogger(__name__)
 

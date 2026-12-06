@@ -5,12 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image
 
+from justdata.vision.host.auto_augment import _require_rng
 from justdata.vision.specs import (
+    _VALID_CROP_TYPES as VALID_CROP_TYPES,
+    _VALID_EVAL_VIEW_MODES as VALID_EVAL_VIEW_MODES,
+    _VALID_INTERPOLATIONS as VALID_INTERPOLATIONS,
+    _VALID_PAD_MODES as VALID_PAD_MODES,
     CropType,
     EvalViewMode,
     InterpolationMode,
@@ -18,11 +23,6 @@ from justdata.vision.specs import (
     _resolve_eval_view_resize_size,
     resolve_eval_resize_size,
 )
-
-VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
-VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
-VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
-VALID_EVAL_VIEW_MODES: frozenset[str] = frozenset(get_args(EvalViewMode))
 
 
 def _resample_filter(interpolation: str) -> Image.Resampling:
@@ -72,14 +72,6 @@ def _validate_prob(name: str, value: float) -> None:
         or value > 1.0
     ):
         raise ValueError(f"{name} must be in [0.0, 1.0]; got {value!r}.")
-
-
-def _require_rng(rng: np.random.Generator | None, op_name: str) -> np.random.Generator:
-    if rng is None:
-        raise ValueError(
-            f"{op_name} is stochastic and requires a record-addressed PCG64 rng."
-        )
-    return rng
 
 
 def eval_view_count(

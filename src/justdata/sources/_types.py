@@ -135,6 +135,11 @@ def normalize_extensions(extensions: FolderExtensions) -> frozenset[str] | None:
     return frozenset(normalized)
 
 
+def schema_entries(schema: pa.Schema) -> list[list[str]]:
+    """Encode an Arrow schema as ``[name, type]`` pairs for source digest headers."""
+    return [[field.name, str(field.type)] for field in schema]
+
+
 def _is_within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
@@ -506,6 +511,7 @@ __all__ = [
     "require_bool",
     "require_str",
     "resolve_metadata_columns",
+    "schema_entries",
     "validate_fingerprint",
     "validate_literal",
     "validate_split_name",

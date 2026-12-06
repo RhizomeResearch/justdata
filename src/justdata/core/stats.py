@@ -87,11 +87,9 @@ def resolve_batch_axes(
 
 def _partial_state(
     observations: np.ndarray,
-) -> tuple[int, np.float64 | np.ndarray | None, np.float64 | np.ndarray | None]:
+) -> tuple[int, np.float64 | np.ndarray, np.float64 | np.ndarray]:
+    # Callers pass at least one observation row: update() returns early on empty batches.
     count = int(observations.shape[0])
-    if count == 0:
-        return 0, None, None
-
     mean = np.mean(observations, axis=0, dtype=np.float64)
     centered = observations - mean
     np.multiply(centered, centered, out=centered)
@@ -124,25 +122,23 @@ class WelfordAccumulator:
     def _merge_moments(
         self,
         count_b: int,
-        mean_b: np.ndarray | np.float64 | None,
-        m2_b: np.ndarray | np.float64 | None,
+        mean_b: np.ndarray | np.float64,
+        m2_b: np.ndarray | np.float64,
         *,
         copy_if_empty: bool = False,
     ) -> None:
-        if count_b == 0:
-            return
+        # Callers only merge non-empty partials (count_b > 0).
         if self._count == 0:
             self._count = count_b
             if copy_if_empty:
-                self._mean = None if mean_b is None else np.array(mean_b, copy=True)
-                self._m2 = None if m2_b is None else np.array(m2_b, copy=True)
+                self._mean = np.array(mean_b, copy=True)
+                self._m2 = np.array(m2_b, copy=True)
             else:
                 self._mean = mean_b
                 self._m2 = m2_b
             return
 
         assert self._mean is not None and self._m2 is not None
-        assert mean_b is not None and m2_b is not None
         count_a = self._count
         count = count_a + count_b
         delta = mean_b - self._mean
@@ -196,6 +192,7 @@ class WelfordAccumulator:
             )
         if self._count == 0:
             self._remaining_shape = other._remaining_shape
+        assert other._mean is not None and other._m2 is not None
         self._merge_moments(other._count, other._mean, other._m2, copy_if_empty=True)
 
     def finalize(self) -> dict[str, Any]:

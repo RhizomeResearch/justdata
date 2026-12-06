@@ -5,20 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from justdata.vision.host.corruptions.registry import (
+    _DECODED_RGB_DOMAIN,
+    _DETERMINISTIC_SEED_CONTRACT,
     EPISODE_SEED_SALT,
     CorruptionDescriptor,
     PlainValue,
     severity_table,
 )
 
-_DOMAIN = "decoded_rgb_hwc_0_255"
 _RANDOM_SEED_CONTRACT = (
     "caller_supplied_stateless_seed_and_optional_episode_seed; "
     f"missing_episode_seed_is_seedsequence_fold_in_seed_{EPISODE_SEED_SALT}; "
     "draw_i_uses_numpy_seedsequence_pcg64"
-)
-_DETERMINISTIC_SEED_CONTRACT = (
-    "caller_supplied_stateless_seed; accepted_validated_and_ignored"
 )
 
 
@@ -43,9 +41,9 @@ def photometric_condition(
     return CorruptionDescriptor(
         name=name,
         version="2.0.0",
-        input_domain=_DOMAIN,
+        input_domain=_DECODED_RGB_DOMAIN,
         input_dtypes=("uint8", "float32"),
-        output_domain=_DOMAIN,
+        output_domain=_DECODED_RGB_DOMAIN,
         output_shape="same_as_input_hwc",
         output_dtype="uint8",
         severity_values=tuple(range(1, len(next(iter(severity.values()))) + 1)),

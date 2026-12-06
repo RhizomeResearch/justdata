@@ -45,6 +45,10 @@ _STRENGTH_FIELD_DEFAULTS: dict[str, Any] = {
     "modes": (),
     "label_effect": None,
 }
+_DECODED_RGB_DOMAIN = "decoded_rgb_hwc_0_255"
+_DETERMINISTIC_SEED_CONTRACT = (
+    "caller_supplied_stateless_seed; accepted_validated_and_ignored"
+)
 
 _SEMANTIC_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _MINIC_VERSIONS: dict[str, str] = {

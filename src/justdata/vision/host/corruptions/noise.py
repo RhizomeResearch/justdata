@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from justdata.vision.host.corruptions.registry import (
+    _DECODED_RGB_DOMAIN,
     CorruptionDescriptor,
     SeedKey,
     _get_severity_index,
@@ -17,9 +18,9 @@ NOISE_STD = (8.0, 12.0, 18.0, 26.0, 38.0)
 NOISE_DESCRIPTOR = CorruptionDescriptor(
     name="noise",
     version="2.0.0",
-    input_domain="decoded_rgb_hwc_0_255",
+    input_domain=_DECODED_RGB_DOMAIN,
     input_dtypes=("uint8", "float32"),
-    output_domain="decoded_rgb_hwc_0_255",
+    output_domain=_DECODED_RGB_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=(1, 2, 3, 4, 5),

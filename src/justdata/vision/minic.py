@@ -118,9 +118,7 @@ def _resolve_corruption_version(
     import justdata.vision.host.corruptions as host_corruptions
 
     if requested is not None and name in requested:
-        version = requested[name]
-        host_corruptions.get_corruption_descriptor(name, version)
-        return version
+        return requested[name]
     if name in _LEGACY_MINIC_VERSIONS:
         return _LEGACY_MINIC_VERSIONS[name]
 

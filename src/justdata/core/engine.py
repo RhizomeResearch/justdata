@@ -995,7 +995,7 @@ def _normalize_worker_sample(
         # Workers never transmit metadata strings over multiprocessing IPC.
         out.pop("metadata", None)
     else:
-        # metadata_mode == "numeric_only"
+        # Only the numeric_only mode reaches this branch.
         meta_mapping = raw_meta if isinstance(raw_meta, Mapping) else None
         if (
             meta_mapping is not None and bool(meta_mapping)
@@ -2028,8 +2028,7 @@ def iter_canonical_records(
     if num_examples == 0:
 
         def _empty() -> Iterator[dict[str, Any]]:
-            if False:
-                yield {}
+            yield from ()
 
         return _empty()
 

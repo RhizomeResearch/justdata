@@ -22,7 +22,11 @@ from justdata.core.protocols import (
     release_source_handles,
 )
 from justdata.core.specs import LoaderOptions, PipelinePlan, TopologySpec
-from justdata.jax.prefetch import build_leaf_shardings, compile_device_runner
+from justdata.jax.prefetch import (
+    _close_iterator,
+    build_leaf_shardings,
+    compile_device_runner,
+)
 from justdata.jax.prng import make_run_key
 from justdata.jax.stages import DeviceStage
 from justdata.jax.topology import make_single_device_sharding
@@ -126,12 +130,6 @@ def _run_and_slice_valid_batch(
     valid_batch = _slice_valid_tree(host_out, valid_mask, batch_size)
     valid_indices = np.asarray(raw_indices, dtype=np.int64)[valid_mask]
     return valid_batch, valid_indices
-
-
-def _close_iterator(iterator: Any) -> None:
-    close_fn = getattr(iterator, "close", None)
-    if callable(close_fn):
-        close_fn()
 
 
 def _iter_canonical_device_batches(

@@ -70,7 +70,6 @@ InterpolationMode = Literal["bilinear", "bicubic"]
 
 # Integer codes persisted in geometry records (``image_pad_mode``); never renumber.
 _PAD_MODE_CODES: dict[str, int] = {"CONSTANT": 0, "REFLECT": 1, "SYMMETRIC": 2}
-_VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
 _VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
 _VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
 _CV2_MAX_CHANNELS = 512

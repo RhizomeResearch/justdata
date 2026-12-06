@@ -29,6 +29,7 @@ from justdata.core.protocols import (
     RecordSource,
     ResolvedCutpoint,
 )
+from justdata.core.replay import _is_nonnegative_int, _is_positive_int
 from justdata.core.specs import (
     LoaderOptions,
     PipelinePlan,
@@ -39,14 +40,6 @@ CacheCutpoint = Literal["auto", "host_preprocessed", "host_ready", "device_front
 
 _VALID_CUTPOINTS: frozenset[str] = frozenset(get_args(CacheCutpoint))
 _HOST_CUTPOINTS: frozenset[str] = frozenset(HOST_CUTPOINTS)
-
-
-def _is_positive_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
-def _is_nonnegative_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 class CacheError(RuntimeError):
@@ -499,18 +492,16 @@ def _stream_canonical_host_records(
     # Imported lazily so importing justdata.core.cache stays free of the engine module.
     from justdata.core.engine import iter_canonical_records
 
-    return iter(
-        iter_canonical_records(
-            source,
-            transforms,
-            num_workers=loader_options.num_workers,
-            per_worker_buffer_size=loader_options.per_worker_buffer_size,
-            intra_op_threads=loader_options.intra_op_threads,
-            run_seed=loader_options.seed,
-            epoch=0,
-            view=loader_options.view,
-            estimated_shm_record_bytes=estimated_shm_record_bytes,
-        )
+    return iter_canonical_records(
+        source,
+        transforms,
+        num_workers=loader_options.num_workers,
+        per_worker_buffer_size=loader_options.per_worker_buffer_size,
+        intra_op_threads=loader_options.intra_op_threads,
+        run_seed=loader_options.seed,
+        epoch=0,
+        view=loader_options.view,
+        estimated_shm_record_bytes=estimated_shm_record_bytes,
     )
 
 

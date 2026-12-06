@@ -199,7 +199,6 @@ def _build_spectrogram_op(
 def _build_ast_stage(
     preset: Any,
     *,
-    mode: PipelineMode,
     has_view_axis: bool,
     apply_aug: bool,
     mixing_scope: MixingScope,
@@ -366,7 +365,6 @@ def build_acoustic_device_stage(
     if frontend_name == "ast_kaldi_fbank":
         full_stage = _build_ast_stage(
             preset,
-            mode=mode,
             has_view_axis=has_view_axis,
             apply_aug=apply_aug,
             mixing_scope=mixing_scope,

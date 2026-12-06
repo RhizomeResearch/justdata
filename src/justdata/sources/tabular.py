@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 import pyarrow.csv as pa_csv
 
+from justdata.core._storage import file_sha256
 from justdata.core.protocols import ProvenanceMode, SourceProvenance
 from justdata.core.sources import (
     normalize_record_index,
@@ -31,6 +32,7 @@ from justdata.sources._types import (
     FolderLayout,
     ManifestFormat,
     PathGuard,
+    _is_within,
     arrow_cell_value,
     constant_string_column,
     example_id_column,
@@ -42,6 +44,7 @@ from justdata.sources._types import (
     require_bool,
     require_str,
     resolve_metadata_columns,
+    schema_entries,
     validate_fingerprint,
     validate_literal,
     validate_split_name,
@@ -85,15 +88,11 @@ def _digest_value(value: Any) -> Any:
     return {"repr": f"{type(value).__name__}:{value!s}"}
 
 
-def _schema_entries(schema: pa.Schema) -> list[list[str]]:
-    return [[field.name, str(field.type)] for field in schema]
-
-
 def _digest_path(path: Any, root: str) -> Any:
     """Hash a resolved path cell relative to ``root`` so the digest survives remounts."""
     if not isinstance(path, str):
         return path
-    if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+    if _is_within(path, root):
         return Path(os.path.relpath(path, root)).as_posix()
     return path
 
@@ -328,7 +327,7 @@ class TabularRecordSource:
             "dataset": self._dataset_name,
             "split": self._split,
             "num_rows": self._num_rows,
-            "schema": _schema_entries(self._schema),
+            "schema": schema_entries(self._schema),
             "payload_columns": list(self._payload),
             "metadata_columns": [list(pair) for pair in self._metadata_pairs],
             "config": self._digest_header,
@@ -393,7 +392,6 @@ def _make_leaf(
         excluded=path_columns,
         label=f"{kind} source {dataset_name!r}",
     )
-    header = dict(digest_header or {})
     return TabularRecordSource(
         table,
         kind=kind,
@@ -404,7 +402,7 @@ def _make_leaf(
         path_columns=path_columns,
         stat_root=stat_root,
         stat_assets=stat_assets,
-        digest_header=header,
+        digest_header=digest_header,
         digest_row_columns=digest_row_columns,
         digest_path_root=digest_path_root,
         fingerprint=fingerprint,
@@ -435,10 +433,7 @@ class _FolderScanner:
                     "allow_symlinks=True to follow symlinks that stay inside the root."
                 )
             real = os.path.realpath(entry.path)
-            if not (
-                real == self._real_root
-                or real.startswith(self._real_root.rstrip(os.sep) + os.sep)
-            ):
+            if not _is_within(real, self._real_root):
                 raise ValueError(
                     f"Symlink {entry.path!r} resolves outside {os.fspath(self._root)!r}."
                 )
@@ -816,11 +811,6 @@ def _read_delimited(path: Path, fmt: ManifestFormat, pinned: set[str]) -> pa.Tab
     )
 
 
-def _file_sha256(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def _validate_name_tuple(value: Any, *, name: str) -> tuple[str, ...] | None:
     if value is None:
         return None
@@ -1057,7 +1047,7 @@ def from_manifest(
         stat_root=os.path.abspath(base),
         stat_assets=stat_assets,
         digest_header={
-            "manifest_sha256": _file_sha256(manifest_path),
+            "manifest_sha256": file_sha256(manifest_path),
             "base_dir": _manifest_relative_base(base, manifest_path),
             "format": fmt,
             "split_column": split_column,

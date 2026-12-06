@@ -25,6 +25,7 @@ from justdata.acoustic.host.adapters import (
     SAMPLE_RATE,
     WAVEFORM,
     LayoutHint,
+    _get,
     audio_window_frames,
     resolve_audio_window,
     standardize_waveform_layout,
@@ -72,15 +73,6 @@ AV_EXTENSIONS: frozenset[str] = frozenset(
         ".mov",
     }
 )
-
-
-def _first_not_none(mapping: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
-    # A key that is present but ``None`` must not stop the fallback chain.
-    for key in keys:
-        value = mapping.get(key)
-        if value is not None:
-            return value
-    return default
 
 
 def _is_encoded_payload(payload: Any) -> bool:
@@ -779,8 +771,8 @@ class AudioDecoder:
             raw_bytes = payload.get("bytes")
             raw_path = payload.get("path")
             hint = format_hint or (Path(str(raw_path)).suffix if raw_path else None)
-            declared_sr = _first_not_none(payload, "sampling_rate", SAMPLE_RATE)
-            encoded_fallback = _first_not_none(
+            declared_sr = _get(payload, "sampling_rate", SAMPLE_RATE)
+            encoded_fallback = _get(
                 payload,
                 "sampling_rate",
                 SAMPLE_RATE,
@@ -807,8 +799,8 @@ class AudioDecoder:
                     )
                 _reject_contradicting_rate(declared_sr, decoded_sr, source=source)
                 return waveform, decoded_sr
-            array = _first_not_none(payload, "array", WAVEFORM)
-            sr = _first_not_none(
+            array = _get(payload, "array", WAVEFORM)
+            sr = _get(
                 payload, "sampling_rate", SAMPLE_RATE, default=fallback_sample_rate
             )
             if array is None:
@@ -994,7 +986,7 @@ class DecodeAudioTransform:
             desired_channels=self.desired_channels,
             allow_ffmpeg=self.allow_ffmpeg,
         )
-        fallback_sr = _first_not_none(sample, self.sample_rate_key, "sampling_rate")
+        fallback_sr = _get(sample, self.sample_rate_key, "sampling_rate")
         payload_key = next(
             (
                 key

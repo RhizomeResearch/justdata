@@ -212,8 +212,6 @@ def _normalize_noise(noise: np.ndarray) -> np.ndarray:
     centered = centered - np.mean(centered)
     rms = float(np.sqrt(np.mean(centered * centered)))
     denom = max(rms, _EPS)
-    if denom == 0.0:
-        return np.zeros_like(arr, dtype=np.float32)
     return np.ascontiguousarray((centered / denom).astype(np.float32))
 
 

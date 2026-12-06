@@ -9,6 +9,7 @@ import numpy as np
 
 from justdata.vision.host.corruptions.digital import _nearest_resize_hwc
 from justdata.vision.host.corruptions.registry import (
+    _DECODED_RGB_DOMAIN,
     CorruptionDescriptor,
     SeedKey,
     _get_severity_index,
@@ -37,9 +38,9 @@ SNOW_ROTATION_DEGREES = -15.0
 WEATHER_DESCRIPTOR = CorruptionDescriptor(
     name="weather",
     version="2.0.0",
-    input_domain="decoded_rgb_hwc_0_255",
+    input_domain=_DECODED_RGB_DOMAIN,
     input_dtypes=("uint8", "float32"),
-    output_domain="decoded_rgb_hwc_0_255",
+    output_domain=_DECODED_RGB_DOMAIN,
     output_shape="same_as_input_hwc",
     output_dtype="uint8",
     severity_values=(1, 2, 3, 4, 5),

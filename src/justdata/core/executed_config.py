@@ -81,9 +81,6 @@ def normalize_backend_versions(
     return normalized
 
 
-_normalize_backend_versions = normalize_backend_versions
-
-
 def build_executed_config_v2(
     *,
     spec: Any,
@@ -170,7 +167,7 @@ def build_executed_config_v2(
         "loader_options": loader_dict,
         "topology": topology_dict,
         "mixing_scope": resolved_mixing_scope,
-        "backend_versions": _normalize_backend_versions(backend_versions),
+        "backend_versions": normalize_backend_versions(backend_versions),
     }
     if cache is not None:
         payload["cache"] = dict(cache)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
@@ -12,13 +12,15 @@ import jax.numpy as jnp
 from justdata.acoustic.configs import (
     AudioDtype,
     AudioLayout,
+    FeatureLayout,
     OutputKind,
+    WaveformLayout,
     unbatched_shape_for_layout,
 )
 from justdata.core.protocols import OpScope
 
-_WAVEFORM_LAYOUTS: frozenset[str] = frozenset({"bt", "btc"})
-_FEATURE_LAYOUTS: frozenset[str] = frozenset({"btf", "bft", "bcft", "btfc"})
+_WAVEFORM_LAYOUTS: frozenset[str] = frozenset(get_args(WaveformLayout))
+_FEATURE_LAYOUTS: frozenset[str] = frozenset(get_args(FeatureLayout))
 
 _DTYPE_MAP: dict[str, Any] = {
     "float32": jnp.float32,

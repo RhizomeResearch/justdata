@@ -61,7 +61,9 @@ _AUDIO_INPUT_KEYS: tuple[str, ...] = (
 _AST_MIX_INPUT_KEYS: tuple[str, ...] = (AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM)
 _AUDIO_REQUIRED_INPUT_KEYS: tuple[tuple[str, ...], ...] = ((WAVEFORM, AUDIO, PATH),)
 
-AudioLayout = Literal["bt", "btc", "btf", "bft", "bcft", "btfc"]
+WaveformLayout = Literal["bt", "btc"]
+FeatureLayout = Literal["btf", "bft", "bcft", "btfc"]
+AudioLayout = Literal[WaveformLayout, FeatureLayout]
 OutputKind = Literal["waveform", "features"]
 AudioDtype = Literal["float32", "float16", "bfloat16"]
 SegmentPadMode = Literal["zero", "repeat", "reflect"]
@@ -73,7 +75,9 @@ DurationPolicy = Literal[
     "sliding_windows",
     "none",
 ]
-LabelTransformMode = Literal["index", "one_hot", "multi_hot", "text", "event_frames"]
+# "text" labels have no array encoding, so device label transforms take only these modes.
+ArrayLabelMode = Literal["index", "one_hot", "multi_hot", "event_frames"]
+LabelTransformMode = Literal[ArrayLabelMode, "text"]
 ResamplerMode = Literal["soxr", "identity"]
 ResampleQuality = Literal["QQ", "LQ", "MQ", "HQ", "VHQ"]
 FilterbankImpl = Literal[
@@ -109,7 +113,9 @@ TrainSegmentMode = Literal[
 EvalSegmentMode = Literal["center_crop", "full", "sliding", "multi_crop"]
 PadPosition = Literal["right", "center", "random"]
 PresetChannelStrategy = Literal["mono_mean", "mono_left", "mono_right", "keep"]
-WaveformNormalization = Literal["none", "peak", "rms", "lufs"]
+# "lufs" needs a loudness target the host preprocessing transform does not take.
+WaveformNormMode = Literal["none", "peak", "rms"]
+WaveformNormalization = Literal[WaveformNormMode, "lufs"]
 WindowKind = Literal["hann", "hamming", "povey", "rectangular"]
 STFTPadMode = Literal["reflect", "constant"]
 MelScale = Literal["htk", "slaney"]
@@ -1500,6 +1506,7 @@ class AudioPreset(PipelineSpec):
 
 __all__ = [
     "AdditiveNoiseConfig",
+    "ArrayLabelMode",
     "AudioBatchMixStyleConfig",
     "AudioCutMixSpecConfig",
     "AudioDomain",
@@ -1515,6 +1522,7 @@ __all__ = [
     "DurationPolicy",
     "DynamicRangeCompressionConfig",
     "EvalSegmentMode",
+    "FeatureLayout",
     "FeatureNormConfig",
     "FeatureNormKind",
     "FilterbankImpl",
@@ -1546,6 +1554,8 @@ __all__ = [
     "SpeedPerturbConfig",
     "TrainSegmentMode",
     "WaveformAugmentName",
+    "WaveformLayout",
+    "WaveformNormMode",
     "WaveformNormalization",
     "WindowKind",
     "compute_num_frames",

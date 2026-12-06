@@ -6,10 +6,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 import os
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import numpy as np
 
+from justdata.acoustic.configs import WaveformNormMode
 from justdata.acoustic.host.adapters import (
     AUDIO,
     DURATION,
@@ -49,7 +50,6 @@ from justdata.acoustic.host.resampling import (
 )
 from justdata.core.specs import get_config_field as _get_field
 
-WaveformNormMode = Literal["none", "peak", "rms"]
 _EPS = 1e-8
 # Transport keys consumed (or moved into metadata) by PreprocessWaveformTransform;
 # every other top-level key passes through unchanged.

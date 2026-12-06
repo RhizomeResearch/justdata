@@ -47,7 +47,7 @@ def _require_positive_int(value: Any, *, name: str) -> int:
 def _normalize_buckets(
     buckets: Sequence[tuple[int, int]],
     *,
-    patch_size: int | None = None,
+    patch_size: int,
 ) -> tuple[tuple[int, int], ...]:
     if isinstance(buckets, (str, bytes)) or not isinstance(buckets, Sequence):
         raise TypeError("`buckets` must be a sequence of (height, width) pairs.")
@@ -70,9 +70,7 @@ def _normalize_buckets(
             )
         height = _require_positive_int(entry[0], name=f"buckets[{idx}][0]")
         width = _require_positive_int(entry[1], name=f"buckets[{idx}][1]")
-        if patch_size is not None and (
-            height % patch_size != 0 or width % patch_size != 0
-        ):
+        if height % patch_size != 0 or width % patch_size != 0:
             raise ValueError(
                 f"`buckets[{idx}]` ({height}, {width}) must be divisible by "
                 f"patch_size={patch_size}."
@@ -191,9 +189,7 @@ def load_bucketed_eval(
             "`load_bucketed_eval` requires a dense recorded-geometry spec "
             "(VisionSegmentationSpec(recorded_geometry=True) or VisionPanopticSpec)."
         )
-    if isinstance(spec, VisionSegmentationSpec) and (
-        not spec.recorded_geometry or spec.geometry is None
-    ):
+    if isinstance(spec, VisionSegmentationSpec) and not spec.recorded_geometry:
         raise ValueError(
             "`load_bucketed_eval` requires a dense recorded-geometry spec "
             "(VisionSegmentationSpec(recorded_geometry=True) or VisionPanopticSpec)."
@@ -201,10 +197,7 @@ def load_bucketed_eval(
     geometry = spec.geometry
     assert geometry is not None
 
-    patch_size = int(getattr(geometry, "patch_size", 1))
-    eval_long_side = int(getattr(geometry, "eval_long_side", 1024))
-    eval_upscale = bool(getattr(geometry, "eval_upscale", False))
-    normalized_buckets = _normalize_buckets(buckets, patch_size=patch_size)
+    normalized_buckets = _normalize_buckets(buckets, patch_size=geometry.patch_size)
 
     # Canvases change geometry only, so any bucket's plan carries the spec's input keys.
     probe_spec = spec.replace(eval_canvas=normalized_buckets[0])
@@ -232,8 +225,8 @@ def load_bucketed_eval(
             normalized_buckets,
             loader_options=loader_options,
             topology=topology,
-            eval_long_side=eval_long_side,
-            eval_upscale=eval_upscale,
+            eval_long_side=geometry.eval_long_side,
+            eval_upscale=geometry.eval_upscale,
         )
     finally:
         release_source_handles(setup.raw_source)

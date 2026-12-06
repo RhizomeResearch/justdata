@@ -1113,10 +1113,6 @@ _WAVEFORM_AUGMENT_ALIASES: dict[str, str] = {
 }
 
 
-def _canonical_waveform_augment_name(name: str) -> str:
-    return _WAVEFORM_AUGMENT_ALIASES.get(name, name)
-
-
 def normalize_waveform_augment_specs(
     augmentations: Mapping[str, Any] | Sequence[Any] | str | None,
 ) -> list[dict[str, Any]]:
@@ -1184,7 +1180,7 @@ def build_waveform_augment_transforms(
     transforms: list[HostTransform] = []
     for spec in specs:
         kwargs = dict(spec)
-        name = _canonical_waveform_augment_name(kwargs.pop("name"))
+        name = kwargs.pop("name")
         cfg = kwargs.pop("config", None)
         merged = _config_data(cfg, kwargs, defaults={}) if cfg is not None else kwargs
         builder = _WAVEFORM_TRANSFORM_BUILDERS.get(name)

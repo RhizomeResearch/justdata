@@ -97,7 +97,8 @@ def stable_int64_hash(value: Any) -> int:
     return int.from_bytes(digest[:8], "big", signed=False) & ((1 << 63) - 1)
 
 
-def _sidecar_example_id(metadata: Mapping[str, Any]) -> int:
+def _composite_identity_hash(metadata: Mapping[str, Any]) -> int | None:
+    """Hash non-null ``dataset``/``split``/``clip_id``; shared so worker row IDs and sidecar keys agree."""
     composite_values = [
         python_value(metadata.get(key)) for key in ("dataset", "split", "clip_id")
     ]
@@ -105,6 +106,13 @@ def _sidecar_example_id(metadata: Mapping[str, Any]) -> int:
         return stable_int64_hash(
             f"{composite_values[0]}::{composite_values[1]}::{composite_values[2]}"
         )
+    return None
+
+
+def _sidecar_example_id(metadata: Mapping[str, Any]) -> int:
+    composite = _composite_identity_hash(metadata)
+    if composite is not None:
+        return composite
 
     value = python_value(metadata.get("example_id"))
     if isinstance(value, int) and not isinstance(value, bool):
@@ -128,14 +136,9 @@ def derive_row_id(
         existing = raw_metadata.get("row_id")
         if isinstance(existing, Integral) and not isinstance(existing, bool):
             return int(existing)
-        # Normalize exactly as _sidecar_example_id does, so worker and sidecar IDs agree.
-        composite_values = [
-            python_value(raw_metadata.get(k)) for k in ("dataset", "split", "clip_id")
-        ]
-        if all(value is not None for value in composite_values):
-            return stable_int64_hash(
-                f"{composite_values[0]}::{composite_values[1]}::{composite_values[2]}"
-            )
+        composite = _composite_identity_hash(raw_metadata)
+        if composite is not None:
+            return composite
         example_id = python_value(raw_metadata.get("example_id"))
         if example_id is not None:
             if isinstance(example_id, int) and not isinstance(example_id, bool):
@@ -180,7 +183,6 @@ def _path_lock(path: Path) -> threading.Lock:
 RESERVED_METADATA_KEYS: frozenset[str] = frozenset(
     {"row_id", "row_fingerprint", "view_id", "view_fingerprint"}
 )
-_TRANSPORT_FIELDS = RESERVED_METADATA_KEYS
 
 
 class MetadataSidecar:
@@ -365,7 +367,7 @@ class MetadataSidecar:
         clean = json_value(metadata)
         if not isinstance(clean, dict):
             raise TypeError("Sidecar metadata must be a mapping.")
-        if _TRANSPORT_FIELDS & clean.keys():
+        if RESERVED_METADATA_KEYS & clean.keys():
             raise ValueError("Sidecar transport field names are reserved.")
         row_id = _sidecar_example_id(clean)
         identity = _identity(clean)
@@ -468,7 +470,7 @@ class MetadataSidecar:
         }
         sidecar = cls(immutable=False)
         for metadata in rows:
-            if _TRANSPORT_FIELDS & metadata.keys():
+            if RESERVED_METADATA_KEYS & metadata.keys():
                 raise ValueError("Sidecar transport field names are reserved.")
             if "source_record" in metadata:
                 raise ValueError("source_record is reserved for inventory provenance.")

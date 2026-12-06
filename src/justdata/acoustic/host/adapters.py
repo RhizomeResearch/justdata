@@ -154,11 +154,13 @@ def make_audio_metadata(
     return {key: value for key, value in fields.items() if value is not None}
 
 
-def _get(sample: Mapping[str, Any], *keys: str) -> Any | None:
+def _get(sample: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
+    # A key that is present but ``None`` must not stop the fallback chain.
     for key in keys:
-        if key in sample and sample[key] is not None:
-            return sample[key]
-    return None
+        value = sample.get(key)
+        if value is not None:
+            return value
+    return default
 
 
 def _window_metadata_value(sample: Mapping[str, Any], key: str) -> Any | None:
@@ -322,17 +324,15 @@ def _decode_or_get_waveform(
     to slice. ``decoded_sr`` is set only when the waveform was decoded from bytes or a
     path; ``payload_sr`` is the rate declared by the audio payload itself.
     """
-    from justdata.acoustic.host.decoding import AudioDecoder, _resolve_max_samples
+    from justdata.acoustic.host.decoding import (
+        AudioDecoder,
+        _is_encoded_payload,
+        _resolve_max_samples,
+    )
 
     payload, payload_sr, detected_layout = _audio_payload(sample, audio_key)
     if payload is not None:
-        needs_decode = isinstance(
-            payload, (bytes, bytearray, memoryview, str, os.PathLike)
-        ) or (
-            isinstance(payload, Mapping)
-            and (payload.get("bytes") is not None or payload.get("path") is not None)
-        )
-        if not needs_decode:
+        if not _is_encoded_payload(payload):
             array = np.asarray(payload)
             # Arrays are converted to float32 whole before windowing, so the decode
             # budget bounds the full array, not just the requested window.

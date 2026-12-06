@@ -28,6 +28,8 @@ from justdata.core.specs import (
     coordinate_schema_fields,
 )
 from justdata.vision.host.geometry import (
+    _VALID_INTERPOLATIONS,
+    _VALID_PAD_MODES,
     CropType,
     DenseGeometryConfig,
     InterpolationMode,
@@ -57,8 +59,6 @@ EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
 _VALID_OVERFLOW_POLICIES: frozenset[str] = frozenset(get_args(OverflowPolicy))
 
 _VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
-_VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
-_VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
 _VALID_AUGMENT_TYPES: frozenset[str] = frozenset(get_args(AugmentType))
 _VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMode))
 _VALID_NORMALIZATION_MODES: frozenset[str] = frozenset(get_args(NormalizationMode))

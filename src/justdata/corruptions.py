@@ -68,13 +68,11 @@ def create_corruption_datasets(
     ``justdata.acoustic.corruptions.create_audio_corruption_datasets`` for acoustic.
     """
     if modality == "vision":
-        import justdata.vision  # noqa: F401
         from justdata.vision.minic import create_minic_datasets
 
         return create_minic_datasets(*args, **kwargs)
 
     if modality == "acoustic":
-        import justdata.acoustic  # noqa: F401
         from justdata.acoustic.corruptions import create_audio_corruption_datasets
 
         return create_audio_corruption_datasets(*args, **kwargs)

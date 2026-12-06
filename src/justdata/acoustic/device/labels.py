@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 import jax
 import jax.numpy as jnp
 
-from justdata.acoustic.configs import LabelTransformMode as AudioLabelMode
+from justdata.acoustic.configs import (
+    ArrayLabelMode,
+    LabelTransformMode as AudioLabelMode,
+)
 from justdata.core.protocols import OpScope
 from justdata.core.specs import get_config_field as _get_field
 from justdata.jax.mixing import (
@@ -207,7 +210,7 @@ def mix_labels(
 def transform_audio_labels(
     labels: jax.Array,
     *,
-    mode: Literal["index", "one_hot", "multi_hot", "event_frames"],
+    mode: ArrayLabelMode,
     num_classes: int | None = None,
     smoothing: float = 0.0,
     bce_target: bool = False,

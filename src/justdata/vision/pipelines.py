@@ -63,9 +63,7 @@ def load_dense_from_files(
     from dataclasses import replace
 
     from justdata.core.executed_config import canonical_config_sha256
-    from justdata.core.protocols import HostTransform
     from justdata.core.specs import (
-        HostStage,
         LoaderOptions,
         PipelinePlan,
         SelectInputKeys,
@@ -85,7 +83,7 @@ def load_dense_from_files(
     requested_mask_dtype = "auto" if mask_dtype is None else mask_dtype
     mask_mode = _normalize_mask_dtype(requested_mask_dtype, allow_panoptic=False)
     if isinstance(config, VisionSegmentationSpec):
-        if not config.recorded_geometry or config.geometry is None:
+        if not config.recorded_geometry:
             raise ValueError(
                 "load_dense_from_files requires recorded_geometry=True with a DenseGeometryConfig."
             )
@@ -198,39 +196,31 @@ def load_dense_from_files(
             data_shards=resolved_topology.effective_data_shards,
         ).device
     )
-    select_op = train_plan.host.preprocess[0]
+    # Seeded replay swaps in the per-file decoder and runs the training geometry
+    # deterministically, so the train plan's augment ops move into preprocess.
+    select_op, _, validate_op = train_plan.host.preprocess
+    _, *targets_ops = train_plan.host.augment
+    # Positional unpacking alone would accept a same-length reorder of the train plan.
     assert isinstance(select_op, SelectInputKeys)
-    preprocess_ops: list[HostTransform] = [
-        select_op,
-        view_transform.decode_op,
-        ValidateDenseSample(
-            class_values=geometry_config.class_values,
-            ignore_value=geometry_config.ignore_value,
-            keep_original_mask=spec.keep_original_mask,
-        ),
-        view_transform.geometry_op,
-    ]
-    if spec.emit_semantic_targets:
-        preprocess_ops.append(
-            SemanticTargetsTransform(
-                class_values=geometry_config.class_values,
-                ignore_value=geometry_config.ignore_value,
-            )
-        )
-
-    seeded_plan = PipelinePlan(
-        host=HostStage(
-            preprocess=tuple(preprocess_ops),
+    assert isinstance(validate_op, ValidateDenseSample)
+    assert all(isinstance(op, SemanticTargetsTransform) for op in targets_ops)
+    seeded_plan = replace(
+        train_plan,
+        host=replace(
+            train_plan.host,
+            preprocess=(
+                select_op,
+                view_transform.decode_op,
+                validate_op,
+                view_transform.geometry_op,
+                *targets_ops,
+            ),
             augment=(),
-            required_input_keys=train_plan.host.required_input_keys,
+            op_index_offset=0,
         ),
         device=device_stage,
-        host_schema=train_plan.host_schema,
-        device_schema=train_plan.device_schema,
         num_repeats=1,
-        supported_cutpoints=train_plan.supported_cutpoints,
         view_descriptors=(),
-        layout=train_plan.layout,
     )
     bundle, *_ = _build_bundle(
         source,

@@ -335,7 +335,7 @@ class VisionCorruptionStackTransform:
             "image_key": self.image_key,
             "depth_key": self.depth_key,
             "region_key": self.region_key,
-            "horizon": _horizon_config(self.horizon),
+            "horizon": None if self.horizon is None else self.horizon.to_dict(),
         }
 
     def __call__(
@@ -366,10 +366,6 @@ class VisionCorruptionStackTransform:
             region=region,
         )
         return sample | {self.image_key: result.image}
-
-
-def _horizon_config(horizon: Horizon | None) -> dict[str, float | None] | None:
-    return None if horizon is None else horizon.to_dict()
 
 
 def _strength_descriptor(name: str, version: str) -> CorruptionDescriptor:

@@ -325,9 +325,7 @@ def _gaussian_blur_9x9_hwc(
     for tap in range(1, 2 * radius + 1):
         vertical = vertical + kernel[tap] * padded_y[tap : tap + h, :, :]
 
-    if padding == "REFLECT":
-        padded_x = vertical[:, x_idx, :]
-    elif padding == "SYMMETRIC":
+    if padding in ("REFLECT", "SYMMETRIC"):
         padded_x = vertical[:, x_idx, :]
     else:
         padded_x = jnp.pad(

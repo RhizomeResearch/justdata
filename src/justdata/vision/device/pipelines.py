@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, get_args
 
 from justdata.core.protocols import DeviceOp, PipelineMode
-from justdata.core.specs import get_config_field as _get_subattr
+from justdata.core.specs import get_config_field
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
 from justdata.vision.device.mixing import (
@@ -43,11 +43,11 @@ def _resolve_field(spec: Any, override: Any, attr: str, default: Any) -> Any:
 def _has_active_color_jitter(cj: Any) -> bool:
     if cj is None:
         return False
-    prob = float(_get_subattr(cj, "probability", 1.0))
+    prob = float(get_config_field(cj, "probability", 1.0))
     if prob <= 0.0:
         return False
     return any(
-        float(_get_subattr(cj, attr, 0.0)) > 0.0
+        float(get_config_field(cj, attr, 0.0)) > 0.0
         for attr in ("brightness", "contrast", "saturation", "hue")
     )
 
@@ -62,16 +62,16 @@ def _append_photometric_or_jitter(
     image_pad_value: tuple[float, ...] | float | None = None,
 ) -> None:
     if photometric is not None:
-        photo_prob = float(_get_subattr(photometric, "probability", 0.5))
+        photo_prob = float(get_config_field(photometric, "probability", 0.5))
         if photo_prob > 0.0:
             ops.append(
                 PhotometricDistortionOp(
                     brightness=float(
-                        _get_subattr(photometric, "brightness", 32.0 / 255.0)
+                        get_config_field(photometric, "brightness", 32.0 / 255.0)
                     ),
-                    contrast=float(_get_subattr(photometric, "contrast", 0.5)),
-                    saturation=float(_get_subattr(photometric, "saturation", 0.5)),
-                    hue=float(_get_subattr(photometric, "hue", 0.05)),
+                    contrast=float(get_config_field(photometric, "contrast", 0.5)),
+                    saturation=float(get_config_field(photometric, "saturation", 0.5)),
+                    hue=float(get_config_field(photometric, "hue", 0.05)),
                     probability=photo_prob,
                     image_pad_mode=image_pad_mode,
                     image_pad_value=image_pad_value,
@@ -80,11 +80,11 @@ def _append_photometric_or_jitter(
     if allow_color_jitter and _has_active_color_jitter(color_jitter):
         ops.append(
             ColorJitterOp(
-                brightness=float(_get_subattr(color_jitter, "brightness", 0.0)),
-                contrast=float(_get_subattr(color_jitter, "contrast", 0.0)),
-                saturation=float(_get_subattr(color_jitter, "saturation", 0.0)),
-                hue=float(_get_subattr(color_jitter, "hue", 0.0)),
-                probability=float(_get_subattr(color_jitter, "probability", 1.0)),
+                brightness=float(get_config_field(color_jitter, "brightness", 0.0)),
+                contrast=float(get_config_field(color_jitter, "contrast", 0.0)),
+                saturation=float(get_config_field(color_jitter, "saturation", 0.0)),
+                hue=float(get_config_field(color_jitter, "hue", 0.0)),
+                probability=float(get_config_field(color_jitter, "probability", 1.0)),
             )
         )
 
@@ -369,11 +369,11 @@ def build_dinov2_device_stage(
     if mode == "train":
         ops.append(
             DINOv2PhotometricOp(
-                brightness=float(_get_subattr(eff_cj, "brightness", 0.4)),
-                contrast=float(_get_subattr(eff_cj, "contrast", 0.4)),
-                saturation=float(_get_subattr(eff_cj, "saturation", 0.2)),
-                hue=float(_get_subattr(eff_cj, "hue", 0.1)),
-                color_jitter_prob=float(_get_subattr(eff_cj, "probability", 0.8)),
+                brightness=float(get_config_field(eff_cj, "brightness", 0.4)),
+                contrast=float(get_config_field(eff_cj, "contrast", 0.4)),
+                saturation=float(get_config_field(eff_cj, "saturation", 0.2)),
+                hue=float(get_config_field(eff_cj, "hue", 0.1)),
+                color_jitter_prob=float(get_config_field(eff_cj, "probability", 0.8)),
                 grayscale_prob=eff_gray_prob,
                 global_blur_probs=eff_g_blur,
                 local_blur_prob=eff_l_blur,
@@ -439,12 +439,12 @@ def _build_dense_device_stage_common(
 
     use_geom = recorded_geometry and eff_geometry is not None
     default_pad_mode: PadMode = (
-        _get_subattr(eff_geometry, "image_pad_mode", "CONSTANT")
+        get_config_field(eff_geometry, "image_pad_mode", "CONSTANT")
         if use_geom
         else "CONSTANT"
     )
     default_pad_value = (
-        _get_subattr(eff_geometry, "image_pad_value", None) if use_geom else None
+        get_config_field(eff_geometry, "image_pad_value", None) if use_geom else None
     )
     eff_pad_mode: PadMode = (
         image_pad_mode if image_pad_mode is not _UNSET else default_pad_mode
@@ -465,7 +465,6 @@ def _build_dense_device_stage_common(
             ops,
             photometric=eff_photometric,
             color_jitter=eff_color_jitter,
-            allow_color_jitter=(eff_photometric is None),
             image_pad_mode=eff_pad_mode,
             image_pad_value=eff_pad_value,
         )
@@ -530,7 +529,7 @@ def build_segmentation_device_stage(
         if max_targets is not _UNSET:
             eff_max_targets = max_targets
         else:
-            class_values = _get_subattr(eff_geometry, "class_values", None)
+            class_values = get_config_field(eff_geometry, "class_values", None)
             eff_max_targets = len(class_values) if class_values is not None else None
         if eff_max_targets is None:
             raise ValueError(

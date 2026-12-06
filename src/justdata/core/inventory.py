@@ -1056,7 +1056,7 @@ def open_inventory(
         raise
     except Exception as exc:
         _fail(
-            report if isinstance(report, dict) else {},
+            report,
             "invalid_snapshot",
             str(exc),
             cause=exc,

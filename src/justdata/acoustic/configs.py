@@ -701,6 +701,12 @@ class AudioPreprocessConfig(_SerializableConfig):
         )
         if self.clip_value is not None and self.clip_value <= 0:
             raise ValueError("clip_value must be positive when set")
+        if self.cache_after_resample is not True:
+            raise ValueError(
+                "cache_after_resample must be True; it is a hash-only field "
+                "(caching is controlled by CachePolicy) kept so preset hashes stay "
+                f"stable; got {self.cache_after_resample!r}"
+            )
         return self
 
 

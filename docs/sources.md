@@ -31,9 +31,10 @@ on first use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 ¹ `[tfds-audio]` for datasets with `Audio` features; see [`from_tfds`](#from_tfds).
 
-URIs name **catalog datasets only**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
+URIs name **catalog datasets**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
 `zenodo:`, `wilds:` (after `import justdata.vision`), and `dcase2025:` / `dcase2025_task1` (after
-`import justdata.acoustic`). There are no local-path URIs and no column query options; the pre-2.0 `hf_audio:` and
+`import justdata.acoustic`). Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no
+local-path URIs (`folder:`, `manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and
 `local_audio:` prefixes are gone and raise `ValueError` pointing here. Use the Python builders for local data and for
 column renames.
 
@@ -345,9 +346,11 @@ justdata has no cloud SDK dependency; train from local disk:
    shard (or as TFDS ArrayRecord splits).
 1. Copy shards once to local NVMe (`gcloud storage cp`, `aws s3 cp`) and open them with `from_arrow(...)`.
    Alternatively, mount the bucket (`gcsfuse`, Mountpoint for S3), open it with `from_arrow(..., mmap=False)` (never
-   `mmap=True` on FUSE), and run one `num_workers=1` staging pass into a local `CachePolicy(path=...)` or
-   `admit_inventory(..., snapshot_dir=...)`.
-1. Train with `num_workers=4` from the local copy.
+   `mmap=True` on FUSE), and run one staging `load(...)` with `LoaderOptions(num_workers=1, ...)` and
+   `cache=CachePolicy(path=<local dir>, max_bytes=..., max_examples=...)`, which materializes the cache eagerly.
+1. Train with `num_workers=4` from the local copy, or repeat the same `load(...)` with the same source and
+   `CachePolicy`: worker count is not part of the cache fingerprint, so it hits the cache and workers read the local
+   Arrow store.
 
 `CachePolicy.path`, `MetadataSidecar.path`, and `admit_inventory(snapshot_dir=...)` must be local paths: they publish
 through file locks and atomic renames, which FUSE mounts do not support reliably.

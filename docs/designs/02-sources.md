@@ -73,8 +73,8 @@ layer:
 - **Unified Hugging Face and generalized TFDS catalogs:** Replace `hf:` + `hf_audio:` with one `from_hf` / `hf:` backend
   and generalize `from_tfds` / `tfds:` as the sole lazy `tensorflow_datasets` module with Python 3.13 `array-record`
   support.
-- **Catalog-only URIs and unified traversal with zero shims:** Restrict URIs to split-indexed catalogs, route all
-  combinator walks through one core helper, and delete legacy modality source modules without compatibility shims.
+- **Catalog-only URIs and unified traversal with zero shims:** Restrict generic URIs to split-indexed catalogs, route
+  all combinator walks through one core helper, and delete legacy modality source modules without compatibility shims.
 - **Ergonomics, observability, and startup efficiency:** Make `split` optional for `RecordSource`s across loader
   entrypoints, validate required host inputs upfront, resolve shared source setup once across corruption sweeps, and
   keep `PipelineBundle` at zero open OS FDs at rest.
@@ -175,9 +175,13 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 - **Given:** A team stores sharded uncompressed Arrow IPC files (with an ID/label scalar column and moderate batch
   counts) or TFDS ArrayRecord splits in GCS or Amazon S3, with local NVMe scratch on the training host.
 - **When:** The user copies shards once to local NVMe (`gcloud storage cp` / `aws s3 cp`)—or mounts the bucket with
-  `gcsfuse` / Mountpoint for S3, opens with `from_arrow(..., mmap=False)` (or `tfds:`), and runs a one-time
-  `num_workers=1` staging pass via `admit_inventory(..., snapshot_dir=local_nvme_path)` or
-  `CachePolicy(local_nvme_path, ...)`—then trains at `num_workers=4` from local NVMe.
+  `gcsfuse` / Mountpoint for S3, opens with `from_arrow(..., mmap=False)` (or `tfds:`), and runs a one-time staging pass
+  `load(..., loader_options=LoaderOptions(..., num_workers=1), cache=CachePolicy(local_nvme_path, ...))`, which eagerly
+  materializes the cache at the resolved cutpoint ([`_materialize_cache`](../../src/justdata/jax/loader.py):
+  [`materialize_host_cache`](../../src/justdata/core/cache.py) for host cutpoints,
+  [`materialize_device_cache`](../../src/justdata/jax/etl.py) for `device_frontend`)—then trains at `num_workers=4` from
+  local NVMe (over the copy, or over the same source and `CachePolicy`, whose fingerprint excludes worker count, so
+  workers read the local cache store).
 - **Then:** Startup computes a portable `mtime_ns`-free digest with no per-record HTTP HEAD requests; staging writes
   strictly to local NVMe (never FUSE mounts); and training runs global Feistel shuffling, multi-worker `mmap` reading,
   background H2D prefetching, and `jax.jit`.
@@ -670,11 +674,21 @@ flowchart TD
   per-record `(H, W)` metadata, plus one worker preflight) and builds each bucket's bundle from that shared setup over
   an `IndexedRecordSource` subset, recording the caller's source and an `eval_bucket_digest` in
   `ExecutedConfig["source"]`.
-- **Catalog-only URI registration:** `justdata.sources.uris.register_builtin_uri_loaders()` registers `hf:` and `tfds:`
-  idempotently without importing optional libraries and is invoked from `justdata.sources.__init__`,
+- **Catalog-only generic URI registration:** `justdata.sources.uris.register_builtin_uri_loaders()` registers `hf:` and
+  `tfds:` idempotently without importing optional libraries and is invoked from `justdata.sources.__init__`,
   `justdata.vision.datasets`, `justdata.acoustic.datasets`, and `justdata.jax.loader._resolve_sources()`, preserving
-  JAX-free eager registration on modality import. Unrecognized or removed prefixes (`hf_audio:`, `local_audio:`) raise
-  `ValueError` listing active catalog prefixes and directing local files to `justdata.sources` Python builders.
+  JAX-free eager registration on modality import. The generic layer registers no local-path prefix, so `folder:`,
+  `manifest:`, `arrow:`, and other unregistered or removed prefixes (`hf_audio:`, `local_audio:`) raise `ValueError`
+  from [`get_source_loader`](../../src/justdata/core/sources.py) listing active prefixes and directing local files to
+  `justdata.sources` Python builders. Modality domain adapters register their own dataset loaders:
+  [`justdata.vision.datasets`](../../src/justdata/vision/datasets.py) registers the `zenodo:` and `wilds:` catalogs, and
+  [`justdata.acoustic.datasets`](../../src/justdata/acoustic/datasets.py) registers `dcase2025:` and the bare
+  `dcase2025_task1` name. `dcase2025:<path>` is the single local-path URI: it names a DCASE manifest file or directory
+  (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`;
+  [`_resolve_manifest_path`](../../src/justdata/acoustic/host/sources/dcase2025.py)). It stays a domain loader rather
+  than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir` fallback and yields
+  `DCASE2025RecordSource` nodes whose `dcase2025` source labels and `dcase2025_task1` descriptors feed the
+  `SplitLeakageError` guard below.
 - **Domain adapter rebasing & cached split-leakage guard:**
   - `zenodo.py` keeps all archive security guards and composes folder scanning over
     `from_folder(..., layout="class_folders", extensions=sorted(_IMAGE_EXTENSIONS))` while preserving direct
@@ -694,14 +708,14 @@ flowchart TD
     DCASE split.
 - **Cloud staging & observability:** `CachePolicy.path`, `MetadataSidecar.path`, and `admit_inventory(snapshot_dir=...)`
   require local storage (e.g., NVMe), never FUSE mounts; this is a documented requirement, not a runtime filesystem
-  check. `iter_canonical_records` stays at `B = 1` in v2.0.0; GCS/S3 workflows use one-time NVMe copies or
-  `num_workers=1` warmup over `mmap=False` mounts. `ExecutedConfig["source"]` records the keys listed in Section 2,
-  including `provenance`, `source_digest`, and recursive `descriptors`; `PipelineBundle.describe()` renders `[Source]`;
-  and `HostWorkerError` wraps source read failures (`stage="source_getitem"`), whose message carries the shard path,
-  shard index, and local row index from the source's own error. `HostWorkerError.path` comes from the top-level source's
-  `path` attribute only, so it is `None` for sharded and composed sources. Source read failures carry no sample, so
-  `HostWorkerError.record_id` is the row index in the iterated source (the filtered `IndexedRecordSource` when a
-  `pre_filter` is set), not an `example_id`.
+  check. `iter_canonical_records` stays at `B = 1` in v2.0.0; GCS/S3 workflows use one-time NVMe copies or a
+  `num_workers=1` `CachePolicy` warmup over `mmap=False` mounts. `ExecutedConfig["source"]` records the keys listed in
+  Section 2, including `provenance`, `source_digest`, and recursive `descriptors`; `PipelineBundle.describe()` renders
+  `[Source]`; and `HostWorkerError` wraps source read failures (`stage="source_getitem"`), whose message carries the
+  shard path, shard index, and local row index from the source's own error. `HostWorkerError.path` comes from the
+  top-level source's `path` attribute only, so it is `None` for sharded and composed sources. Source read failures carry
+  no sample, so `HostWorkerError.record_id` is the row index in the iterated source (the filtered `IndexedRecordSource`
+  when a `pre_filter` is set), not an `example_id`.
 
 ### 7. Packaging and Verification Contract
 
@@ -756,8 +770,9 @@ flowchart TD
   heuristics break across dataset suffix conventions and risk silent misalignment; local-path URIs collide with
   `?`/`&`/`#`/`=`/Windows colons.
 - **Reason for Rejection:** `from_arrow`, `from_arrow_table(pq.read_table(...))`, `[hf]` Parquet caching, `tfds:` +
-  `wrap(...)`, explicit `from_records`/`from_columns`/`from_manifest`, and catalog-only URIs cover these workflows
-  without format bloat or fragile string DSLs.
+  `wrap(...)`, explicit `from_records`/`from_columns`/`from_manifest`, and catalog-only generic URIs cover these
+  workflows without format bloat or fragile string DSLs; the only local-path URI is the domain-specific
+  `dcase2025:<path>` manifest loader (Section 6).
 
 ### Alternative 4: Allowing PyTorch `Dataset` execution inside spawned Grain workers (silently or via `allow_worker_torch`)
 
@@ -836,7 +851,7 @@ flowchart TD
 | Risk / Limit                                                                                    | Impact                                                                                                                                                                                                 | Mitigation                                                                                                                                                                                                      |
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | In-place file/shard edits preserving size/footer (`stat_assets=False`)                          | Stale cache or replay reuse after in-place asset overwrite.                                                                                                                                            | Document `stat_assets=True` for mutable trees and `admit_inventory()` for SHA-256 content pinning.                                                                                                              |
-| Caller forgets to bump `fingerprint` on `wrap` / `from_arrow_table`                             | Stale cache/replay reuse after editing in-memory data or `adapter`.                                                                                                                                    | Record `provenance: "user_fingerprint"` in `ExecutedConfig` and warn in cache/replay errors.                                                                                                                    |
+| Caller forgets to bump `fingerprint` on `wrap` / `from_arrow_table`                             | Stale cache/replay reuse after editing in-memory data or `adapter`.                                                                                                                                    | Record `provenance: "user_fingerprint"` in `ExecutedConfig`; [`docs/sources.md`](../sources.md) and builder docstrings require bumping it. No runtime check: a stale `fingerprint` reuses caches/replays.       |
 | Placing cache, sidecar, or inventory outputs on FUSE mounts                                     | Atomic `filelock` / `os.replace` publishing fails or corrupts outputs.                                                                                                                                 | Require local NVMe output directories in Section 6 and `docs/sources.md`.                                                                                                                                       |
 | `mmap=True`, compressed shards, or scalar-free `mmap=False` shards on FUSE                      | Remote `mmap` page faults/`SIGBUS`; compressed IPC amplifies random I/O; scalar-free `mmap=False` open reads batch rows via full batch load.                                                           | Document `mmap=False` on remote mounts, uncompressed IPC with `1–8` batches/shard and an ID/label scalar column, and local NVMe staging for multi-epoch training.                                               |
 | Large in-memory active sources (`num_workers > 0`), preflight memo RAM, and lazy worker imports | Spawned workers duplicate in-memory buffers (`(1 + num_workers) * nbytes`); Pickler memo uses `O(#objects)` RAM once; lazy `import torch` runs once in workers.                                        | Uniform post-cache Protocol 5 preflight warns above `256 MiB` (guiding to `from_arrow` / `num_workers=0`); post-read/transform worker guards abort on record 0.                                                 |

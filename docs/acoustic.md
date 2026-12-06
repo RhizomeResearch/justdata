@@ -545,13 +545,15 @@ for a sequence. It supports two domains:
 - `corruption_domain="spectrogram"`: requires `loader_options.mode == "eval"`, `topology.process_count == 1`, and
   exactly one of `cache: CachePolicy` or `cache_dir: str | os.PathLike[str]` (defaulting `cache_dir` to a 32 GiB /
   1M-example `CachePolicy` at `Path(cache_dir) / "spectrogram_base"`); a caller `cache` must use `cutpoint="auto"`
-  (`ValueError` otherwise) because the base always stores the full deterministic eval output. It materializes the full
-  deterministic eval `DeviceStage` once via `justdata.jax.etl`, applies host NumPy `apply_audio_corruption` to the
-  spectrogram feature key, and attaches an empty `DeviceStage(())` to each returned `PipelineBundle`. Before
-  materializing, it raises `ValueError` when the compiled eval device schema lacks the feature key or when a
-  corruption's `corruption_max_input_rank` (exported by `justdata.acoustic.host.corruptions`) is below the per-example
-  feature rank: `identity`, `clipping`, `dynamic_range_compression`, `codec_compression`, and `additive_white_noise`
-  accept any rank, while the other 13 built-ins accept only `[T]` or `[T, C]`, as does any operator registered without
+  (`ValueError` otherwise) because the base always stores the full deterministic eval output. As with `load()`, the base
+  cache path's parent directory (`cache_dir` itself when `cache_dir` is given) must already exist, or the build raises
+  `CacheError("invalid_path")`; no directory is created. It materializes the full deterministic eval `DeviceStage` once
+  via `justdata.jax.etl`, applies host NumPy `apply_audio_corruption` to the spectrogram feature key, and attaches an
+  empty `DeviceStage(())` to each returned `PipelineBundle`. Before materializing, it raises `ValueError` when the
+  compiled eval device schema lacks the feature key or when a corruption's `corruption_max_input_rank` (exported by
+  `justdata.acoustic.host.corruptions`) is below the per-example feature rank: `identity`, `clipping`,
+  `dynamic_range_compression`, `codec_compression`, and `additive_white_noise` accept any rank, while the other 13
+  built-ins accept only `[T]` or `[T, C]`, as does any operator registered without
   `register_audio_corruption(..., max_input_rank=...)` (default `2`), so they reject rank-3 features such as `bcft` and
   `btfc` layouts.
 

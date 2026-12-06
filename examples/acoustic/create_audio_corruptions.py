@@ -34,6 +34,10 @@ def main() -> None:
         help="Required cache directory when --domain=spectrogram.",
     )
     args = parser.parse_args()
+    if args.cache_dir is not None:
+        # The library never creates cache parents (a typo must not silently
+        # build a cache in a new tree); this CLI owns its --cache-dir.
+        args.cache_dir.mkdir(parents=True, exist_ok=True)
 
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
     corruption_types = ["additive_white_noise", "clipping"]

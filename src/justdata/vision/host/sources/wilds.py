@@ -28,6 +28,7 @@ from justdata.core.sources import (
     strip_uri_prefix,
 )
 from justdata.vision.host.decode import (
+    _resolve_limits,
     decode_rgb_file,
     decode_rgb_payload,
     validate_image_dimensions,
@@ -551,6 +552,9 @@ class WILDSVisionRecordSource:
             raise ValueError(
                 "WILDSVisionRecordSource requires exactly one of image_paths or images."
             )
+        # Fail at construction, not on the first read inside a worker. In-memory
+        # arrays never reach decode, so this is their only max_bytes check.
+        _resolve_limits(max_bytes, max_dim, max_pixels)
         self._dataset_name = str(dataset_name)
         self._split = str(split)
         self._split_scheme = str(split_scheme)

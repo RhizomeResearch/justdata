@@ -14,7 +14,7 @@ from justdata.acoustic.corruptions import (
     register_audio_corruption,
 )
 from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
-from justdata.core.cache import CachePolicy
+from justdata.core.cache import CacheError, CachePolicy
 from justdata.core.engine import HostWorkerError
 from justdata.core.metadata import MetadataSidecar
 from justdata.core.protocols import ArraySpec, BatchSchema, get_source_provenance
@@ -454,6 +454,33 @@ def test_spectrogram_corruptions_reject_explicit_cache_cutpoint(tmp_path, cutpoi
     assert not cache_path.exists()
 
 
+@pytest.mark.parametrize("cache_arg", ["cache", "cache_dir"])
+def test_spectrogram_corruption_missing_cache_parent_raises_invalid_path(
+    tmp_path, cache_arg
+):
+    missing_parent = tmp_path / "missing"
+    cache_kwargs: dict[str, Any] = (
+        {"cache": CachePolicy(missing_parent / "c", max_bytes=10**7, max_examples=100)}
+        if cache_arg == "cache"
+        else {"cache_dir": missing_parent}
+    )
+    spec = _CountingFrontendSpec(scale=2.0, time_dim=32)
+
+    with pytest.raises(CacheError) as exc_info:
+        create_audio_corruption_datasets(
+            _base_source(2),
+            spec,
+            corruption_types="clipping",
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            **cache_kwargs,
+        )
+    assert exc_info.value.code == "invalid_path"
+    assert len(spec.calls) == 0
+    assert not missing_parent.exists()
+
+
 @pytest.mark.parametrize("feature_shape", [(None, 1, 4, 32), (None, 32, 4, 1, 1)])
 def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_frontend(
     tmp_path, feature_shape
@@ -756,6 +783,7 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         assert reloaded.view_records[(0, view_v1)]["version"] == "1.0.0"
 
         # Spectrogram domain honors corruption_versions too.
+        (tmp_path / "spec_cache").mkdir()
         spec_v1 = create_audio_corruption_datasets(
             source,
             _CountingFrontendSpec(scale=3.0, time_dim=32),

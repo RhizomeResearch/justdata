@@ -13,7 +13,9 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
 - `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
   URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
   `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
-  `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits).
+  `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits). Its constructor validates
+  `max_bytes`/`max_dim`/`max_pixels` overrides eagerly via `justdata.vision.host.decode._resolve_limits` (`ValueError`
+  outside `[1, cap]`), so bad caps fail in the main process rather than on a worker's first read.
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
   verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
   scanning each split via `justdata.sources.from_folder(layout="class_folders")` against the archive-wide vocabulary.

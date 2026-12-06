@@ -366,7 +366,6 @@ def _open_or_build_spectrogram_base(
     from justdata.core.cache import (
         compute_cache_fingerprint,
         describe_upstream_host_plan,
-        open_cached_store,
     )
     from justdata.jax.etl import materialize_device_cache
     from justdata.jax.loader import _merge_backend_versions
@@ -387,11 +386,9 @@ def _open_or_build_spectrogram_base(
         froze_stochastic=False,
     )
 
-    existing = open_cached_store(policy, expected_fingerprint=fingerprint)
-    if existing is not None:
-        return existing
-
-    Path(policy.path).absolute().parent.mkdir(parents=True, exist_ok=True)
+    # materialize_device_cache reuses a matching store first and otherwise applies
+    # the shared cache contract, including CacheError("invalid_path") for a missing
+    # parent directory, so this entry point must not create directories itself.
     return materialize_device_cache(
         setup.active_source,
         base_plan,

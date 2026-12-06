@@ -24,7 +24,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     and require one of `waveform`, `audio`, or `path`.
   - Core config dataclasses `[configs.py:AudioPreprocessConfig]`, `[configs.py:SegmentStrategyConfig]`,
     `[configs.py:STFTConfig]`, `[configs.py:MelConfig]`, `[configs.py:LogCompressionConfig]`,
-    `[configs.py:FeatureNormConfig]`, `[configs.py:FrontendConfig]`, `[configs.py:LabelTransformConfig]`.
+    `[configs.py:FeatureNormConfig]`, `[configs.py:FrontendConfig]`, `[configs.py:LabelTransformConfig]`. Hash-only
+    fixed-value fields (e.g. `AudioPreprocessConfig.cache_after_resample`, which must stay `True`) raise `ValueError`
+    when set otherwise so they cannot silently change `preset_hash()`.
   - Augmentation config dataclasses `[configs.py:RandomGainConfig]`, `[configs.py:RandomTimeShiftConfig]`,
     `[configs.py:AdditiveNoiseConfig]`, `[configs.py:RandomClippingConfig]`,
     `[configs.py:DynamicRangeCompressionConfig]`, `[configs.py:RIRConvolutionConfig]`,
@@ -94,9 +96,11 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`,
     raises `CacheError("unverified_source_provenance")` for sources without a digest, validates per-example spectrogram
     rank against `corruption_max_input_rank` before materialization, materializes the deterministic eval `DeviceStage`
-    once via `justdata.jax.etl.materialize_device_cache`, and wraps the resulting `CorruptedSpectrogramSpec` with an
-    empty `DeviceStage(())`. Bundles built over that feature cache carry the raw source's lineage (names, splits,
-    descriptors, `pre_filter`), so `compute_feature_stats` still raises `SplitLeakageError` on DCASE test splits.
+    once via `justdata.jax.etl.materialize_device_cache` (reusing a matching store first, and raising
+    `CacheError("invalid_path")` without creating directories when the cache parent is missing), and wraps the resulting
+    `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`. Bundles built over that feature cache carry the raw
+    source's lineage (names, splits, descriptors, `pre_filter`), so `compute_feature_stats` still raises
+    `SplitLeakageError` on DCASE test splits.
 
 ## Side Effects
 

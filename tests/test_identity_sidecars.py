@@ -132,6 +132,24 @@ def test_worker_row_id_matches_sidecar_row_id(metadata: dict) -> None:
     assert derive_row_id(metadata, global_record_index=99) == sidecar_row_id
 
 
+# The sidecar rejects ``row_id`` as a reserved key, so explicit row IDs are
+# checked against the spec directly rather than against a sidecar key.
+@pytest.mark.parametrize(
+    ("row_id", "expected"),
+    [
+        (7, 7),
+        (np.int64(7), 7),
+        (np.array(7), 7),
+        (np.bool_(True), 99),
+        (True, 99),
+    ],
+)
+def test_derive_row_id_normalizes_explicit_row_id(
+    row_id: object, expected: int
+) -> None:
+    assert derive_row_id({"row_id": row_id}, global_record_index=99) == expected
+
+
 def test_complete_mapping_rejects_conflicts_and_hash_collisions() -> None:
     record = {"example_id": "a", "coverage": "full", "source_group": "g"}
     sidecar = MetadataSidecar.from_metadata([record, record])

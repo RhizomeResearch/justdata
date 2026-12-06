@@ -133,7 +133,7 @@ def derive_row_id(
 ) -> int:
     """Derive a stable int64 row ID from record metadata, falling back to ``global_record_index``."""
     if isinstance(raw_metadata, Mapping):
-        existing = raw_metadata.get("row_id")
+        existing = python_value(raw_metadata.get("row_id"))
         if isinstance(existing, Integral) and not isinstance(existing, bool):
             return int(existing)
         composite = _composite_identity_hash(raw_metadata)

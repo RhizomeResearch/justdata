@@ -175,9 +175,16 @@ def test_feature_norm_config_rejects_path_statistics(mean, std):
 def test_preprocess_resampler_defaults_to_soxr_and_rejects_tensorflow():
     cfg = AudioPreprocessConfig(target_sample_rate=16000)
     assert cfg.resampler == "soxr"
+    assert cfg.cache_after_resample is True
 
     with pytest.raises(ValueError, match="resampler"):
         AudioPreprocessConfig(target_sample_rate=16000, resampler="tensorflow")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [False, 1, None], ids=["false", "int", "none"])
+def test_preprocess_rejects_cache_after_resample_other_than_true(value):
+    with pytest.raises(ValueError, match="cache_after_resample must be True"):
+        AudioPreprocessConfig(target_sample_rate=16000, cache_after_resample=value)
 
 
 def test_mel_filterbank_impl_accepts_slaney_and_rejects_librosa():

@@ -72,11 +72,12 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
   `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
   `[metadata.py:SidecarPolicy]`, `[metadata.py:RESERVED_METADATA_KEYS]` — Metadata projection (`full`, `numeric_only`,
-  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation (`derive_row_id` and the sidecar
-  share `[metadata.py:_composite_identity_hash]` over `python_value`-normalized `dataset`/`split`/`clip_id`, so worker
-  and sidecar `row_id`s agree), and main-process JSONL sidecar tracking (`record_metadata`, `record_batch`,
-  `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`; `record_batch` cleans and
-  keys `view_metadata` once per batch, at the first valid row).
+  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation (`derive_row_id` normalizes an
+  explicit `row_id` through `python_value` before its integer check; `derive_row_id` and the sidecar share
+  `[metadata.py:_composite_identity_hash]` over `python_value`-normalized `dataset`/`split`/`clip_id`, so worker and
+  sidecar `row_id`s agree), and main-process JSONL sidecar tracking (`record_metadata`, `record_batch`, `from_metadata`,
+  `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`; `record_batch` cleans and keys
+  `view_metadata` once per batch, at the first valid row).
 - `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,

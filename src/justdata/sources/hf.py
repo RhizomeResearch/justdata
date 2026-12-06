@@ -210,14 +210,23 @@ class HFRecordSource:
         selected: dict[str, pa.ChunkedArray] = {
             name: table.column(sources[name]) for name in requested if name in sources
         }
+        # Kept apart from ``selected``: user targets may take any non-reserved name.
+        helpers: dict[str, pa.ChunkedArray] = {}
         if _EXAMPLE_ID in requested and self._has_example_id:
-            selected["__example_id"] = table.column(_EXAMPLE_ID)
+            helpers[_EXAMPLE_ID] = table.column(_EXAMPLE_ID)
         if _FILENAME in requested and self._media_column is not None:
             # Project the struct's path child first so batches never touch media bytes.
-            selected["__path"] = pc.struct_field(
+            helpers[_FILENAME] = pc.struct_field(
                 table.column(self._media_column), "path"
             )
-        narrow = pa.table(selected) if selected else None
+        position = {name: i for i, name in enumerate(selected)}
+        helper_position = {name: len(selected) + i for i, name in enumerate(helpers)}
+        narrow_columns = [*selected.values(), *helpers.values()]
+        narrow = (
+            pa.table(narrow_columns, names=[str(i) for i in range(len(narrow_columns))])
+            if narrow_columns
+            else None
+        )
         indices = self._indices()
         for start in range(0, self._length, _METADATA_CHUNK_ROWS):
             count = min(_METADATA_CHUNK_ROWS, self._length - start)
@@ -236,14 +245,14 @@ class HFRecordSource:
                     arrays.append(constant_string_column(self._split, count))
                 elif name == _EXAMPLE_ID:
                     ids = (
-                        part.column("__example_id").combine_chunks()
+                        part.column(helper_position[_EXAMPLE_ID]).combine_chunks()
                         if part is not None and self._has_example_id
                         else None
                     )
                     arrays.append(example_id_column(start, count, ids))
                 elif name == _FILENAME and name not in sources:
                     assert part is not None
-                    paths = part.column("__path").combine_chunks()
+                    paths = part.column(helper_position[_FILENAME]).combine_chunks()
                     arrays.append(
                         pc.fill_null(
                             pc.replace_substring_regex(paths, r"^.*[/\\]", ""), ""
@@ -253,7 +262,8 @@ class HFRecordSource:
                     assert part is not None
                     arrays.append(
                         metadata_batch_column(
-                            part.column(name).combine_chunks(), name=sources[name]
+                            part.column(position[name]).combine_chunks(),
+                            name=sources[name],
                         )
                     )
             if arrays:

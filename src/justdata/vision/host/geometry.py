@@ -1489,7 +1489,9 @@ def dense_views_from_files(
             raise ValueError(
                 f"seeds length ({len(seed_list)}) must match image_paths length ({len(source)})"
             )
-        record_seeds = tuple(_normalize_seed_pair(s) for s in seed_list)
+        # Raw seeds: DenseGeometryTransform normalizes them, and normalizing twice
+        # rejects int seeds and masked negative words.
+        record_seeds = tuple(seed_list)
 
     geometry_op = DenseGeometryTransform(
         config=config,

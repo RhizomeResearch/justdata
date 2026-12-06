@@ -98,6 +98,11 @@ def _digest_path(path: Any, root: str) -> Any:
     return path
 
 
+def _require_unique_column_names(names: Sequence[str]) -> None:
+    if len(set(names)) != len(names):
+        raise ValueError(f"Table column names must be unique; got {list(names)}.")
+
+
 def _stat_entry(path: str, root: str | None) -> list[Any]:
     if root is not None:
         try:
@@ -143,8 +148,7 @@ class TabularRecordSource:
             )
         validate_literal(kind, TabularSourceKind, name="kind")
         names = list(table.schema.names)
-        if len(set(names)) != len(names):
-            raise ValueError(f"Table column names must be unique; got {names}.")
+        _require_unique_column_names(names)
         if METADATA_KEY in names:
             raise ValueError(
                 "A 'metadata' column would be overwritten by source metadata; rename it "
@@ -381,6 +385,8 @@ def _make_leaf(
     fingerprint: str | None = None,
     payload_columns: Sequence[str] | None = None,
 ) -> TabularRecordSource:
+    # Name lookups below are ambiguous on duplicate columns, so reject them first.
+    _require_unique_column_names(table.schema.names)
     pairs = resolve_metadata_columns(
         table.schema,
         metadata_columns,
@@ -786,7 +792,9 @@ def _read_jsonl(path: Path, pinned: set[str]) -> pa.Table:
 
 def _read_delimited(path: Path, fmt: ManifestFormat, pinned: set[str]) -> pa.Table:
     delimiter = "\t" if fmt == "tsv" else ","
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    # pyarrow.csv drops a leading UTF-8 BOM from the first column name; utf-8-sig
+    # matches it so the pinned-string lookup sees the same header names.
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
         header = next(csv.reader(handle, delimiter=delimiter), None)
     if not header:
         raise ValueError(f"Manifest {os.fspath(path)!r} has no header row.")
@@ -1044,7 +1052,9 @@ def from_manifest(
         split=split_label,
         metadata_columns=metadata_columns,
         path_columns=resolved_paths,
-        stat_root=os.fspath(base),
+        # PathGuard normalizes cells with abspath; a root keeping ".." segments would
+        # never prefix them and stat entries would fall back to host-absolute paths.
+        stat_root=os.path.abspath(base),
         stat_assets=stat_assets,
         digest_header={
             "manifest_sha256": _file_sha256(manifest_path),
@@ -1148,7 +1158,7 @@ def _python_table_source(
         split=split,
         metadata_columns=metadata_columns,
         path_columns=paths,
-        stat_root=None if base is None else os.fspath(base),
+        stat_root=None if base is None else os.path.abspath(base),
         stat_assets=stat_assets,
         digest_header={
             "path_columns": list(paths),

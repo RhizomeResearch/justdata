@@ -544,8 +544,17 @@ def test_equal_seed_values_select_the_same_view_for_int32_and_int64():
 
 
 @pytest.mark.parametrize("mask_dtype", [np.uint8, np.uint16])
-@pytest.mark.parametrize("training", [False, True])
-def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_dtype):
+@pytest.mark.parametrize(
+    "seeds",
+    [
+        None,
+        np.array([[1, 2], [3, 4], [5, 6]]),
+        [7, -3, np.int32(2**31 - 1)],
+        [[-1, 5], np.array([3, -(2**63)]), np.array([2**31 - 1, -5], np.int32)],
+    ],
+    ids=["eval", "pairs", "ints", "negative-pairs"],
+)
+def test_file_views_match_eager_replay_in_input_order(tmp_path, seeds, mask_dtype):
     rng = np.random.default_rng(11)
     samples, image_paths, mask_paths = [], [], []
     for index, shape in enumerate([(5, 9), (12, 7), (9, 9)]):
@@ -559,7 +568,7 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_d
         mask_paths.append(msk_path)
         samples.append(sample)
     config = _config(train_crop_size=8, train_resize_range=(5, 12), patch_size=4)
-    seeds = np.array([[1, 2], [3, 4], [5, 6]]) if training else None
+    training = seeds is not None
     source, transform = dense_views_from_files(
         image_paths,
         config,

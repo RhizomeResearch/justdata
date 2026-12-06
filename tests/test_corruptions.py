@@ -340,6 +340,25 @@ def test_generic_corruption_rejects_invalid_severity_before_execution(
         )
 
 
+@pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
+@pytest.mark.parametrize("severity", [0, -1, 6])
+def test_standard_corruption_direct_call_rejects_out_of_range_severity(
+    name: str, severity: int
+) -> None:
+    with pytest.raises(ValueError, match=rf"'{name}@2\.0\.0' severity"):
+        getattr(v2_standard, name)(_image(), severity, (17, 29))
+
+
+@pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
+@pytest.mark.parametrize("severity", [1, 2, 3, 4, np.int64(5)])
+def test_standard_corruption_direct_call_accepts_valid_severity(
+    name: str, severity: int
+) -> None:
+    image = _image()
+    out = getattr(v2_standard, name)(image, severity, (17, 29))
+    assert np.asarray(out).shape == image.shape
+
+
 @pytest.mark.parametrize(
     ("image", "error_type", "match"),
     [

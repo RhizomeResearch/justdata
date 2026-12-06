@@ -10,6 +10,7 @@ from PIL import Image
 from justdata.vision.host.corruptions.registry import (
     CorruptionDescriptor,
     SeedKey,
+    _validate_descriptor_severity,
     register_corruption,
     rng_from_seed,
 )
@@ -169,6 +170,12 @@ BRIGHTNESS_REDUCTION_DESCRIPTOR = CorruptionDescriptor(
 )
 
 
+def _severity_index(severity: int, descriptor: CorruptionDescriptor) -> int:
+    # Direct calls bypass the registry's validation, and a raw table lookup would
+    # wrap severity 0 or negatives to the strongest levels instead of failing.
+    return _validate_descriptor_severity(severity, descriptor) - 1
+
+
 @register_corruption("gaussian_blur", descriptor=GAUSSIAN_BLUR_DESCRIPTOR)
 def gaussian_blur(
     image: np.ndarray,
@@ -176,7 +183,9 @@ def gaussian_blur(
     seed: SeedKey,
 ) -> np.ndarray:
     del seed
-    sigma = float(GAUSSIAN_BLUR_SIGMA[int(severity) - 1])
+    sigma = float(
+        GAUSSIAN_BLUR_SIGMA[_severity_index(severity, GAUSSIAN_BLUR_DESCRIPTOR)]
+    )
     kernel_1d, radius = gaussian_kernel_1d(sigma)
     kernel_2d = np.outer(kernel_1d, kernel_1d).astype(np.float32)
     padded = reflect_pad_hwc(np.asarray(image, dtype=np.float32), radius, radius)
@@ -189,7 +198,9 @@ def gaussian_noise(
     severity: int,
     seed: SeedKey,
 ) -> np.ndarray:
-    std_unit = float(GAUSSIAN_NOISE_STD_UNIT[int(severity) - 1])
+    std_unit = float(
+        GAUSSIAN_NOISE_STD_UNIT[_severity_index(severity, GAUSSIAN_NOISE_DESCRIPTOR)]
+    )
     rng = rng_from_seed(seed)
     noise = rng.normal(
         loc=0.0,
@@ -222,7 +233,7 @@ def jpeg_compression(
     seed: SeedKey,
 ) -> np.ndarray:
     del seed
-    quality = int(JPEG_QUALITY[int(severity) - 1])
+    quality = int(JPEG_QUALITY[_severity_index(severity, JPEG_COMPRESSION_DESCRIPTOR)])
     return _jpeg_roundtrip(image, quality)
 
 
@@ -236,7 +247,9 @@ def contrast_reduction(
     seed: SeedKey,
 ) -> np.ndarray:
     del seed
-    factor = np.float32(CONTRAST_FACTOR[int(severity) - 1])
+    factor = np.float32(
+        CONTRAST_FACTOR[_severity_index(severity, CONTRAST_REDUCTION_DESCRIPTOR)]
+    )
     image_f = np.asarray(image, dtype=np.float32)
     center = np.float32(CONTRAST_CENTER)
     return (image_f - center) * factor + center
@@ -252,7 +265,9 @@ def brightness_reduction(
     seed: SeedKey,
 ) -> np.ndarray:
     del seed
-    factor = np.float32(BRIGHTNESS_FACTOR[int(severity) - 1])
+    factor = np.float32(
+        BRIGHTNESS_FACTOR[_severity_index(severity, BRIGHTNESS_REDUCTION_DESCRIPTOR)]
+    )
     return np.asarray(image, dtype=np.float32) * factor
 
 

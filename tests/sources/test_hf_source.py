@@ -179,6 +179,34 @@ def test_from_hf_metadata_columns() -> None:
             from_hf(_image_dataset(), metadata_columns=bad)
 
 
+def test_from_hf_streams_targets_named_like_internal_columns() -> None:
+    source = from_hf(
+        _image_dataset().select([4, 1]),
+        dataset_name="toy",
+        metadata_columns={"__example_id": "speaker", "__path": "row_id"},
+    )
+    columns = ["example_id", "filename", "__example_id", "__path"]
+    expected = [
+        {
+            "example_id": "e4",
+            "filename": "004.png",
+            "__example_id": "s0",
+            "__path": "r4",
+        },
+        {
+            "example_id": "e1",
+            "filename": "001.png",
+            "__example_id": "s1",
+            "__path": "r1",
+        },
+    ]
+    assert [
+        {key: source.get_record_metadata(i)[key] for key in columns}
+        for i in range(len(source))
+    ] == expected
+    assert _metadata_rows(source, columns) == expected
+
+
 def _check_alignment(view: Any) -> None:
     source = from_hf(view, dataset_name="toy", metadata_columns=["speaker", "label"])
     assert len(source) == len(view)

@@ -246,6 +246,17 @@ def test_from_manifest_csv_typing_nulls_and_paths(tmp_path: Path) -> None:
     assert "image" not in meta
 
 
+def test_from_manifest_csv_with_utf8_bom_pins_first_column_as_string(
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "excel.csv"
+    manifest.write_bytes("\ufeffid,value\n007,1\n010,2\n".encode())
+    source = from_manifest(manifest)
+    assert source.table.schema.names == ["id", "value"]
+    assert source.table.schema.field("id").type == pa.string()
+    assert [source[i]["id"] for i in range(2)] == ["007", "010"]
+
+
 def test_from_manifest_tsv_tab_suffix_and_explicit_format(tmp_path: Path) -> None:
     tab = tmp_path / "rows.tab"
     tab.write_text("example_id\tvalue\nx1\t3\nx2\t4\n")
@@ -437,6 +448,31 @@ def test_from_manifest_digest_tracks_content_not_location(tmp_path: Path) -> Non
             tmp_path / "b" / "m.csv", base_dir=tmp_path / "b" / "media"
         ).source_digest()
     )
+
+
+def test_stat_assets_digest_is_relative_for_base_dir_with_parent_segments(
+    tmp_path: Path,
+) -> None:
+    _touch(tmp_path / "data" / "a.png")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "data" / "m.csv").write_text("path\na.png\n")
+    plain = tmp_path / "data"
+    dotted = tmp_path / "other" / ".." / "data"
+    records = [{"path": "a.png"}]
+    for build in (
+        lambda base, stat: from_records(
+            records, path_columns=["path"], base_dir=base, stat_assets=stat
+        ),
+        lambda base, stat: from_manifest(
+            dotted / "m.csv", base_dir=base, stat_assets=stat
+        ),
+    ):
+        stat = build(dotted, True)
+        assert list(stat._iter_stat_entries())[0][:2] == ["path", "a.png"]
+        assert stat.source_digest() == build(plain, True).source_digest()
+        assert build(dotted, False).source_digest() == (
+            build(plain, False).source_digest()
+        )
 
 
 def test_from_records_fills_missing_keys_and_extracts_cells() -> None:
@@ -649,6 +685,15 @@ def test_binary_metadata_is_bounded_utf8(value: bytes, match: str) -> None:
 def test_metadata_column_is_reserved() -> None:
     with pytest.raises(ValueError, match="'metadata' column"):
         from_records([{"metadata": 1}])
+
+
+@pytest.mark.parametrize("metadata_columns", [None, ["a"]])
+def test_arrow_table_rejects_duplicate_column_names(
+    metadata_columns: list[str] | None,
+) -> None:
+    table = pa.Table.from_arrays([pa.array([1]), pa.array([2])], names=["a", "a"])
+    with pytest.raises(ValueError, match="column names must be unique"):
+        from_arrow_table(table, metadata_columns=metadata_columns, fingerprint="v1")
 
 
 def test_arrow_table_provenance_requires_fingerprint() -> None:

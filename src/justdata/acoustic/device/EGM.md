@@ -57,11 +57,12 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
 - **Compile-Time Validation, `augment_eval`, Inert Mixers & Sliding Views**: `build_acoustic_device_stage` validates
   declared device augmentation specs in both `"train"` and `"eval"` modes (rejecting generic spectrogram/batch specs on
   AST presets, rejecting spectrogram/Patchout ops on `raw_waveform` presets, and rejecting a `layout` other than `"tfc"`
-  or a `feature_key` other than `"features"` on every spectrogram op but `Patchout`, since those run on the canonical
-  features before `ConvertAudioLayoutOp`), rejects `sliding` / `sliding_windows` segmentation, enables training
-  augmentations and label smoothing in `"eval"` mode when `preset.augment_eval=True` (disabling them whenever multi-crop
-  eval views `[B, V, ...]` are active), and skips emitting `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` so
-  inert mixers do not suppress `PrepareAudioLabelsOp` or consume `label_smoothing`.
+  or `None` (which infers `"tfc"` from the rank-3 per-sample features) or a `feature_key` other than `"features"` on
+  every spectrogram op but `Patchout`, since those run on the canonical features before `ConvertAudioLayoutOp`), rejects
+  `sliding` / `sliding_windows` segmentation, enables training augmentations and label smoothing in `"eval"` mode when
+  `preset.augment_eval=True` (disabling them whenever multi-crop eval views `[B, V, ...]` are active), and skips
+  emitting `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` so inert mixers do not suppress
+  `PrepareAudioLabelsOp` or consume `label_smoothing`.
 - **Label Provenance & Padding Safety**: `PrepareAudioLabelsOp` records sparse integer labels into
   `metadata["hard_label"]` when `keep_hard_label_in_metadata=True`, zeros padded (`padding_mask == False`) label slots
   when converting originally sparse integer labels (`was_sparse=True` and `mode != "index"`), passes `mode="text"`

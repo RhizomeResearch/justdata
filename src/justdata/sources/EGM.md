@@ -16,18 +16,22 @@ decoding.
 - `[tabular.py:from_folder]`, `[tabular.py:from_manifest]`, `[tabular.py:from_records]`, `[tabular.py:from_columns]`,
   `[tabular.py:from_arrow_table]` — Build `[tabular.py:TabularRecordSource]` over an immutable in-memory `pa.Table`
   (`O(log num_batches)` row lookup; numeric/bool list cells extracted as zero-copy NumPy arrays, struct cells field by
-  field, so nested numeric lists keep their dtypes). Zero-column inputs raise `ValueError`.
+  field, so nested numeric lists keep their dtypes). Zero-column inputs and duplicate column names raise `ValueError`.
   - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
     `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
     when `split` is set, or sorted class directories (`classes` on a tree resolving to `"unlabeled"` raises).
-  - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns and JSONL via
-    streaming `json.loads` with a deterministic type-promotion lattice; path columns (explicit or inferred from
-    `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir` (default: the manifest's directory);
-    nested-object cells are rejected, and a `split` no row carries raises `ValueError` listing the available splits.
+  - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns (a leading UTF-8
+    BOM never hides a pinned header) and JSONL via streaming `json.loads` with a deterministic type-promotion lattice;
+    path columns (explicit or inferred from `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir`
+    (default: the manifest's directory); nested-object cells are rejected, and a `split` no row carries raises
+    `ValueError` listing the available splits.
 - `[arrow.py:from_arrow]`, `[arrow.py:ArrowIPCRecordSource]` — Uncompressed Arrow IPC file shards (path, sorted glob, or
   sequence) indexed once at construction; records read through a per-process LRU handle pool (`max_open_shards`,
-  `pa.memory_map` or `OSFile` with `mmap=False`); `release_handles()` / `close()` (final, surviving pickle and copy).
-  Cross-shard schemas compare names and types with nullability and field metadata ignored at every nesting depth.
+  `pa.memory_map` or `OSFile` with `mmap=False`) and an LRU record-batch cache holding up to
+  `[arrow.py:_MMAP_CACHED_BATCHES]` zero-copy memory-mapped batches but at most one heap-backed batch (`OSFile` reads,
+  or decompressed/realigned buffers; `[arrow.py:_owns_heap]`); cached batches are dropped with their shard's handle, on
+  fork, and by `release_handles()` / `close()` (final, surviving pickle and copy). Cross-shard schemas compare names and
+  types with nullability and field metadata ignored at every nesting depth.
 - `[wrapping.py:wrap]`, `[wrapping.py:WrappedRecordSource]` — Adapt any `__len__`/`__getitem__` object via `keys`, a
   picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata; duck-typed CPU tensors
   become NumPy arrays.
@@ -51,7 +55,7 @@ decoding.
   `justdata.sources`, `justdata.vision`, `justdata.acoustic`, and `justdata.jax.loader` (registration imports no
   backend).
 - `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat` aliases, `DEFAULT_MEDIA_EXTENSIONS`,
-  `PathGuard`, and leaf `metadata_columns` resolution.
+  `PathGuard`, digest `schema_entries`, and leaf `metadata_columns` resolution.
 
 ## Invariants
 
@@ -73,7 +77,8 @@ decoding.
   primitive scalar columns (skipping `RESERVED_METADATA_KEYS` with one warning each); explicit lists/mappings may rename
   reserved columns and opt in binary IDs (`<= 256 B`, UTF-8). Columnar leaves implement `ColumnarMetadataSource` and
   expose identity keys in `metadata_column_paths()` so `MetadataFilter` and `groupby_metadata` scan Arrow batches
-  without reading payloads. A `"metadata"` payload column is rejected.
+  without reading payloads (HF `iter_metadata_batches` keeps its `example_id`/`filename` helper columns apart from user
+  targets, so any non-reserved target name is safe). A `"metadata"` payload column is rejected.
 - **Path Safety**: Folder scans skip dotfiles and reject symlinks unless `allow_symlinks=True` (then confined to
   `root`). `PathGuard` rejects symlinked leaves unconditionally (and symlinked directories below `base_dir`) unless
   `allow_symlinks=True`, and paths escaping a set `base_dir` unless `allow_external_paths=True`.
@@ -84,8 +89,10 @@ decoding.
   roots (relative keys, manifest bytes plus `base_dir` relative to the manifest, Arrow footers; records/columns hash
   path cells relative to `base_dir`, else the working directory at construction; TFDS omits `data_dir`). Every leaf,
   TFDS included, hashes `dataset_name`, which each record's `metadata["dataset"]` carries; structural digests are
-  memoized and `stat_assets=True` re-stats files on every call. Both stream table cells in 4,096-row batches.
-  `describe_source()` hooks read provenance through `get_source_provenance`, so the loader's per-setup memo covers them.
+  memoized and `stat_assets=True` re-stats files on every call, keying entries relative to the absolute
+  `root`/`base_dir` (records/columns without `base_dir`, and paths outside it, keep host-absolute keys). Both stream
+  table cells in 4,096-row batches. `describe_source()` hooks read provenance through `get_source_provenance`, so the
+  loader's per-setup memo covers them.
 - **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
   streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
   (`StorageError("unsupported_v1_format")`) are rejected; `mmap=False` with `drop_unmapped=True` reads only mapped

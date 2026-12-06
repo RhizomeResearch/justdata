@@ -17,7 +17,8 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
     `[registry.py:corruption_uses_randomness]`, `[registry.py:corruption_max_input_rank]`.
   - Direct execution & transform `[registry.py:apply_audio_corruption]`, `[registry.py:AudioCorruptionTransform]`
     (supporting `input_key`, `salt`, eager `@cached_property` `_entry` resolution in `__post_init__` for spawned worker
-    pickling, and `stable_int64_hash(f"{name}@{version}") + salt` per-corruption seed salting), types
+    pickling, and `stable_int64_hash(f"{name}@{version}") + salt` per-corruption seed salting, with the pure identity
+    hash memoized per key by the process-local `[registry.py:_identity_salt]` `lru_cache(maxsize=256)`), types
     `[registry.py:AudioCorruptionFn]`, `[registry.py:CorruptionDomain]` (re-exported `[../../configs.py:AudioDomain]`),
     `[registry.py:SeverityTable]`, `[registry.py:SeedKey]`, `[registry.py:SeedLike]`, baseline
     `[registry.py:identity_corruption]` (`"identity"`), plus 15 internal DSP/seeding helpers in `registry.py:__all__`;

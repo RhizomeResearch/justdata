@@ -35,7 +35,12 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   - Config field `Literal` aliases, including `[configs.py:PresetChannelStrategy]`,
     `[configs.py:WaveformNormalization]`, `[configs.py:WindowKind]`, `[configs.py:STFTPadMode]`,
     `[configs.py:MelScale]`, `[configs.py:MelNorm]`, `[configs.py:LogKind]`, and `[configs.py:FrontendName]`, which
-    `validate()` checks through `typing.get_args` instead of restating their values.
+    `validate()` checks through `typing.get_args` instead of restating their values. Wider aliases nest narrower subsets
+    that host/device modules import instead of re-listing values: `[configs.py:AudioLayout]` =
+    `[configs.py:WaveformLayout]` (`bt`, `btc`) + `[configs.py:FeatureLayout]` (`btf`, `bft`, `bcft`, `btfc`);
+    `[configs.py:LabelTransformMode]` = `[configs.py:ArrayLabelMode]` (used by `device/labels.py`) + `"text"`;
+    `[configs.py:WaveformNormalization]` = `[configs.py:WaveformNormMode]` (accepted by `host/preprocessing.py`) +
+    `"lufs"`.
 - **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`AUDIO_CLASSIFICATION_SINGLE_LABEL`,
   `AUDIO_CLASSIFICATION_MULTI_LABEL`, `AUDIO_EVENT_DETECTION`, `AUDIO_RETRIEVAL`, `AUDIO_TEXT_PAIR`,
   `AUDIO_SELF_SUPERVISED`), 4 `DatasetInfo` registrations (`esc50`, `speech_commands`, `audioset`, `dcase2025_task1`),

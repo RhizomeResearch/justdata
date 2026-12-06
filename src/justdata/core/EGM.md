@@ -65,16 +65,18 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   for monotonic `IndexedRecordSource`, reading only the selected rows' metadata when the parent cannot stream), falling
   back to `RecordSource.get_record_metadata` for predicates, nested keys, unsupported Arrow types, and non-columnar
   sources, with deterministic index SHA-256 digests (`select_indices`, `select_with_digest`, `digest_for_indices`,
-  `digest`), plus shared metadata key/group normalization helpers.
+  `digest`), plus shared metadata key/group normalization helpers; each `*_in` value set is coerced to an Arrow array
+  once per column type per filter pass (`[filters.py:_membership_value_set]`).
 - `[metadata.py:MetadataSidecar]`, `[metadata.py:apply_metadata_mode]`, `[metadata.py:numeric_metadata]`,
   `[metadata.py:stable_int64_hash]`, `[metadata.py:python_value]`, `[metadata.py:json_value]`,
   `[metadata.py:get_metadata_value]`, `[metadata.py:derive_row_id]`, `[metadata.py:combined_view_metadata]`,
   `[metadata.py:validate_sidecar_usage]`, `[metadata.py:MetadataMode]`, `[metadata.py:VALID_METADATA_MODES]`,
   `[metadata.py:SidecarPolicy]`, `[metadata.py:RESERVED_METADATA_KEYS]` — Metadata projection (`full`, `numeric_only`,
-  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation (`derive_row_id` normalizes
-  identity values with `python_value` exactly as the sidecar does, so worker and sidecar `row_id`s agree), and
-  main-process JSONL sidecar tracking (`record_metadata`, `record_batch`, `from_metadata`, `from_inventory`,
-  `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`).
+  `none`), process-stable 63-bit integer hashing, per-row/per-view metadata derivation (`derive_row_id` and the sidecar
+  share `[metadata.py:_composite_identity_hash]` over `python_value`-normalized `dataset`/`split`/`clip_id`, so worker
+  and sidecar `row_id`s agree), and main-process JSONL sidecar tracking (`record_metadata`, `record_batch`,
+  `from_metadata`, `from_inventory`, `write_jsonl`, `read_jsonl`, `flush`, `close`, `digest`; `record_batch` cleans and
+  keys `view_metadata` once per batch, at the first valid row).
 - `[_storage.py:ArrowRecordWriter]`, `[_storage.py:ArrowRecordStore]`, `[_storage.py:StoreManifest]`,
   `[_storage.py:ColumnSpec]`, `[_storage.py:MetadataColumnSpec]`, `[_storage.py:StagedRecordsSummary]`,
   `[_storage.py:StorageError]`, `[_storage.py:verify_store]`, `[_storage.py:open_store]`,
@@ -169,7 +171,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `max_bytes` incrementally and on `finish_records()`, and publishes via `os.replace` without mutating live mmap'd
   inodes; `[_storage.py:verify_store]` and `[_storage.py:detect_v1_artifact]` reject legacy `records.tfrecord` or `*.v1`
   manifests with `code="unsupported_v1_format"`; `[_storage.py:ArrowRecordStore]` pickles only `(path, manifest, mmap)`
-  and re-opens handles lazily per PID/fork.
+  and re-opens handles lazily per PID/fork; with `mmap=True` it keeps every visited record batch's zero-copy fields
+  keyed by batch index (so shuffled reads skip IPC batch re-reads), cleared on fork reset and `release_handles`/`close`.
 - **Auto-Gated Caching & Narrow Fingerprints**: `[cache.py:resolve_cache_cutpoint]` rejects cutpoints downstream of
   stochastic host or pre-frontend device ops unless `allow_stochastic_freeze=True`
   (`CacheError("stochastic_upstream")`); `[cache.py:compute_cache_fingerprint]` hashes only

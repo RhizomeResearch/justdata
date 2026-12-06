@@ -53,8 +53,11 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   `DecodeAndDenseGeometryTransform` from `[host/geometry.py:dense_views_from_files]` through `justdata.load`'s bundle
   builder (so `CachePolicy`, sidecars, and worker preflight apply); explicit `mask_dtype` swaps the plan's
   `DecodeVisionImage` (hashed into cache fingerprints), and explicit per-file `seeds` (cache-incompatible) compile a
-  replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`. Symlinked files are rejected unless
-  `allow_symlinks=True`.
+  replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`. The replay plan is the spec's train plan
+  with its decode and geometry ops swapped for the per-file decode and seeded geometry, keeping its `SelectInputKeys`,
+  `ValidateDenseSample`, and optional `SemanticTargetsTransform` ops, all in `HostStage.preprocess` (empty `augment`,
+  `op_index_offset=0`), with `num_repeats=1`, no view descriptors, and the device stage compiled for
+  `loader_options.mode`. Symlinked files are rejected unless `allow_symlinks=True`.
 - **Subdirectories**:
   - `./host/EGM.md`: JAX-free CPU decode, crops, Pillow RA/TA auto-augment, dense/panoptic geometry and targets,
     compositing, Poisson blending, corruptions, and record sources.

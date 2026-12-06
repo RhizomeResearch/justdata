@@ -20,7 +20,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`, `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`,
     `SOURCE_ID`, `START_TIME`, `END_TIME`), `[adapters.py:FALLBACK_SAMPLE_RATE]` (encoded-audio mapping key used only
     when the container exposes no rate), `[adapters.py:LayoutHint]`, and `[adapters.py:AcousticAdapter]`.
-  - Pure-NumPy normalization `[adapters.py:ensure_audio_rank]`, `[adapters.py:to_float32_waveform]` (raises on integer
+  - Pure-NumPy normalization `[adapters.py:ensure_audio_rank]`, `[adapters.py:to_float32_waveform]` (returns one owned
+    C-contiguous `float32` copy; PCM scaling and optional `clip_value` clipping run in place on it; raises on integer
     dtypes other than `int16`/`int32`/`uint8` PCM), `[adapters.py:standardize_waveform_layout]`,
     `[adapters.py:infer_duration]`, `[adapters.py:make_audio_metadata]`, shared window validation
     `[adapters.py:resolve_audio_window]` / `[adapters.py:audio_window_frames]`, `[adapters.py:slice_waveform_window]`,
@@ -40,7 +41,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     (`[channel.py:mono_mean]`), `[channel.py:first]` (`[channel.py:mono_left]`), `[channel.py:mono_right]`,
     `[channel.py:index]`, `[channel.py:keep]`, `[channel.py:apply_channel_strategy]`,
     `[channel.py:ChannelSelectTransform]`.
-- **Deterministic Preprocessing (`preprocessing.py`)**: `[preprocessing.py:WaveformNormMode]`,
+- **Deterministic Preprocessing (`preprocessing.py`)**: `[preprocessing.py:WaveformNormMode]` (re-exported from
+  `justdata.acoustic.configs`, whose `WaveformNormalization` adds the host-unsupported `"lufs"`),
   `[preprocessing.py:remove_dc_offset]`, `[preprocessing.py:normalize_waveform]`, `[preprocessing.py:clip_value]`,
   `[preprocessing.py:PreprocessWaveformTransform]` (decodes only the `[start_time, end_time)` window, moves
   `path`/window/rate transport keys into `metadata` (a present-but-`None` window bound is recorded as the unbounded

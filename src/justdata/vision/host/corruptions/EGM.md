@@ -50,6 +50,17 @@ corruptions, plus ordered float32 corruption stack composition and picklable `Ho
 - **Deterministic Stateless Seeding**: Every corruption draws solely from explicit seeds or record-addressed `PCG64`
   RNGs (`draw_seed` / `rng_from_seed` / `stable_int64_hash`), ensuring bit-identical uint8 outputs across runs and Grain
   worker counts.
+- **Per-Instance Identity Memoization**: Transforms pin their registry entries at construction (`_entry` /
+  `_resolved_steps` cached in the instance `__dict__`, so pickled copies run in spawned workers lacking
+  main-process-only registrations) and memoize the descriptor identity digest per instance:
+  `VisionCorruptionTransform._identity_salt` feeds the per-record `SeedSequence` entropy, and
+  `VisionCorruptionStackTransform._step_identities` (filled lazily per step index on the first stack call) feeds
+  per-step stack salts and `CorruptionRecord.identity`. Memoized values must equal a fresh `descriptor.identity`,
+  keeping outputs identical to uncached `apply_corruption_stack` calls.
+- **Validated Severity on Direct Calls**: Mini-C and standard corruption functions validate `severity` before indexing
+  their severity tables (`_get_severity_index` in `registry.py` for Mini-C 1..5, `_severity_index` in `standard.py`
+  against the descriptor's `severity_values`), so `0` or negative severities raise `ValueError` instead of wrapping to
+  the strongest levels.
 - **Single-Rounding Stack Composition**: `apply_corruption_stack` validates optional conditioning inputs (`depth_m`
   float32 `>= 0`, `region` bool mask, `horizon` `Horizon`), evaluates ordered continuous steps in float32 `[0, 1]`, and
   performs `clip_then_round_half_to_even` to `uint8` once at stack exit.

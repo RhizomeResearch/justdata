@@ -110,7 +110,11 @@ for caches and single-host `float64` Welford statistics, and the top-level `load
   mismatched `epoch` arguments on the returned bundle (`ReplayError`); `[etl.py:materialize_device_cache]` builds the
   full cache on each host, while `[etl.py:iter_valid_device_batches]` and `[stats.py:compute_feature_stats]` require
   `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]` JIT-compiles
-  `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`.
+  `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`; when compiling,
+  `[prefetch.py:_build_device_runner]` (shared by `ReadyBatchIterator` and `compile_device_runner`) passes the transform
+  object itself to `jax.jit` and passes `key` as a traced argument, so successive runners and iterators over the same
+  stage reuse one JAX trace instead of recompiling, except that a deterministic (`key=None`) transform which is
+  unhashable (e.g. a `DeviceStage` holding an unhashable custom op) is jitted through a fresh per-runner wrapper.
 
 ## Side Effects
 

@@ -45,7 +45,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `[geometry.py:replay_panoptic_geometry]`, `[geometry.py:restore_dense_scores]`,
   `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload`
   with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]` (returning a lazy
-  `from_columns` path source, rejecting symlinked files unless `allow_symlinks=True`, and a
+  `from_columns` path source, rejecting symlinked files unless `allow_symlinks=True`, forwarding raw per-record `seeds`
+  (int or length-2 integer, normalized once by `DenseGeometryTransform`), and a
   `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage` before applying the pure
   `DenseGeometryTransform`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
   `[geometry.py:DenseGeometryTransform]`, `[geometry.py:ValidatePanopticSample]`,

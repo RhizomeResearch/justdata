@@ -338,13 +338,18 @@ def build_acoustic_device_stage(
         )
     # Every spectrogram op except Patchout runs on the canonical "features" tensor before
     # ConvertAudioLayoutOp, so a layout or key written for the preset's output would read
-    # the wrong axes or tensor.
+    # the wrong axes or tensor. layout=None stays valid: it infers "tfc" from the rank-3
+    # per-sample canonical features.
     for spec in declared_spec_specs:
         if spec["name"] == "passt_patchout":
             continue
         kwargs = _unwrap_spec_kwargs(spec)
-        for field, canonical in (("layout", "tfc"), ("feature_key", "features")):
-            if kwargs.get(field, canonical) != canonical:
+        for field, accepted in (
+            ("layout", ("tfc", None)),
+            ("feature_key", ("features",)),
+        ):
+            canonical = accepted[0]
+            if kwargs.get(field, canonical) not in accepted:
                 raise ValueError(
                     f"Spectrogram augmentation {spec['name']!r} runs on the canonical "
                     f"{canonical!r} features before the layout conversion; it does not "

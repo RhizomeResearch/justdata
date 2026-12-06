@@ -320,6 +320,26 @@ def test_pre_layout_spectrogram_augment_rejects_output_layout_overrides(
         build_acoustic_device_stage(preset, mode=mode)
 
 
+def test_pre_layout_spectrogram_augment_accepts_rank_inferred_layout():
+    # layout=None infers "tfc" from the rank-3 per-sample canonical features.
+    base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
+    batch = {
+        "features": np.random.default_rng(0)
+        .standard_normal((2, 100, 128, 1))
+        .astype(np.float32),
+        "label": np.array([0, 1], dtype=np.int32),
+    }
+    outputs = []
+    for kwargs in ({"max_width": 40}, {"max_width": 40, "layout": None}):
+        preset = replace(base, train_augment={"spectrogram": {"time_mask": kwargs}})
+        stage = build_acoustic_device_stage(
+            preset, mode="train", start_cutpoint="device_frontend"
+        )
+        outputs.append(jax.jit(stage)(batch, jax.random.key(0)))
+
+    jax.tree.map(np.testing.assert_array_equal, outputs[0], outputs[1])
+
+
 def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
     source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)

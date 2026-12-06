@@ -542,11 +542,12 @@ registry dicts are retired and consolidated onto existing TF-free primitives:
    [`src/justdata/acoustic/configs.py`](../../src/justdata/acoustic/configs.py) into
    [`justdata.core.specs`](../../src/justdata/core/specs.py), backed by the canonical serializer `canonical_config_json`
    in [`justdata.core.executed_config`](../../src/justdata/core/executed_config.py) (retiring v1's duplicate JSON
-   serializers and `core/presets.py` / `ResolvedPreset`; two byte-equivalent sorted-key `json.dumps` encoders remain,
-   `_storage.canonical_json_bytes` for `AdmittedInventory.source_digest()` and the `MetadataSidecar.view_key` / `digest`
-   encoders). Module-local identity digests encode through the same serializer: corruption descriptor `to_json` /
-   `identity`, `CompositeDescriptor.identity`, `corruption_stack_identity` (a top-level JSON list keeping stack steps in
-   order), the dense-loader `record_seeds_sha256` digest in
+   serializers and `core/presets.py` / `ResolvedPreset`; three compact sorted-key `json.dumps` encoders remain:
+   `_storage.canonical_json_bytes` for `AdmittedInventory.source_digest()` and the `MetadataSidecar.view_key` encoder
+   emit byte-equivalent UTF-8, while the `MetadataSidecar.digest` encoder keeps `ensure_ascii=True` and so escapes
+   non-ASCII characters). Module-local identity digests encode through the same serializer: corruption descriptor
+   `to_json` / `identity`, `CompositeDescriptor.identity`, `corruption_stack_identity` (a top-level JSON list keeping
+   stack steps in order), the dense-loader `record_seeds_sha256` digest in
    [`vision/pipelines.py`](../../src/justdata/vision/pipelines.py), and the acoustic frontend, AST, and EfficientAT op
    `__hash__` methods, so a non-finite value in any of them raises `ValueError`. Reuse `AudioPreset` and its nested
    configs (`STFTConfig`, `MelConfig`, etc.) in [`acoustic/configs.py`](../../src/justdata/acoustic/configs.py) and

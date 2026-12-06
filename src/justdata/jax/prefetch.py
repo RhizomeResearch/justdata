@@ -512,8 +512,15 @@ def _build_device_runner(
     if not jit_compile:
         return (lambda batch: device_transform(batch, key)), None
     if key is None:
-        compiled = jax.jit(lambda batch: device_transform(batch, None))
-        return compiled, compiled
+        try:
+            hash(device_transform)
+        except TypeError:
+            # jax.jit keys its trace cache on the callable, so a stage holding an
+            # unhashable custom op cannot share traces and is jitted per runner instead.
+            compiled = jax.jit(lambda batch: device_transform(batch, None))
+            return compiled, compiled
+    # Jitting the stable transform object (not a fresh lambda) lets every runner of the
+    # same stage reuse JAX's trace cache instead of recompiling per iterator.
     compiled = jax.jit(device_transform)
     return (lambda batch: compiled(batch, key)), compiled
 

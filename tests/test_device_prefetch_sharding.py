@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gc
 import json
 import os
@@ -1575,3 +1575,28 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         det_tail_mask = np.asarray(det_batches[-1]["padding_mask"])
         assert np.any(det_tail_mask) and np.any(~det_tail_mask)
         assert det_ready_it._compiled._cache_size() == 1
+
+    # (d) Successive deterministic iterators reuse one trace instead of recompiling per iterator.
+    det_trace_calls = {"count": 0}
+
+    class _TraceCountingTransform:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        @property
+        def is_stochastic(self) -> bool:
+            return self._inner.is_stochastic
+
+        def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
+            det_trace_calls["count"] += 1
+            return self._inner(batch, key)
+
+    counted_bundle = replace(
+        det_bundle,
+        device_transform=_TraceCountingTransform(det_bundle.device_transform),
+    )
+    for ep in (0, 1):
+        with counted_bundle.iter_ready(prefetch=1, epoch=ep) as counted_it:
+            assert counted_it.is_jitted is True
+            assert len(list(counted_it)) == 3
+    assert det_trace_calls["count"] == 1

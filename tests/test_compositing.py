@@ -10,14 +10,14 @@ import cv2
 import numpy as np
 import pytest
 
-from justdata.vision.host.colorspace import (
+from xylax.vision.host.colorspace import (
     estimate_illuminant,
     lab_to_rgb,
     linear_to_srgb,
     rgb_to_lab,
     srgb_to_linear,
 )
-from justdata.vision.host.compositing import (
+from xylax.vision.host.compositing import (
     BLENDING_MODES,
     BlendingRule,
     CompositeDescriptor,
@@ -25,16 +25,16 @@ from justdata.vision.host.compositing import (
     PlacementRule,
     composite_instances,
 )
-from justdata.vision.host.heatmaps import (
+from xylax.vision.host.heatmaps import (
     bboxes_to_gaussian_heatmaps,
     bboxes_to_heatmaps,
 )
-from justdata.vision.host.horizon import (
+from xylax.vision.host.horizon import (
     Horizon,
     horizon_coordinates,
     horizon_pixel_coordinates,
 )
-from justdata.vision.host.poisson import seamless_clone, solve_poisson_dirichlet
+from xylax.vision.host.poisson import seamless_clone, solve_poisson_dirichlet
 
 HEIGHT, WIDTH = 96, 128
 HORIZON_ROW = 40

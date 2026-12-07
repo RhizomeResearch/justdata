@@ -7,12 +7,12 @@
 - ``from_hf("uoft-cs/cifar10", columns={"image": "img"})``: the builder renames columns,
   maps string labels (``class_to_index``), and keeps metadata columns.
 
-``--backend tfds`` (needs the ``[tfds]`` extra): justdata never downloads or prepares
+``--backend tfds`` (needs the ``[tfds]`` extra): xylax never downloads or prepares
 TFDS data, so the script first prepares MNIST as ArrayRecord with TFDS itself, under
 ``<data_dir>/tfds`` where the ``tfds:`` URI looks, then reads it via ``"tfds:mnist"``
 and ``from_tfds``. Preparing may need TensorFlow, depending on the dataset.
 
-Downloads go to ``--data-dir`` (default ``~/.cache/justdata``).
+Downloads go to ``--data-dir`` (default ``~/.cache/xylax``).
 """
 
 from __future__ import annotations
@@ -21,10 +21,10 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import justdata
-from justdata.core import LoaderOptions, source_cache_dir
-import justdata.vision  # noqa: F401 - registers vision presets and hf:/tfds: URIs
-from justdata.vision import VisionClassificationSpec
+import xylax
+from xylax.core import LoaderOptions, source_cache_dir
+import xylax.vision  # noqa: F401 - registers vision presets and hf:/tfds: URIs
+from xylax.vision import VisionClassificationSpec
 
 OPTIONS = LoaderOptions(global_batch_size=8, mode="eval", num_workers=0)
 
@@ -39,12 +39,12 @@ def show(title: str, bundle: Any) -> None:
 
 
 def run_hf(data_dir: Path | None) -> None:
-    from justdata.sources import from_hf
+    from xylax.sources import from_hf
 
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
     show(
         "hf:ylecun/mnist",
-        justdata.load(
+        xylax.load(
             "hf:ylecun/mnist",
             spec,
             split="test",
@@ -59,13 +59,13 @@ def run_hf(data_dir: Path | None) -> None:
         data_dir=data_dir,
     )
     print("from_hf record keys:", sorted(cifar[0]))
-    show("from_hf(uoft-cs/cifar10)", justdata.load(cifar, spec, loader_options=OPTIONS))
+    show("from_hf(uoft-cs/cifar10)", xylax.load(cifar, spec, loader_options=OPTIONS))
 
 
 def run_tfds(data_dir: Path | None) -> None:
     import tensorflow_datasets as tfds
 
-    from justdata.sources import from_tfds
+    from xylax.sources import from_tfds
 
     tfds_dir = source_cache_dir(data_dir, "tfds")
     tfds.builder("mnist", data_dir=str(tfds_dir)).download_and_prepare(
@@ -74,7 +74,7 @@ def run_tfds(data_dir: Path | None) -> None:
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
     show(
         "tfds:mnist",
-        justdata.load(
+        xylax.load(
             "tfds:mnist",
             spec,
             split="test",
@@ -83,7 +83,7 @@ def run_tfds(data_dir: Path | None) -> None:
         ),
     )
     source = from_tfds("mnist", split="test[:64]", data_dir=str(tfds_dir))
-    show("from_tfds(test[:64])", justdata.load(source, spec, loader_options=OPTIONS))
+    show("from_tfds(test[:64])", xylax.load(source, spec, loader_options=OPTIONS))
 
 
 def main() -> None:

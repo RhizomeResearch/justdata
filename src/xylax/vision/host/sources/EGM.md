@@ -1,0 +1,79 @@
+# `xylax.vision.host.sources`
+
+## Overview
+
+JAX-, TensorFlow-, and SciPy-free random-access `RecordSource` adapters for vision benchmark catalogs: WILDS
+domain-shift benchmarks (`wilds:`) and security-bounded Zenodo ImageFolder archives (`zenodo:`). Generic local files,
+manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `xylax.sources`.
+
+## Interface
+
+- `[__init__.py:__all__]` — Exports 4 catalog symbols lazily via PEP 562 `[__init__.py:__getattr__]` so importing one
+  source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, or `torch`) into `sys.modules`.
+- `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
+  URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
+  `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
+  `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits). Its constructor validates
+  `max_bytes`/`max_dim`/`max_pixels` overrides eagerly via `xylax.vision.host.decode._resolve_limits` (`ValueError`
+  outside `[1, cap]`) and checks in-memory `images` once with `validate_image_dimensions` (they never reach decode), so
+  bad caps or oversized arrays fail in the main process rather than on a worker's first read; `is_path_backed` reports
+  whether records come from `image_paths` rather than in-memory `images`.
+- `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
+  verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
+  scanning each split via `xylax.sources.from_folder(layout="unlabeled", extensions=sorted(_IMAGE_EXTENSIONS))` and
+  taking the class from the first path component under the split (files directly under a split directory are ignored, as
+  in v1.7 and torchvision's ImageFolder) against the archive-wide vocabulary and header-validating every image in the
+  main process via `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The
+  empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported
+  as empty.
+
+## Invariants
+
+- **Host Import Firewall & Lazy Optional Extras**: All modules obey Ruff `TID251` (zero `jax`, `jaxlib`, `scipy`) and
+  contain zero `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain` imports.
+- **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_parse_wilds_spec]` (via
+  `[wilds.py:_parse_wilds_source_metadata]`) restricts support to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, forbids
+  target-equivalent `fmow` `source_metadata` (`category`, `y`), and restricts `source_metadata` to `fmow`
+  `('location_id', 'timestamp')`; `[wilds.py:_validate_wilds_splits]` rejects mixing labeled and unlabeled splits or
+  passing `?unlabeled=true` with labeled splits. After `wilds.get_dataset`, `[wilds.py:_prepare_fmow_source_metadata]`
+  (only when `source_metadata` is requested) requires a 1-D integer `dataset.full_idxs` whose length matches the public
+  dataset and whose entries are unique and within `[0, len(dataset.metadata))`, and `[wilds.py:_fmow_timestamp]`
+  requires ISO-8601 timestamps with an explicit UTC designator or timezone offset. `wilds`/`torch`/`pandas` stay
+  strictly out of `WILDSVisionRecordSource` instances passed to Grain workers.
+- **WILDS Image Path Resolution**: `[wilds.py:_wilds_disk_path_candidates]` resolves each image to the first existing
+  candidate among `dataset.image_paths[i]`; for FMoW `<root>/rgb_img_<r>.png` then `<_data_dir>/images/rgb_img_<r>.png`
+  with `r = dataset.full_idxs[i]` (`r = i` without `full_idxs`); then `_input_array[i]` as given, then (iWildCam)
+  `<_data_dir>/train/<entry>` and `<_data_dir>/images/<entry>`, then `<_data_dir>/<entry>`. No existing candidate raises
+  `FileNotFoundError` listing the paths tried.
+- **Untrusted Zenodo Archive & Image Security Bounds**: `[zenodo.py:_parse_zenodo_spec]`,
+  `[zenodo.py:_validate_zenodo_download_url]`, `[zenodo.py:_download_file]`, `[zenodo.py:_preflight_zip]`,
+  `[zenodo.py:_preflight_tar]`, and `[zenodo.py:_validate_image_file]` enforce numeric record IDs, basename-only
+  `?file=` names, `https://zenodo.org` origin only (port `None`/`443`, no credentials), transfer timeouts (`60 s` socket
+  / `3600 s` total), `<= 20 GiB` archive size, exact declared size and checksum matching, ZIP/TAR preflight
+  (`<= 100,000` members, `<= 100 GiB` extracted, free disk space check, no duplicates, no path traversal, no
+  symlinks/hardlinks/special files, `tarfile` `filter="data"` when `tarfile.data_filter` exists, else unfiltered
+  extraction behind the preflight), archive-wide sorted class vocabularies, and Pillow header caps (`<= 256 MiB`,
+  `<= 32,768` px/side, `<= 64,000,000` pixels).
+- **Deterministic Provenance & Index Normalization**: Both `RecordSource` classes implement `__len__`, `__getitem__`
+  (rejecting `bool` indices), `get_record_metadata`, and canonical SHA-256 `source_digest()`;
+  `ZenodoImageFolderRecordSource.source_digest()` hashes `kind`, dataset, record id, archive, checksum, split, and an
+  N-entry `[example_id, label]` list.
+
+## Side Effects
+
+- **Network I/O, Locking & Atomic Cache Extraction**: `[zenodo.py:_fetch_zenodo_record]`, `[zenodo.py:_download_file]`,
+  `[zenodo.py:_extract_archive]`, and `[zenodo.py:_prepare_zenodo_archive]` issue HTTPS requests to `zenodo.org`,
+  acquire `filelock.FileLock` locks under `<cache>/zenodo/<record_id>/locks/`, write temp files with `os.fsync` and
+  atomic `os.replace`, extract into sibling temp directories and swap atomically, and log via `loguru.logger`.
+- **Third-Party Dataset Downloads & Temporary Monkeypatch**: `[wilds.py:load_wilds_vision_splits]` lazily imports the
+  optional `wilds` package and reads/downloads datasets into `xylax.core.sources.source_cache_dir(data_dir, "wilds")`;
+  `[wilds.py:_wilds_fmow_datetime_compat]` temporarily wraps `pandas.to_datetime` around `'fmow'` dataset loading
+  (retrying a call on a `timestamp`-named argument without an explicit `format` with `format="ISO8601"` after a "match
+  format" `ValueError`) and restores it on exit.
+- **Lazy Disk Decoding**: `__getitem__` on `WILDSVisionRecordSource` and `ZenodoImageFolderRecordSource` reads image
+  files on demand during iteration.
+
+## Verification
+
+- Run:
+  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_import_firewall.py`

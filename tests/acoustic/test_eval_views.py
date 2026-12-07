@@ -3,7 +3,7 @@ import functools
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -12,13 +12,13 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.host.eval_views import (
+from xylax.acoustic.host.eval_views import (
     AudioEvalViewsTransform,
     generate_eval_views,
     make_eval_views,
 )
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 
 def _config(**overrides):

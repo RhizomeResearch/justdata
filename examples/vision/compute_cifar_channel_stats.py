@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 
-import justdata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_hf
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -24,7 +24,7 @@ def main() -> None:
     )
     # The Hub CIFAR-10 stores images under "img"; project it onto the canonical "image" key.
     cifar10 = from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"})
-    bundle = justdata.load(
+    bundle = xylax.load(
         cifar10,
         spec,
         loader_options=LoaderOptions(
@@ -35,7 +35,7 @@ def main() -> None:
             metadata_mode="numeric_only",
         ),
     )
-    stats = justdata.compute_feature_stats(
+    stats = xylax.compute_feature_stats(
         bundle,
         feature_key="image",
         axes=(0, 2, 3),

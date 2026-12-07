@@ -2,8 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.configs import FrontendConfig, STFTConfig
-from justdata.acoustic.device.frontends.stft import (
+from xylax.acoustic.configs import FrontendConfig, STFTConfig
+from xylax.acoustic.device.frontends.stft import (
     compute_num_frames,
     raw_waveform,
     stft_magnitude,

@@ -4,16 +4,16 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.acoustic.dcase2025 import SplitLeakageError
-from justdata.acoustic.presets import dcase2025_task1_efficientat_32k_1s
-from justdata.acoustic.stats import (
+from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.acoustic.dcase2025 import SplitLeakageError
+from xylax.acoustic.presets import dcase2025_task1_efficientat_32k_1s
+from xylax.acoustic.stats import (
     compute_feature_stats as acoustic_compute_feature_stats,
 )
-from justdata.core import stats as core_stats
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
-from justdata.jax.stats import compute_feature_stats as jax_compute_feature_stats
-from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core import stats as core_stats
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
+from xylax.jax.stats import compute_feature_stats as jax_compute_feature_stats
 
 
 @dataclass(frozen=True)

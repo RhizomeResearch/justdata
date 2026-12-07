@@ -7,9 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.jax.prng import fold_sample_keys
-from justdata.vision.device.photometric import GaussianBlur9x9Op, gaussian_blur_9x9
-from justdata.vision.host.filters import (
+from xylax.jax.prng import fold_sample_keys
+from xylax.vision.device.photometric import GaussianBlur9x9Op, gaussian_blur_9x9
+from xylax.vision.host.filters import (
     gaussian_blur_hwc,
     gaussian_filter2d,
     reflect_indices,

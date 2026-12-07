@@ -7,7 +7,7 @@ from augmentation_harness import (
     assert_device_stage_different_key_changes_output,
     assert_device_stage_same_key_same_output,
 )
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -16,13 +16,13 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     AudioMixup,
     frequency_mixstyle,
     mixstyle,
 )
-from justdata.acoustic.device.augment.patchout import Patchout
-from justdata.acoustic.device.augment.spectrogram import (
+from xylax.acoustic.device.augment.patchout import Patchout
+from xylax.acoustic.device.augment.spectrogram import (
     FrequencyMaskOp,
     MelBinShiftOp,
     RandomEQOp,
@@ -37,9 +37,9 @@ from justdata.acoustic.device.augment.spectrogram import (
     time_frequency_erasing,
     time_mask,
 )
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.schema import FEATURES, LABEL, METADATA
-from justdata.jax.stages import DeviceStage
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.schema import FEATURES, LABEL, METADATA
+from xylax.jax.stages import DeviceStage
 
 
 def _masked_output(transform, x):

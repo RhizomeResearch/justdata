@@ -12,25 +12,25 @@ import wave
 import numpy as np
 import pytest
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.host.sources.dcase2025 import SplitLeakageError
-from justdata.acoustic.presets import dcase2025_task1_efficientat_32k_1s
-from justdata.acoustic.stats import compute_feature_stats
-from justdata.core.cache import CachePolicy, describe_upstream_host_plan
-from justdata.core.filters import MetadataFilter
-from justdata.core.sources import list_source_prefixes
-from justdata.core.specs import LoaderOptions, SelectInputKeys
-from justdata.sources import from_columns, from_records, project, wrap
-import justdata.vision  # noqa: F401
-from justdata.vision.minic import create_minic_datasets
-from justdata.vision.specs import VisionClassificationSpec
 from loader_harness import (
     InMemoryRecordSource,
     SyntheticV2Spec,
     encode_rgb_png_bytes,
     make_synthetic_inventory_source,
 )
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.host.sources.dcase2025 import SplitLeakageError
+from xylax.acoustic.presets import dcase2025_task1_efficientat_32k_1s
+from xylax.acoustic.stats import compute_feature_stats
+from xylax.core.cache import CachePolicy, describe_upstream_host_plan
+from xylax.core.filters import MetadataFilter
+from xylax.core.sources import list_source_prefixes
+from xylax.core.specs import LoaderOptions, SelectInputKeys
+from xylax.sources import from_columns, from_records, project, wrap
+import xylax.vision  # noqa: F401
+from xylax.vision.minic import create_minic_datasets
+from xylax.vision.specs import VisionClassificationSpec
 
 NUM_CLASSES = 4
 
@@ -87,7 +87,7 @@ def _remove_handler(handler: int) -> None:
 
 def test_load_rejects_mixed_uri_and_record_source_sequences() -> None:
     with pytest.raises(ValueError, match="must not mix URI strings and RecordSource"):
-        justdata.load(
+        xylax.load(
             ["hf:unit/images", _image_source()],
             _spec(),
             split="train",
@@ -97,11 +97,9 @@ def test_load_rejects_mixed_uri_and_record_source_sequences() -> None:
 
 def test_load_split_is_required_for_uris_and_rejected_for_record_sources() -> None:
     with pytest.raises(ValueError, match="`split` is required"):
-        justdata.load("hf:unit/images", _spec(), loader_options=_options())
+        xylax.load("hf:unit/images", _spec(), loader_options=_options())
     with pytest.raises(ValueError, match="`split` must be None"):
-        justdata.load(
-            _image_source(), _spec(), split="train", loader_options=_options()
-        )
+        xylax.load(_image_source(), _spec(), split="train", loader_options=_options())
 
 
 @pytest.mark.parametrize(
@@ -117,7 +115,7 @@ def test_load_split_is_required_for_uris_and_rejected_for_record_sources() -> No
 )
 def test_removed_uri_forms_fail_with_replacement_guidance(uri: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        justdata.load(uri, _spec(), split="train", loader_options=_options())
+        xylax.load(uri, _spec(), split="train", loader_options=_options())
 
 
 def test_modality_imports_register_catalog_uris() -> None:
@@ -130,13 +128,13 @@ def test_missing_required_key_points_to_projection_before_any_read() -> None:
     with pytest.raises(
         ValueError, match=r"requires one of \['image', 'path'\].*project"
     ):
-        justdata.load(source, _spec(), loader_options=_options())
+        xylax.load(source, _spec(), loader_options=_options())
 
     unlabeled = from_columns({"img": [_png(0)]}, columns={"image": "img"})
     with pytest.raises(ValueError, match=r"requires one of \['label'\]"):
-        justdata.load(unlabeled, _spec(), loader_options=_options())
+        xylax.load(unlabeled, _spec(), loader_options=_options())
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         unlabeled, _spec().replace(labeled=False), loader_options=_options()
     )
     with bundle.iter_ready(prefetch=0) as it:
@@ -150,7 +148,7 @@ def test_required_keys_fail_before_any_drop_warning() -> None:
     messages, handler = _capture_logs("WARNING")
     try:
         with pytest.raises(ValueError, match="requires one of"):
-            justdata.load([warned, broken], _spec(), loader_options=_options())
+            xylax.load([warned, broken], _spec(), loader_options=_options())
     finally:
         _remove_handler(handler)
     assert messages == []
@@ -160,7 +158,7 @@ def test_unconsumed_projection_targets_warn_and_unmapped_keys_log_at_debug() -> 
     source = from_columns(_image_columns(), columns={"image": "img", "text": "caption"})
     messages, handler = _capture_logs("DEBUG")
     try:
-        justdata.load(source, _spec(), loader_options=_options())
+        xylax.load(source, _spec(), loader_options=_options())
     finally:
         _remove_handler(handler)
     warnings = [m for m in messages if m.startswith("WARNING|")]
@@ -168,7 +166,7 @@ def test_unconsumed_projection_targets_warn_and_unmapped_keys_log_at_debug() -> 
 
     messages, handler = _capture_logs("DEBUG")
     try:
-        justdata.load(_image_source(), _spec(), loader_options=_options())
+        xylax.load(_image_source(), _spec(), loader_options=_options())
     finally:
         _remove_handler(handler)
     assert not [m for m in messages if m.startswith("WARNING|")]
@@ -194,7 +192,7 @@ def test_unconsumed_projection_targets_warn_when_child_keys_are_unknown() -> Non
     assert source.record_keys() is None
     messages, handler = _capture_logs("WARNING")
     try:
-        justdata.load(source, _spec(), loader_options=_options())
+        xylax.load(source, _spec(), loader_options=_options())
     finally:
         _remove_handler(handler)
     assert any("Projected columns ['text'] are not consumed" in m for m in messages)
@@ -202,9 +200,9 @@ def test_unconsumed_projection_targets_warn_when_child_keys_are_unknown() -> Non
 
 def test_full_plans_keep_optional_mix_and_validity_inputs() -> None:
     """AST mix partners and annotation validity masks survive input selection."""
-    from justdata.acoustic.presets import ast_esc50_16k_5s_fbank128
-    from justdata.acoustic.schema import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
-    from justdata.vision.specs import VisionSegmentationSpec
+    from xylax.acoustic.presets import ast_esc50_16k_5s_fbank128
+    from xylax.acoustic.schema import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
+    from xylax.vision.specs import VisionSegmentationSpec
 
     cases = [
         (
@@ -238,7 +236,7 @@ def test_select_input_keys_strip_unconsumed_keys_across_iterators_and_cache(
         "accepted_keys": list(select.accepted_keys)
     }
 
-    bundle = justdata.load(_image_source(), spec, loader_options=_options())
+    bundle = xylax.load(_image_source(), spec, loader_options=_options())
     with bundle.iter_host() as host_it:
         host_batch = next(host_it)
     assert "caption" not in host_batch
@@ -254,12 +252,10 @@ def test_select_input_keys_strip_unconsumed_keys_across_iterators_and_cache(
         max_bytes=16 * 1024**2,
         max_examples=16,
     )
-    cached = justdata.load(
-        _image_source(), spec, loader_options=_options(), cache=policy
-    )
+    cached = xylax.load(_image_source(), spec, loader_options=_options(), cache=policy)
     with cached.iter_host() as host_it:
         assert "caption" not in next(host_it)
-    hit = justdata.load(_image_source(), spec, loader_options=_options(), cache=policy)
+    hit = xylax.load(_image_source(), spec, loader_options=_options(), cache=policy)
     with hit.iter_ready() as ready_it:
         assert "caption" not in next(ready_it)
 
@@ -302,7 +298,7 @@ def _counting_source() -> _CountingDigestSource:
 def test_load_evaluates_each_source_digest_once() -> None:
     """The provenance check and the descriptor tree share one digest per node."""
     left, right = _counting_source(), _counting_source()
-    bundle = justdata.load([wrap(left), right], _spec(), loader_options=_options())
+    bundle = xylax.load([wrap(left), right], _spec(), loader_options=_options())
     assert len(left.calls) == len(right.calls) == 1
     (tree,) = bundle.config.to_dict()["source"]["descriptors"]
     assert tree["provenance"] == "verified"
@@ -311,7 +307,7 @@ def test_load_evaluates_each_source_digest_once() -> None:
 
 def test_multi_corruption_resolves_source_once_and_keeps_duplicates() -> None:
     single = _counting_source()
-    justdata.load(single, _spec(), loader_options=_options())
+    xylax.load(single, _spec(), loader_options=_options())
     single_calls = len(single.calls)
     assert single_calls == 1
 
@@ -331,7 +327,7 @@ def test_multi_corruption_resolves_source_once_and_keeps_duplicates() -> None:
 
 def test_pre_filter_is_rejected_on_wrapped_admitted_inventory(tmp_path: Path) -> None:
     inventory_source, schema = make_synthetic_inventory_source(4)
-    admitted = justdata.admit_inventory(
+    admitted = xylax.admit_inventory(
         {"local": inventory_source},
         {"local": ["train"]},
         inventory_id="preflight-fixture",
@@ -340,7 +336,7 @@ def test_pre_filter_is_rejected_on_wrapped_admitted_inventory(tmp_path: Path) ->
     )
     pre_filter = MetadataFilter(name="device_a", version="1", criteria={"device": "a"})
     with pytest.raises(ValueError, match="`pre_filter` is not allowed"):
-        justdata.load(
+        xylax.load(
             wrap(admitted),
             SyntheticV2Spec(feature_shape=(3, 4)),
             loader_options=_options(),
@@ -354,7 +350,7 @@ def test_executed_config_source_section_and_describe() -> None:
         dataset_name="toy",
         split="val",
     )
-    bundle = justdata.load([source, source], _spec(), loader_options=_options())
+    bundle = xylax.load([source, source], _spec(), loader_options=_options())
     section = bundle.config.to_dict()["source"]
     assert section["sources"] == ["TabularRecordSource", "TabularRecordSource"]
     assert section["splits"] == []
@@ -409,10 +405,8 @@ def test_cached_dcase_split_leakage_is_detected_from_executed_config(
         max_examples=16,
     )
     opts = _options(mode="eval")
-    justdata.load(
-        _dcase_like_source("dev_test"), spec, loader_options=opts, cache=policy
-    )
-    cached = justdata.load(
+    xylax.load(_dcase_like_source("dev_test"), spec, loader_options=opts, cache=policy)
+    cached = xylax.load(
         _dcase_like_source("dev_test"), spec, loader_options=opts, cache=policy
     )
     assert cached.config.to_dict()["cache"] is not None
@@ -424,7 +418,7 @@ def test_spectrogram_corruption_bundles_keep_dcase_split_lineage(
     tmp_path: Path,
 ) -> None:
     """Bundles served from the spectrogram base cache still record the raw source."""
-    from justdata.acoustic.corruptions import create_audio_corruption_datasets
+    from xylax.acoustic.corruptions import create_audio_corruption_datasets
 
     pre_filter = MetadataFilter(name="device_a", version="1", criteria={"device": "a"})
     (bundle,) = create_audio_corruption_datasets(
@@ -460,7 +454,7 @@ def test_non_dcase_descriptors_with_test_like_split_names_are_not_guarded() -> N
         dataset_name="other",
         split="dev_test",
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source, dcase2025_task1_efficientat_32k_1s(), loader_options=_options()
     )
     assert set(compute_feature_stats(bundle, groupby=None)) == {"all"}
@@ -509,12 +503,12 @@ def test_hf_uri_resolves_for_vision_and_acoustic(
 
     monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
 
-    vision = justdata.load(
+    vision = xylax.load(
         "hf:unit/images", _spec(), split="train", loader_options=_options()
     )
     with vision.iter_ready() as ready_it:
         assert next(ready_it)["image"].shape[0] == 2
-    acoustic = justdata.load(
+    acoustic = xylax.load(
         "hf:unit/audio?config=clean",
         dcase2025_task1_efficientat_32k_1s(),
         split="test",
@@ -530,7 +524,7 @@ def test_hf_uri_resolves_for_vision_and_acoustic(
 
 def test_projection_onto_canonical_keys_feeds_the_spec() -> None:
     leaf = from_columns(_image_columns())
-    bundle = justdata.load(
+    bundle = xylax.load(
         project(leaf, columns={"image": "img", "label": "label"}, drop_unmapped=True),
         _spec(),
         loader_options=_options(),
@@ -538,7 +532,7 @@ def test_projection_onto_canonical_keys_feeds_the_spec() -> None:
     with bundle.iter_ready() as ready_it:
         assert next(ready_it)["image"].shape[0] == 2
     with pytest.raises(ValueError, match="requires one of"):
-        justdata.load(
+        xylax.load(
             project(leaf, columns={"picture": "img"}, drop_unmapped=True),
             _spec(),
             loader_options=_options(),

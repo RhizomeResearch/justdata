@@ -12,19 +12,19 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from justdata.core.engine import (
+from xylax.core.engine import (
     ConcatRecordSource,
     IndexedRecordSource,
     preflight_worker_source,
 )
-from justdata.core.filters import filter_by_metadata
-from justdata.core.protocols import (
+from xylax.core.filters import filter_by_metadata
+from xylax.core.protocols import (
     RecordSource,
     get_record_keys,
     get_source_provenance,
     walk_record_sources,
 )
-from justdata.sources import (
+from xylax.sources import (
     ProjectedRecordSource,
     SchemaProjection,
     WrappedRecordSource,
@@ -444,11 +444,11 @@ def test_cache_warmed_without_workers_serves_worker_loads_of_framework_datasets(
     tmp_path: Path,
 ) -> None:
     """A ``num_workers=0`` cache warm lets a torch-backed dataset train with workers."""
-    import justdata
-    from justdata.core.cache import CachePolicy
-    from justdata.core.specs import LoaderOptions
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.cache import CachePolicy
+    from xylax.core.specs import LoaderOptions
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     framework_dataset = type(
         "Dataset",
@@ -479,9 +479,9 @@ def test_cache_warmed_without_workers_serves_worker_loads_of_framework_datasets(
         )
 
     with pytest.raises(RuntimeError, match="torch"):
-        justdata.load(source, spec, loader_options=options(2))
-    justdata.load(source, spec, loader_options=options(0), cache=policy)
-    bundle = justdata.load(source, spec, loader_options=options(2), cache=policy)
+        xylax.load(source, spec, loader_options=options(2))
+    xylax.load(source, spec, loader_options=options(0), cache=policy)
+    bundle = xylax.load(source, spec, loader_options=options(2), cache=policy)
     assert bundle.config.to_dict()["cache"] is not None
     assert type(bundle._source).__name__ == "ArrowRecordStore"
 
@@ -500,14 +500,14 @@ def test_normalize_rgb_array_rejects_values_it_would_clip(
     image: np.ndarray, match: str
 ) -> None:
     """Pre-normalized tensors must fail instead of silently clipping to [0, 255]."""
-    from justdata.vision.host.decode import normalize_rgb_array
+    from xylax.vision.host.decode import normalize_rgb_array
 
     with pytest.raises(ValueError, match=match):
         normalize_rgb_array(image)
 
 
 def test_normalize_rgb_array_scales_unit_floats_and_keeps_uint8() -> None:
-    from justdata.vision.host.decode import normalize_rgb_array
+    from xylax.vision.host.decode import normalize_rgb_array
 
     unit = normalize_rgb_array(np.array([[[0.0, 0.5, 1.0]]], np.float32))
     np.testing.assert_array_equal(unit, [[[0, 127, 255]]])

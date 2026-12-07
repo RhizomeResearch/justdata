@@ -64,11 +64,11 @@ def _v2_panoptic_records(shapes=((24, 32), (24, 32), (24, 32))):
 
 
 def test_v2_segmentation_and_panoptic_spec_validation_invariants():
-    from justdata.vision.host.geometry import (
+    from xylax.vision.host.geometry import (
         DenseGeometryConfig,
         PanopticGeometryConfig,
     )
-    from justdata.vision.specs import (
+    from xylax.vision.specs import (
         ColorJitterConfig,
         PhotometricDistortionConfig,
         RandAugmentConfig,
@@ -184,8 +184,8 @@ def test_v2_segmentation_and_panoptic_spec_validation_invariants():
 
 @pytest.mark.parametrize("option", ["photometric", "color_jitter"])
 def test_v2_non_recorded_segmentation_device_builder_rejects_device_color_ops(option):
-    from justdata.vision.device import build_segmentation_device_stage
-    from justdata.vision.specs import ColorJitterConfig, PhotometricDistortionConfig
+    from xylax.vision.device import build_segmentation_device_stage
+    from xylax.vision.specs import ColorJitterConfig, PhotometricDistortionConfig
 
     configs = {
         "photometric": PhotometricDistortionConfig(),
@@ -201,15 +201,15 @@ def test_v2_non_recorded_segmentation_device_builder_rejects_device_color_ops(op
     "augment_type", ["rand_augment", "trivial_augment", "trivial_augment_wide"]
 )
 def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_type):
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    from justdata.vision.host.auto_augment import RAND_AUGMENT_OPS
-    from justdata.vision.specs import (
+    from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.host.auto_augment import RAND_AUGMENT_OPS
+    from xylax.vision.specs import (
         RandAugmentConfig,
         TrivialAugmentConfig,
         VisionSegmentationSpec,
     )
-    from loader_harness import InMemoryRecordSource
 
     exclude = tuple(op for op in RAND_AUGMENT_OPS if op != "TranslateX")
     source = InMemoryRecordSource(
@@ -240,7 +240,7 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
         ),
         mask_fill_value=99,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -270,10 +270,10 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
 def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
     eval_canvas, expected_canvas, valid_extents
 ):
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    from justdata.vision.specs import VisionSegmentationSpec
     from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.specs import VisionSegmentationSpec
 
     source = InMemoryRecordSource(
         records=_v2_semantic_records(((30, 44), (44, 30), (30, 44), (44, 30))),
@@ -293,7 +293,7 @@ def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
     assert plan.host_schema["image"].shape == (None, canvas_h, canvas_w, 3)
     assert plan.device_schema["image"].shape == (None, 3, canvas_h, canvas_w)
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=1),
@@ -321,21 +321,21 @@ def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
 
 @pytest.mark.parametrize("num_workers", [0, 2])
 def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_workers):
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    from justdata.vision.device.targets import ExpandTargetIndexMapOp
-    from justdata.vision.host.geometry import (
+    from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.device.targets import ExpandTargetIndexMapOp
+    from xylax.vision.host.geometry import (
         DenseGeometryConfig,
         PanopticGeometryConfig,
         read_original_mask,
         restore_dense_scores,
     )
-    from justdata.vision.specs import (
+    from xylax.vision.specs import (
         PhotometricDistortionConfig,
         VisionPanopticSpec,
         VisionSegmentationSpec,
     )
-    from loader_harness import InMemoryRecordSource
 
     sem_source = InMemoryRecordSource(
         records=_v2_semantic_records(
@@ -364,7 +364,7 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
     train_plan = sem_spec.compile("train")
     assert isinstance(train_plan.device.ops[-1], ExpandTargetIndexMapOp)
 
-    eval_bundle = justdata.load(
+    eval_bundle = xylax.load(
         sem_source,
         sem_spec,
         loader_options=LoaderOptions(
@@ -421,7 +421,7 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
     assert isinstance(pan_plan.device.ops[-1], ExpandTargetIndexMapOp)
     assert pan_plan.device.ops[-1].max_targets == 5
 
-    pan_bundle = justdata.load(
+    pan_bundle = xylax.load(
         pan_source,
         pan_spec,
         loader_options=LoaderOptions(
@@ -445,7 +445,7 @@ def test_v2_device_pad_restoration_masked_contrast_and_upsample_logits():
     import jax
     import jax.numpy as jnp
 
-    from justdata.vision.device import (
+    from xylax.vision.device import (
         ColorJitterOp,
         PhotometricDistortionOp,
         ScaleUint8ToFloat32,
@@ -535,11 +535,11 @@ def test_v2_device_pad_restoration_masked_contrast_and_upsample_logits():
 
 
 def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision as jv
-    from justdata.vision.host.geometry import DenseGeometryConfig
-    from justdata.vision.specs import VisionSegmentationSpec
     from loader_harness import InMemoryRecordSource
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision as jv
+    from xylax.vision.host.geometry import DenseGeometryConfig
+    from xylax.vision.specs import VisionSegmentationSpec
 
     # 2 landscape (16x48), 1 portrait (48x16), 0 square records.
     source = InMemoryRecordSource(
@@ -631,12 +631,12 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
 def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     from PIL import Image
 
-    import justdata
-    from justdata.core.cache import CachePolicy
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    from justdata.vision.host.geometry import DenseGeometryConfig
-    from justdata.vision.pipelines import load_dense_from_files
-    from justdata.vision.specs import VisionSegmentationSpec
+    import xylax
+    from xylax.core.cache import CachePolicy
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.host.geometry import DenseGeometryConfig
+    from xylax.vision.pipelines import load_dense_from_files
+    from xylax.vision.specs import VisionSegmentationSpec
 
     img_paths = []
     mask_paths = []
@@ -718,7 +718,7 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         np.testing.assert_array_equal(np.asarray(ba["mask"]), np.asarray(bb["mask"]))
 
     # Cutpoint cache round-trip on VisionSegmentationSpec.
-    from justdata.sources import from_columns
+    from xylax.sources import from_columns
 
     file_src = from_columns(
         {"path": [str(p) for p in img_paths], "mask": [str(p) for p in mask_paths]},
@@ -737,14 +737,14 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         max_examples=100,
     )
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=5, num_workers=0)
-    cached_1 = justdata.load(
+    cached_1 = xylax.load(
         file_src,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
         cache=cache_policy,
     )
-    cached_2 = justdata.load(
+    cached_2 = xylax.load(
         file_src,
         spec,
         loader_options=opts,
@@ -764,10 +764,10 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
 def test_v2_expand_target_index_map_host_device_signature_and_parity():
     import jax.numpy as jnp
 
-    from justdata.vision.device.targets import (
+    from xylax.vision.device.targets import (
         expand_target_index_map as device_expand_target_index_map,
     )
-    from justdata.vision.host.semantic_targets import (
+    from xylax.vision.host.semantic_targets import (
         expand_target_index_map as host_expand_target_index_map,
     )
 

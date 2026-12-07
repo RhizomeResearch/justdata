@@ -1,6 +1,6 @@
 import numpy as np
 
-from justdata.acoustic.dcase2025 import DCASE2025Task1Adapter
+from xylax.acoustic.dcase2025 import DCASE2025Task1Adapter
 
 
 def _adapt(**row):

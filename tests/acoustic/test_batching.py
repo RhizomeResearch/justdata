@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
 
-from justdata.core.metadata import apply_metadata_mode
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.metadata import apply_metadata_mode
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 
 def _nested_metadata_source() -> InMemoryRecordSource:

@@ -10,13 +10,13 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.acoustic.host.sources.dcase2025 import (
+from xylax.acoustic.host.sources.dcase2025 import (
     DCASE2025RecordSource,
     load_dcase2025_task1_splits,
 )
-from justdata.core.protocols import RecordSource
-from justdata.sources import from_columns
-from justdata.vision.host.decode import DecodeVisionImage
+from xylax.core.protocols import RecordSource
+from xylax.sources import from_columns
+from xylax.vision.host.decode import DecodeVisionImage
 
 DCASE_FIXTURE = Path(__file__).parent / "acoustic" / "fixtures" / "dcase2025"
 

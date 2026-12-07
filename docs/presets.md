@@ -1,7 +1,7 @@
 # Presets
 
-Presets in `justdata` v2.0 are frozen, validated, canonically serializable `PipelineSpec` dataclasses registered in
-`justdata.core.PRESET_REGISTRY`. They define model input resolution/duration, frontend semantics, crop and augmentation
+Presets in `xylax` v2.0 are frozen, validated, canonically serializable `PipelineSpec` dataclasses registered in
+`xylax.core.PRESET_REGISTRY`. They define model input resolution/duration, frontend semantics, crop and augmentation
 policies, label transforms, normalization, and tensor layout while staying strictly seed- and mode-agnostic.
 
 Runtime execution settings (`global_batch_size`, `mode`, `seed`, `view`, `num_workers`, `per_worker_buffer_size`,
@@ -14,14 +14,14 @@ ______________________________________________________________________
 
 ## Constructing and customizing presets
 
-Import the modality package first (`justdata.vision` or `justdata.acoustic`) to register its built-in presets, then
-resolve a typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
+Import the modality package first (`xylax.vision` or `xylax.acoustic`) to register its built-in presets, then resolve a
+typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
 
 ```python
-import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.vision import VisionClassificationSpec, VisionSegmentationSpec
+import xylax.acoustic  # noqa: F401
+import xylax.vision  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.vision import VisionClassificationSpec, VisionSegmentationSpec
 
 cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(
     num_classes=10,
@@ -45,26 +45,26 @@ thread-safe registry with explicit aliases (no implicit prefix fallback); inspec
 
 ______________________________________________________________________
 
-## Hashable contracts (`justdata.preset.v2:`)
+## Hashable contracts (`xylax.preset.v1:`)
 
 Every `PipelineSpec` serializes deterministically via `canonical_config_json` and computes a namespaced v2 SHA-256
 digest via `preset_hash()`:
 
 ```python
-import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.vision import VisionClassificationSpec
+import xylax.acoustic  # noqa: F401
+import xylax.vision  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.vision import VisionClassificationSpec
 
 vision_spec = VisionClassificationSpec.from_preset("cifar10")
 audio_spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
-# 64-char SHA-256 of "justdata.preset.v2:" + spec.to_json().
+# 64-char SHA-256 of "xylax.preset.v1:" + spec.to_json().
 print(vision_spec.preset_hash())
 print(audio_spec.preset_hash())
 ```
 
-- `spec.preset_hash()` hashes `"justdata.preset.v2:" + spec.to_json()` with SHA-256 (64 hex characters) so v1 and v2
+- `spec.preset_hash()` hashes `"xylax.preset.v1:" + spec.to_json()` with SHA-256 (64 hex characters) so v1 and v2
   experiment hashes never collide.
 - `spec.to_dict()`, `spec.to_json()`, `Spec.from_dict(...)`, and `Spec.from_json(...)` round-trip specs cleanly.
 - Nested `_SerializableConfig` objects also expose `.hash()` (16-char SHA-256 prefix of `to_json()`).
@@ -78,8 +78,8 @@ ______________________________________________________________________
 
 ## Built-in preset catalog (47 presets + 5 aliases)
 
-`justdata` ships **47 built-in presets** — **20 vision presets** (with **5 explicit exact-key aliases**) and **27
-acoustic presets**.
+`xylax` ships **47 built-in presets** — **20 vision presets** (with **5 explicit exact-key aliases**) and **27 acoustic
+presets**.
 
 ### Vision presets (20 canonical + 5 aliases)
 
@@ -162,23 +162,23 @@ Every `PipelineBundle` returned by `load` or `load_inventory`, and the `.bundle`
 ```python
 from pathlib import Path
 
-import justdata
-import justdata.sources
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.sources
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.vision import VisionClassificationSpec
 
 cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 # CIFAR-10 on the Hugging Face Hub names its image column "img".
-cifar_test = justdata.sources.from_hf(
+cifar_test = xylax.sources.from_hf(
     "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
-bundle = justdata.load(
+bundle = xylax.load(
     cifar_test,
     cifar_spec,
     loader_options=LoaderOptions(global_batch_size=256, mode="eval"),
 )
-Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
+Path("executed-xylax-config.json").write_bytes(bundle.config.to_bytes())
 full_digest = bundle.config.sha256()
 ```
 
@@ -197,4 +197,4 @@ full_digest = bundle.config.sha256()
 
 `bundle.config.to_json()` uses sorted keys, compact separators, preserved Unicode, and finite JSON numbers.
 `bundle.config.to_bytes()` returns its exact UTF-8 bytes, and `bundle.config.sha256()` returns the 64-character hex
-digest used to bind `ReplayState` v2 checkpoints.
+digest used to bind `ReplayState` checkpoints.

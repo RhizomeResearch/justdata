@@ -1,6 +1,6 @@
 """Render five LaRS training samples under all three segmentation presets.
 
-Matplotlib is only needed to run this example; it is not a JustData dependency.
+Matplotlib is only needed to run this example; it is not a Xylax dependency.
 First create matching semantic and panoptic train inventories with --limit 5
 using lars_local_inventory.py, then pass their output directories here.
 """
@@ -20,11 +20,11 @@ from matplotlib.patches import Patch
 import matplotlib.pyplot as plt
 import numpy as np
 
-from justdata import open_inventory
-from justdata.core.engine import make_host_rng
-import justdata.vision  # noqa: F401 - register vision presets
-from justdata.vision.host.geometry import PanopticGeometryConfig
-from justdata.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
+from xylax import open_inventory
+from xylax.core.engine import make_host_rng
+import xylax.vision  # noqa: F401 - register vision presets
+from xylax.vision.host.geometry import PanopticGeometryConfig
+from xylax.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
 
 PRESETS = ("segmentation_a1", "segmentation_a2", "segmentation_a3")
 SEMANTIC_COLORS = {

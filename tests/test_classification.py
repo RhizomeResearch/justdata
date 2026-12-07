@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-import justdata.vision  # noqa: F401
+import xylax.vision  # noqa: F401
 
 
 def _make_v2_vision_source(
@@ -52,10 +52,10 @@ def _make_v2_vision_source(
 def test_v2_classification_spec_train_and_eval_end_to_end():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=6, num_classes=5)
     spec = VisionClassificationSpec.from_preset("imagenet").replace(
@@ -63,7 +63,7 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
         num_classes=5,
     )
 
-    train_bundle = justdata.load(
+    train_bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -86,7 +86,7 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
     assert train_batches[0]["label"].shape == (4, 5)
     assert np.all(np.isfinite(np.asarray(train_batches[0]["image"])))
 
-    eval_bundle = justdata.load(
+    eval_bundle = xylax.load(
         source,
         spec.replace(num_classes=None),
         loader_options=LoaderOptions(
@@ -111,10 +111,10 @@ def test_v2_classification_eval_view_configs_and_metadata():
     import numpy as np
     import pytest
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import EvalViewConfig, VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import EvalViewConfig, VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=5, height=48, width=56, num_classes=4)
 
@@ -159,7 +159,7 @@ def test_v2_classification_eval_view_configs_and_metadata():
         plan = spec.compile("eval")
         assert len(plan.view_descriptors) == expected_views
         assert plan.layout == "bchw"
-        bundle = justdata.load(
+        bundle = xylax.load(
             source,
             spec,
             loader_options=LoaderOptions(
@@ -198,7 +198,7 @@ def test_v2_classification_eval_view_configs_and_metadata():
 
     # mode="resize_crop" with resize_size=None and val_resize_size=None resolves to int(image_size / 0.875)
     # consistently across resolved_val_resize_size(), view_descriptors, and runtime resizing.
-    from justdata.vision.host.crops import EvalViewTransform
+    from xylax.vision.host.crops import EvalViewTransform
 
     expected_auto_resize = int(32 / 0.875)
     resize_crop_cfg = EvalViewConfig(mode="resize_crop", resize_size=None)
@@ -217,7 +217,7 @@ def test_v2_classification_eval_view_configs_and_metadata():
     assert (
         resize_crop_transform.view_descriptors[0]["resize_size"] == expected_auto_resize
     )
-    resize_crop_bundle = justdata.load(
+    resize_crop_bundle = xylax.load(
         source,
         resize_crop_spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
@@ -240,7 +240,7 @@ def test_v2_classification_eval_view_configs_and_metadata():
     )
     assert center_crop_spec.resolved_val_resize_size() is None
     assert center_crop_spec.compile("eval").view_descriptors[0]["resize_size"] is None
-    center_crop_bundle = justdata.load(
+    center_crop_bundle = xylax.load(
         source,
         center_crop_spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
@@ -258,10 +258,10 @@ def test_v2_classification_eval_view_configs_and_metadata():
 def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=12, num_classes=4)
     spec = VisionClassificationSpec.from_preset("cifar").replace(
@@ -277,7 +277,7 @@ def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
     assert "repetition_index" in train_plan.host_schema
     assert "repetition_index" in train_plan.device_schema
 
-    train_bundle = justdata.load(
+    train_bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -312,10 +312,10 @@ def test_v2_classification_repeated_augmentation_and_eval_disables_repeats():
 def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=4, height=32, width=32, num_classes=4)
     spec = VisionClassificationSpec.from_preset("wilds:rxrx1").replace(
@@ -325,7 +325,7 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
     assert spec.normalization_mode == "per_image"
     assert spec.normalization_params is None
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
@@ -344,10 +344,10 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
 def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionDINOv2Spec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionDINOv2Spec
 
     labeled_source = _make_v2_vision_source(num_examples=5, height=48, width=48)
     unlabeled_source = _make_v2_vision_source(
@@ -361,7 +361,7 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
         n_local_crops=4,
     )
     for src in (labeled_source, unlabeled_source):
-        bundle = justdata.load(
+        bundle = xylax.load(
             src,
             spec,
             loader_options=LoaderOptions(
@@ -396,7 +396,7 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     assert "ibot_mask_weights" not in plan_no_local.device_schema
 
     # Eval emits deterministic single image and no iBOT masks.
-    eval_bundle = justdata.load(
+    eval_bundle = xylax.load(
         labeled_source,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
@@ -413,11 +413,11 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
 def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, SelectInputKeys, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.device.mixing import MixupCutMixOp, PrepareLabelsOp
-    from justdata.vision.specs import (
+    import xylax
+    from xylax.core.specs import LoaderOptions, SelectInputKeys, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.device.mixing import MixupCutMixOp, PrepareLabelsOp
+    from xylax.vision.specs import (
         EvalViewConfig,
         VisionClassificationSpec,
         _NormalizeClassificationLabel,
@@ -458,9 +458,7 @@ def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():
     unlabeled_source = _make_v2_vision_source(num_examples=5, include_label=False)
     labeled_source = _make_v2_vision_source(num_examples=5)
     for src in (unlabeled_source, labeled_source):
-        bundle = justdata.load(
-            src, spec, loader_options=options, topology=TopologySpec()
-        )
+        bundle = xylax.load(src, spec, loader_options=options, topology=TopologySpec())
         with bundle.iter_ready() as it:
             batches = list(it)
         assert len(batches) == 2
@@ -476,7 +474,7 @@ def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():
             mode="center_crop", num_crops=1, include_flip=True
         )
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         unlabeled_source, flip_views, loader_options=options, topology=TopologySpec()
     )
     with bundle.iter_ready() as it:
@@ -489,8 +487,8 @@ def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():
 def test_v2_classification_unlabeled_rejects_label_mixing():
     import pytest
 
-    from justdata.vision.device.pipelines import build_classification_device_stage
-    from justdata.vision.specs import VisionClassificationSpec
+    from xylax.vision.device.pipelines import build_classification_device_stage
+    from xylax.vision.specs import VisionClassificationSpec
 
     spec = VisionClassificationSpec.from_preset("imagenet_a1").replace(
         num_classes=5, labeled=False
@@ -513,10 +511,10 @@ def test_v2_classification_unlabeled_rejects_label_mixing():
 def test_v2_classification_augment_eval_multi_label_and_backend_versions():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 
     cls_versions = VisionClassificationSpec().backend_versions()
     dino_versions = VisionDINOv2Spec().backend_versions()
@@ -543,7 +541,7 @@ def test_v2_classification_augment_eval_multi_label_and_backend_versions():
     assert plan.host.is_augment_stochastic is True
     assert plan.device.is_stochastic is True
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -561,10 +559,10 @@ def test_v2_classification_augment_eval_multi_label_and_backend_versions():
 def test_v2_event_frames_train_and_partial_eval_end_to_end():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(
         num_examples=5, num_classes=3, num_frames=5, label_mode="event_frames"
@@ -579,7 +577,7 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
         num_classes=3,
     )
 
-    train_bundle = justdata.load(
+    train_bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -599,7 +597,7 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
     assert np.asarray(train_batches[0]["label"]).dtype == np.float32
 
     for num_workers in (0, 2):
-        eval_bundle = justdata.load(
+        eval_bundle = xylax.load(
             source,
             spec,
             loader_options=LoaderOptions(
@@ -630,11 +628,11 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
 def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch():
     import numpy as np
 
-    import justdata
-    from justdata.core.engine import _batch_samples_with_sentinel_reconciliation
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.engine import _batch_samples_with_sentinel_reconciliation
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(
         num_examples=5, num_classes=3, label_mode="multi_label"
@@ -646,7 +644,7 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
         num_classes=None,
     )
     for num_workers in (0, 2):
-        bundle = justdata.load(
+        bundle = xylax.load(
             source,
             spec,
             loader_options=LoaderOptions(
@@ -697,8 +695,8 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
 
 @pytest.mark.parametrize("augment_type", ["rand_augment", "trivial_augment", "none"])
 def test_v2_classification_rejects_color_jitter_it_would_ignore(augment_type):
-    from justdata.vision.device.pipelines import build_classification_device_stage
-    from justdata.vision.specs import ColorJitterConfig, VisionClassificationSpec
+    from xylax.vision.device.pipelines import build_classification_device_stage
+    from xylax.vision.specs import ColorJitterConfig, VisionClassificationSpec
 
     jitter = ColorJitterConfig(0.4, 0.4, 0.4, 0.1, 0.8)
     match = "color_jitter is applied only when augment_type='color_jitter'"
@@ -718,8 +716,8 @@ def test_v2_classification_rejects_color_jitter_it_would_ignore(augment_type):
 def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():
     import pytest
 
-    from justdata.vision.host.auto_augment import TrivialAugment
-    from justdata.vision.specs import TrivialAugmentConfig, VisionClassificationSpec
+    from xylax.vision.host.auto_augment import TrivialAugment
+    from xylax.vision.specs import TrivialAugmentConfig, VisionClassificationSpec
 
     with pytest.raises(ValueError, match="conflicts with ta_config.wide=True"):
         VisionClassificationSpec(
@@ -744,10 +742,10 @@ def test_v2_classification_rejects_conflicting_trivial_augment_wide_flag():
 def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smoothing():
     import numpy as np
 
-    import justdata
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
     source = _make_v2_vision_source(num_examples=4, num_classes=5)
 
@@ -760,7 +758,7 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
         num_classes=5,
         keep_hard_label_in_metadata=True,
     )
-    mix_bundle = justdata.load(
+    mix_bundle = xylax.load(
         source,
         mix_spec,
         loader_options=LoaderOptions(
@@ -780,7 +778,7 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
     np.testing.assert_array_equal(hard_labels, expected_hard)
 
     # keep_hard_label_in_metadata=False omits metadata["hard_label"] during mixing.
-    no_hard_bundle = justdata.load(
+    no_hard_bundle = xylax.load(
         source,
         mix_spec.replace(keep_hard_label_in_metadata=False),
         loader_options=LoaderOptions(
@@ -802,7 +800,7 @@ def test_v2_classification_train_keep_hard_label_in_metadata_with_mixing_and_smo
         num_classes=5,
         keep_hard_label_in_metadata=True,
     )
-    smooth_bundle = justdata.load(
+    smooth_bundle = xylax.load(
         source,
         smooth_spec,
         loader_options=LoaderOptions(

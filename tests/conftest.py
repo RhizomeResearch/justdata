@@ -33,7 +33,7 @@ os.environ["XLA_FLAGS"] = " ".join(
 # session-scoped persistent cache turns repeats into cache hits; subprocess tests
 # inherit the directory, and an explicitly configured cache is left alone.
 if "JAX_COMPILATION_CACHE_DIR" not in os.environ:
-    _jax_cache_dir = tempfile.mkdtemp(prefix="justdata-test-jax-cache-")
+    _jax_cache_dir = tempfile.mkdtemp(prefix="xylax-test-jax-cache-")
     atexit.register(shutil.rmtree, _jax_cache_dir, ignore_errors=True)
     os.environ["JAX_COMPILATION_CACHE_DIR"] = _jax_cache_dir
     os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")
@@ -43,7 +43,7 @@ if "JAX_COMPILATION_CACHE_DIR" not in os.environ:
 # (tests/sources/test_hf_source.py), so a fixture would set it too late. The live
 # tests count this directory against their cache cap; offline tests never touch the
 # user's Hub cache.
-_hf_home = tempfile.mkdtemp(prefix="justdata-test-hf-home-")
+_hf_home = tempfile.mkdtemp(prefix="xylax-test-hf-home-")
 atexit.register(shutil.rmtree, _hf_home, ignore_errors=True)
 os.environ["HF_HOME"] = _hf_home
 

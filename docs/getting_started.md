@@ -1,30 +1,30 @@
 # Getting Started
 
-This page explains how a justdata pipeline is put together, how to iterate it in a JAX training loop, and how to tune
-and debug it. Installation and a first example are in the [README](../README.md); the rest of the documentation is
-indexed in [docs/README.md](README.md).
+This page explains how a xylax pipeline is put together, how to iterate it in a JAX training loop, and how to tune and
+debug it. Installation and a first example are in the [README](../README.md); the rest of the documentation is indexed
+in [docs/README.md](README.md).
 
 ## The five pieces
 
 ```text
-source ──► spec (preset) ──► LoaderOptions ──► justdata.load(...) ──► PipelineBundle ──► batches
+source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...) ──► PipelineBundle ──► batches
 ```
 
 - **Source:** where records come from. Either a catalog URI with `split=` (`"hf:uoft-cs/cifar10"`, `"wilds:fmow"`,
-  `"dcase2025_task1"`) or a `RecordSource` built by `justdata.sources` (`from_folder`, `from_manifest`, `from_hf`, ...).
+  `"dcase2025_task1"`) or a `RecordSource` built by `xylax.sources` (`from_folder`, `from_manifest`, `from_hf`, ...).
   Sources emit undecoded paths and bytes; see [sources.md](sources.md).
 - **Spec:** what to do with each record. A frozen `PipelineSpec` dataclass, usually a built-in preset customized with
   `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`, `VisionPanopticSpec`, or
   `AudioPreset`. Specs hold no seed and no mode; see [presets.md](presets.md).
 - **`LoaderOptions`:** how to run it: `global_batch_size`, `mode` (`"train"` or `"eval"`), `seed`, `num_workers`,
   `metadata_mode`, and buffer sizes.
-- **`justdata.load(source, spec, *, split=None, loader_options, ...)`** checks that the source has the keys the spec
-  needs, builds the host and device stages, and returns a `PipelineBundle`. It also takes `topology=`, `cache=`,
-  `sidecar=`, `pre_filter=`, and `data_dir=`.
+- **`xylax.load(source, spec, *, split=None, loader_options, ...)`** checks that the source has the keys the spec needs,
+  builds the host and device stages, and returns a `PipelineBundle`. It also takes `topology=`, `cache=`, `sidecar=`,
+  `pre_filter=`, and `data_dir=`.
 - **`PipelineBundle`:** an immutable compiled pipeline that holds no OS resources. Its iterators own the workers and
   close them when the `with` block exits.
 
-Import `justdata.vision` or `justdata.acoustic` before resolving their presets or catalog URIs (`zenodo:`, `wilds:`,
+Import `xylax.vision` or `xylax.acoustic` before resolving their presets or catalog URIs (`zenodo:`, `wilds:`,
 `dcase2025:`, `dcase2025_task1`). The `hf:` and `tfds:` catalogs are always registered.
 
 ## Host and device stages
@@ -64,9 +64,9 @@ flowchart TD
 
 What this buys you:
 
-- **JAX-free workers.** `justdata.core`, `justdata.sources`, and the `host` packages import no `jax`, `jaxlib`, or
-  `scipy` (enforced by Ruff `TID251` and subprocess tests). Spawned Grain workers lock JAX to CPU and assert that no GPU
-  or TPU backend initialized.
+- **JAX-free workers.** `xylax.core`, `xylax.sources`, and the `host` packages import no `jax`, `jaxlib`, or `scipy`
+  (enforced by Ruff `TID251` and subprocess tests). Spawned Grain workers lock JAX to CPU and assert that no GPU or TPU
+  backend initialized.
 - **Determinism across topologies.** Host transforms seed a `PCG64` generator from
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)`, and device ops fold the same coordinates
   into `bundle.run_key`. `num_workers=0`, worker processes, several GPUs, and a mid-epoch resume all produce the same
@@ -93,7 +93,7 @@ A `PipelineBundle` exposes:
 | `config`                          | The serializable `ExecutedConfig` (see [presets.md](presets.md#executed-configuration)). |
 
 All iterators are context managers. Every batch carries a boolean `padding_mask`: eval mode keeps every real example and
-pads the last batch, and `count_real_examples(batch)` from `justdata.core` counts the real rows.
+pads the last batch, and `count_real_examples(batch)` from `xylax.core` counts the real rows.
 
 `iter_ready()` is the simplest route. For throughput, iterate `iter_device()` and call `device_transform` inside your
 jitted step, so the augmentations fuse with the model:
@@ -101,15 +101,15 @@ jitted step, so the augmentations fuse with the model:
 ```python
 import jax
 
-import justdata
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.sources import from_hf
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.sources import from_hf
+from xylax.vision import VisionClassificationSpec
 
 
 def main() -> None:
-    bundle = justdata.load(
+    bundle = xylax.load(
         from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"}),
         VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10),
         loader_options=LoaderOptions(global_batch_size=128, mode="train", seed=0),
@@ -138,7 +138,7 @@ documentation omit the guard for brevity.
 
 ## Checkpointing and mid-epoch resume
 
-`justdata.load_replay_epoch(...)` returns a `ReplayEpoch(bundle, state, remaining_batches, remaining_examples)`. Advance
+`xylax.load_replay_epoch(...)` returns a `ReplayEpoch(bundle, state, remaining_batches, remaining_examples)`. Advance
 `state` after each committed step and store `state.to_json()` with your model checkpoint; passing the restored
 `ReplayState` back resumes the stream at the next batch in $O(1)$:
 
@@ -147,12 +147,12 @@ import jax
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 
-import justdata
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions, ReplayState
-from justdata.jax import topology_from_jax
-from justdata.sources import from_folder
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions, ReplayState
+from xylax.jax import topology_from_jax
+from xylax.sources import from_folder
+from xylax.vision import VisionClassificationSpec
 
 mesh = Mesh(np.array(jax.devices()), axis_names=("data",))
 sharding = NamedSharding(mesh, P("data"))
@@ -160,7 +160,7 @@ sharding = NamedSharding(mesh, P("data"))
 saved_state: ReplayState | None = (
     None  # or ReplayState.from_json(checkpoint["data_state"])
 )
-replay = justdata.load_replay_epoch(
+replay = xylax.load_replay_epoch(
     from_folder("/data/imagenet", split="train"),
     VisionClassificationSpec.from_preset("imagenet_a2").replace(
         num_classes=1000, num_repeats=3
@@ -184,9 +184,9 @@ mid-epoch, and resumes bit-identically. Replay requires a source with verified p
 
 ## Topology and sharding
 
-`topology=None` resolves to `justdata.jax.topology_from_jax()`: all active processes and local devices, one data shard
-per device. Pass `topology_from_jax(mesh, data_axis="data")` to follow a `Mesh`, or build `TopologySpec(...)` from
-`justdata.core` by hand (for host-only tests or custom launchers):
+`topology=None` resolves to `xylax.jax.topology_from_jax()`: all active processes and local devices, one data shard per
+device. Pass `topology_from_jax(mesh, data_axis="data")` to follow a `Mesh`, or build `TopologySpec(...)` from
+`xylax.core` by hand (for host-only tests or custom launchers):
 
 - `process_index` / `process_count`: this host's JAX process index and the number of processes (defaults `0` / `1`).
 - `local_device_count`: devices on this host (default `1`).
@@ -220,14 +220,13 @@ single-device or 1-D data sharding on one host. `iter_ready()` takes the same op
 
 - **Caches:** `cache=CachePolicy(path, max_bytes=..., max_examples=...)` stores the deterministic prefix of the host
   pipeline (or the audio frontend output) as Arrow IPC on local disk, so later epochs and runs skip decoding. With
-  `cutpoint="auto"` justdata picks the deepest stage that does not freeze random augmentations. See
+  `cutpoint="auto"` xylax picks the deepest stage that does not freeze random augmentations. See
   [inventory.md](inventory.md#stage-typed-arrow-ipc-caches).
 - **Metadata:** strings never reach the device. `LoaderOptions.metadata_mode` defaults to `"numeric_only"`, which keeps
   numeric metadata plus `row_id` and `view_id`. Join string metadata on the host with a `MetadataSidecar`, or inspect it
   with `bundle.iter_host(metadata_mode="full")`; see [inventory.md](inventory.md#metadata-sidecars).
-- **Filtering:** `pre_filter=filter_by_metadata(fold=5)` (from `justdata.core.filters`) selects records by metadata
-  before indexing, reading only the metadata columns. `global_record_index` then counts records of the filtered
-  sequence.
+- **Filtering:** `pre_filter=filter_by_metadata(fold=5)` (from `xylax.core.filters`) selects records by metadata before
+  indexing, reading only the metadata columns. `global_record_index` then counts records of the filtered sequence.
 
 ## Debugging
 
@@ -241,7 +240,7 @@ single-device or 1-D data sharding on one host. `iter_ready()` takes the same op
 
 ## Top-level API
 
-`import justdata` loads no JAX until a runtime function is first used. It re-exports:
+`import xylax` loads no JAX until a runtime function is first used. It re-exports:
 
 | Name                              | What it does                                                                                    |
 | :-------------------------------- | :---------------------------------------------------------------------------------------------- |
@@ -253,9 +252,9 @@ single-device or 1-D data sharding on one host. `iter_ready()` takes the same op
 | `compute_feature_stats(...)`      | Exact `float64` Welford statistics over an eval-mode bundle, optionally grouped by metadata.    |
 | `create_corruption_datasets(...)` | Corruption benchmark bundles for `"vision"` or `"acoustic"`.                                    |
 | `PipelineBundle` / `ReplayEpoch`  | The compiled pipeline and the replay result.                                                    |
-| `sources`                         | The `justdata.sources` builders ([sources.md](sources.md)).                                     |
+| `sources`                         | The `xylax.sources` builders ([sources.md](sources.md)).                                        |
 | `__version__`                     | The installed version.                                                                          |
 
 Option and spec types (`LoaderOptions`, `TopologySpec`, `CachePolicy`, `MetadataFilter`, `MetadataSidecar`,
-`ReplayState`, ...) come from `justdata.core`, and `topology_from_jax` from `justdata.jax`. [api.md](api.md) maps every
-public module.
+`ReplayState`, ...) come from `xylax.core`, and `topology_from_jax` from `xylax.jax`. [api.md](api.md) maps every public
+module.

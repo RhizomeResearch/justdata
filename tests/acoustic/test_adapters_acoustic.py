@@ -1,13 +1,13 @@
 import numpy as np
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.host.adapters import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.host.adapters import (
     adapt_acoustic_sample,
     speech_commands_adapter,
     to_float32_waveform,
 )
-from justdata.core.registry import DATASET_REGISTRY
+from xylax.core.registry import DATASET_REGISTRY
 
 
 def _adapted_sample():

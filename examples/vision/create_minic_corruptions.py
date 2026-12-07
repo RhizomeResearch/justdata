@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_hf
-import justdata.vision  # noqa: F401
-from justdata.vision.minic import create_minic_datasets
-from justdata.vision.specs import VisionClassificationSpec
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.minic import create_minic_datasets
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:

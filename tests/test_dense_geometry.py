@@ -11,11 +11,15 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.vision.host.auto_augment import (
+from loader_harness import (
+    InMemoryRecordSource,
+    encode_rgb_png_bytes as _encode_png,
+)
+from xylax.vision.host.auto_augment import (
     RandAugment,
     TrivialAugment,
 )
-from justdata.vision.host.geometry import (
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     DenseGeometryTransform,
     PadMode,
@@ -33,10 +37,6 @@ from justdata.vision.host.geometry import (
     restore_dense_scores,
     sample_dense_geometry,
     train_input_size,
-)
-from loader_harness import (
-    InMemoryRecordSource,
-    encode_rgb_png_bytes as _encode_png,
 )
 
 

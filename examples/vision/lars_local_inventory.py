@@ -20,24 +20,24 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 from PIL import Image
 
-from justdata import admit_inventory, load_inventory
-from justdata.core.inventory import (
+from xylax import admit_inventory, load_inventory
+from xylax.core.inventory import (
     InventoryAsset,
     InventoryRecord,
     InventorySource,
 )
-from justdata.core.metadata import MetadataSidecar, stable_int64_hash
-from justdata.core.protocols import ArraySpec
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host.decode import decode_mask_png, decode_rgb_bytes
-from justdata.vision.host.geometry import PanopticGeometryConfig
-from justdata.vision.host.panoptic_targets import (
+from xylax.core.metadata import MetadataSidecar, stable_int64_hash
+from xylax.core.protocols import ArraySpec
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host.decode import decode_mask_png, decode_rgb_bytes
+from xylax.vision.host.geometry import PanopticGeometryConfig
+from xylax.vision.host.panoptic_targets import (
     decode_panoptic_rgb,
     panoptic_map_to_semantic,
     validate_panoptic_sample,
 )
-from justdata.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
+from xylax.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
 
 _MAX_MEMBERS = 100_000
 _MAX_EXPANDED_BYTES = 100 * 1024**3
@@ -254,7 +254,7 @@ def build_inventory(
     labels: str = "semantic",
     sample_seed: int | None = None,
 ):
-    """Create one strict, self-contained v2 Arrow IPC snapshot for train or validation."""
+    """Create one strict, self-contained Arrow IPC snapshot for train or validation."""
     if split not in {"train", "val"}:
         raise ValueError("LaRS annotations are available for train and val")
     if labels not in {"semantic", "panoptic"}:

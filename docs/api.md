@@ -3,7 +3,7 @@
 Where each public name lives and which page explains it. Every module listed here declares `__all__`; names outside it
 are internal. Docstrings are the reference for arguments.
 
-## `justdata`
+## `xylax`
 
 | Name                                          | Purpose                                           | Docs                                                        |
 | :-------------------------------------------- | :------------------------------------------------ | :---------------------------------------------------------- |
@@ -14,9 +14,9 @@ are internal. Docstrings are the reference for arguments.
 | `create_corruption_datasets`                  | Corruption benchmark bundles for either modality  | [vision.md §10](vision.md#10-versioned-image-corruptions)   |
 | `sources`, `__version__`                      | The source builders; the installed version        | [sources.md](sources.md)                                    |
 
-`import justdata` imports no JAX until one of the runtime functions is first used.
+`import xylax` imports no JAX until one of the runtime functions is first used.
 
-## `justdata.sources`
+## `xylax.sources`
 
 | Name                                                                                                                                | Purpose                                               |
 | :---------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------- |
@@ -30,7 +30,7 @@ are internal. Docstrings are the reference for arguments.
 All are explained in [sources.md](sources.md), with runnable versions in
 [`examples/sources/`](../examples/README.md#sources).
 
-## `justdata.core`
+## `xylax.core`
 
 JAX-free building blocks shared by every modality.
 
@@ -48,7 +48,7 @@ JAX-free building blocks shared by every modality.
 | Statistics             | `WelfordAccumulator`, `accumulate_batch_stats`                                                                                                                                                    | [extending.md](extending.md#dataset-statistics)                |
 | Registries             | `Registry`, `PRESET_REGISTRY`, `DATASET_REGISTRY`, `DatasetInfo`, `CORRUPTION_REGISTRIES`, `VISION_CORRUPTION_REGISTRY`, `ACOUSTIC_CORRUPTION_REGISTRY`, `get_corruption_registry`                | [presets.md](presets.md)                                       |
 
-## `justdata.jax`
+## `xylax.jax`
 
 The pure-JAX runtime. Most code needs only `topology_from_jax`; the rest is for custom device stages and launchers.
 
@@ -64,7 +64,7 @@ The pure-JAX runtime. Most code needs only `topology_from_jax`; the rest is for 
 Custom batch mixers must sample through `sample_beta` via `apply_scoped_batch_mix`, never `jax.random.beta`, whose
 rejection loop emits cross-device collectives under `vmap` and `NamedSharding`.
 
-## `justdata.vision`
+## `xylax.vision`
 
 Importing it registers the vision presets and the `zenodo:` and `wilds:` URIs without importing JAX.
 
@@ -77,7 +77,7 @@ Importing it registers the vision presets and the `zenodo:` and `wilds:` URIs wi
 | Corruptions         | `minic.create_minic_datasets`; `host.corruptions.apply_corruption`, `apply_corruption_at`, `apply_corruption_stack`, `apply_minic_corruption`, `register_corruption`, `list_corruptions`, `severity_table`, `Horizon` | [vision.md §10](vision.md#10-versioned-image-corruptions)                      |
 | Subpackages         | `host` (CPU transforms), `device` (JAX ops), `presets`, `pipelines`, `datasets`, `specs`                                                                                                                              |                                                                                |
 
-## `justdata.acoustic`
+## `xylax.acoustic`
 
 Importing it registers the acoustic presets and the `dcase2025:` / `dcase2025_task1` URIs without importing JAX.
 

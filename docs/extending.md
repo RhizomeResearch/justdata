@@ -1,23 +1,23 @@
-# Extending justdata
+# Extending xylax
 
-justdata has registries and config types for adding your own catalog URIs, corruptions, and acoustic frontends. This
-page shows each one and how to compute dataset statistics for your own normalization. Register extensions at import
-time, at the top level of your script or of a module it imports: spawned Grain workers re-import your script, so they
-register the same extensions before they run.
+xylax has registries and config types for adding your own catalog URIs, corruptions, and acoustic frontends. This page
+shows each one and how to compute dataset statistics for your own normalization. Register extensions at import time, at
+the top level of your script or of a module it imports: spawned Grain workers re-import your script, so they register
+the same extensions before they run.
 
 ## Custom URI schemes
 
-`justdata.load("toyshapes:...", split=...)` resolves the URI through a loader registered for its prefix. A loader
-receives the URI, the requested split names, and `data_dir`, and returns one `RecordSource` per split. Use
+`xylax.load("toyshapes:...", split=...)` resolves the URI through a loader registered for its prefix. A loader receives
+the URI, the requested split names, and `data_dir`, and returns one `RecordSource` per split. Use
 `source_cache_dir(data_dir, ...)` for downloads, so the data lands under the same root as the built-in catalogs
-(`~/.cache/justdata` by default):
+(`~/.cache/xylax` by default):
 
 ```python
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from justdata.core import RecordSource, register_source_loader, source_cache_dir
-from justdata.sources import from_folder
+from xylax.core import RecordSource, register_source_loader, source_cache_dir
+from xylax.sources import from_folder
 
 
 @register_source_loader("myshapes:")
@@ -46,7 +46,7 @@ import dataclasses
 
 import numpy as np
 
-from justdata.vision.host.corruptions import (
+from xylax.vision.host.corruptions import (
     apply_corruption,
     get_corruption_descriptor,
     register_corruption,
@@ -79,7 +79,7 @@ posterized = apply_corruption(
 The function receives a `uint8` RGB `[H, W, 3]` image, the integer severity, and the caller's stateless seed (build a
 `numpy.random.Generator(numpy.random.PCG64(seed))` from it if the corruption is random), and must return an image of the
 same shape. Once registered, the name works everywhere a built-in does, including
-`justdata.create_corruption_datasets("vision", ..., corruption_types=["posterize"])`. `list_corruptions()` and
+`xylax.create_corruption_datasets("vision", ..., corruption_types=["posterize"])`. `list_corruptions()` and
 `list_corruption_descriptors()` list the registry, and [vision.md §10](vision.md#10-versioned-image-corruptions)
 describes the built-in descriptors, continuous strengths, and episodes.
 
@@ -94,7 +94,7 @@ from typing import Any
 
 import numpy as np
 
-from justdata.acoustic.corruptions import (
+from xylax.acoustic.corruptions import (
     apply_audio_corruption,
     register_audio_corruption,
 )
@@ -130,8 +130,8 @@ An `AudioPreset` computes its features on device from a `FrontendConfig`. Swap t
 different representation without writing an op:
 
 ```python
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic import (
     AudioPreset,
     FeatureNormConfig,
     FrontendConfig,
@@ -166,29 +166,29 @@ and DCT matmuls run at `jax.lax.Precision.HIGHEST`.
 
 ## Dataset statistics
 
-`justdata.compute_feature_stats(bundle, feature_key=..., axes=...)` computes exact `float64` mean and standard deviation
+`xylax.compute_feature_stats(bundle, feature_key=..., axes=...)` computes exact `float64` mean and standard deviation
 over every real example of a single-host eval-mode bundle, optionally grouped by metadata (`groupby="device"`). The
 result feeds `FeatureNormConfig(kind="dataset_mean_std", mean=..., std=...)` or a vision spec's
 `normalization_params=(mean, std)`:
 
 ```python
-import justdata
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.sources import from_hf
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.sources import from_hf
+from xylax.vision import VisionClassificationSpec
 
 
 def main() -> None:
     spec = VisionClassificationSpec.from_preset("cifar10").replace(
         num_classes=10, normalize_image=False, permute_image=False
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"}),
         spec,
         loader_options=LoaderOptions(global_batch_size=500, mode="eval"),
     )
-    stats = justdata.compute_feature_stats(bundle, feature_key="image", axes=(0, 1, 2))
+    stats = xylax.compute_feature_stats(bundle, feature_key="image", axes=(0, 1, 2))
     print(stats["all"]["mean"], stats["all"]["std"])  # per channel, in [0, 1] units
 
 
@@ -196,7 +196,7 @@ if __name__ == "__main__":
     main()
 ```
 
-For arrays you produce yourself, `justdata.core.WelfordAccumulator(axes=...)` gives the same pure-NumPy statistics
+For arrays you produce yourself, `xylax.core.WelfordAccumulator(axes=...)` gives the same pure-NumPy statistics
 incrementally: call `update(batch)` for each `[N, ...]` array of real rows, `merge(other)` to combine accumulators from
 several processes, and `finalize()` for the mean, standard deviation, and count. Statistics on evaluation splits are
 refused for DCASE ([dcase2025.md](dcase2025.md#split-safety)), and

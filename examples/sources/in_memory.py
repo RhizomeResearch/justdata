@@ -25,11 +25,11 @@ import jax
 import numpy as np
 from PIL import Image
 
-import justdata
-from justdata.core import LoaderOptions
-from justdata.sources import from_columns, from_records, project
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import VisionClassificationSpec
+import xylax
+from xylax.core import LoaderOptions
+from xylax.sources import from_columns, from_records, project
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import VisionClassificationSpec
 
 SPECIES = ("cat", "dog")
 
@@ -45,7 +45,7 @@ def first_batch(source: Any) -> dict[str, Any]:
     spec = VisionClassificationSpec.from_preset("cifar10").replace(
         num_classes=len(SPECIES)
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),

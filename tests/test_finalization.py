@@ -9,11 +9,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.engine import build_host_iterator
-from justdata.core.metadata import MetadataSidecar, apply_metadata_mode
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.engine import build_host_iterator
+from xylax.core.metadata import MetadataSidecar, apply_metadata_mode
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
 
 
 def _source(num_examples: int = 3) -> InMemoryRecordSource:

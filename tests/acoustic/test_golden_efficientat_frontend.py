@@ -4,15 +4,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.compat.efficientat import efficientat_logmel
-from justdata.acoustic.presets import (
+from loader_harness import InMemoryRecordSource
+from xylax.acoustic.device.compat.efficientat import efficientat_logmel
+from xylax.acoustic.presets import (
     dcase2025_task1_dymn_32k_1s,
     dcase2025_task1_efficientat_32k_1s,
     efficientat_frontend,
 )
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
-from loader_harness import InMemoryRecordSource
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 pytestmark = pytest.mark.golden
 

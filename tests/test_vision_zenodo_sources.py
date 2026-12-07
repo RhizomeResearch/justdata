@@ -18,18 +18,18 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.core.engine import build_host_iterator
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
-from justdata.core.registry import DATASET_REGISTRY
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host import decode as _host_decode
-from justdata.vision.host.sources import zenodo as host_zenodo
-from justdata.vision.specs import VisionClassificationSpec
 from test_vision_host_auto_augment import (
     NoopHostDeviceTransform as _ZenodoNoopDeviceTransform,
     WorkerIsolationAuditTransform as _ZenodoWorkerAuditTransform,
 )
+from xylax.core.engine import build_host_iterator
+from xylax.core.protocols import ArraySpec, BatchSchema, RecordSource
+from xylax.core.registry import DATASET_REGISTRY
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host import decode as _host_decode
+from xylax.vision.host.sources import zenodo as host_zenodo
+from xylax.vision.specs import VisionClassificationSpec
 
 DATASET = "zenodo:123?file=tiny.zip"
 
@@ -578,7 +578,7 @@ def test_v2_zenodo_image_validation_shares_decode_header_guards(
 def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import justdata
+    import xylax
 
     archive_path, checksum = _write_tiny_imagefolder_zip(tmp_path)
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
@@ -612,7 +612,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     assert meta0["class_index"] == np.int64(0)
     assert meta0["example_id"] == "train/class_a/train_class_a.png"
 
-    # End-to-end load through justdata.load
+    # End-to-end load through xylax.load
     spec = VisionClassificationSpec(
         image_size=8,
         val_resize_size=None,
@@ -620,7 +620,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
         normalize_image=False,
         permute_image=True,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         val_src,
         spec,
         loader_options=LoaderOptions(

@@ -6,7 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from loader_harness import InMemoryRecordSource
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
+)
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -15,27 +21,21 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     AudioCutMix,
     AudioMixup,
     BatchMixStyle,
     WavMix,
     audio_mixup,
 )
-from justdata.acoustic.device.compat.ast import ASTMixWaveformsOp
-from justdata.acoustic.device.labels import PrepareAudioLabelsOp
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.presets import ast_audioset_16k_10s_fbank128
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
-from justdata.jax.loader import load
-from justdata.jax.stages import DeviceStage
-from loader_harness import InMemoryRecordSource
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
+from xylax.acoustic.device.compat.ast import ASTMixWaveformsOp
+from xylax.acoustic.device.labels import PrepareAudioLabelsOp
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.presets import ast_audioset_16k_10s_fbank128
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
+from xylax.jax.loader import load
+from xylax.jax.stages import DeviceStage
 
 
 def test_mixup_single_label_converts_to_soft_one_hot():

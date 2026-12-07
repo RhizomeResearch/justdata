@@ -13,22 +13,22 @@ import numpy as np
 from PIL import Image
 import pytest
 
-import justdata
-from justdata.core.engine import build_host_iterator
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
-from justdata.core.registry import DATASET_REGISTRY
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host import decode as _host_decode
-from justdata.vision.host.sources.wilds import (
-    WILDSVisionRecordSource,
-    load_wilds_vision_splits,
-)
-from justdata.vision.specs import VisionClassificationSpec
 from test_vision_host_auto_augment import (
     NoopHostDeviceTransform as _WILDSNoopDeviceTransform,
     WorkerIsolationAuditTransform as _WILDSWorkerIsolationAuditTransform,
 )
+import xylax
+from xylax.core.engine import build_host_iterator
+from xylax.core.protocols import ArraySpec, BatchSchema, RecordSource
+from xylax.core.registry import DATASET_REGISTRY
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host import decode as _host_decode
+from xylax.vision.host.sources.wilds import (
+    WILDSVisionRecordSource,
+    load_wilds_vision_splits,
+)
+from xylax.vision.specs import VisionClassificationSpec
 
 
 class FakeWILDSSubset:
@@ -402,7 +402,7 @@ def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) ->
     assert "label" not in sample
     assert sample["metadata"]["split"] == "test_unlabeled"
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         src,
         VisionClassificationSpec.from_preset("wilds:camelyon17").replace(labeled=False),
         loader_options=LoaderOptions(
@@ -477,8 +477,8 @@ def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
     restored = pickle.loads(pickle.dumps(src))
     np.testing.assert_array_equal(restored[0]["image"], src[0]["image"])
 
-    # End-to-end justdata.load with wilds:camelyon17 preset
-    bundle = justdata.load(
+    # End-to-end xylax.load with wilds:camelyon17 preset
+    bundle = xylax.load(
         src,
         VisionClassificationSpec.from_preset("wilds:camelyon17"),
         loader_options=LoaderOptions(

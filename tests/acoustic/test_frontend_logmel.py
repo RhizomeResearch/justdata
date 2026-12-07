@@ -2,13 +2,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     FrontendConfig,
     LogCompressionConfig,
     MelConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.frontends.log import compress_log, logmel
+from xylax.acoustic.device.frontends.log import compress_log, logmel
 
 
 def _config(log_config=None) -> FrontendConfig:

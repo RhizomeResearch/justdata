@@ -6,18 +6,18 @@ import sys
 import numpy as np
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import (
     AudioPreset,
     FrontendConfig,
     MelConfig,
     expected_audio_static_shape,
 )
-from justdata.acoustic.presets import DCASE_CLASSES
-from justdata.acoustic.schema import FEATURES, SAMPLE_RATE, WAVEFORM
-from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
+from xylax.acoustic.presets import DCASE_CLASSES
+from xylax.acoustic.schema import FEATURES, SAMPLE_RATE, WAVEFORM
+from xylax.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 EXPECTED_HASHES = {
     "ast_audioset_16k_10s_fbank128": "fc9d18f6336f2b0f",
@@ -51,33 +51,33 @@ EXPECTED_HASHES = {
 
 # Frozen `preset_hash()` values: any change here is a preset contract change.
 EXPECTED_PRESET_HASHES = {
-    "ast_audioset_16k_10s_fbank128": "ae398263dd57b9cadee084c8bbb3a8c904fd7ff84d2dc2c5a5bd1d6811f27329",
-    "ast_esc50_16k_5s_fbank128": "b2a2e78f9207387df40b5d899810797fbf3760cab172534287a376f443f0de8a",
-    "ast_speechcommands_16k_1s_fbank128": "8ce435571b8ca7fc5e9f05e368b01a32d26be61c877071fc238f9c229117a6da",
-    "audio_default_16k_waveform": "5132dbb893604d5192fc9d2f00090b9ded1c4b69586cee4fe7b4e18e30c45f0d",
-    "audio_default_32k_logmel128": "749d827fd06a645fb4d50674a80546e55a39b351bd14dde9fe8495876ffa3022",
-    "audio_default_32k_logmel64": "b6aa4e061c75e9d8cd55bc365fce40a3e182600ed3e910e364b98b5ccdb89343",
-    "audioset_16k_10s_logmel64": "abeacab4e1655696b0928ec0117477487f6bdb30e0ca7196704cad1dcf2d5082",
-    "audioset_32k_10s_logmel128": "241ee0f70c5a790cbcc823553140879ec299a3653cb633f8651c74df3ddeec5a",
-    "audioset_32k_10s_logmel64": "15a2043e20da0354a98f8e833210cb72ff60a3227ea3865d7b35e31715d340fe",
-    "ced_base_16k_logmel64": "f01d1a4d7344ee9a8b22cc376fdc6517c9a8d2485be918efb147f59befbee6b7",
-    "ced_mini_16k_logmel64": "f296373889d68de2054cdfb7d07db538e278463512c300a44acd9e04ffe720d8",
-    "ced_small_16k_logmel64": "91596a5961e70ef945c75d10a0a2a48ae0953d50ec97a3e098179d0d372ab770",
-    "ced_tiny_16k_logmel64": "8377fe5b952e8873764100cfbcf4d0e48778746ce865c68764b9341af73e4b4b",
-    "dcase2025_task1_ced_16k_1s": "608e5c3f3c23be8019fd8fd0a6493ad03cb4d919c596fb4b4618e0263e063752",
-    "dcase2025_task1_dymn_32k_1s": "9393973403636fbebf0de77b73358c18ea29a8e7f5364bbfca9a4422e4aab5ba",
-    "dcase2025_task1_efficientat_32k_1s": "ade519e382a32008848cbf3e34746eeba7e67e31bcf993160090d910c31c144d",
-    "dcase2025_task1_efficientat_32k_1s_repeat_to_10s": "d8f755467d3adbdbe62bec2069df98b7cde061960e011cef186536025e2f8258",
-    "dcase2025_task1_efficientat_32k_1s_zero_pad_to_10s": "89ca451ddda724c13145490b689d9e4a48d6e1b73ec05ebb9dd2be972c2b0ec1",
-    "dcase2025_task1_native_44k_1s": "9ba6cc429781f6be6d5063915bada9fef83c48cd974d3110e46949dc94ee0369",
-    "dcase2025_task1_passt_32k_1s": "ac4408418057c984591f4f4834bd6043fd7f8286bdcff2224ea97811d3653095",
-    "dcase2025_task1_passt_32k_1s_repeat_to_10s": "9683e8d40f58ab08548e1fe94a3609fa293d18cb0e88b6a387b6c1b09e3ca912",
-    "dcase2025_task1_passt_32k_1s_zero_pad_to_10s": "65daee71b4acaefe449708ef01825d0122391d9165571498bc62a42664b348af",
-    "dymn_32k_10s_logmel128": "a7578f68a055ea20e015d0c0ab4abc890eb8ebe4505f23342d08c8f4a068da00",
-    "efficientat_32k_10s_logmel128": "d375a50afa25022dec8eadc5890149a1ae1a668cced87366dc86edf96a25f995",
-    "panns_cnn14_16k_10s_logmel64": "ca64fb36e33ee2249844c4ba4ff2ac7bfa1f10d5279241e5bb918be2103b6e7d",
-    "panns_cnn14_32k_10s_logmel64": "7bfda0ef1116714e266925eeb8271a6a5f39fc48ad126e1950b769ba6bad525d",
-    "passt_32k_10s_logmel128": "7479878d20a417c93532f23249e5ced45966ed71ef5cc8399025f25b0df6ba65",
+    "ast_audioset_16k_10s_fbank128": "be274b7bf6f2f9a284375638b4dd776feace7bf52d73a50a64ec896658e18cb5",
+    "ast_esc50_16k_5s_fbank128": "b8cab25b7123fddd3f9d145838cf3ecd9a2fbed1e1b14dd2315b84dadecd5308",
+    "ast_speechcommands_16k_1s_fbank128": "c29644ada179e7acc2d50b601288c69a85481a2ab159b87d43ce8f2f65c49c5d",
+    "audio_default_16k_waveform": "61f5c5da9be301ddce82856846dcd89c8038b9d94f82279200c1ee273a68e8be",
+    "audio_default_32k_logmel128": "721f81f819316b47a3d0e4fe75808cad25f1389c29ef6fb090ee96a2776965f1",
+    "audio_default_32k_logmel64": "41659903adffac43c18532075bcd88666aba7aa3c804ce0800b885a604cafbf7",
+    "audioset_16k_10s_logmel64": "bc7d2f0aa2d16c605f06782e2474deca12ea702a3c8d76c01dac00f599eb7dff",
+    "audioset_32k_10s_logmel128": "b4963592768256a17b0287599e334d28bbdc0f2b1cf168469ba07930ab435efc",
+    "audioset_32k_10s_logmel64": "f660b3f14bd7eb0e515b2aaa38fe46438e32627d323387ed036d550f1ae6128d",
+    "ced_base_16k_logmel64": "43d3ca8bcff6b9773d5d12d7b234e13f78a0afb48329d10b08254e7957b49d20",
+    "ced_mini_16k_logmel64": "f1b253e3497a4a957fcfaaecc0456ca59cebcf503dd35ac49cc34f8295e76bcd",
+    "ced_small_16k_logmel64": "e7692ded52813d8dc9c2803455387e9ffc81b6f246dd2e65cc3f1017e5863380",
+    "ced_tiny_16k_logmel64": "79f4d3716589e793c4247a1e02c7d4040e3d6898e6fc4de9eaa29ac92f6a1075",
+    "dcase2025_task1_ced_16k_1s": "c05204ae5a431ca96b0c25973d5b5a3568a32b7536a2a829c46792bc41ada14c",
+    "dcase2025_task1_dymn_32k_1s": "ef23b56b8d5f8cbc5fb1c8fd9d520ece45dbd8f6c2e62ee7f6d32a58f61d9e27",
+    "dcase2025_task1_efficientat_32k_1s": "d5ce58d2bfb5010c94404229115b6f6c1338a0f3d915f57796a219839770253d",
+    "dcase2025_task1_efficientat_32k_1s_repeat_to_10s": "11895202d6c01a266c462c4fa5d4c19512dee72f52b0b88cc931e2d9e654bbd8",
+    "dcase2025_task1_efficientat_32k_1s_zero_pad_to_10s": "3566c0af082845f478b65049775ab28eec35ab574f035e821c787448167411ff",
+    "dcase2025_task1_native_44k_1s": "9a24c90bcca78317e075dacbb023b29fdaf05ce27c4025102397bd70d3e2169d",
+    "dcase2025_task1_passt_32k_1s": "3d176c68ba5909912a79457f7a6654a74d52ff47be54cbf292e8f41e4d058b13",
+    "dcase2025_task1_passt_32k_1s_repeat_to_10s": "89df9b290c79d5b1d5ebc9d4b789dd09db01e3646780ddac235bafa33dbe5ce6",
+    "dcase2025_task1_passt_32k_1s_zero_pad_to_10s": "2e205c10c297f208ec57e98b8bcfd137fb010e895ece25e1fc32b1e0eaa5b9f9",
+    "dymn_32k_10s_logmel128": "a474c497e5e7854fe299f63e61fe9ba7d256c102ead035fec9053ff3d6529079",
+    "efficientat_32k_10s_logmel128": "243d76ea96629c8fa7d89c4eeeb3f0e93b863632796ca287242252187c4aa667",
+    "panns_cnn14_16k_10s_logmel64": "102237318d36468216ff3f0016b381745ba20d5aab07c0eb37f1b8c57a5cd860",
+    "panns_cnn14_32k_10s_logmel64": "2e7641ca1eaa849c9321346c70fb76dd9c65f6fe7835cca21f2c738cd012e1e1",
+    "passt_32k_10s_logmel128": "fa7dca24486cce8ea5477e8537a851b9048b3253fcc99cfe28636480e6d75e83",
 }
 
 
@@ -85,7 +85,7 @@ def _builtin_preset_names(modality_module: str) -> set[str]:
     """List built-in presets from a fresh interpreter, free of test-registered presets."""
     code = (
         f"import json, {modality_module}\n"
-        "from justdata.core.registry import PRESET_REGISTRY\n"
+        "from xylax.core.registry import PRESET_REGISTRY\n"
         "print(json.dumps(PRESET_REGISTRY.list()))"
     )
     result = subprocess.run(
@@ -130,7 +130,7 @@ def _preset(name: str) -> AudioPreset:
 
 
 def test_every_builtin_acoustic_preset_hash_is_pinned():
-    builtin = _builtin_preset_names("justdata.acoustic")
+    builtin = _builtin_preset_names("xylax.acoustic")
     assert builtin == set(EXPECTED_HASHES) == set(EXPECTED_PRESET_HASHES)
 
 

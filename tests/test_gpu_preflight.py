@@ -33,9 +33,9 @@ def test_gpu_preflight_top_level_imports_are_host_safe() -> None:
     forbidden = {
         "jax",
         "jaxlib",
-        "justdata.jax",
-        "justdata.vision.device",
-        "justdata.acoustic.device",
+        "xylax.jax",
+        "xylax.vision.device",
+        "xylax.acoustic.device",
         "tensorflow",
         "torch",
         "torchcodec",
@@ -110,7 +110,7 @@ def test_gpu_preflight_runs_cleanly_with_isolated_grain_workers() -> None:
     report = json.loads(result.stdout.strip().splitlines()[-1])
     assert report["batches_checked"] == 2
     assert report["worker_non_cpu_backends"] == 0
-    assert report["worker_justdata_jax_loaded"] is False
+    assert report["worker_xylax_jax_loaded"] is False
     assert report["spawned_worker_pids"]
     assert report["main_pid"] not in report["spawned_worker_pids"]
     assert report["max_abs_diff_vs_cpu"] <= 1e-4
@@ -123,8 +123,8 @@ def test_gpu_preflight_cpu_reference_uses_explicit_cpu_sharding(
     """The num_workers=0 reference pass must explicitly shard onto cpu:0 (never sharding=None)."""
     import jax
 
-    from justdata.jax.loader import PipelineBundle
-    from justdata.jax.topology import is_single_device_sharding
+    from xylax.jax.loader import PipelineBundle
+    from xylax.jax.topology import is_single_device_sharding
 
     if str(REPO_ROOT) not in sys.path:
         monkeypatch.syspath_prepend(str(REPO_ROOT))
@@ -182,7 +182,7 @@ def test_gpu_preflight_collect_batches_rejects_mismatched_expected_device(
     """Device placement checks fail loudly when batches land on an unexpected device."""
     import jax
 
-    from justdata.jax.topology import make_single_device_sharding
+    from xylax.jax.topology import make_single_device_sharding
 
     if str(REPO_ROOT) not in sys.path:
         monkeypatch.syspath_prepend(str(REPO_ROOT))

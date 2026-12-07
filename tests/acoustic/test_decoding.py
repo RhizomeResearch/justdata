@@ -4,10 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import justdata
-from justdata.acoustic.host import decoding
-from justdata.acoustic.host.adapters import AdaptAcousticRecordTransform
-from justdata.acoustic.host.decoding import (
+import xylax
+from xylax.acoustic.host import decoding
+from xylax.acoustic.host.adapters import AdaptAcousticRecordTransform
+from xylax.acoustic.host.decoding import (
     MAX_DECODED_AUDIO_BYTES,
     MAX_DECODED_AUDIO_SAMPLES,
     AudioDecoder,
@@ -15,8 +15,8 @@ from justdata.acoustic.host.decoding import (
     decode_audio_bytes,
     decode_wav_file,
 )
-from justdata.acoustic.host.preprocessing import PreprocessWaveformTransform
-from justdata.acoustic.host.sources.dcase2025 import DCASE2025RecordSource
+from xylax.acoustic.host.preprocessing import PreprocessWaveformTransform
+from xylax.acoustic.host.sources.dcase2025 import DCASE2025RecordSource
 
 _BUDGETED_CONSTRUCTORS = [
     pytest.param(lambda n: AudioDecoder(max_samples=n), id="AudioDecoder"),
@@ -120,7 +120,7 @@ def test_in_memory_audio_arrays_respect_the_sample_budget(transform, payload_key
 
 def test_windowed_audio_end_of_zero_means_open_ended():
     """Float window columns encode an open end as 0.0 (DCASE manifests rely on it)."""
-    from justdata.acoustic.host.adapters import resolve_audio_window
+    from xylax.acoustic.host.adapters import resolve_audio_window
 
     assert resolve_audio_window(None, None) is None
     assert resolve_audio_window(0.0, 0.0) is None
@@ -334,7 +334,7 @@ def test_decoded_audio_budget_is_256_mib_of_float32_samples():
 
 def test_decoded_audio_budget_is_not_repeated_as_a_literal():
     budget = 256 * 1024**2 // 4
-    package_root = Path(justdata.__file__).parent
+    package_root = Path(xylax.__file__).parent
     owner = Path(decoding.__file__)
     literals = [
         f"{path.relative_to(package_root)}:{node.lineno}"

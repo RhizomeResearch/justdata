@@ -10,29 +10,29 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from justdata.core.cache import CachePolicy
-from justdata.core.inventory import (
+from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.cache import CachePolicy
+from xylax.core.inventory import (
     InventoryAsset,
     InventoryRecord,
     InventorySource,
     admit_inventory,
 )
-from justdata.core.metadata import MetadataSidecar, derive_row_id, stable_int64_hash
-from justdata.core.protocols import ArraySpec
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load, load_inventory
-import justdata.vision  # noqa: F401
-from justdata.vision.host.corruptions import (
+from xylax.core.metadata import MetadataSidecar, derive_row_id, stable_int64_hash
+from xylax.core.protocols import ArraySpec
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load, load_inventory
+import xylax.vision  # noqa: F401
+from xylax.vision.host.corruptions import (
     corruption_view_descriptor,
     get_corruption_descriptor,
 )
-from justdata.vision.minic import CorruptedVisionSpec, create_minic_datasets
-from justdata.vision.specs import (
+from xylax.vision.minic import CorruptedVisionSpec, create_minic_datasets
+from xylax.vision.specs import (
     EvalViewConfig,
     RandAugmentConfig,
     VisionClassificationSpec,
 )
-from loader_harness import InMemoryRecordSource, SyntheticV2Spec
 
 
 def _source(ids: list[str]) -> InMemoryRecordSource:
@@ -156,7 +156,7 @@ def test_complete_mapping_rejects_conflicts_and_hash_collisions() -> None:
     assert len(sidecar.records) == 1
     with pytest.raises(ValueError, match="Conflicting metadata"):
         MetadataSidecar.from_metadata([record, record | {"coverage": "partial"}])
-    with patch("justdata.core.metadata.stable_int64_hash", return_value=5):
+    with patch("xylax.core.metadata.stable_int64_hash", return_value=5):
         with pytest.raises(ValueError, match="Conflicting"):
             MetadataSidecar.from_metadata([record, record | {"example_id": "b"}])
 
@@ -179,9 +179,7 @@ def test_sidecar_resume_validates_and_atomic_failure_preserves_previous_bytes(
     assert path.read_bytes() == accepted
 
     second = MetadataSidecar.from_metadata([{"example_id": "b", "coverage": "full"}])
-    with patch(
-        "justdata.core.metadata.os.replace", side_effect=OSError("write failed")
-    ):
+    with patch("xylax.core.metadata.os.replace", side_effect=OSError("write failed")):
         with pytest.raises(OSError, match="write failed"):
             second.write_jsonl(os.fspath(path))
     assert path.read_bytes() == accepted
@@ -610,11 +608,11 @@ def test_corrupted_vision_spec_json_and_dict_roundtrip() -> None:
     with pytest.raises(ValueError, match="base_spec_type"):
         CorruptedVisionSpec.from_dict(missing_type)
 
-    non_spec_justdata = spec.to_dict() | {
-        "base_spec_type": "justdata.core.specs.LoaderOptions"
+    non_spec_xylax = spec.to_dict() | {
+        "base_spec_type": "xylax.core.specs.LoaderOptions"
     }
     with pytest.raises(TypeError, match="PipelineSpec"):
-        CorruptedVisionSpec.from_dict(non_spec_justdata)
+        CorruptedVisionSpec.from_dict(non_spec_xylax)
 
 
 def test_immutable_sidecar_rejects_direct_mutation_and_aligns_numeric_views(

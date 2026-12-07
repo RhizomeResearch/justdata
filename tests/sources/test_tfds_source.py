@@ -22,10 +22,10 @@ import wave
 import numpy as np
 import pytest
 
-from justdata.core.protocols import RecordSource, get_source_provenance
-from justdata.core.sources import get_source_loader
-from justdata.sources import ProjectedRecordSource, TFDSRecordSource, from_tfds
-import justdata.sources.tfds as tfds_module
+from xylax.core.protocols import RecordSource, get_source_provenance
+from xylax.core.sources import get_source_loader
+from xylax.sources import ProjectedRecordSource, TFDSRecordSource, from_tfds
+import xylax.sources.tfds as tfds_module
 
 
 class _FeaturesDict:
@@ -604,7 +604,7 @@ def test_from_tfds_requires_array_record_before_opening(
 ) -> None:
     builder = _add_media_builder(fake_tfds, tmp_path)
     monkeypatch.setitem(sys.modules, "array_record", None)
-    with pytest.raises(ImportError, match=r"array-record.*justdata\[tfds\]"):
+    with pytest.raises(ImportError, match=r"array-record.*xylax\[tfds\]"):
         from_tfds(builder.data_dir, split="train")
     assert fake_tfds.from_directory_calls == []
 
@@ -667,7 +667,7 @@ def test_datasets_needing_tensorflow_name_the_audio_extra(
     monkeypatch.setattr(
         sys.modules["tensorflow_datasets"], "builder_from_directory", _restore_features
     )
-    with pytest.raises(ImportError, match=r"justdata\[tfds-audio\]"):
+    with pytest.raises(ImportError, match=r"xylax\[tfds-audio\]"):
         from_tfds(tmp_path, split="train")
     missing = "etils"
     with pytest.raises(ModuleNotFoundError, match="etils"):
@@ -676,13 +676,13 @@ def test_datasets_needing_tensorflow_name_the_audio_extra(
 
 def test_missing_backend_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "tensorflow_datasets", None)
-    with pytest.raises(ImportError, match=r"justdata\[tfds\]"):
+    with pytest.raises(ImportError, match=r"xylax\[tfds\]"):
         from_tfds("speech", split="train")
 
 
 def _import_optional(name: str) -> Any:
     # The optional-sources CI job sets this so a missing backend fails instead of skipping.
-    if os.environ.get("JUSTDATA_REQUIRE_OPTIONAL_SOURCES") == "1":
+    if os.environ.get("XYLAX_REQUIRE_OPTIONAL_SOURCES") == "1":
         return importlib.import_module(name)
     return pytest.importorskip(name)
 

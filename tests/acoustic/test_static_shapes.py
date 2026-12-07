@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from justdata.acoustic import presets
-from justdata.acoustic.configs import (
+from xylax.acoustic import presets
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -13,9 +13,9 @@ from justdata.acoustic.configs import (
     STFTConfig,
     expected_audio_static_shape,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, PipelinePlan
-from justdata.jax.stages import DeviceStage
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, PipelinePlan
+from xylax.jax.stages import DeviceStage
 
 
 def _preset(sample_rate: int, duration: float, hop_length: int) -> AudioPreset:

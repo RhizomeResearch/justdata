@@ -1,7 +1,7 @@
 # Examples
 
-Runnable scripts for every major justdata feature. Each one takes `--help`. Run them from the repository root with the
-extras listed (`pip install "justdata[vision,acoustic,hf]" matplotlib` covers most of them). In the **Data** column:
+Runnable scripts for every major xylax feature. Each one takes `--help`. Run them from the repository root with the
+extras listed (`pip install "xylax[vision,acoustic,hf]" matplotlib` covers most of them). In the **Data** column:
 
 - **offline:** the script makes its own small data or uses the committed sample photo and clip.
 - **network:** the script downloads on first use.
@@ -11,7 +11,7 @@ extras listed (`pip install "justdata[vision,acoustic,hf]" matplotlib` covers mo
 
 ## Sources
 
-One script per `justdata.sources` builder family; see [docs/sources.md](../docs/sources.md).
+One script per `xylax.sources` builder family; see [docs/sources.md](../docs/sources.md).
 
 | Script                                                                               | Shows                                                                   | Data    | Extras             |
 | :----------------------------------------------------------------------------------- | :---------------------------------------------------------------------- | :------ | :----------------- |

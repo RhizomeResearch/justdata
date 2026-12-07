@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from justdata.acoustic import configs
-from justdata.acoustic.configs import (
+from xylax.acoustic import configs
+from xylax.acoustic.configs import (
     AdditiveNoiseConfig,
     AudioBatchMixStyleConfig,
     AudioCutMixSpecConfig,
@@ -28,7 +28,7 @@ from justdata.acoustic.configs import (
     SpeedPerturbConfig,
     STFTConfig,
 )
-from justdata.core.registry import PRESET_REGISTRY
+from xylax.core.registry import PRESET_REGISTRY
 
 
 def make_preset(**overrides):

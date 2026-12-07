@@ -9,22 +9,22 @@ import sys
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.cache import CacheError, CachePolicy
-from justdata.core.registry import DATASET_REGISTRY
-from justdata.core.sources import list_source_prefixes
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.device.mixing import MixupCutMixOp, RandomErasingOp
-from justdata.vision.device.normalize import (
+from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.registry import DATASET_REGISTRY
+from xylax.core.sources import list_source_prefixes
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.device.mixing import MixupCutMixOp, RandomErasingOp
+from xylax.vision.device.normalize import (
     NormalizeImage,
     PermuteNHWCToNCHW,
     ScaleUint8ToFloat32,
 )
-from justdata.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
-from justdata.vision.host.auto_augment import RandAugment, TrivialAugment
-from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
-from loader_harness import InMemoryRecordSource
+from xylax.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
+from xylax.vision.host.auto_augment import RandAugment, TrivialAugment
+from xylax.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 
 
 def _v2_vision_source(
@@ -107,7 +107,7 @@ class TestV2VisionPipelines:
         )
         plan = spec.compile("train")
         assert plan.host.is_augment_stochastic is (crop_type != "none")
-        bundle = justdata.load(
+        bundle = xylax.load(
             source,
             spec,
             loader_options=LoaderOptions(
@@ -137,10 +137,10 @@ class TestV2VisionPipelines:
             max_bytes=50_000_000,
             max_examples=100,
         )
-        b_uncached = justdata.load(
+        b_uncached = xylax.load(
             source, train_spec, loader_options=opts_train, topology=TopologySpec()
         )
-        b_cached = justdata.load(
+        b_cached = xylax.load(
             source,
             train_spec,
             loader_options=opts_train,
@@ -156,7 +156,7 @@ class TestV2VisionPipelines:
 
         # Requesting host_ready on stochastic train rejects unless allow_stochastic_freeze=True.
         with pytest.raises(CacheError) as exc_info:
-            justdata.load(
+            xylax.load(
                 source,
                 train_spec,
                 loader_options=opts_train,
@@ -170,7 +170,7 @@ class TestV2VisionPipelines:
             )
         assert exc_info.value.code == "stochastic_upstream"
 
-        frozen_bundle = justdata.load(
+        frozen_bundle = xylax.load(
             source,
             train_spec,
             loader_options=opts_train,
@@ -191,10 +191,10 @@ class TestV2VisionPipelines:
             image_size=32
         )
         eval_opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-        b_eval_raw = justdata.load(
+        b_eval_raw = xylax.load(
             source, eval_spec, loader_options=eval_opts, topology=TopologySpec()
         )
-        b_eval_cached = justdata.load(
+        b_eval_cached = xylax.load(
             source,
             eval_spec,
             loader_options=eval_opts,
@@ -221,7 +221,7 @@ class TestV2VisionPipelines:
             num_repeats=2,
         )
 
-        b0 = justdata.load(
+        b0 = xylax.load(
             source,
             cls_spec,
             loader_options=LoaderOptions(
@@ -229,7 +229,7 @@ class TestV2VisionPipelines:
             ),
             topology=TopologySpec(),
         )
-        b2 = justdata.load(
+        b2 = xylax.load(
             source,
             cls_spec,
             loader_options=LoaderOptions(
@@ -264,7 +264,7 @@ class TestV2VisionPipelines:
         dino_spec = VisionDINOv2Spec.from_preset("dinov2").replace(
             global_crop_size=56, local_crop_size=28, n_local_crops=2
         )
-        d0 = justdata.load(
+        d0 = xylax.load(
             source,
             dino_spec,
             loader_options=LoaderOptions(
@@ -272,7 +272,7 @@ class TestV2VisionPipelines:
             ),
             topology=TopologySpec(),
         )
-        d2 = justdata.load(
+        d2 = xylax.load(
             source,
             dino_spec,
             loader_options=LoaderOptions(
@@ -309,13 +309,13 @@ class TestV2VisionPipelines:
 
         code = (
             "import sys\n"
-            "import justdata.vision\n"
+            "import xylax.vision\n"
             "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'grain', 'tensorflow', "
-            "'tensorflow_datasets', 'justdata.jax', 'justdata.vision.device') "
+            "'tensorflow_datasets', 'xylax.jax', 'xylax.vision.device') "
             "if m in sys.modules]\n"
-            "assert not leaked, f'Leaked on import justdata.vision: {leaked}'\n"
-            "from justdata.core.registry import PRESET_REGISTRY, DATASET_REGISTRY\n"
-            "from justdata.core.sources import get_source_loader, list_source_prefixes\n"
+            "assert not leaked, f'Leaked on import xylax.vision: {leaked}'\n"
+            "from xylax.core.registry import PRESET_REGISTRY, DATASET_REGISTRY\n"
+            "from xylax.core.sources import get_source_loader, list_source_prefixes\n"
             "assert len(PRESET_REGISTRY) >= 16\n"
             "assert len(DATASET_REGISTRY) >= 10\n"
             "assert {'hf:', 'zenodo:', 'wilds:', 'tfds:'}.issubset(set(list_source_prefixes()))\n"

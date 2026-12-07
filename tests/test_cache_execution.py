@@ -1,4 +1,4 @@
-"""Protected v2 Arrow IPC cache identity, cutpoint auto-gating, quotas, and contention."""
+"""Protected Arrow IPC cache identity, cutpoint auto-gating, quotas, and contention."""
 
 from __future__ import annotations
 
@@ -11,24 +11,22 @@ from filelock import FileLock
 import numpy as np
 import pytest
 
-from justdata.core._storage import ArrowRecordStore
-from justdata.core.cache import (
-    CacheError,
-    CachePolicy,
-    compute_cache_fingerprint,
-    describe_upstream_host_plan,
-    inspect_cache,
-    open_cached_store,
-    resolve_cache_cutpoint,
-)
-from justdata.core.replay import collect_backend_versions
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import _load_bundles_for_specs, load
 from loader_harness import (
     InMemoryRecordSource,
     SyntheticV2Spec,
     make_synthetic_record_source,
 )
+from xylax.core._storage import ArrowRecordStore
+from xylax.core.cache import (
+    CacheError,
+    CachePolicy,
+    compute_cache_fingerprint,
+    describe_upstream_host_plan,
+    inspect_cache,
+)
+from xylax.core.replay import collect_backend_versions
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import _load_bundles_for_specs, load
 
 
 def _source(values: list[int], *, name: str = "cache-src") -> InMemoryRecordSource:
@@ -198,7 +196,7 @@ def test_unverified_sources_load_uncached_but_fail_closed_with_cache(
 
 def test_select_input_keys_contract_and_plan_description() -> None:
     """SelectInputKeys validates sorted keys, strips extras, and serializes as a list."""
-    from justdata.core.specs import HostStage, SelectInputKeys
+    from xylax.core.specs import HostStage, SelectInputKeys
 
     select = SelectInputKeys(("image", "label", "metadata"))
     sample = {"image": 1, "label": 2, "metadata": {}}
@@ -420,7 +418,7 @@ def test_canonical_etl_over_frozen_preprocess_cache_keeps_augment_op_index(
     # The canonical-order ETL stream over a "host_preprocessed" tail plan must
     # draw host_augment noise at the same full-pipeline op_index as the uncached
     # plan, so both yield identical features per global_record_index.
-    from justdata.jax.etl import iter_valid_device_batches
+    from xylax.jax.etl import iter_valid_device_batches
 
     source = _source([1, 2, 3, 4, 5, 6])
     spec = SyntheticV2Spec(
@@ -508,29 +506,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
                 cache=CachePolicy(contended, max_bytes=1_000_000, max_examples=16),
             )
     assert cont_err.value.code == "concurrent_multihost_build"
-
-    # Legacy v1 TFRecord cache is reported cleanly and rejected on open
-    v1_dir = tmp_path / "legacy_v1_cache"
-    v1_dir.mkdir()
-    (v1_dir / "records.tfrecord").write_bytes(b"v1-data")
-    assert inspect_cache(v1_dir)["state"] == "unsupported_v1_format"
-    plan = spec.compile("eval")
-    cp, _ = resolve_cache_cutpoint(
-        plan, CachePolicy(v1_dir, max_bytes=1024, max_examples=10)
-    )
-    fp = compute_cache_fingerprint(
-        source_digest=source.source_digest(),
-        pre_filter_digest=None,
-        upstream_stage_plan_json=describe_upstream_host_plan(plan, cp),
-        upstream_backend_versions={"numpy": np.__version__},
-        cutpoint=cp,
-    )
-    with pytest.raises(CacheError) as v1_err:
-        open_cached_store(
-            CachePolicy(v1_dir, max_bytes=1024, max_examples=10),
-            expected_fingerprint=fp,
-        )
-    assert v1_err.value.code == "unsupported_v1_format"
 
 
 def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_contention(

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/justdata-package-support.XXXXXX")"
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/xylax-package-support.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
 dist_dir="$work_dir/dist"
@@ -69,24 +69,24 @@ for banned_pkg in ("tensorflow", "torch", "torchcodec"):
         )
 
 if extra == "base":
-    import justdata
-    import justdata.core
-    import justdata.sources
+    import xylax
+    import xylax.core
+    import xylax.sources
 elif extra == "vision":
-    import justdata.vision
-    import justdata.vision.host
+    import xylax.vision
+    import xylax.vision.host
 elif extra == "acoustic":
-    import justdata.acoustic
-    import justdata.acoustic.host
+    import xylax.acoustic
+    import xylax.acoustic.host
 elif extra == "hf":
     import datasets
-    import justdata.sources.hf
+    import xylax.sources.hf
 elif extra == "tfds":
-    import justdata.sources
-    import justdata.sources.tfds
+    import xylax.sources
+    import xylax.sources.tfds
 
     if "tensorflow_datasets" in sys.modules:
-        raise SystemExit("justdata.sources.tfds imported tensorflow_datasets eagerly")
+        raise SystemExit("xylax.sources.tfds imported tensorflow_datasets eagerly")
 else:
     raise SystemExit(f"Unknown extra: {extra!r}")
 
@@ -113,7 +113,7 @@ if extra == "tfds":
     # points (directory and catalog name), all without TensorFlow.
     import tempfile
 
-    from justdata.sources import from_tfds
+    from xylax.sources import from_tfds
 
     class ProbeRoundtrip(tfds.core.GeneratorBasedBuilder):
         VERSION = tfds.core.Version("1.0.0")

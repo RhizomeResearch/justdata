@@ -17,24 +17,22 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 import pytest
 
-from justdata.core._storage import (
-    INVENTORY_SCHEMA_V2,
-    LEGACY_RECORDS_FILE,
+from xylax.core._storage import (
+    INVENTORY_SCHEMA,
     MANIFEST_FILE,
     RECORDS_FILE,
-    StorageError,
 )
-from justdata.core.engine import ConcatRecordSource
-from justdata.core.filters import filter_by_metadata, groupby_metadata
-from justdata.core.protocols import (
+from xylax.core.engine import ConcatRecordSource
+from xylax.core.filters import filter_by_metadata, groupby_metadata
+from xylax.core.protocols import (
     ColumnarMetadataSource,
     RecordSource,
     get_source_provenance,
     release_source_handles,
     walk_record_sources,
 )
-from justdata.sources import ArrowIPCRecordSource, ProjectedRecordSource, from_arrow
-import justdata.sources.arrow as arrow_module
+from xylax.sources import ArrowIPCRecordSource, ProjectedRecordSource, from_arrow
+import xylax.sources.arrow as arrow_module
 
 _SCHEMA = pa.schema(
     [
@@ -337,20 +335,13 @@ def test_cross_shard_schemas_ignore_nested_nullability_and_metadata(
     assert source[1]["ids"].tolist() == [1, 2]
 
 
-def test_redirects_v2_stores_and_rejects_v1_artifacts(tmp_path: Path) -> None:
+def test_redirects_inventory_and_cache_stores(tmp_path: Path) -> None:
     store = tmp_path / "store"
     _write_shard(store / RECORDS_FILE, [2])
-    (store / MANIFEST_FILE).write_text(json.dumps({"schema": INVENTORY_SCHEMA_V2}))
+    (store / MANIFEST_FILE).write_text(json.dumps({"schema": INVENTORY_SCHEMA}))
     for target in (store, store / RECORDS_FILE):
         with pytest.raises(ValueError, match="open_inventory"):
             from_arrow(target)
-
-    legacy = tmp_path / "legacy"
-    legacy.mkdir()
-    (legacy / LEGACY_RECORDS_FILE).write_bytes(b"")
-    with pytest.raises(StorageError) as excinfo:
-        from_arrow(legacy)
-    assert excinfo.value.code == "unsupported_v1_format"
 
 
 def test_unmapped_projection_prunes_payload_columns(shards: list[Path]) -> None:
@@ -469,12 +460,12 @@ def _write_image_shard(path: Path, count: int, start: int = 0) -> Path:
 
 
 def _image_bundle(source: Any, *, batch_size: int = 2) -> Any:
-    import justdata
-    from justdata.core.specs import LoaderOptions
-    import justdata.vision  # noqa: F401
-    from justdata.vision.specs import VisionClassificationSpec
+    import xylax
+    from xylax.core.specs import LoaderOptions
+    import xylax.vision  # noqa: F401
+    from xylax.vision.specs import VisionClassificationSpec
 
-    return justdata.load(
+    return xylax.load(
         source,
         VisionClassificationSpec.from_preset("cifar").replace(num_classes=2),
         loader_options=LoaderOptions(
@@ -492,8 +483,8 @@ def test_loader_lifecycle_leaves_no_shard_handles_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bundles hold zero descriptors at rest; iterators and stats release theirs."""
-    import justdata.core.engine as engine
-    from justdata.jax.stats import compute_feature_stats
+    import xylax.core.engine as engine
+    from xylax.jax.stats import compute_feature_stats
 
     path = _write_image_shard(tmp_path / "images.arrow", 4)
     paths = [os.fspath(path)]
@@ -529,7 +520,7 @@ def test_loader_lifecycle_leaves_no_shard_handles_open(
 
 
 def test_loader_worker_errors_name_the_shard_and_row(tmp_path: Path) -> None:
-    from justdata.core.engine import HostWorkerError
+    from xylax.core.engine import HostWorkerError
 
     first = _write_image_shard(tmp_path / "a.arrow", 2)
     second = _write_image_shard(tmp_path / "b.arrow", 2, start=2)

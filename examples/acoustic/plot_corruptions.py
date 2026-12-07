@@ -2,7 +2,7 @@
 
 ``apply_audio_corruption`` renders each (corruption, severity) waveform on the host in
 pure NumPy. The waveforms are then served from memory with ``wrap`` and turned into
-features by ``justdata.load`` under ``audio_default_32k_logmel128`` (kept at 5 s), so the
+features by ``xylax.load`` under ``audio_default_32k_logmel128`` (kept at 5 s), so the
 spectrograms are what a model would see. The figure shows 11 of the 18 built-in
 corruptions; ``list_audio_corruptions()`` lists them all.
 
@@ -23,11 +23,11 @@ import numpy as np
 from PIL import Image
 import soundfile as sf
 
-import justdata
-from justdata.acoustic import AudioPreset
-from justdata.acoustic.corruptions import apply_audio_corruption
-from justdata.core import LoaderOptions
-from justdata.sources import wrap
+import xylax
+from xylax.acoustic import AudioPreset
+from xylax.acoustic.corruptions import apply_audio_corruption
+from xylax.core import LoaderOptions
+from xylax.sources import wrap
 
 REPO = Path(__file__).resolve().parents[2]
 SEVERITIES = (1, 2, 3, 4, 5)
@@ -92,7 +92,7 @@ def main() -> None:
     spec = spec.replace(
         input_duration=5.0, segment=spec.segment.replace(clip_duration=5.0)
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

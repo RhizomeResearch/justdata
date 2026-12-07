@@ -15,11 +15,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_folder
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_folder
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -40,7 +40,7 @@ def main() -> None:
     spec = VisionClassificationSpec.from_preset("imagenet_resnet").replace(
         num_classes=args.num_classes,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

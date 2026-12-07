@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.augment.patchout import (
+from xylax.acoustic.device.augment.patchout import (
     Patchout,
     _drop_axis,
     passt_patchout,
@@ -11,8 +11,8 @@ from justdata.acoustic.device.augment.patchout import (
     structured_patchout_time,
     unstructured_patchout,
 )
-from justdata.acoustic.schema import FEATURES, LABEL, METADATA
-from justdata.jax.stages import DeviceStage
+from xylax.acoustic.schema import FEATURES, LABEL, METADATA
+from xylax.jax.stages import DeviceStage
 
 
 def _grid(time: int = 6, freq: int = 8, channels: int = 2) -> jax.Array:

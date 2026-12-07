@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import SegmentStrategyConfig
-from justdata.acoustic.host.segment import (
+from xylax.acoustic.configs import SegmentStrategyConfig
+from xylax.acoustic.host.segment import (
     SegmentWaveformTransform,
     ast_waveform_buffer_length,
     ensure_min_reflect_length,

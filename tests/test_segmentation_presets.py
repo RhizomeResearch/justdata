@@ -5,10 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host.geometry import (
+from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     PanopticGeometryConfig,
     replay_dense_geometry,
@@ -16,12 +17,11 @@ from justdata.vision.host.geometry import (
     sample_dense_geometry,
     sample_panoptic_geometry,
 )
-from justdata.vision.specs import (
+from xylax.vision.specs import (
     IMAGENET_NORM,
     PhotometricDistortionConfig,
     VisionSegmentationSpec,
 )
-from loader_harness import InMemoryRecordSource
 
 PRESETS = {
     "segmentation_a3": ((0.8, 1.25), False),
@@ -203,10 +203,10 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
             seed=11,
             num_workers=0,
         )
-        b1 = justdata.load(
+        b1 = xylax.load(
             source, specialized, loader_options=opts, topology=TopologySpec()
         )
-        b2 = justdata.load(
+        b2 = xylax.load(
             source, specialized, loader_options=opts, topology=TopologySpec()
         )
         with b1.iter_ready() as it1, b2.iter_ready() as it2:
@@ -256,7 +256,7 @@ def test_v2_constant_pad_restores_exact_fractional_pad_value_with_and_without_ph
         records=({"image": image, "mask": mask, "metadata": {"example_id": "pad-0"}},),
         name=f"v2-pad-photo-{use_photometric}",
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

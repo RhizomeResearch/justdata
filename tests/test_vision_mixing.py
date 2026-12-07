@@ -10,18 +10,18 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from justdata.jax.mixing import smooth_labels
-from justdata.jax.prng import fold_sample_keys
-from justdata.jax.stages import DeviceStage
-from justdata.vision.device.mixing import (
+from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.jax.mixing import smooth_labels
+from xylax.jax.prng import fold_sample_keys
+from xylax.jax.stages import DeviceStage
+from xylax.vision.device.mixing import (
     MixupCutMixOp,
     PrepareLabelsOp,
     RandomErasingOp,
     random_erasing_batch,
 )
-from justdata.vision.device.normalize import permute_nhwc_to_nchw
-from justdata.vision.device.pipelines import build_classification_device_stage
-from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.vision.device.normalize import permute_nhwc_to_nchw
+from xylax.vision.device.pipelines import build_classification_device_stage
 
 
 class TestRandomErasing:

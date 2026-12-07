@@ -5,7 +5,7 @@ Run from the repository root:
     uv run python benchmarks/benchmark_training.py --json-out v2_report.json
 
 Keep top-level imports strictly host-safe so spawned Grain workers unpickling
-``__mp_main__`` never load ``jax``, ``equinox``, ``justdata.jax``, or device modules.
+``__mp_main__`` never load ``jax``, ``equinox``, ``xylax.jax``, or device modules.
 
 Measures isolated input throughput, host-wait latency, H2D-wait latency, device
 transform latency, and fused end-to-end training step latency across:
@@ -1328,7 +1328,7 @@ def main() -> None:
     )
 
     tmp_ctx = (
-        tempfile.TemporaryDirectory(prefix="justdata-train-bench-")
+        tempfile.TemporaryDirectory(prefix="xylax-train-bench-")
         if args.fixture_dir is None
         else None
     )
@@ -1395,7 +1395,7 @@ def main() -> None:
         report: dict[str, Any] = {
             "schema_version": 2,
             "benchmark": "training",
-            "justdata_version": hw["packages"].get("justdata", "unknown"),
+            "xylax_version": hw["packages"].get("xylax", "unknown"),
             "tensorflow_installed": hw["tensorflow_installed"],
             "hardware": hw,
             "config": {

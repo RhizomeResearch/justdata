@@ -2,9 +2,9 @@
 
 The `benchmarks/` suite measures v2.0.0 Grain + NumPy + pure-JAX input throughput, host-wait and H2D-wait latency,
 end-to-end Equinox/JAX training step time, bounded host RSS and `/dev/shm` usage, multi-host per-host input scaling
-efficiency, and non-regression against frozen `justdata 1.7.0` TensorFlow pipelines.
+efficiency, and non-regression against the frozen TensorFlow-based v1.7.0 pipelines.
 
-All v2.0.0 benchmark scripts keep top-level imports strictly host-safe (no top-level `jax`, `equinox`, or `justdata.jax`
+All v2.0.0 benchmark scripts keep top-level imports strictly host-safe (no top-level `jax`, `equinox`, or `xylax.jax`
 imports) so spawned Grain workers satisfy worker isolation, require zero downloads by generating deterministic synthetic
 fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exit.
 
@@ -12,17 +12,17 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
 
 - `benchmarks/gpu_preflight.py`: Verifies that the main process runs JAX (enforcing GPU placement on `cuda:0` whenever a
   GPU device is present and skipping GPU-only device assertions on CPU-only hosts) while spawned Grain workers remain
-  strictly CPU-only (`worker_non_cpu_backends == 0`, `worker_justdata_jax_loaded == False`) and match `num_workers=0`
-  CPU reference outputs.
+  strictly CPU-only (`worker_non_cpu_backends == 0`, `worker_xylax_jax_loaded == False`) and match `num_workers=0` CPU
+  reference outputs.
 - `benchmarks/benchmark_input_resources.py`: Audits bounded dense-input streaming profiles (`512 × 512`,
   `1,024 × 1,024`, `576 × 1,024`, `1,024 × 576` across 32 and 256 records and prefetch depths 1 and 2, enforcing a 1 GiB
   additional peak RSS ceiling, peak `/dev/shm` within each cell's recorded `dev_shm_budget_mib`, and zero leaked
-  `/dev/shm` segments), Arrow IPC v2 (`justdata.cache.v2`) cache materialization and 1-byte `quota_exceeded` abort
-  safety, and simulated `jax.distributed` multi-host per-host input scaling (`P = 1, 2, 4` processes at constant
-  `host_batch_size`, verifying `>= 90%` per-host scaling efficiency).
+  `/dev/shm` segments), Arrow IPC (`xylax.cache.v1`) cache materialization and 1-byte `quota_exceeded` abort safety, and
+  simulated `jax.distributed` multi-host per-host input scaling (`P = 1, 2, 4` processes at constant `host_batch_size`,
+  verifying `>= 90%` per-host scaling efficiency).
 - `benchmarks/benchmark_performance.py`: Benchmarks standalone v2.0.0 input pipelines (Grain host workers + async
   `DevicePrefetcher` H2D + JIT-compiled `device_transform`) across both `cold_disk` (`posix_fadvise` page-cache
-  eviction) and `warm_cache` (mmap-backed `justdata.cache.v2` at `cutpoint="host_preprocessed"`):
+  eviction) and `warm_cache` (mmap-backed `xylax.cache.v1` at `cutpoint="host_preprocessed"`):
   - `imagenet_classification`: ImageNet-224 classification baseline.
   - `imagenet_rsb_a2`: ImageNet-224 RSB A2 with host CPU Pillow RandAugment and JAX device Mixup/CutMix/RandomErasing.
   - `dinov2_10crop`: DINOv2 10-crop SSL with JAX device 9×9 separable `GaussianBlur`.
@@ -33,7 +33,7 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
   (`imagenet_rsb_a2_resnet50`), ViT-B/16 (`imagenet_classification_vit_b16`, `imagenet_rsb_a2_vit_b16`), ViT-S/16
   student+teacher (`dinov2_10crop_vits16`), and EfficientAT-MobileNet (`dcase_32k_efficientat`).
 - `benchmarks/compare_v1_vs_v2.py`: Pure-stdlib non-regression gate comparing JSON reports produced separately in a
-  frozen `justdata 1.7.0` TensorFlow environment and a `justdata 2.0.0` zero-TensorFlow environment.
+  frozen TensorFlow-based v1.7.0 environment and a `xylax 2.0.0` zero-TensorFlow environment.
 
 ## Running the benchmarks
 
@@ -71,7 +71,7 @@ These commands use the run lengths and fixture counts of the recorded results be
 
 ### Two-environment v1.7.0 vs v2.0.0 non-regression gate
 
-Because `justdata 2.0.0` is strictly TensorFlow-free while `justdata 1.7.0` requires TensorFlow, generate the baseline
+Because `xylax 2.0.0` is strictly TensorFlow-free while the v1.7.0 release requires TensorFlow, generate the baseline
 and candidate JSON reports in two separate virtual environments on identical synthetic fixtures. No script in this
 repository emits the v1.7.0 report; produce it with your own harness over the v1.7.0 pipelines as a JSON object whose
 `workloads` list holds one entry per `(workload, read_mode, batch_size)` cell (`read_mode` defaults to `cold_disk`),
@@ -128,12 +128,12 @@ per-device batch sizes 128 and 256; those cells have not been run yet. These run
   Python `3.12.3`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
 - **Shared JAX / model stack**: `jax 0.12.1`, `jaxlib 0.12.1`, `equinox 0.13.8`, `numpy 2.5.5`, `pillow 13.0.0`, `fp16`
   compute precision, `batch_size=64`, `warmup=10`, `steps=40`.
-- **Frozen v1.7.0 environment**: `justdata 1.7.0` (TensorFlow `2.21.0`, `tensorflow_datasets 4.9.10`, CPU-only TF
-  configured after JAX GPU initialization).
-- **v2.0.0 environment**: `justdata 2.0.0` (`grain 0.2.19`, `pyarrow 26.0.1`, `opencv-python-headless 5.1.0.95`,
+- **Frozen v1.7.0 environment**: v1.7.0 (TensorFlow `2.21.0`, `tensorflow_datasets 4.9.10`, CPU-only TF configured after
+  JAX GPU initialization).
+- **v2.0.0 environment**: `xylax 2.0.0` (`grain 0.2.19`, `pyarrow 26.0.1`, `opencv-python-headless 5.1.0.95`,
   `soundfile 0.14.0`, `soxr 1.1.0`, `workers=2`, **TensorFlow not installed**).
 - **GPU preflight (`benchmarks/gpu_preflight.py`)**: PASS on `cuda:0` (`cpu:0` reference, `batches_checked=2`,
-  `max_abs_diff_vs_cpu=4.77e-7`, `worker_justdata_jax_loaded=false` across 2 spawned Grain workers; the worker non-CPU
+  `max_abs_diff_vs_cpu=4.77e-7`, `worker_xylax_jax_loaded=false` across 2 spawned Grain workers; the worker non-CPU
   backend count awaits a GPU rerun).
 - **Equinox models**: ResNet-50 (`25,557,032` params), ViT-B/16 (`86,567,656` params), DINOv2 ViT-S/16 (`22,059,904`
   student params + teacher), and EfficientAT-MobileNet (`1,447,042` params) on identical 512 synthetic 256×256 RGB JPEGs
@@ -168,7 +168,7 @@ Key observations:
 ## Multi-host per-host input scaling and bounded resource audit (2026-11-28)
 
 Measured locally on an AMD Ryzen 9 7940HS (8 physical cores / 16 logical CPUs, Linux `7.3.5`, Python `3.12.16`,
-`justdata 2.0.0`, `jax 0.12.1`, `grain 0.2.19`, zero TensorFlow) via `benchmarks/benchmark_input_resources.py`.
+`xylax 2.0.0`, `jax 0.12.1`, `grain 0.2.19`, zero TensorFlow) via `benchmarks/benchmark_input_resources.py`.
 
 ### Simulated `jax.distributed` multi-host scaling (`imagenet_rsb_a2`, `B_host = 32`)
 
@@ -184,7 +184,7 @@ constant `host_batch_size=32`, 30 measured batches after warmup):
 Both `P = 2` (**99.0%**) and `P = 4` (**99.7%**) exceed the `>= 90%` per-host scaling efficiency gate with zero leaked
 `/dev/shm` segments.
 
-### Bounded dense-input streaming and Arrow IPC v2 cache check
+### Bounded dense-input streaming and Arrow IPC cache check
 
 All 16 fresh-subprocess dense streaming cases (4 shapes × 32 and 256 synthetic records × prefetch depths 1 and 2,
 `batch_size=2`, `num_workers=2`) stayed far below the 1 GiB additional peak RSS ceiling with zero leaked `/dev/shm`
@@ -197,7 +197,7 @@ segments:
 | 576 × 1,024   |                   215.9 MiB |        48.2 MiB |          0 |
 | 1,024 × 576   |                   221.6 MiB |        48.2 MiB |          0 |
 
-- **Arrow IPC v2 cache (`justdata.cache.v2`)**: The 32-record, 512 × 512 protected cache build completed cleanly
+- **Arrow IPC cache (`xylax.cache.v1`)**: The 32-record, 512 × 512 protected cache build completed cleanly
   (`state: "complete"`, `67,114,596` bytes total: `67,113,866` bytes `records.arrow` + `730` bytes `metadata.arrow`,
   `302.9 MiB` additional peak RSS, `24.3 MiB` peak `/dev/shm`, `0` leaked SHM segments).
 - **Multi-worker quota abort safety**: The 1-byte `CachePolicy` quota probe (`num_workers=2`) failed fast with

@@ -24,10 +24,10 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-import justdata
-from justdata.acoustic import AudioPreset, LabelTransformConfig
-from justdata.core import LoaderOptions
-from justdata.sources import from_manifest
+import xylax
+from xylax.acoustic import AudioPreset, LabelTransformConfig
+from xylax.core import LoaderOptions
+from xylax.sources import from_manifest
 
 SAMPLE_RATE = 16000
 CLASSES = ("dog", "rain", "siren", "speech")
@@ -46,7 +46,7 @@ def write_clips(audio_dir: Path, count: int) -> list[str]:
 
 
 def first_batch(source: Any, spec: AudioPreset, batch_size: int) -> dict[str, Any]:
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

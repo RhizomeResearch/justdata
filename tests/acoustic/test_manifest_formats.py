@@ -1,6 +1,6 @@
 import pytest
 
-from justdata.acoustic.dcase2025 import load_dcase2025_task1_splits
+from xylax.acoustic.dcase2025 import load_dcase2025_task1_splits
 
 
 def _manifest_row(*, clip_id="clip-a", label=1):

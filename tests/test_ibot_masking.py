@@ -7,17 +7,17 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision import IBOTMaskingConfig, VisionDINOv2Spec
-from justdata.vision.device.masking import (
+from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision import IBOTMaskingConfig, VisionDINOv2Spec
+from xylax.vision.device.masking import (
     IBOTBlockMaskOp,
     compute_ibot_mask_weights,
     sample_ibot_block_mask,
     sample_ibot_block_masks_batch,
 )
-from loader_harness import InMemoryRecordSource
 
 
 class TestIBOTMaskingValidation:
@@ -323,7 +323,7 @@ class TestIBOTBlockMaskOpAndEndToEnd:
         assert plan.device_schema["ibot_mask_weights"].shape == (None, 2, 16, 16)
         assert plan.device_schema["ibot_mask_weights"].dtype == "float32"
 
-        bundle = justdata.load(
+        bundle = xylax.load(
             source,
             spec,
             loader_options=LoaderOptions(

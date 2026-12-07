@@ -11,9 +11,9 @@ import pickle
 import numpy as np
 import pytest
 
-from justdata.core.cache import _describe_transform
-from justdata.core.registry import VISION_CORRUPTION_REGISTRY, get_corruption_registry
-from justdata.vision.host.corruptions import (
+from xylax.core.cache import _describe_transform
+from xylax.core.registry import VISION_CORRUPTION_REGISTRY, get_corruption_registry
+from xylax.vision.host.corruptions import (
     atmosphere as v2_atmosphere,
     blur as v2_blur,
     digital as v2_digital,
@@ -22,14 +22,14 @@ from justdata.vision.host.corruptions import (
     standard as v2_standard,
     weather as v2_weather,
 )
-from justdata.vision.host.corruptions.continuous import (
+from xylax.vision.host.corruptions.continuous import (
     VisionCorruptionStackTransform,
     apply_corruption_at,
     apply_corruption_stack,
     corruption_stack_identity,
     resolve_parameters,
 )
-from justdata.vision.host.corruptions.registry import (
+from xylax.vision.host.corruptions.registry import (
     CorruptionDescriptor,
     VisionCorruptionTransform,
     _unregister_corruption,
@@ -44,7 +44,7 @@ from justdata.vision.host.corruptions.registry import (
     severity_table,
     stable_int64_hash,
 )
-from justdata.vision.host.horizon import Horizon
+from xylax.vision.host.horizon import Horizon
 
 STANDARD_CORRUPTIONS = (
     "brightness_reduction",
@@ -69,7 +69,7 @@ CONDITION_CORRUPTIONS = (
 SEED = np.array([17, 29], dtype=np.int32)
 GAUSSIAN_NOISE_IDENTITY = (
     "gaussian_noise@2.0.0:sha256:"
-    "7134d8e59d2e77cb731eb65963ae33f659ecc7e4da132465779b8825ed775bc3"
+    "71a347e8dacf7bfa9a2093f6ba6f573967fa85797f0fef326838262dd9f55b2f"
 )
 
 
@@ -539,30 +539,30 @@ def test_minic_rejects_invalid_severity() -> None:
 @pytest.mark.parametrize(
     ("name", "digest"),
     [
-        ("blur", "e75690413ca5d35e628df265bb806c3aaa48cfca1141603ecfe65fd0054d2248"),
+        ("blur", "4886c592c389d35beca5e48f6ceeb04350888c3ad2c1775694cdf2c10356e2c1"),
         (
             "brightness_reduction",
-            "02fabd14c692f3a398551bf010c952a6590a892943f21623047214d4526a5f97",
+            "ffdd2fa1dbaac7e3c3681939389d76811d7c90f9bce3b6c54a0ee7ea23794d4a",
         ),
         (
             "contrast_reduction",
-            "7423f083c8dce31aa49908183ec5abe9d4ebfae7e6470bc9aa30d88e73717b46",
+            "eb76fa28ae3e09c55beb340bf8dd9d19d8bfc4444ab89ad22ea429f7c5de5457",
         ),
-        ("digital", "3e8528dfe279bac3c4295670438097f3d5b0f1a39a4507d3ccab27d912255598"),
+        ("digital", "2ed0a48ace8a0d0f6c64827a616eb50ef4fef642554194f3c895096257a2db9f"),
         (
             "gaussian_blur",
-            "1d34db9d0d1cab9bba3f972ea07735ed4646fc4db398560f130d2e291c38ac81",
+            "42ce445428384fd57623eb9efaa70ad12553b010cba8511906507e89b6927dd1",
         ),
         (
             "gaussian_noise",
-            "7134d8e59d2e77cb731eb65963ae33f659ecc7e4da132465779b8825ed775bc3",
+            "71a347e8dacf7bfa9a2093f6ba6f573967fa85797f0fef326838262dd9f55b2f",
         ),
         (
             "jpeg_compression",
-            "58f5ac2045c6f893ecd98222061aee528b34d33268c930fd08f1b82e97875c07",
+            "598f8199ac5c5422c13e698bbdc4d5508a44b4375d4a97c2aff8397a5f1582a7",
         ),
-        ("noise", "e2d25dd3655271baad53b831094592d82070e3d2e52eb024b46335fb472eca1f"),
-        ("weather", "bef78bda2b7556119061b5532c18c941e5d327ac0132d8aa0caf7289d2a698b3"),
+        ("noise", "245ac04940f42f62fc3e83cf52684d8766d39bb651602d5caf543c1b4c4cd37e"),
+        ("weather", "fff10dc0d135f1fb32a168ebe80ff659290dfd482feab40e3d698d961a1e0b16"),
     ],
 )
 def test_severity_only_descriptor_identities_are_pinned_at_2_0_0(
@@ -577,39 +577,39 @@ def test_severity_only_descriptor_identities_are_pinned_at_2_0_0(
 @pytest.mark.parametrize(
     ("name", "digest"),
     [
-        ("haze", "8279586032df2eab65c8a0d295c35f0e3d769b003443ed3301a1ff181d03c3b7"),
+        ("haze", "e422a1771a0d5376a3cb0fc5ef62a831f499693af05f2bf0129f5c5d9d18265a"),
         (
             "lens_droplets",
-            "d64e921dd9ba6f754bd911a43b2907d713beff1a7dfee2b02a39c1e1a380b6b3",
+            "f8fa7dd7af76d6590b0f320f4328a1b8c0f6dcf5fb67ecc6f6f48af071625725",
         ),
         (
             "low_light",
-            "6bfb13594eb6ce1a7cd21d2b288d3704db5a096c67888e02e6db0ac1e41f7991",
+            "f4cdba6207a1b0a2fb7e8b8f89e1f5294e69a428d28fc5b6951b82abc8bb77d9",
         ),
         (
             "motion_blur",
-            "c3de11746a36550602bc52203fdce87f329c482499ce09bb8176ee0a7883e94a",
+            "aa385c43e3c3a5b3209d3d8ac497279232cb164861011f87eb8f899d8d43d34f",
         ),
         (
             "overexposure",
-            "6e6dce20de24b6e7a8c842a050f5ad7d38a8506df77a2dd8854cbe5efe184686",
+            "649429ae2a6c4fa44fe95afda78f559a94418c43b6c289634ac842ab4eb765ed",
         ),
-        ("rain", "aebe0af4f1e06713edc622067dff8e7131548021d51c9677b8d242567542c0f3"),
+        ("rain", "7e61e93713e4cd87a3f890bc7dec49e1f11a30158dce3ebea0fc89a047c236c7"),
         (
             "shot_noise",
-            "1c462af6f3de5c3fb2c6e9d1adae983810ae684ec9deeefd70fb3b920d34d8c6",
+            "3385657357944ec109d518407ea72969cc21d00ca6257eb5104e4f7858f5fa55",
         ),
         (
             "sun_glitter",
-            "4ccb6d734804e3b34771ed84ceeff3c9a59704ffc1876b9eea0f034b8b8085be",
+            "52866312fb1e9bf36fe26b35a8b4614f29aa34c1d8876b0104606b2fb2dc92eb",
         ),
         (
             "white_balance_cool",
-            "3a975f5e570b306dc1c7e62437dfe670df81c0e4b4408c5178770b81f8ff2e87",
+            "92a519bfec6abf911b4cfe3d3a61fe380e5450e9cc7042c573e75b5b89694430",
         ),
         (
             "white_balance_warm",
-            "6d8f38f25273c2897f3016710d42b8096b2448fb894eca8fe2bcc4702acbeed0",
+            "f0a0a12808af627d2564c64ca13e631fec07ac49c1c82fc886946c063e5feabe",
         ),
     ],
 )
@@ -917,7 +917,7 @@ def test_stack_identity_depends_on_order_and_strength() -> None:
     ).record
     assert len({forward.identity, reverse.identity, stronger.identity}) == 3
     assert stronger.identity == (
-        "stack:sha256:ca278e972cdb7f233fbc89ca267e06bdfc7780ff1b55c0b11c5f80819fec03e9"
+        "stack:sha256:9e7e494eac61328b00b42c0e551b0355e782065eec3a6afc4eeee6dd995cd63b"
     )
     assert forward.identity == corruption_stack_identity(
         [
@@ -1047,15 +1047,15 @@ def test_vision_corruption_transform_cache_description_is_pinned() -> None:
     }
     assert op.to_dict() == config
     assert _describe_transform(op) == {
-        "type": "justdata.vision.host.corruptions.registry.VisionCorruptionTransform",
+        "type": "xylax.vision.host.corruptions.registry.VisionCorruptionTransform",
         "is_stochastic": True,
         "config": config,
     }
 
 
 def test_vision_host_helpers_reuse_core_implementations() -> None:
-    from justdata.core import metadata as core_metadata
-    from justdata.vision.host import sources as vision_sources
+    from xylax.core import metadata as core_metadata
+    from xylax.vision.host import sources as vision_sources
 
     assert stable_int64_hash is core_metadata.stable_int64_hash
     assert not hasattr(vision_sources, "source_cache_dir")

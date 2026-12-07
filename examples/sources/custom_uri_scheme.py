@@ -1,9 +1,9 @@
-"""Register a custom URI scheme so ``justdata.load("toyshapes:...", split=...)`` works.
+"""Register a custom URI scheme so ``xylax.load("toyshapes:...", split=...)`` works.
 
 A source loader is a function ``(uri, splits, *, data_dir=None) -> list[RecordSource]``
-registered under a prefix with ``justdata.core.register_source_loader``; ``load`` picks
+registered under a prefix with ``xylax.core.register_source_loader``; ``load`` picks
 the longest matching prefix. ``source_cache_dir(data_dir, ...)`` resolves the same
-cache root the built-in ``hf:``/``tfds:`` loaders use (``~/.cache/justdata`` when
+cache root the built-in ``hf:``/``tfds:`` loaders use (``~/.cache/xylax`` when
 ``data_dir`` is ``None``). Here the loader renders a tiny synthetic shape dataset into
 that cache once, then serves each split with ``from_columns``.
 
@@ -22,16 +22,16 @@ from urllib.parse import parse_qsl
 import numpy as np
 from PIL import Image, ImageDraw
 
-import justdata
-from justdata.core import (
+import xylax
+from xylax.core import (
     LoaderOptions,
     RecordSource,
     register_source_loader,
     source_cache_dir,
 )
-from justdata.sources import from_columns
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import VisionClassificationSpec
+from xylax.sources import from_columns
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import VisionClassificationSpec
 
 PREFIX = "toyshapes:"
 SHAPES = ("circle", "square")
@@ -103,7 +103,7 @@ def main() -> None:
     )
     with tempfile.TemporaryDirectory() as scratch:
         data_dir = args.data_dir or Path(scratch)
-        bundle = justdata.load(
+        bundle = xylax.load(
             "toyshapes:v1?count=16",
             spec,
             split="train",

@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import create_audio_corruption_datasets
-from justdata.core.specs import LoaderOptions
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import create_audio_corruption_datasets
+from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:

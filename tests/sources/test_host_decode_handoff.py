@@ -12,25 +12,25 @@ import wave
 import numpy as np
 import pytest
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.host.adapters import adapt_acoustic_sample
-from justdata.acoustic.host.decoding import AudioDecoder, DecodeAudioTransform
-from justdata.acoustic.host.preprocessing import _normalize_acoustic_label
-from justdata.acoustic.presets import dcase2025_task1_efficientat_32k_1s
-from justdata.core.cache import CachePolicy
-from justdata.core.engine import HostWorkerError
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.sources import from_columns, from_hf, from_manifest, from_records
-import justdata.vision  # noqa: F401
-from justdata.vision.host.decode import DecodeVisionImage
-from justdata.vision.host.geometry import (
+from loader_harness import encode_rgb_png_bytes
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.host.adapters import adapt_acoustic_sample
+from xylax.acoustic.host.decoding import AudioDecoder, DecodeAudioTransform
+from xylax.acoustic.host.preprocessing import _normalize_acoustic_label
+from xylax.acoustic.presets import dcase2025_task1_efficientat_32k_1s
+from xylax.core.cache import CachePolicy
+from xylax.core.engine import HostWorkerError
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.sources import from_columns, from_hf, from_manifest, from_records
+import xylax.vision  # noqa: F401
+from xylax.vision.host.decode import DecodeVisionImage
+from xylax.vision.host.geometry import (
     DecodeAndDenseGeometryTransform,
     DenseGeometryConfig,
     dense_views_from_files,
 )
-from justdata.vision.pipelines import load_dense_from_files
-from loader_harness import encode_rgb_png_bytes
+from xylax.vision.pipelines import load_dense_from_files
 
 
 def _rgb(height: int = 6, width: int = 8, value: int = 42) -> np.ndarray:
@@ -422,7 +422,7 @@ def test_raw_audio_transport_keys_never_reach_device_batches(tmp_path: Path) -> 
     spec = dcase2025_task1_efficientat_32k_1s()
     transport = {"path", "audio", "start_time", "end_time", "sampling_rate"}
     for source in (from_paths, from_bytes):
-        bundle = justdata.load(source, spec, loader_options=_eval_options())
+        bundle = xylax.load(source, spec, loader_options=_eval_options())
         with bundle.iter_device() as device_it:
             batch = next(device_it)
         assert not transport & set(batch)
@@ -432,8 +432,6 @@ def test_raw_audio_transport_keys_never_reach_device_batches(tmp_path: Path) -> 
             max_bytes=64 * 1024**2,
             max_examples=8,
         )
-        cached = justdata.load(
-            source, spec, loader_options=_eval_options(), cache=policy
-        )
+        cached = xylax.load(source, spec, loader_options=_eval_options(), cache=policy)
         with cached.iter_host() as host_it:
             assert not transport & set(next(host_it))

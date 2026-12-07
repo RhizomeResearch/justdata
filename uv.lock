@@ -2,40 +2,40 @@ version = 1
 revision = 3
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 conflicts = [[
-    { package = "justdata", extra = "golden" },
-    { package = "justdata", extra = "wilds" },
+    { package = "xylax", extra = "golden" },
+    { package = "xylax", extra = "wilds" },
 ]]
 
 [[package]]
@@ -130,7 +130,7 @@ version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozenlist" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7", size = 25007, upload-time = "2025-07-03T22:54:43.528Z" }
 wheels = [
@@ -152,7 +152,7 @@ version = "4.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/19/14/2c5dd9f512b66549ae92767a9c7b330ae88e1932ca57876909410251fe13/anyio-4.13.0.tar.gz", hash = "sha256:334b70e641fd2221c1505b3890c69882fe4a2df910cba14d97019b90b24439dc", size = 231622, upload-time = "2026-03-24T12:59:09.671Z" }
 wheels = [
@@ -164,8 +164,8 @@ name = "array-record"
 version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py", marker = "sys_platform != 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "etils", extra = ["epath"], marker = "sys_platform != 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "absl-py" },
+    { name = "etils", extra = ["epath"] },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cc/be/8ea5328f35a6be2fecc6dc65954cd9691d7cc355216e9fb4d98ae5c9aa47/array_record-0.9.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:8f00ac408aa5b5aef976cf74a1ca7421f2cdc85e3bc1ac724f15c49332a6c612", size = 3544112, upload-time = "2026-11-20T15:21:01.687Z" },
@@ -184,8 +184,8 @@ name = "astunparse"
 version = "1.6.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "wheel", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "six" },
+    { name = "wheel" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/af/4182184d3c338792894f34a62672919db7ca008c89abee9b564dd34d8029/astunparse-1.6.3.tar.gz", hash = "sha256:5ad93a8456f0d084c3456d059fd9a92cce667963232cbf763eac3bc5b7940872", size = 18290, upload-time = "2019-12-22T18:12:13.129Z" }
 wheels = [
@@ -259,16 +259,16 @@ name = "av"
 version = "18.1.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d8/d0/879cbd987c085e3c0d45e1bb2e30445f8f5d9265603e3580c71c28687002/av-18.1.1.tar.gz", hash = "sha256:2e364c39521e10a1599c3cffad3f1039999fe727f56bd8545746beb311a060a2", size = 4641914, upload-time = "2026-11-21T05:07:51.534Z" }
 wheels = [
@@ -288,26 +288,26 @@ name = "av"
 version = "19.0.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/23/01/76b6bf563fe907597cf58f10d10168e93fe588b6db9f2658db87e87efa7e/av-19.0.2.tar.gz", hash = "sha256:bebbc52598886480f4d861c575dc2b020785d6c04e1308680ddcc545e1b94c66", size = 4277157, upload-time = "2026-10-21T03:45:30.799Z" }
 wheels = [
@@ -336,7 +336,7 @@ name = "cffi"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/eb/56/b1ba7935a17738ae8453301356628e8147c79dbb825bcbc73dc7401f9846/cffi-2.0.0.tar.gz", hash = "sha256:44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529", size = 523588, upload-time = "2025-09-08T23:24:04.541Z" }
 wheels = [
@@ -441,7 +441,7 @@ name = "click"
 version = "8.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3d/fa/656b739db8587d7b5dfa22e22ed02566950fbfbcdc20311993483657a5c0/click-8.3.1.tar.gz", hash = "sha256:12ff4785d337a1bb490bb7e9c2b1ee5da3112e94a8622f26a6c77f5d2fc6842a", size = 295065, upload-time = "2025-11-15T20:45:42.706Z" }
 wheels = [
@@ -840,7 +840,7 @@ name = "google-pasta"
 version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "six" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/35/4a/0bd53b36ff0323d10d5f24ebd67af2de10a1117f5cf4d7add90df92756f1/google-pasta-0.2.0.tar.gz", hash = "sha256:c9f2c8dfc8f96d0d5808299920721be30c9eec37f2389f28904f454565c8a16e", size = 40430, upload-time = "2020-03-13T18:57:50.34Z" }
 wheels = [
@@ -865,7 +865,7 @@ version = "0.2.19"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
-    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
     { name = "cloudpickle" },
     { name = "etils", extra = ["epath", "epy"] },
     { name = "numpy" },
@@ -892,7 +892,7 @@ name = "grpcio"
 version = "1.86.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/77/64/2214f0af4d25a57e73a65cc98d6a0148a784aef0c6697030a7ac9f609ac6/grpcio-1.86.0.tar.gz", hash = "sha256:2abff0d9fc4ddf18b9cc5ad9c6464065eadd8166dbf752ca8321f69932173975", size = 14358146, upload-time = "2026-11-30T12:20:46.922Z" }
 wheels = [
@@ -942,7 +942,7 @@ name = "h5py"
 version = "3.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "numpy" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5d/57/dfb3c5c3f1bf5f5ef2e59a22dec4ff1f3d7408b55bfcefcfb0ea69ef21c6/h5py-3.14.0.tar.gz", hash = "sha256:2372116b2e0d5d3e5e705b7f663f7c8d96fa79a4052d250484ef91d24d6a08f4", size = 424323, upload-time = "2025-06-06T14:06:15.01Z" }
 wheels = [
@@ -1022,7 +1022,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1067,23 +1067,23 @@ name = "jax"
 version = "0.10.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 dependencies = [
-    { name = "jaxlib", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "ml-dtypes", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "opt-einsum", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "scipy", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "jaxlib", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "ml-dtypes", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "opt-einsum", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "scipy", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d2/73/eb91d98fcadfa2cbcfdd4e417ab116e47eb20882acc5ee678e47c35d6b57/jax-0.10.2.tar.gz", hash = "sha256:bf77428a8c2e6904c4f46d5ab12aa5cfc6cad2179f07f7e4c0fc75ac86ef0639", size = 2775110, upload-time = "2026-06-17T23:44:57.818Z" }
 wheels = [
@@ -1095,33 +1095,33 @@ name = "jax"
 version = "0.12.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 dependencies = [
-    { name = "jaxlib", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "ml-dtypes", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "opt-einsum", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "scipy", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "jaxlib", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "ml-dtypes", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "opt-einsum", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "scipy", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/49/c7e9c216845f2659848a3044cb192ba7e1164e9f54760f0c0f71d57f3ac2/jax-0.12.1.tar.gz", hash = "sha256:34b04d0df57f7ce81aacb3ee2c969d7a18e5b729ea5f0bf37969f5c5e010f4a8", size = 3210450, upload-time = "2026-11-18T14:00:11.715Z" }
 wheels = [
@@ -1133,21 +1133,21 @@ name = "jaxlib"
 version = "0.10.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 dependencies = [
-    { name = "ml-dtypes", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "scipy", marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "ml-dtypes", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "scipy", marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b2/2c/7038fc73154307389631b5b2dbe5ac529e1918eecc19a27e6644ad114bbf/jaxlib-0.10.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:5a98873fc867623b81f2bee15d554b8edd6588a183d01fa50d21b1e3db96ff2b", size = 61429039, upload-time = "2026-06-17T23:43:44.858Z" },
@@ -1172,31 +1172,31 @@ name = "jaxlib"
 version = "0.12.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-8-justdata-golden' and extra != 'extra-8-justdata-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-5-xylax-golden' and extra != 'extra-5-xylax-wilds'",
 ]
 dependencies = [
-    { name = "ml-dtypes", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "scipy", marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "ml-dtypes", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "scipy", marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5a/39/e9474ec651d90364010dee9e906dcccc2b8c11cdc4a20a2dc8d8ef6085fb/jaxlib-0.12.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c5ac929cc5037fdb000ce5fc16d13a9e114819ac4d60a285b073a4ebc091b8d4", size = 58454209, upload-time = "2026-11-18T13:58:54.087Z" },
@@ -1214,7 +1214,7 @@ name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "markupsafe" },
+    { name = "markupsafe", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d", size = 245115, upload-time = "2025-03-05T20:05:02.478Z" }
 wheels = [
@@ -1231,165 +1231,18 @@ wheels = [
 ]
 
 [[package]]
-name = "justdata"
-version = "2.0.0"
-source = { editable = "." }
-dependencies = [
-    { name = "filelock" },
-    { name = "grain" },
-    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "loguru" },
-    { name = "numpy" },
-    { name = "pyarrow" },
-    { name = "threadpoolctl" },
-]
-
-[package.optional-dependencies]
-acoustic = [
-    { name = "soundfile" },
-    { name = "soxr" },
-]
-acoustic-ffmpeg = [
-    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "av", version = "19.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-]
-dev = [
-    { name = "datasets" },
-    { name = "matplotlib" },
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-    { name = "pytest" },
-    { name = "soundfile" },
-    { name = "soxr" },
-]
-golden = [
-    { name = "opencv-python-headless" },
-    { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-justdata-golden') or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-justdata-golden') or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "torchaudio", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-justdata-golden') or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "torchaudio", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-justdata-golden') or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "torchlibrosa" },
-]
-hf = [
-    { name = "datasets" },
-]
-tfds = [
-    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "tensorflow-datasets" },
-]
-tfds-audio = [
-    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "tensorflow", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'linux' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "tensorflow-cpu", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform != 'linux' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "tensorflow-datasets" },
-]
-vision = [
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-]
-wilds = [
-    { name = "wilds" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "datasets" },
-    { name = "matplotlib" },
-    { name = "mdformat" },
-    { name = "mdformat-footnote" },
-    { name = "mdformat-gfm" },
-    { name = "mdformat-myst" },
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-    { name = "pytest" },
-    { name = "ruff" },
-    { name = "soundfile" },
-    { name = "soxr" },
-    { name = "ty" },
-]
-lint = [
-    { name = "mdformat" },
-    { name = "mdformat-footnote" },
-    { name = "mdformat-gfm" },
-    { name = "mdformat-myst" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "array-record", marker = "sys_platform != 'win32' and extra == 'tfds'", specifier = ">=0.9.0" },
-    { name = "av", marker = "extra == 'acoustic-ffmpeg'" },
-    { name = "datasets", marker = "extra == 'dev'", specifier = ">=4.5.0" },
-    { name = "datasets", marker = "extra == 'hf'", specifier = ">=4.5.0" },
-    { name = "filelock", specifier = ">=3.20" },
-    { name = "grain", specifier = ">=0.2,<0.3" },
-    { name = "jax" },
-    { name = "justdata", extras = ["tfds"], marker = "extra == 'tfds-audio'" },
-    { name = "loguru", specifier = ">=0.7.3" },
-    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.10.8" },
-    { name = "numpy" },
-    { name = "opencv-python-headless", marker = "extra == 'dev'" },
-    { name = "opencv-python-headless", marker = "extra == 'golden'", specifier = "==5.0.0.93" },
-    { name = "opencv-python-headless", marker = "extra == 'vision'" },
-    { name = "pillow", marker = "extra == 'dev'", specifier = ">=12.2.0" },
-    { name = "pillow", marker = "extra == 'vision'", specifier = ">=12.2.0" },
-    { name = "pyarrow", specifier = ">=18.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.2" },
-    { name = "soundfile", marker = "extra == 'acoustic'", specifier = ">=0.12" },
-    { name = "soundfile", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "soxr", marker = "extra == 'acoustic'", specifier = ">=0.5" },
-    { name = "soxr", marker = "extra == 'dev'", specifier = ">=0.5" },
-    { name = "tensorflow", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'tfds-audio') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'tfds-audio')", specifier = ">=2.20" },
-    { name = "tensorflow-cpu", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'tfds-audio'", specifier = ">=2.20" },
-    { name = "tensorflow-datasets", marker = "extra == 'tfds'", specifier = ">=4.9.10" },
-    { name = "threadpoolctl" },
-    { name = "torch", marker = "extra == 'golden'", specifier = "==2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "justdata", extra = "golden" } },
-    { name = "torchaudio", marker = "extra == 'golden'", specifier = "==2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "justdata", extra = "golden" } },
-    { name = "torchlibrosa", marker = "extra == 'golden'", specifier = "==0.1.0" },
-    { name = "wilds", marker = "extra == 'wilds'", specifier = ">=2.0.0" },
-]
-provides-extras = ["vision", "hf", "tfds", "tfds-audio", "wilds", "acoustic", "acoustic-ffmpeg", "golden", "dev"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "datasets", specifier = ">=4.5.0" },
-    { name = "matplotlib", specifier = ">=3.10.8" },
-    { name = "mdformat", specifier = "==1.0.0" },
-    { name = "mdformat-footnote", specifier = "==0.1.3" },
-    { name = "mdformat-gfm", specifier = "==1.0.0" },
-    { name = "mdformat-myst", specifier = "==0.3.0" },
-    { name = "opencv-python-headless" },
-    { name = "pillow", specifier = ">=12.2.0" },
-    { name = "pytest", specifier = ">=9.0.2" },
-    { name = "ruff", specifier = "==0.17.6" },
-    { name = "soundfile", specifier = ">=0.12" },
-    { name = "soxr", specifier = ">=0.5" },
-    { name = "ty", specifier = "==1.0.0" },
-]
-lint = [
-    { name = "mdformat", specifier = "==1.0.0" },
-    { name = "mdformat-footnote", specifier = "==0.1.3" },
-    { name = "mdformat-gfm", specifier = "==1.0.0" },
-    { name = "mdformat-myst", specifier = "==0.3.0" },
-    { name = "ruff", specifier = "==0.17.6" },
-    { name = "ty", specifier = "==1.0.0" },
-]
-
-[[package]]
 name = "keras"
 version = "3.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "h5py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "ml-dtypes", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "namex", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "optree", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "rich", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "absl-py" },
+    { name = "h5py" },
+    { name = "ml-dtypes" },
+    { name = "namex" },
+    { name = "numpy" },
+    { name = "optree" },
+    { name = "packaging" },
+    { name = "rich" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/92/0e/e594a5e78420737c7b46e9ba18de518652b0247b26e2b41eadedab889560/keras-3.16.0.tar.gz", hash = "sha256:508d8d8ac8a98f5929b7dcca6612337605e04a81e51ded3418ae19e463ab02c0", size = 1345002, upload-time = "2026-12-03T21:45:45.436Z" }
 wheels = [
@@ -1561,8 +1414,8 @@ name = "loguru"
 version = "0.7.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "win32-setctime", marker = "sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "win32-setctime", marker = "sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3a/05/a1dae3dffd1116099471c643b8924f5aa6524411dc6c63fdae648c4f1aca/loguru-0.7.3.tar.gz", hash = "sha256:19480589e77d47b8d85b2c827ad95d49bf31b0dcde16593892eb51dd18706eb6", size = 63559, upload-time = "2024-12-06T11:20:56.608Z" }
 wheels = [
@@ -2264,7 +2117,7 @@ name = "optree"
 version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/e2/89ef1e5ef78ffd22c1d1e66d884c33850e051a11780209c35503a02855a3/optree-0.20.0.tar.gz", hash = "sha256:c7403eb0f2b2a060a97803a8f52904212df85ed6cff4b0eeed9cc6e38c2cf88d", size = 244699, upload-time = "2026-08-20T11:38:46.956Z" }
 wheels = [
@@ -2352,7 +2205,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "python-dateutil" },
-    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2e/0c/b28ed414f080ee0ad153f848586d61d1878f91689950f037f976ce15f6c8/pandas-3.0.1.tar.gz", hash = "sha256:4186a699674af418f655dbd420ed87f50d56b4cd6603784279d9eef6627823c8", size = 4641901, upload-time = "2026-02-17T22:20:16.434Z" }
 wheels = [
@@ -2659,7 +2512,7 @@ name = "pytest"
 version = "9.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -2795,10 +2648,10 @@ name = "scikit-learn"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "joblib" },
-    { name = "numpy" },
-    { name = "scipy" },
-    { name = "threadpoolctl" },
+    { name = "joblib", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "numpy", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "scipy", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "threadpoolctl", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0e/d4/40988bf3b8e34feec1d0e6a051446b1f66225f8529b9309becaeef62b6c4/scikit_learn-1.8.0.tar.gz", hash = "sha256:9bccbb3b40e3de10351f8f5068e105d0f4083b1a65fa07b6634fbc401a6287fd", size = 7335585, upload-time = "2025-12-10T07:08:53.618Z" }
 wheels = [
@@ -2998,7 +2851,7 @@ name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mpmath" },
+    { name = "mpmath", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
@@ -3010,25 +2863,25 @@ name = "tensorflow"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "astunparse", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "flatbuffers", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "gast", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "google-pasta", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "grpcio", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "h5py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "keras", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "libclang", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "ml-dtypes", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "opt-einsum", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "protobuf", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "requests", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "termcolor", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "wrapt", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "absl-py" },
+    { name = "astunparse" },
+    { name = "flatbuffers" },
+    { name = "gast" },
+    { name = "google-pasta" },
+    { name = "grpcio" },
+    { name = "h5py" },
+    { name = "keras" },
+    { name = "libclang" },
+    { name = "ml-dtypes" },
+    { name = "numpy" },
+    { name = "opt-einsum" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "requests" },
+    { name = "six" },
+    { name = "termcolor" },
+    { name = "typing-extensions" },
+    { name = "wrapt" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/93/4b/31dfcffaeaf00fda03a61b323a8e3ed1c2097b6e4720938e8be5a74e28ef/tensorflow-2.22.0-cp311-cp311-macosx_12_0_arm64.whl", hash = "sha256:b5b57697490310f8fc178a8c86d6d5522eba5f141ba7ee198a1b3980365be516", size = 245354443, upload-time = "2026-11-30T17:41:50.565Z" },
@@ -3050,25 +2903,25 @@ name = "tensorflow-cpu"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "astunparse", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "flatbuffers", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "gast", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "google-pasta", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "grpcio", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "h5py", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "keras", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "libclang", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "ml-dtypes", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "numpy", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "opt-einsum", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "packaging", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "protobuf", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "requests", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "six", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "termcolor", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
-    { name = "wrapt", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'darwin' and extra != 'extra-8-justdata-golden') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "absl-py" },
+    { name = "astunparse" },
+    { name = "flatbuffers" },
+    { name = "gast" },
+    { name = "google-pasta" },
+    { name = "grpcio" },
+    { name = "h5py" },
+    { name = "keras" },
+    { name = "libclang" },
+    { name = "ml-dtypes" },
+    { name = "numpy" },
+    { name = "opt-einsum" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "requests" },
+    { name = "six" },
+    { name = "termcolor" },
+    { name = "typing-extensions" },
+    { name = "wrapt" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/67/49/14426be04eec0383684d84210462cbfdbc658ae442703226c0f0a4c452b6/tensorflow_cpu-2.22.0-cp311-cp311-manylinux_2_27_x86_64.whl", hash = "sha256:8650f30f7d78344c8d0169dd3f3e27dc918970c27f74fe6b73c71dd54fe3d73e", size = 293799616, upload-time = "2026-11-30T17:45:29.545Z" },
@@ -3085,7 +2938,7 @@ version = "4.9.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
-    { name = "array-record", marker = "sys_platform == 'linux' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "array-record", marker = "sys_platform == 'linux' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
     { name = "dm-tree" },
     { name = "etils", extra = ["edc", "enp", "epath", "epy", "etree"] },
     { name = "immutabledict" },
@@ -3397,7 +3250,7 @@ name = "tqdm"
 version = "4.67.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/09/a9/6ba95a270c6f1fbcd8dac228323f2777d886cb206987444e4bce66338dd4/tqdm-4.67.3.tar.gz", hash = "sha256:7d825f03f89244ef73f1d4ce193cb1774a8179fd96f31d7e1dcde62092b960bb", size = 169598, upload-time = "2026-02-03T17:35:53.048Z" }
 wheels = [
@@ -3511,7 +3364,7 @@ name = "wheel"
 version = "0.48.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds') or (sys_platform == 'win32' and extra == 'extra-8-justdata-golden' and extra == 'extra-8-justdata-wilds')" },
+    { name = "packaging" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/20/50ed6bdf27dec98b568a8ae25dc599f35baa3d9709f9e83fd1edb56b9a90/wheel-0.48.0.tar.gz", hash = "sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322", size = 66471, upload-time = "2026-08-11T22:02:27.327Z" }
 wheels = [
@@ -3673,6 +3526,153 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/50/55/15a7b8a56590e66ccd374bbfa3f9ffc45b810886c8c3b614e3f90bd2367c/xxhash-3.6.0-pp311-pypy311_pp73-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:881b47fc47e051b37d94d13e7455131054b56749b91b508b0907eb07900d1c13", size = 36251, upload-time = "2025-10-02T14:37:04.44Z" },
     { url = "https://files.pythonhosted.org/packages/62/b2/5ac99a041a29e58e95f907876b04f7067a0242cb85b5f39e726153981503/xxhash-3.6.0-pp311-pypy311_pp73-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c6dc31591899f5e5666f04cc2e529e69b4072827085c1ef15294d91a004bc1bd", size = 32481, upload-time = "2025-10-02T14:37:05.869Z" },
     { url = "https://files.pythonhosted.org/packages/7b/d9/8d95e906764a386a3d3b596f3c68bb63687dfca806373509f51ce8eea81f/xxhash-3.6.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:15e0dac10eb9309508bfc41f7f9deaa7755c69e35af835db9cb10751adebc35d", size = 31565, upload-time = "2025-10-02T14:37:06.966Z" },
+]
+
+[[package]]
+name = "xylax"
+version = "2.0.0"
+source = { editable = "." }
+dependencies = [
+    { name = "filelock" },
+    { name = "grain" },
+    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "loguru" },
+    { name = "numpy" },
+    { name = "pyarrow" },
+    { name = "threadpoolctl" },
+]
+
+[package.optional-dependencies]
+acoustic = [
+    { name = "soundfile" },
+    { name = "soxr" },
+]
+acoustic-ffmpeg = [
+    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "av", version = "19.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+]
+dev = [
+    { name = "datasets" },
+    { name = "matplotlib" },
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "pytest" },
+    { name = "soundfile" },
+    { name = "soxr" },
+]
+golden = [
+    { name = "opencv-python-headless" },
+    { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-5-xylax-golden') or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-5-xylax-golden') or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "torchaudio", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-5-xylax-golden') or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "torchaudio", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-5-xylax-golden') or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "torchlibrosa" },
+]
+hf = [
+    { name = "datasets" },
+]
+tfds = [
+    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "tensorflow-datasets" },
+]
+tfds-audio = [
+    { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "tensorflow", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'linux' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "tensorflow-cpu", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform != 'linux' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "tensorflow-datasets" },
+]
+vision = [
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+]
+wilds = [
+    { name = "wilds" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "datasets" },
+    { name = "matplotlib" },
+    { name = "mdformat" },
+    { name = "mdformat-footnote" },
+    { name = "mdformat-gfm" },
+    { name = "mdformat-myst" },
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "pytest" },
+    { name = "ruff" },
+    { name = "soundfile" },
+    { name = "soxr" },
+    { name = "ty" },
+]
+lint = [
+    { name = "mdformat" },
+    { name = "mdformat-footnote" },
+    { name = "mdformat-gfm" },
+    { name = "mdformat-myst" },
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "array-record", marker = "sys_platform != 'win32' and extra == 'tfds'", specifier = ">=0.9.0" },
+    { name = "av", marker = "extra == 'acoustic-ffmpeg'" },
+    { name = "datasets", marker = "extra == 'dev'", specifier = ">=4.5.0" },
+    { name = "datasets", marker = "extra == 'hf'", specifier = ">=4.5.0" },
+    { name = "filelock", specifier = ">=3.20" },
+    { name = "grain", specifier = ">=0.2,<0.3" },
+    { name = "jax" },
+    { name = "loguru", specifier = ">=0.7.3" },
+    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.10.8" },
+    { name = "numpy" },
+    { name = "opencv-python-headless", marker = "extra == 'dev'" },
+    { name = "opencv-python-headless", marker = "extra == 'golden'", specifier = "==5.0.0.93" },
+    { name = "opencv-python-headless", marker = "extra == 'vision'" },
+    { name = "pillow", marker = "extra == 'dev'", specifier = ">=12.2.0" },
+    { name = "pillow", marker = "extra == 'vision'", specifier = ">=12.2.0" },
+    { name = "pyarrow", specifier = ">=18.0.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.2" },
+    { name = "soundfile", marker = "extra == 'acoustic'", specifier = ">=0.12" },
+    { name = "soundfile", marker = "extra == 'dev'", specifier = ">=0.12" },
+    { name = "soxr", marker = "extra == 'acoustic'", specifier = ">=0.5" },
+    { name = "soxr", marker = "extra == 'dev'", specifier = ">=0.5" },
+    { name = "tensorflow", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'tfds-audio') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'tfds-audio')", specifier = ">=2.20" },
+    { name = "tensorflow-cpu", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'tfds-audio'", specifier = ">=2.20" },
+    { name = "tensorflow-datasets", marker = "extra == 'tfds'", specifier = ">=4.9.10" },
+    { name = "threadpoolctl" },
+    { name = "torch", marker = "extra == 'golden'", specifier = "==2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "xylax", extra = "golden" } },
+    { name = "torchaudio", marker = "extra == 'golden'", specifier = "==2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "xylax", extra = "golden" } },
+    { name = "torchlibrosa", marker = "extra == 'golden'", specifier = "==0.1.0" },
+    { name = "wilds", marker = "extra == 'wilds'", specifier = ">=2.0.0" },
+    { name = "xylax", extras = ["tfds"], marker = "extra == 'tfds-audio'" },
+]
+provides-extras = ["vision", "hf", "tfds", "tfds-audio", "wilds", "acoustic", "acoustic-ffmpeg", "golden", "dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "datasets", specifier = ">=4.5.0" },
+    { name = "matplotlib", specifier = ">=3.10.8" },
+    { name = "mdformat", specifier = "==1.0.0" },
+    { name = "mdformat-footnote", specifier = "==0.1.3" },
+    { name = "mdformat-gfm", specifier = "==1.0.0" },
+    { name = "mdformat-myst", specifier = "==0.3.0" },
+    { name = "opencv-python-headless" },
+    { name = "pillow", specifier = ">=12.2.0" },
+    { name = "pytest", specifier = ">=9.0.2" },
+    { name = "ruff", specifier = "==0.17.6" },
+    { name = "soundfile", specifier = ">=0.12" },
+    { name = "soxr", specifier = ">=0.5" },
+    { name = "ty", specifier = "==1.0.0" },
+]
+lint = [
+    { name = "mdformat", specifier = "==1.0.0" },
+    { name = "mdformat-footnote", specifier = "==0.1.3" },
+    { name = "mdformat-gfm", specifier = "==1.0.0" },
+    { name = "mdformat-myst", specifier = "==0.3.0" },
+    { name = "ruff", specifier = "==0.17.6" },
+    { name = "ty", specifier = "==1.0.0" },
 ]
 
 [[package]]

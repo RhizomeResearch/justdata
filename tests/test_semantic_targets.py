@@ -7,20 +7,20 @@ import pickle
 import numpy as np
 import pytest
 
-from justdata.core.inventory import (
+from xylax.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,
     open_inventory,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.vision.host.geometry import (
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     DenseGeometryTransform,
     replay_dense_geometry,
     sample_dense_geometry,
 )
-from justdata.vision.host.semantic_targets import (
+from xylax.vision.host.semantic_targets import (
     SemanticTargetsTransform,
     expand_target_index_map,
     semantic_map_to_targets,

@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.protocols import ArraySpec, BatchSchema
+from xylax.core.protocols import ArraySpec, BatchSchema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

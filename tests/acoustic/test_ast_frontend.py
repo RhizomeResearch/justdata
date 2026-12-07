@@ -5,8 +5,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import FrontendConfig
-from justdata.acoustic.device.compat.ast import (
+from xylax.acoustic.configs import FrontendConfig
+from xylax.acoustic.device.compat.ast import (
     ASTKaldiFbankOp,
     ast_add_noise_and_roll,
     ast_frequency_mask,
@@ -17,13 +17,13 @@ from justdata.acoustic.device.compat.ast import (
     ast_time_mask,
     ast_waveform_buffer_length,
 )
-from justdata.acoustic.device.frontends import AcousticFrontendOp, get_device_frontend
-from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.host.segment import (
+from xylax.acoustic.device.frontends import AcousticFrontendOp, get_device_frontend
+from xylax.acoustic.device.frontends.ast import ast_kaldi_fbank
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.host.segment import (
     ast_waveform_buffer_length as host_ast_waveform_buffer_length,
 )
-from justdata.acoustic.presets import ast_esc50_16k_5s_fbank128, ast_frontend
+from xylax.acoustic.presets import ast_esc50_16k_5s_fbank128, ast_frontend
 
 
 def test_ast_kaldi_fbank_raw_frame_counts():

@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-import justdata.core.sources as core_sources
+import xylax.core.sources as core_sources
 
 
 def test_source_cache_dir_uses_uniform_default_root() -> None:
     assert core_sources.source_cache_dir(None, "zenodo", "123") == (
-        Path.home() / ".cache" / "justdata" / "zenodo" / "123"
+        Path.home() / ".cache" / "xylax" / "zenodo" / "123"
     )
 
 

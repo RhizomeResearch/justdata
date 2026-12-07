@@ -16,16 +16,17 @@ import pyarrow.ipc as ipc
 import pyarrow.parquet as pq
 import pytest
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.presets import (
+from loader_harness import encode_rgb_png_bytes
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.presets import (
     ast_audioset_16k_10s_fbank128,
     ast_esc50_16k_5s_fbank128,
     ast_speechcommands_16k_1s_fbank128,
 )
-from justdata.core.filters import filter_by_metadata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import (
+from xylax.core.filters import filter_by_metadata
+from xylax.core.specs import LoaderOptions
+from xylax.sources import (
     from_arrow,
     from_arrow_table,
     from_folder,
@@ -35,21 +36,20 @@ from justdata.sources import (
     from_tfds,
     wrap,
 )
-import justdata.vision  # noqa: F401
-from justdata.vision.host.geometry import DenseGeometryConfig, PanopticGeometryConfig
-from justdata.vision.specs import (
+import xylax.vision  # noqa: F401
+from xylax.vision.host.geometry import DenseGeometryConfig, PanopticGeometryConfig
+from xylax.vision.specs import (
     VisionClassificationSpec,
     VisionPanopticSpec,
     VisionSegmentationSpec,
 )
-from loader_harness import encode_rgb_png_bytes
 
 MAX_FIXTURE_BYTES = 10 * 1024**2
 
 
 def _import_optional(name: str) -> Any:
     # The optional-sources CI job sets this so a missing backend fails instead of skipping.
-    if os.environ.get("JUSTDATA_REQUIRE_OPTIONAL_SOURCES") == "1":
+    if os.environ.get("XYLAX_REQUIRE_OPTIONAL_SOURCES") == "1":
         return importlib.import_module(name)
     return pytest.importorskip(name)
 
@@ -68,7 +68,7 @@ def _options(**overrides: Any) -> LoaderOptions:
 
 
 def _first_ready(source: Any, spec: Any, **overrides: Any) -> dict[str, Any]:
-    bundle = justdata.load(source, spec, loader_options=_options(**overrides))
+    bundle = xylax.load(source, spec, loader_options=_options(**overrides))
     with bundle.iter_ready() as ready_it:
         return next(ready_it)
 
@@ -391,7 +391,7 @@ def test_esc50_manifest_folds_feed_the_ast_recipe(tmp_path: Path) -> None:
     assert batch["features"].shape == (2, 512, 128)
     np.testing.assert_array_equal(np.asarray(batch["label"]).argmax(-1), [2, 3])
 
-    filtered = justdata.load(
+    filtered = xylax.load(
         test_fold,
         ast_esc50_16k_5s_fbank128(),
         loader_options=_options(),
@@ -431,7 +431,7 @@ def test_speech_commands_folders_and_windowed_manifests(tmp_path: Path) -> None:
         + "\n"
     )
     windows = from_manifest(manifest, split_column=None)
-    bundle = justdata.load(windows, spec, loader_options=_options())
+    bundle = xylax.load(windows, spec, loader_options=_options())
     with bundle.iter_host() as host_it:
         host_batch = next(host_it)
     np.testing.assert_array_equal(

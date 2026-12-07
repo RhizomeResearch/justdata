@@ -14,8 +14,9 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 import pytest
 
-from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import (
+from loader_harness import SyntheticV2Spec
+from xylax.core.filters import filter_by_metadata
+from xylax.core.inventory import (
     InventoryAsset,
     InventoryFilter,
     InventoryLoadError,
@@ -24,10 +25,9 @@ from justdata.core.inventory import (
     admit_inventory,
     open_inventory,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load_inventory
-from loader_harness import SyntheticV2Spec
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load_inventory
 
 
 def _reader(payloads: dict[str, bytes], metadata: dict[str, Any]) -> dict[str, Any]:
@@ -118,7 +118,7 @@ def test_admitted_inventory_source_hooks_read_manifest_without_opening_files(
     tmp_path: Path,
 ) -> None:
     """Columnar paths and keys come from the manifest; releasing keeps it readable."""
-    from justdata.core.protocols import (
+    from xylax.core.protocols import (
         SourceProvenance,
         describe_source_tree,
         get_source_provenance,
@@ -701,7 +701,7 @@ def test_load_inventory_executes_v2_pipeline_and_exports_config(tmp_path: Path) 
     assert snap["loader_options"]["global_batch_size"] == 2
 
     # AdmittedInventory rejects pre_filter under load()
-    from justdata.jax.loader import load
+    from xylax.jax.loader import load
 
     with pytest.raises(ValueError, match="pre_filter"):
         load(

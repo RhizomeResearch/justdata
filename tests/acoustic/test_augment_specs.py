@@ -5,13 +5,13 @@ from typing import get_args
 import numpy as np
 import pytest
 
-from justdata.acoustic import configs
-from justdata.acoustic.configs import (
+from xylax.acoustic import configs
+from xylax.acoustic.configs import (
     RandomGainConfig,
     WaveformAugmentName,
     _normalize_aug_specs,
 )
-from justdata.acoustic.host.waveform_augment import (
+from xylax.acoustic.host.waveform_augment import (
     _WAVEFORM_AUGMENT_FNS,
     normalize_waveform_augment_specs,
     random_gain,

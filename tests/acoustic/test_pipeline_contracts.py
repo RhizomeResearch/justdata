@@ -9,12 +9,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.corruptions import (
+from loader_harness import InMemoryRecordSource
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.corruptions import (
     apply_audio_corruption,
     list_audio_corruptions,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     audio_batch_mixstyle,
     audio_cutmix_spec,
     audio_mixup,
@@ -22,8 +23,8 @@ from justdata.acoustic.device.augment.batch import (
     frequency_mixstyle,
     mixstyle,
 )
-from justdata.acoustic.device.augment.patchout import passt_patchout
-from justdata.acoustic.device.augment.spectrogram import (
+from xylax.acoustic.device.augment.patchout import passt_patchout
+from xylax.acoustic.device.augment.spectrogram import (
     RandomEQOp,
     frequency_mask,
     mel_bin_shift,
@@ -33,13 +34,13 @@ from justdata.acoustic.device.augment.spectrogram import (
     time_frequency_erasing,
     time_mask,
 )
-from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
-from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
-from justdata.acoustic.device.frontends import AcousticFrontendOp
-from justdata.acoustic.device.normalization import FeatureNormalizationOp
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.host.decoding import DecodeAudioTransform
-from justdata.acoustic.host.waveform_augment import (
+from xylax.acoustic.device.compat.ast import ASTKaldiFbankOp
+from xylax.acoustic.device.compat.efficientat import EfficientATLogMelOp
+from xylax.acoustic.device.frontends import AcousticFrontendOp
+from xylax.acoustic.device.normalization import FeatureNormalizationOp
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.host.decoding import DecodeAudioTransform
+from xylax.acoustic.host.waveform_augment import (
     additive_noise,
     codec_simulation,
     colored_noise,
@@ -52,18 +53,17 @@ from justdata.acoustic.host.waveform_augment import (
     speed_perturb,
     time_shift,
 )
-from justdata.acoustic.presets import (
+from xylax.acoustic.presets import (
     PATCHOUT,
     ast_frontend,
     ced_frontend,
     efficientat_frontend,
 )
-from justdata.core.cache import CachePolicy
-from justdata.core.registry import PRESET_REGISTRY
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
-from justdata.sources import from_hf
-from loader_harness import InMemoryRecordSource
+from xylax.core.cache import CachePolicy
+from xylax.core.registry import PRESET_REGISTRY
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
+from xylax.sources import from_hf
 
 
 @dataclass(frozen=True)

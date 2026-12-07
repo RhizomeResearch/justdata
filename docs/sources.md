@@ -1,50 +1,49 @@
-# Data Sources (`justdata.sources`)
+# Data Sources (`xylax.sources`)
 
-`justdata.sources` builds random-access `RecordSource`s for both modalities: local folders and manifests, in-memory
-records and `pyarrow.Table`s, sharded Arrow IPC files, Hugging Face datasets, prepared TFDS splits, and arbitrary
-indexable objects. Sources only **read storage**: they emit raw paths, undecoded media bytes, labels, and a `"metadata"`
-dict. Image and audio decoding happens later, inside the spec's `HostStage.preprocess`, under the same safety budgets
-for every source.
+`xylax.sources` builds random-access `RecordSource`s for both modalities: local folders and manifests, in-memory records
+and `pyarrow.Table`s, sharded Arrow IPC files, Hugging Face datasets, prepared TFDS splits, and arbitrary indexable
+objects. Sources only **read storage**: they emit raw paths, undecoded media bytes, labels, and a `"metadata"` dict.
+Image and audio decoding happens later, inside the spec's `HostStage.preprocess`, under the same safety budgets for
+every source.
 
 ```text
-justdata.core  <-  justdata.sources  <-  justdata.jax / justdata.vision / justdata.acoustic
+xylax.core  <-  xylax.sources  <-  xylax.jax / xylax.vision / xylax.acoustic
 ```
 
-Importing `justdata.sources` is cheap: it registers the `hf:` and `tfds:` catalog URIs and imports no backend
-(`pyarrow`, `datasets`, `tensorflow_datasets`, `grain`, `jax`, `torch`, or `tensorflow`). Each builder loads its module
-on first use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
+Importing `xylax.sources` is cheap: it registers the `hf:` and `tfds:` catalog URIs and imports no backend (`pyarrow`,
+`datasets`, `tensorflow_datasets`, `grain`, `jax`, `torch`, or `tensorflow`). Each builder loads its module on first
+use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 ## Choosing a Source
 
-| Data you have                                                   | Use                                                              | Extra     |
-| --------------------------------------------------------------- | ---------------------------------------------------------------- | --------- |
-| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                                   | none      |
-| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`                    | none      |
-| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                        | none      |
-| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`         | none      |
-| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                      | none      |
-| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                              | `[hf]`    |
-| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                          | `[tfds]`¹ |
-| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                             | none      |
-| Content-pinned, validated snapshot of any source                | `justdata.admit_inventory(...)` + `justdata.load_inventory(...)` | none      |
-| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"dcase2025:..."` URIs            | modality  |
+| Data you have                                                   | Use                                                        | Extra     |
+| --------------------------------------------------------------- | ---------------------------------------------------------- | --------- |
+| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                             | none      |
+| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`              | none      |
+| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                  | none      |
+| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`   | none      |
+| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                | none      |
+| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                        | `[hf]`    |
+| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                    | `[tfds]`¹ |
+| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                       | none      |
+| Content-pinned, validated snapshot of any source                | `xylax.admit_inventory(...)` + `xylax.load_inventory(...)` | none      |
+| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"dcase2025:..."` URIs      | modality  |
 
 ¹ `[tfds-audio]` for datasets with `Audio` features; see [`from_tfds`](#from_tfds).
 
 URIs name **catalog datasets**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
-`zenodo:`, `wilds:` (after `import justdata.vision`), and `dcase2025:` / `dcase2025_task1` (after
-`import justdata.acoustic`). Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no
-local-path URIs (`folder:`, `manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and
-`local_audio:` prefixes are gone and raise `ValueError` pointing here. Use the Python builders for local data and for
-column renames.
+`zenodo:`, `wilds:` (after `import xylax.vision`), and `dcase2025:` / `dcase2025_task1` (after `import xylax.acoustic`).
+Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no local-path URIs (`folder:`,
+`manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and `local_audio:` prefixes are gone
+and raise `ValueError` pointing here. Use the Python builders for local data and for column renames.
 
 ## Loading a Source
 
 Runnable versions of every builder below live in [`examples/sources/`](../examples/README.md#sources), and
 [datasets.md](datasets.md) lists ready-made recipes for popular datasets.
 
-Every loader entrypoint (`justdata.load`, `justdata.load_replay_epoch`, `create_minic_datasets`,
-`create_audio_corruption_datasets`, `load_bucketed_eval`, `justdata.create_corruption_datasets`) takes
+Every loader entrypoint (`xylax.load`, `xylax.load_replay_epoch`, `create_minic_datasets`,
+`create_audio_corruption_datasets`, `load_bucketed_eval`, `xylax.create_corruption_datasets`) takes
 `(source, spec, *, split=None, ...)`:
 
 - a URI string (or a sequence of URIs) requires `split=` (one name or a sequence of names);
@@ -52,19 +51,19 @@ Every loader entrypoint (`justdata.load`, `justdata.load_replay_epoch`, `create_
 - mixed URI / `RecordSource` sequences raise `ValueError`.
 
 ```python
-import justdata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_folder
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_folder
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 options = LoaderOptions(global_batch_size=64, mode="train", seed=0, num_workers=4)
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 
 # A catalog URI names the dataset; split= picks the split.
-from_uri = justdata.load("hf:ylecun/mnist", spec, split="train", loader_options=options)
+from_uri = xylax.load("hf:ylecun/mnist", spec, split="train", loader_options=options)
 # A RecordSource is already one split, so split= stays None.
-from_disk = justdata.load(
+from_disk = xylax.load(
     from_folder("/data/digits", split="train"), spec, loader_options=options
 )
 ```
@@ -84,7 +83,7 @@ spawned workers. All builders except `from_folder` and `wrap` accept the payload
 ### `from_folder`
 
 ```python
-from justdata.sources import from_folder
+from xylax.sources import from_folder
 
 train = from_folder("/data/imagenet", split="train")  # <root>/train/<class>/<file>
 unlabeled = from_folder("/data/unlabeled", layout="unlabeled")  # <root>/<file>
@@ -103,7 +102,7 @@ unlabeled = from_folder("/data/unlabeled", layout="unlabeled")  # <root>/<file>
 ### `from_manifest`
 
 ```python
-from justdata.sources import from_manifest
+from xylax.sources import from_manifest
 
 esc50_fold5 = from_manifest(
     "ESC-50-master/meta/esc50.csv",
@@ -138,7 +137,7 @@ esc50_fold5 = from_manifest(
 ### `from_records` and `from_columns`
 
 ```python
-from justdata.sources import from_columns
+from xylax.sources import from_columns
 
 lars = from_columns(
     {"image": image_paths, "mask": mask_paths},
@@ -156,7 +155,7 @@ Values must be Arrow-convertible; pass arbitrary Python objects through `wrap(..
 ```python
 import pyarrow.parquet as pq
 
-from justdata.sources import from_arrow_table
+from xylax.sources import from_arrow_table
 
 source = from_arrow_table(
     pq.read_table("train.parquet"),
@@ -177,14 +176,14 @@ for example `table.take(pa.array(range(start, start + length)))`.
 ### `from_arrow`
 
 ```python
-from justdata.sources import from_arrow
+from xylax.sources import from_arrow
 
 source = from_arrow("/nvme/shards/train-*.arrow", columns={"image": "img"})
 ```
 
 - Accepts one path, a sorted glob, or a sequence of paths to **uncompressed Arrow IPC files** with identical schemas.
-  IPC streams raise `ValueError`; `justdata.inventory.v2` / `justdata.cache.v2` directories are redirected to
-  `open_inventory` / `CachePolicy`, and v1 artifacts fail with `"unsupported_v1_format"`.
+  IPC streams raise `ValueError`, and `xylax.inventory.v1` / `xylax.cache.v1` directories are redirected to
+  `open_inventory` / `CachePolicy`.
 - Record-batch offsets are indexed once at construction through PyArrow (non-uniform batch sizes are fine) without
   touching binary payload pages. Records are then read through a per-process LRU pool of at most `max_open_shards`
   handles; read errors name the shard path, shard index, and local row.
@@ -196,7 +195,7 @@ source = from_arrow("/nvme/shards/train-*.arrow", columns={"image": "img"})
 ### `from_hf`
 
 ```python
-from justdata.sources import from_hf
+from xylax.sources import from_hf
 
 cifar = from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"})
 librispeech = from_hf(
@@ -207,7 +206,7 @@ librispeech = from_hf(
 - Accepts a repository name (with required `split`, cached under `<data_dir>/hf`) or an open map-style
   `datasets.Dataset`. One backend serves vision and acoustic specs.
 - Every `Image` and `Audio` feature, including nested ones, is cast to `decode=False`, so Hugging Face never decodes
-  media (no `torchcodec`); justdata's host decoders do.
+  media (no `torchcodec`); xylax's host decoders do.
 - `IterableDataset`s, `with_transform`, and custom or column-subsetted formats are rejected; call `ds.reset_format()`
   first. Metadata stays aligned with `.select()`, `.filter()`, `.shard()`, and `.train_test_split()` views.
 - `hf:<repo>?config=<name>&revision=<rev>` is the URI form; any other query option raises `ValueError`.
@@ -218,7 +217,7 @@ librispeech = from_hf(
 ### `from_tfds`
 
 ```python
-from justdata.sources import from_tfds
+from xylax.sources import from_tfds
 
 speech = from_tfds(
     "speech_commands", split="test", data_dir="/data/tensorflow_datasets"
@@ -228,10 +227,10 @@ speech = from_tfds(
 - Reads **prepared** TFDS ArrayRecord splits by name (under `data_dir`) or builder directory; it never downloads or
   prepares data. `split` is required and supports slices. A missing `array-record` raises `ImportError` when the source
   is built, not on the first read.
-- Encoded `Image` features stay raw bytes, decoded on the host by justdata.
+- Encoded `Image` features stay raw bytes, decoded on the host by xylax.
 - `Audio` features follow how the dataset stored them:
   - `lazy_decode=True` keeps the original file. It is emitted as `{"bytes": ..., "fallback_sample_rate": rate}` and
-    decoded on the host by justdata (with its size and sample budgets); container headers stay authoritative over the
+    decoded on the host by xylax (with its size and sample budgets); container headers stay authoritative over the
     declared rate.
   - The TFDS default (`lazy_decode=False`, used by catalog datasets such as `speech_commands`) stores PCM decoded at
     preparation time. It is emitted as `{"array": pcm, "sampling_rate": rate}`; TFDS's 16-bit-in-`int64` PCM is
@@ -250,18 +249,18 @@ need only `[tfds]` and never import TensorFlow. With `[tfds-audio]`:
   Apple-silicon macOS get `tensorflow`; Intel macOS gets no TensorFlow (none is published for it), and Windows is
   unsupported (no `array-record` wheels).
 - TensorFlow is imported only in the process that calls `from_tfds`, once, while TFDS reads the dataset's feature
-  description (several seconds and roughly 0.5 GiB of RAM). justdata then reads records through `array_record` with
+  description (several seconds and roughly 0.5 GiB of RAM). xylax then reads records through `array_record` with
   stand-in features that store audio as plain tensors, so no TensorFlow op ever runs, TensorFlow never initializes a
   device, and Grain workers never import it.
-- justdata also hides GPUs and TPUs from that TensorFlow (`tf.config.set_visible_devices([], ...)`), so code that later
+- xylax also hides GPUs and TPUs from that TensorFlow (`tf.config.set_visible_devices([], ...)`), so code that later
   runs TensorFlow in the same process still cannot claim accelerator memory that JAX uses. If TensorFlow was already
-  initialized before `from_tfds`, its devices cannot be hidden anymore, and justdata logs a warning.
+  initialized before `from_tfds`, its devices cannot be hidden anymore, and xylax logs a warning.
 - Do not install `tensorflow-cpu` next to a GPU `tensorflow` build: both install the same `tensorflow` package.
 
 ### `wrap`
 
 ```python
-from justdata.sources import wrap
+from xylax.sources import wrap
 
 source = wrap(
     torch_dataset,  # any object with __len__ and __getitem__
@@ -285,8 +284,8 @@ source = wrap(
 Payload projection and metadata selection are separate:
 
 - **`columns` / `class_to_index` / `drop_unmapped`** reshape the record payload, on any builder or post hoc with
-  `justdata.sources.project(source, ...)`, which returns a `ProjectedRecordSource` whose `.projection` is the
-  serializable `SchemaProjection` hashed into the source digest (including over `wrap(...)`, `ConcatRecordSource`, or
+  `xylax.sources.project(source, ...)`, which returns a `ProjectedRecordSource` whose `.projection` is the serializable
+  `SchemaProjection` hashed into the source digest (including over `wrap(...)`, `ConcatRecordSource`, or
   `AdmittedInventory`). `columns={"target": "source_column"}` renames in place and keeps other columns (target
   collisions raise `ValueError`); `drop_unmapped=True` keeps only mapped columns plus `metadata`. `class_to_index` maps
   string labels (or lists of strings) in `"label"` to `int64` and raises on unknown classes; unlabeled rows pass
@@ -345,7 +344,7 @@ source tree `descriptors`, and `PipelineBundle.describe()` prints them under `[S
 With `num_workers > 0`, `load()` pickles the active source once before spawning workers:
 
 - unpicklable members (lambdas, closures, open handles) raise `TypeError`;
-- references to `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, or justdata device packages raise
+- references to `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, or xylax device packages raise
   `RuntimeError`, because workers must stay free of those frameworks;
 - a warning is logged when `num_workers` copies of the pickled source exceed 256 MiB or 25% of available RAM.
 
@@ -356,7 +355,7 @@ Arrow store instead of the wrapped dataset.
 
 ## Cloud Storage (GCS, Amazon S3)
 
-justdata has no cloud SDK dependency; train from local disk:
+xylax has no cloud SDK dependency; train from local disk:
 
 1. Store data as uncompressed Arrow IPC shards with an ID or label scalar column and roughly 1–8 record batches per
    shard (or as TFDS ArrayRecord splits).
@@ -382,11 +381,11 @@ Food-101, WILDS, Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, an
 
 - Default suite (offline): `uv run pytest`.
 - Optional backends (offline, local fixtures; CI job `sources-optional`):
-  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
+  `XYLAX_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
   Without the variable, tests needing a missing backend are skipped.
 - TFDS `Audio` datasets (TensorFlow; CI job `sources-tfds-audio`):
-  `JUSTDATA_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
+  `XYLAX_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`.
 - Live upstream smoke tests (network, non-gating manual/weekly CI job `live-sources`):
   `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`. The Zenodo case runs
-  only when `JUSTDATA_LIVE_ZENODO_URI` names an archive (for example `zenodo:<record>?file=<name>`);
-  `JUSTDATA_LIVE_ZENODO_SPLIT` picks its split (default `val`).
+  only when `XYLAX_LIVE_ZENODO_URI` names an archive (for example `zenodo:<record>?file=<name>`);
+  `XYLAX_LIVE_ZENODO_SPLIT` picks its split (default `val`).

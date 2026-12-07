@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.host._signal import _convolve_channels, _fit_length
+from xylax.acoustic.host._signal import _convolve_channels, _fit_length
 
 
 def _mapped_convolution(

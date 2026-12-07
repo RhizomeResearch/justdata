@@ -21,13 +21,20 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from justdata.core.cache import CacheError, CachePolicy
-from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import admit_inventory
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.replay import ReplayError, count_real_examples
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax import (
+from loader_harness import (
+    CountingRecordSource,
+    SyntheticV2Spec,
+    make_synthetic_inventory_source,
+    make_synthetic_record_source,
+)
+from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.filters import filter_by_metadata
+from xylax.core.inventory import admit_inventory
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.replay import ReplayError, count_real_examples
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax import (
     DeviceBatchIterator,
     DevicePrefetcher,
     DeviceStage,
@@ -46,15 +53,8 @@ from justdata.jax import (
     smooth_labels,
     topology_from_jax,
 )
-from justdata.jax.etl import materialize_device_cache
-from justdata.jax.topology import make_single_device_sharding
-from loader_harness import (
-    CountingRecordSource,
-    SyntheticV2Spec,
-    make_synthetic_inventory_source,
-    make_synthetic_record_source,
-)
-from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.jax.etl import materialize_device_cache
+from xylax.jax.topology import make_single_device_sharding
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,7 +134,7 @@ def test_topology_from_jax_rejects_non_contiguous_and_uneven_hosts(
     monkeypatch.setattr(jax, "process_index", lambda: 0)
     monkeypatch.setattr(jax, "process_count", lambda: 2)
     monkeypatch.setattr(jax, "local_device_count", lambda: 2)
-    monkeypatch.setattr("justdata.jax.topology.Mesh", _FakeMesh)
+    monkeypatch.setattr("xylax.jax.topology.Mesh", _FakeMesh)
 
     # Non-contiguous host coordinates: process 0 owns [0, 2], process 1 owns [1, 3]
     non_contig = _FakeMesh(
@@ -371,7 +371,7 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
 
 def test_r1_invariance_and_r3_transposed_placement_and_tail_padding_across_d() -> None:
     """Verify R==1 exact row order, R==3 distinct-shard repeat placement, and sentinel tail padding across D=1,2,4,8."""
-    from justdata.core.engine import build_host_iterator
+    from xylax.core.engine import build_host_iterator
 
     source = make_synthetic_record_source(num_examples=19, feature_shape=(2, 2))
     gbs = 8
@@ -585,7 +585,7 @@ def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
     prefetch: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``prefetch=N`` bounds H2D-staged batches awaiting the consumer to N."""
-    import justdata.jax.prefetch as prefetch_mod
+    import xylax.jax.prefetch as prefetch_mod
 
     transfers = 0
     lock = threading.Lock()
@@ -800,11 +800,11 @@ sys.path.insert(0, {os.fspath(REPO_ROOT / "tests")!r})
 import jax
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
-from justdata.core.specs import LoaderOptions
-from justdata.jax import load, topology_from_jax
+from xylax.core.specs import LoaderOptions
+from xylax.jax import load, topology_from_jax
 from loader_harness import SyntheticV2Spec, make_synthetic_record_source
 
-pid = int(os.environ["JUSTDATA_TEST_PID"])
+pid = int(os.environ["XYLAX_TEST_PID"])
 jax.distributed.initialize(
     coordinator_address="127.0.0.1:{port}",
     num_processes=2,
@@ -873,7 +873,7 @@ finally:
         env["XLA_FLAGS"] = " ".join(
             [*inherited, "--xla_force_host_platform_device_count=2"]
         )
-        env["JUSTDATA_TEST_PID"] = str(pid)
+        env["XYLAX_TEST_PID"] = str(pid)
         procs.append(
             subprocess.Popen(
                 [sys.executable, "-c", worker_code],
@@ -921,7 +921,7 @@ finally:
 def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
     tmp_path: Path,
 ) -> None:
-    """device_frontend CachePolicy builds an Arrow IPC v2 cache and survives downstream spec changes."""
+    """device_frontend CachePolicy builds an Arrow IPC cache and survives downstream spec changes."""
     source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
     spec = SyntheticV2Spec(
         feature_shape=(3, 4),
@@ -1257,7 +1257,7 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify materialize_device_cache supports cutpoint=None, builds per-host multi-host caches, maps invalid_path, and re-checks post-lock."""
-    import justdata.jax.etl as etl_mod
+    import xylax.jax.etl as etl_mod
 
     source = make_synthetic_record_source(num_examples=5, feature_shape=(3, 4))
     spec = SyntheticV2Spec(
@@ -1388,7 +1388,7 @@ def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappe
     tmp_path: Path,
 ) -> None:
     """pre_filter must be rejected when an AdmittedInventory is wrapped in Concat/IndexedRecordSource."""
-    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+    from xylax.core.engine import ConcatRecordSource, IndexedRecordSource
 
     inv_source, output_signature = make_synthetic_inventory_source(
         num_records=4, prefix="wrap", feature_shape=(3, 4)
@@ -1442,7 +1442,7 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Host-only caches exclude 'jax' from upstream_backend_versions; device_frontend includes it."""
-    import justdata.jax.loader as loader_mod
+    import xylax.jax.loader as loader_mod
 
     real_collect = loader_mod.collect_backend_versions
     jax_ver = {"value": "0.12.1"}

@@ -3,7 +3,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
+)
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -12,13 +17,8 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.augment.batch import WavMix, audio_wavmix
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
+from xylax.acoustic.device.augment.batch import WavMix, audio_wavmix
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
 
 
 def test_wavmix_waveform_only():

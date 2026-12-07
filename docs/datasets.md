@@ -1,7 +1,7 @@
 # Popular Datasets
 
-Recipes for loading well-known datasets with justdata. Each one gives the extras to install, where the data comes from,
-the source call, and the preset to start from. Two runnable catalogs implement every recipe on this page:
+Recipes for loading well-known datasets with xylax. Each one gives the extras to install, where the data comes from, the
+source call, and the preset to start from. Two runnable catalogs implement every recipe on this page:
 
 ```bash
 python examples/vision/popular_datasets.py --list
@@ -10,7 +10,7 @@ python examples/acoustic/popular_datasets.py --list
 python examples/acoustic/popular_datasets.py --dataset esc50 --split 5
 ```
 
-Hub datasets download on first use into `<data_dir>/hf` (default `~/.cache/justdata/hf`); pass `--data-dir` to put them
+Hub datasets download on first use into `<data_dir>/hf` (default `~/.cache/xylax/hf`); pass `--data-dir` to put them
 elsewhere. Every Hub repository named here stores parquet files and loads with `datasets>=4`. Repositories that ship
 only a dataset loading script, such as `google/speech_commands` and `frgfm/imagenette`, no longer load with
 `datasets>=4`; use the copies or original archives listed below instead.
@@ -41,19 +41,19 @@ images are 28 px grayscale; the host decoder converts them to RGB and the 32 px 
 
 ### Hugging Face Hub datasets
 
-Install `justdata[vision,hf]`. A `hf:` URI passes the Hub columns through unchanged, so it works when the repository
+Install `xylax[vision,hf]`. A `hf:` URI passes the Hub columns through unchanged, so it works when the repository
 already has an `image` column and an integer `label` column. Use `from_hf` to rename columns or to keep extra metadata:
 
 ```python
-import justdata
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.sources import from_hf
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.sources import from_hf
+from xylax.vision import VisionClassificationSpec
 
 options = LoaderOptions(global_batch_size=128, mode="train", seed=0)
 
-cifar100 = justdata.load(
+cifar100 = xylax.load(
     from_hf(
         "uoft-cs/cifar100",
         split="train",
@@ -63,7 +63,7 @@ cifar100 = justdata.load(
     VisionClassificationSpec.from_preset("cifar100").replace(num_classes=100),
     loader_options=options,
 )
-tiny_imagenet = justdata.load(
+tiny_imagenet = xylax.load(
     "hf:zh-plus/tiny-imagenet",
     VisionClassificationSpec.from_preset("_default").replace(
         num_classes=200, image_size=64
@@ -88,13 +88,13 @@ reads class indices from the sorted folder names and keeps `train` and `val` ali
 ([`imagenet_class_folder.py`](../examples/vision/imagenet_class_folder.py)):
 
 ```python
-import justdata
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.sources import from_folder
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.sources import from_folder
+from xylax.vision import VisionClassificationSpec
 
-bundle = justdata.load(
+bundle = xylax.load(
     from_folder("imagenette2-320", split="train"),
     VisionClassificationSpec.from_preset("imagenette").replace(num_classes=10),
     loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
@@ -103,8 +103,8 @@ bundle = justdata.load(
 
 ### Zenodo and WILDS catalogs
 
-`import justdata.vision` registers the `zenodo:` and `wilds:` URIs. `zenodo:<record>?file=<archive>` downloads and
-checks an archive from a Zenodo record, extracts it under `<data_dir>/zenodo`, and reads its class folders
+`import xylax.vision` registers the `zenodo:` and `wilds:` URIs. `zenodo:<record>?file=<archive>` downloads and checks
+an archive from a Zenodo record, extracts it under `<data_dir>/zenodo`, and reads its class folders
 ([`imagenet16_zenodo.py`](../examples/vision/imagenet16_zenodo.py)). `wilds:` needs the `[wilds]` extra; its options
 (`download`, `split_scheme`, `source_metadata`, ...) are in [vision.md §5](vision.md#5-wilds-source-loading), and
 [`wilds_fmow.py`](../examples/vision/wilds_fmow.py) pairs FMoW with a local cache.
@@ -115,7 +115,7 @@ There is no built-in segmentation catalog. Build a source with image and mask pa
 Python lists:
 
 ```python
-from justdata.sources import from_columns
+from xylax.sources import from_columns
 
 source = from_columns(
     {"image": ["images/0001.jpg"], "mask": ["masks/0001.png"]},
@@ -140,8 +140,8 @@ archives.
 | DCASE 2025 Task 1 | `"dcase2025_task1"` URI                                                     | `dcase2025_task1_efficientat_32k_1s` | manual      |
 | LibriSpeech dummy | `"hf:hf-internal-testing/librispeech_asr_dummy?config=clean"`               | `audio_default_16k_waveform`         | Hub, 9 MB   |
 
-Install `justdata[acoustic,hf]`. Audio presets carry their own label transform; the generic `audio_default_*` presets
-need `label_transform=LabelTransformConfig(mode="index", num_classes=N)`.
+Install `xylax[acoustic,hf]`. Audio presets carry their own label transform; the generic `audio_default_*` presets need
+`label_transform=LabelTransformConfig(mode="index", num_classes=N)`.
 
 ### Speech Commands
 
@@ -150,11 +150,11 @@ need `label_transform=LabelTransformConfig(mode="index", num_classes=N)`.
 the 35 classes of the AST preset:
 
 ```python
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
-from justdata.sources import from_hf
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
+from xylax.sources import from_hf
 
 WORDS = (
     "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
@@ -163,7 +163,7 @@ WORDS = (
     "tree", "two", "up", "visual", "wow", "yes", "zero",
 )  # fmt: skip
 
-bundle = justdata.load(
+bundle = xylax.load(
     from_hf(
         "pollen-robotics/speech-commands-v0.02",
         split="train",
@@ -181,12 +181,12 @@ Both datasets ship cross-validation folds instead of splits. On the Hub they are
 so keep `fold` as metadata and select folds with a pre-filter, which reads only the metadata column:
 
 ```python
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
-from justdata.core.filters import filter_by_metadata
-from justdata.sources import from_hf
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
+from xylax.core.filters import filter_by_metadata
+from xylax.sources import from_hf
 
 esc50 = from_hf(
     "ashraq/esc50",
@@ -194,7 +194,7 @@ esc50 = from_hf(
     columns={"label": "target"},
     metadata_columns=["fold", "category"],
 )
-eval_fold = justdata.load(
+eval_fold = xylax.load(
     esc50,
     AudioPreset.from_preset("ast_esc50_16k_5s_fbank128"),
     pre_filter=filter_by_metadata(fold=5),
@@ -206,7 +206,7 @@ With the original archives, `fold` becomes the split column of the CSV manifest.
 `audio/` ([`esc50_and_speech_commands.py`](../examples/acoustic/esc50_and_speech_commands.py)):
 
 ```python
-from justdata.sources import from_manifest
+from xylax.sources import from_manifest
 
 esc50_fold5 = from_manifest(
     "ESC-50-master/meta/esc50.csv",
@@ -236,5 +236,5 @@ integer label list in the 527-class ontology order:
 
 ### DCASE 2025 Task 1
 
-`import justdata.acoustic` registers the `dcase2025_task1` URI, which reads the development set manifest under
-`data_dir`. [dcase2025.md](dcase2025.md) covers the manifest format, split safety, and per-device statistics.
+`import xylax.acoustic` registers the `dcase2025_task1` URI, which reads the development set manifest under `data_dir`.
+[dcase2025.md](dcase2025.md) covers the manifest format, split safety, and per-device statistics.

@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Repository-specific reference for `justdata`.
+Repository-specific reference for `xylax`.
 
 ## Blueprints, Specs, And Docs
 
-- **Codebase map & invariants:** Read [src/justdata/EGM.md](src/justdata/EGM.md) for package topology, global
-  invariants, and links to every per-directory `EGM.md`. Read the target directory's `EGM.md` (including its
-  `## Verification` commands) before modifying code in it.
+- **Codebase map & invariants:** Read [src/xylax/EGM.md](src/xylax/EGM.md) for package topology, global invariants, and
+  links to every per-directory `EGM.md`. Read the target directory's `EGM.md` (including its `## Verification` commands)
+  before modifying code in it.
 - **Design specs:** Authoritative specs live under [docs/designs/SITEMAP.md](docs/designs/SITEMAP.md)
   ([01-architecture.md](docs/designs/01-architecture.md), [02-sources.md](docs/designs/02-sources.md)). When behavior
   evolves, mutate the existing `docs/designs/0X-*.md` spec in place rather than adding a new one—changes to
@@ -19,12 +19,12 @@ Repository-specific reference for `justdata`.
 
 ## Cross-Cutting Code Rules
 
-- **Acyclic import firewall:** Dependency flow is strictly one-way (`justdata.jax -> justdata.sources -> justdata.core`;
-  `core` and `sources` never import `jax` or modalities; `justdata.jax` never imports modalities; `host` never imports
-  `device`). Zero `jax`, `jaxlib`, or `scipy` imports in `core/`, `sources/`, `*/host/`, or eager modality modules (Ruff
-  `TID251` + `tests/test_import_firewall.py`); zero `tensorflow`, `torch`, or `torchcodec` imports under
-  `src/justdata/`. See [src/justdata/EGM.md](src/justdata/EGM.md) and
-  [01-architecture.md](docs/designs/01-architecture.md) §1 before changing imports or extras in `pyproject.toml`.
+- **Acyclic import firewall:** Dependency flow is strictly one-way (`xylax.jax -> xylax.sources -> xylax.core`; `core`
+  and `sources` never import `jax` or modalities; `xylax.jax` never imports modalities; `host` never imports `device`).
+  Zero `jax`, `jaxlib`, or `scipy` imports in `core/`, `sources/`, `*/host/`, or eager modality modules (Ruff `TID251` +
+  `tests/test_import_firewall.py`); zero `tensorflow`, `torch`, or `torchcodec` imports under `src/xylax/`. See
+  [src/xylax/EGM.md](src/xylax/EGM.md) and [01-architecture.md](docs/designs/01-architecture.md) §1 before changing
+  imports or extras in `pyproject.toml`.
 - **Single-source `Literal` aliases:** Declare each `Literal` value set once as a type alias and reuse the alias or
   `typing.get_args(alias)`—never repeat its values inline or as a string tuple/set, and alias any `Literal` used twice
   (`tests/test_import_firewall.py`).
@@ -58,7 +58,7 @@ sh tests/doctor/test_package_support.sh                                     # wh
   including untracked/gitignored `.md` files—format with `uv run --locked --only-group lint mdformat --wrap 120 <paths>`
   or remove scratch `.md` files (note `tmp/` is excluded). Ruff also formats fenced Python blocks in Markdown.
 - **Shared `.devenv` venv after `--extra` / `[golden]`:** `uv run --extra ...` mutates `.devenv` (see
-  [docs/golden_tests.md](docs/golden_tests.md) and [src/justdata/sources/EGM.md](src/justdata/sources/EGM.md) for opt-in
+  [docs/golden_tests.md](docs/golden_tests.md) and [src/xylax/sources/EGM.md](src/xylax/sources/EGM.md) for opt-in
   suites). Run `uv sync` afterward to restore the zero-`torch`/`tensorflow` environment, and clean leftover empty
   namespace-package directories (e.g. `site-packages/tensorflow_datasets/core/`) with
   `find <dir> -type d -empty -delete` so they do not defeat `pytest.importorskip`.

@@ -1,4 +1,4 @@
-"""Tests for justdata.core.engine resource isolation, SHM caps, RNG parity, and sidecars."""
+"""Tests for xylax.core.engine resource isolation, SHM caps, RNG parity, and sidecars."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore, write_arrow_store
-from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache
-from justdata.core.engine import (
+from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore, write_arrow_store
+from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache
+from xylax.core.engine import (
     SHM_MIN_NBYTES,
     ConcatRecordSource,
     HostWorkerError,
@@ -34,8 +34,8 @@ from justdata.core.engine import (
     make_host_rng,
     preflight_worker_source,
 )
-from justdata.core.executed_config import canonical_config_sha256
-from justdata.core.protocols import (
+from xylax.core.executed_config import canonical_config_sha256
+from xylax.core.protocols import (
     ArraySpec,
     BatchSchema,
     RecordSource,
@@ -45,7 +45,7 @@ from justdata.core.protocols import (
     release_source_handles,
     walk_record_sources,
 )
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
 
 
 class _DummyDeviceTransform:
@@ -165,9 +165,9 @@ class _WorkerProbeTransform:
         leaked_device = any(
             mod in sys.modules
             for mod in (
-                "justdata.jax",
-                "justdata.vision.device",
-                "justdata.acoustic.device",
+                "xylax.jax",
+                "xylax.vision.device",
+                "xylax.acoustic.device",
             )
         )
 
@@ -269,10 +269,10 @@ def _list_psm_entries_of_size(nbytes: int) -> set[str]:
 
 
 def test_engine_lazy_grain_import_firewall() -> None:
-    """Importing justdata.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
+    """Importing xylax.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
     code = (
         "import sys; "
-        "import justdata.core.engine as eng; "
+        "import xylax.core.engine as eng; "
         "banned = [m for m in ('grain', 'jax', 'jaxlib', 'scipy', 'tensorflow') if m in sys.modules]; "
         "assert not banned, f'Banned modules imported on engine import: {banned}'; "
         "assert eng.compute_epoch_cardinality(10, global_batch_size=4, drop_remainder=False) == 3; "
@@ -370,9 +370,9 @@ def test_linux_dev_shm_preflight_fails_fast() -> None:
     assert est == 8 * 64 * 64 * 4 * 4  # Small leaves excluded from SHM estimate!
 
     tiny_stat = SimpleNamespace(f_bavail=1, f_frsize=4096)  # 4 KiB available
-    with patch("justdata.core.engine.sys.platform", "linux"):
-        with patch("justdata.core.engine.os.path.exists", return_value=True):
-            with patch("justdata.core.engine.os.statvfs", return_value=tiny_stat):
+    with patch("xylax.core.engine.sys.platform", "linux"):
+        with patch("xylax.core.engine.os.path.exists", return_value=True):
+            with patch("xylax.core.engine.os.statvfs", return_value=tiny_stat):
                 with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
                     check_dev_shm_preflight(
                         num_workers=4,
@@ -579,16 +579,16 @@ def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
             }
             for i in range(32)
         ],
-        schema=CACHE_SCHEMA_V2,
+        schema=CACHE_SCHEMA,
         fingerprint="fp_sub_src",
     )
     sub_cache_dir = tmp_path / "sub_quota_cache"
     code = (
         "from pathlib import Path\n"
-        "from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore\n"
-        "from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
-        "from justdata.core.protocols import ArraySpec, BatchSchema\n"
-        "from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
+        "from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore\n"
+        "from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
+        "from xylax.core.protocols import ArraySpec, BatchSchema\n"
+        "from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
         "class _Dev:\n"
         "    is_stochastic = False\n"
         "    def __call__(self, b, k=None):\n"
@@ -600,7 +600,7 @@ def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
         "plan = PipelinePlan(host=HostStage(), device=_Dev(), host_schema=schema, device_schema=schema)\n"
         f"policy = CachePolicy(Path({os.fspath(sub_cache_dir)!r}), cutpoint='host_preprocessed', max_bytes=1, max_examples=32)\n"
         "opts = LoaderOptions(global_batch_size=2, mode='eval', num_workers=2, per_worker_buffer_size=2, intra_op_threads=1)\n"
-        f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA_V2, mmap=True) as src:\n"
+        f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA, mmap=True) as src:\n"
         "    try:\n"
         "        materialize_host_cache(src, plan, policy, resolved_cutpoint='host_preprocessed', fingerprint='fp_sub_quota', loader_options=opts, topology=TopologySpec())\n"
         "    except CacheError as exc:\n"
@@ -832,7 +832,7 @@ def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) 
         for i in range(12)
     ]
     write_arrow_store(
-        store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="fp_engine_mmap"
+        store_dir, samples, schema=CACHE_SCHEMA, fingerprint="fp_engine_mmap"
     )
     with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
         # Touch row 0 in main process so parent has live open mmap handles before spawning workers!
@@ -868,7 +868,7 @@ def test_sidecar_buffered_flush_exception_non_flush_and_multihost_rejection(
     tmp_path: Path,
 ) -> None:
     """Verify buffered main-process sidecar flush, exception non-flush, and process_count>1 error."""
-    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+    from xylax.core.metadata import MetadataSidecar, stable_int64_hash
 
     source = _InMemorySource(6)
     plan = _make_plan(
@@ -1021,7 +1021,7 @@ def test_concat_indexed_canonical_trace_and_error_attribution() -> None:
         none_batches = list(it_none)
     assert len(none_batches) == 2
     assert all("metadata" not in b for b in none_batches)
-    assert spans == ["justdata.host.next", "justdata.host.next", "justdata.host.next"]
+    assert spans == ["xylax.host.next", "xylax.host.next", "xylax.host.next"]
 
     # Structured HostWorkerError attribution across spawned worker
     bad_source = ConcatRecordSource(
@@ -1140,9 +1140,9 @@ def test_iter_canonical_records_and_host_cache_enforce_dev_shm_preflight(
         )
 
     with (
-        patch("justdata.core.engine.sys.platform", "linux"),
-        patch("justdata.core.engine.os.path.exists", return_value=True),
-        patch("justdata.core.engine.os.statvfs", return_value=tiny_stat),
+        patch("xylax.core.engine.sys.platform", "linux"),
+        patch("xylax.core.engine.os.path.exists", return_value=True),
+        patch("xylax.core.engine.os.statvfs", return_value=tiny_stat),
     ):
         # 1. Auto-estimated from sample 0 raw large leaf (fails before spawning workers).
         with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
@@ -1204,7 +1204,7 @@ def test_iter_canonical_records_and_host_cache_enforce_dev_shm_preflight(
 
 def test_numeric_only_and_empty_view_descriptors_align_with_sidecar() -> None:
     """build_host_iterator and MetadataSidecar compute identical view_id for numeric-only/empty views."""
-    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+    from xylax.core.metadata import MetadataSidecar, stable_int64_hash
 
     source = _InMemorySource(4)
     opts = LoaderOptions(
@@ -1299,7 +1299,7 @@ def test_record_metadata_view_id_is_rejected(
     view_id_from: int, num_workers: int, with_sidecar: bool
 ) -> None:
     """view_id is derived from the plan only; a record-level view_id raises ValueError."""
-    from justdata.core.metadata import MetadataSidecar
+    from xylax.core.metadata import MetadataSidecar
 
     opts = LoaderOptions(
         global_batch_size=4,
@@ -1428,7 +1428,7 @@ def test_worker_preflight_warns_on_spawn_copies_counting_shared_buffers_once(
     """Out-of-band buffers are sized once per object and scaled by num_workers."""
     from loguru import logger
 
-    import justdata.core.engine as engine
+    import xylax.core.engine as engine
 
     payload = np.zeros(1 << 20, dtype=np.uint8)
     source = _HoldingSource(2, (payload, payload))
@@ -1453,7 +1453,7 @@ def test_build_host_iterator_preflights_worker_sources_before_reading_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The worker preflight runs before any main-process read and can be skipped."""
-    import justdata.core.engine as engine
+    import xylax.core.engine as engine
 
     opts = LoaderOptions(global_batch_size=2, num_workers=2, mode="eval")
     banned = _HoldingSource(4, _ForeignFrameworkDataset())
@@ -1493,7 +1493,7 @@ def test_worker_record_reads_fail_closed_when_a_banned_module_appears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A banned import during a worker read aborts outside HostWorkerError wrapping."""
-    import justdata.core.engine as engine
+    import xylax.core.engine as engine
 
     monkeypatch.setattr(engine, "_IN_GRAIN_WORKER", True)
     assert "tensorflow" not in sys.modules
@@ -1511,7 +1511,7 @@ def test_worker_record_reads_fail_closed_on_non_cpu_jax_backends(
     """Per-record worker checks also catch a GPU backend initialized by a read."""
     import types
 
-    import justdata.core.engine as engine
+    import xylax.core.engine as engine
 
     monkeypatch.setattr(engine, "_IN_GRAIN_WORKER", True)
     # Earlier tests may have imported banned packages in this process; check backends only.

@@ -7,14 +7,14 @@ import pickle
 import numpy as np
 import pytest
 
-from justdata.core.inventory import (
+from xylax.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,
     open_inventory,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.vision.host.geometry import (
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     PanopticGeometryConfig,
     PanopticGeometryTransform,
@@ -25,7 +25,7 @@ from justdata.vision.host.geometry import (
     sample_dense_geometry,
     sample_panoptic_geometry,
 )
-from justdata.vision.host.panoptic_targets import (
+from xylax.vision.host.panoptic_targets import (
     PanopticTargetsTransform,
     decode_panoptic_rgb,
     panoptic_map_to_semantic,
@@ -33,7 +33,7 @@ from justdata.vision.host.panoptic_targets import (
     validate_panoptic_sample,
     with_panoptic_targets,
 )
-from justdata.vision.host.semantic_targets import expand_target_index_map
+from xylax.vision.host.semantic_targets import expand_target_index_map
 
 CONFIG = dict(
     class_values=(1, 3, 5, 11),

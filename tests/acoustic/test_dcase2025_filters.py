@@ -1,4 +1,4 @@
-from justdata.acoustic import filter_by_metadata, groupby_metadata
+from xylax.acoustic import filter_by_metadata, groupby_metadata
 
 
 class _DCASEFilterSource:

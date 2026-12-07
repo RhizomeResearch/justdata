@@ -24,12 +24,12 @@ import numpy as np
 from PIL import Image
 import soundfile as sf
 
-import justdata
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
-from justdata.sources import from_folder
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import VisionClassificationSpec
+import xylax
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
+from xylax.sources import from_folder
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import VisionClassificationSpec
 
 IMAGE_CLASSES = ("cat", "dog", "fox")
 AUDIO_CLASSES = ("bird", "siren")
@@ -61,7 +61,7 @@ def write_trees(root: Path) -> None:
 
 
 def first_batch(source: Any, spec: Any, batch_size: int) -> dict[str, Any]:
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

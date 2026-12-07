@@ -1,7 +1,7 @@
 """Plot classification and DINOv2 training augmentations of one photo.
 
 Every view comes out of the real pipeline: the photo is repeated as identical records,
-``justdata.load`` builds each preset's bundle, and one training batch is drawn per preset,
+``xylax.load`` builds each preset's bundle, and one training batch is drawn per preset,
 so each record shows an independent draw of host (CPU) and device (JAX) augmentations.
 Normalization and the NCHW permute are turned off so the batch stays displayable;
 Mixup/CutMix are off because mixing identical records shows nothing.
@@ -22,11 +22,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
-import justdata
-from justdata.core import LoaderOptions
-from justdata.sources import from_records
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import VisionClassificationSpec, VisionDINOv2Spec
+import xylax
+from xylax.core import LoaderOptions
+from xylax.sources import from_records
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import VisionClassificationSpec, VisionDINOv2Spec
 
 REPO = Path(__file__).resolve().parents[2]
 DISPLAY = {"normalize_image": False, "permute_image": False}
@@ -54,7 +54,7 @@ def save_figure(fig: Any, output: Path) -> None:
 
 def draw_batch(source: Any, spec: Any, batch_size: int, seed: int) -> dict[str, Any]:
     """Draw the first training batch of ``spec`` over ``source``."""
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

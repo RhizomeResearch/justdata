@@ -14,8 +14,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.core.protocols import HostTransform
-from justdata.vision.host.auto_augment import (
+from xylax.core.protocols import HostTransform
+from xylax.vision.host.auto_augment import (
     RAND_AUGMENT_OPS,
     RAND_AUGMENT_SPATIAL_OPS,
     RandAugment,
@@ -24,7 +24,7 @@ from justdata.vision.host.auto_augment import (
     apply_pil_op,
     apply_trivial_augment,
 )
-from justdata.vision.host.crops import (
+from xylax.vision.host.crops import (
     VALID_CROP_TYPES,
     ClassificationCropTransform,
     DINOv2MultiCropTransform,
@@ -33,7 +33,7 @@ from justdata.vision.host.crops import (
     eval_view_count,
     resolve_eval_resize_size,
 )
-from justdata.vision.host.decode import (
+from xylax.vision.host.decode import (
     DecodeVisionImage,
     decode_mask_payload,
     decode_mask_png,
@@ -41,7 +41,7 @@ from justdata.vision.host.decode import (
     decode_rgb_payload,
     validate_image_bytes,
 )
-from justdata.vision.host.filters import (
+from xylax.vision.host.filters import (
     correlate_hwc,
     depthwise_hwc,
     gaussian_blur_hwc,
@@ -705,8 +705,8 @@ class WorkerIsolationAuditTransform:
         "wilds",
         "pandas",
         "tensorflow",
-        "justdata.jax",
-        "justdata.vision.device",
+        "xylax.jax",
+        "xylax.vision.device",
     )
     is_stochastic: bool = False
 

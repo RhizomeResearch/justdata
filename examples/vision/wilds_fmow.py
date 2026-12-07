@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata
-from justdata.core.cache import CachePolicy
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.cache import CachePolicy
+from xylax.core.specs import LoaderOptions
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument(
         "--local-ssd",
         type=Path,
-        default=Path("/local_ssd/justdata"),
+        default=Path("/local_ssd/xylax"),
         help="Base local SSD directory for source data and Arrow IPC caches.",
     )
     parser.add_argument("--batch-size", type=int, default=32)
@@ -37,7 +37,7 @@ def main() -> None:
         max_bytes=32 * 1024**3,
         max_examples=100_000,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         wilds_ds,
         spec,
         split="train",

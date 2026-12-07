@@ -3,8 +3,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import FeatureNormConfig
-from justdata.acoustic.device.normalization import (
+from xylax.acoustic.configs import FeatureNormConfig
+from xylax.acoustic.device.normalization import (
     FeatureNormalizationOp,
     apply_feature_normalization,
 )

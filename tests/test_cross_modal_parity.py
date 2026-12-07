@@ -14,32 +14,32 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import (
+from loader_harness import InMemoryRecordSource
+from sharding_harness import assert_zero_collectives, require_4_devices
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import (
     create_audio_corruption_datasets,
     list_audio_corruptions,
 )
-from justdata.acoustic.device.augment.batch import AudioMixup, WavMix
-from justdata.core.cache import CacheError, CachePolicy
-from justdata.core.metadata import MetadataSidecar, stable_int64_hash
-from justdata.core.registry import (
+from xylax.acoustic.device.augment.batch import AudioMixup, WavMix
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.metadata import MetadataSidecar, stable_int64_hash
+from xylax.core.registry import (
     ACOUSTIC_CORRUPTION_REGISTRY,
     DATASET_REGISTRY,
     PRESET_REGISTRY,
     VISION_CORRUPTION_REGISTRY,
 )
-from justdata.core.replay import REPLAY_SCHEMA_V2, ReplayError, ReplayState
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import PipelineBundle
-import justdata.vision  # noqa: F401
-from justdata.vision.device.mixing import MixupCutMixOp
-from justdata.vision.host.corruptions import list_corruptions
-from justdata.vision.minic import create_minic_datasets
-from justdata.vision.specs import VisionClassificationSpec
-from loader_harness import InMemoryRecordSource
-from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.core.replay import REPLAY_SCHEMA, ReplayState
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import PipelineBundle
+import xylax.vision  # noqa: F401
+from xylax.vision.device.mixing import MixupCutMixOp
+from xylax.vision.host.corruptions import list_corruptions
+from xylax.vision.minic import create_minic_datasets
+from xylax.vision.specs import VisionClassificationSpec
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,8 +133,8 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
         drop_remainder=False,
         metadata_mode="numeric_only",
     )
-    b1 = justdata.load(source, spec, loader_options=num_opts, topology=topo)
-    b2 = justdata.load(source, spec, loader_options=num_opts, topology=topo)
+    b1 = xylax.load(source, spec, loader_options=num_opts, topology=topo)
+    b2 = xylax.load(source, spec, loader_options=num_opts, topology=topo)
     assert b1.cardinality == b2.cardinality == 2
     with b1.iter_ready(prefetch=0) as it1, b2.iter_ready(prefetch=0) as it2:
         batches1 = list(it1)
@@ -152,7 +152,7 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
         )
 
     # none strips source metadata on host and device (device label ops may only attach hard_label)
-    none_bundle = justdata.load(
+    none_bundle = xylax.load(
         source,
         spec,
         loader_options=num_opts.replace(metadata_mode="none"),
@@ -168,7 +168,7 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
         assert "device" not in ready_meta
 
     # full preserves strings on iter_host and rejects iter_device/iter_ready
-    full_bundle = justdata.load(
+    full_bundle = xylax.load(
         source,
         spec,
         loader_options=num_opts.replace(metadata_mode="full"),
@@ -202,7 +202,7 @@ def test_num_workers_zero_reads_records_on_consumer_thread_by_default(
     base = _vision_source(4)
     source = _ThreadRecordingSource(records=base.records, name=base.name)
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
-    bundle = justdata.load(
+    bundle = xylax.load(
         source, _vision_spec(), loader_options=opts, topology=TopologySpec()
     )
 
@@ -214,9 +214,9 @@ def test_num_workers_zero_reads_records_on_consumer_thread_by_default(
     assert len(batches) == 2
     assert reader_threads
     if expect_background_thread:
-        assert {t.name for t in reader_threads} == {"justdata-device-prefetch"}
+        assert {t.name for t in reader_threads} == {"xylax-device-prefetch"}
     else:
-        assert "justdata-device-prefetch" not in alive_names
+        assert "xylax-device-prefetch" not in alive_names
         assert set(reader_threads) == {threading.current_thread()}
 
 
@@ -233,7 +233,7 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
     topo = TopologySpec()
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
 
-    vis_bundle = justdata.create_corruption_datasets(
+    vis_bundle = xylax.create_corruption_datasets(
         "vision",
         _vision_source(3),
         _vision_spec(),
@@ -242,7 +242,7 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
         loader_options=opts,
         topology=topo,
     )
-    aud_bundle = justdata.create_corruption_datasets(
+    aud_bundle = xylax.create_corruption_datasets(
         "acoustic",
         _acoustic_source(3),
         _acoustic_spec(),
@@ -384,7 +384,7 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     # Vision: deterministic eval -> host_ready; stochastic train -> host_preprocessed
     vis_src = _vision_source(4)
     vis_spec = _vision_spec()
-    vis_eval_cached = justdata.load(
+    vis_eval_cached = xylax.load(
         vis_src,
         vis_spec,
         loader_options=eval_opts,
@@ -395,7 +395,7 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     )
     assert vis_eval_cached.config.to_dict()["cache"]["cutpoint"] == "host_ready"
 
-    vis_train_cached = justdata.load(
+    vis_train_cached = xylax.load(
         vis_src,
         vis_spec,
         loader_options=train_opts,
@@ -407,7 +407,7 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     assert vis_train_cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
 
     with pytest.raises(CacheError) as vis_stoch_err:
-        justdata.load(
+        xylax.load(
             vis_src,
             vis_spec,
             loader_options=train_opts,
@@ -424,7 +424,7 @@ def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> N
     # Acoustic: deterministic eval spectrogram -> device_frontend
     aud_src = _acoustic_source(4)
     aud_spec = _acoustic_spec()
-    aud_eval_cached = justdata.load(
+    aud_eval_cached = xylax.load(
         aud_src,
         aud_spec,
         loader_options=eval_opts,
@@ -500,17 +500,17 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
         drop_remainder=False,
     )
 
-    full = justdata.load_replay_epoch(
+    full = xylax.load_replay_epoch(
         source, spec, loader_options=opts, epoch=1, topology=topo
     )
-    assert full.state.schema == REPLAY_SCHEMA_V2
+    assert full.state.schema == REPLAY_SCHEMA
     assert full.remaining_batches == 3
     assert full.remaining_examples == 5
     with full.bundle.iter_ready(prefetch=0) as it:
         expected = list(it)
 
     saved = ReplayState.from_json(full.state.with_next_batch(1).to_json())
-    resumed = justdata.load_replay_epoch(
+    resumed = xylax.load_replay_epoch(
         source, spec, loader_options=opts, epoch=1, state=saved, topology=topo
     )
     assert resumed.remaining_batches == 2
@@ -526,10 +526,6 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
             np.asarray(res_b["global_record_index"]),
             np.asarray(exp_b["global_record_index"]),
         )
-
-    with pytest.raises(ReplayError) as v1_err:
-        ReplayState.from_dict({"schema": "justdata.replay.v1"})
-    assert v1_err.value.reason == "unsupported_v1_format"
 
 
 def test_docs_and_examples_cover_both_modalities() -> None:
@@ -606,7 +602,7 @@ def test_cross_modal_single_xla_compilation_across_batches_and_sentinel_tail(
             num_workers=1,
             drop_remainder=False,
         )
-        bundle = justdata.load(source, spec, loader_options=opts, topology=topo)
+        bundle = xylax.load(source, spec, loader_options=opts, topology=topo)
         assert bundle.cardinality == 3
 
         # 1. Explicit jax.jit(bundle.device_transform) compiles once with zero recompilations.

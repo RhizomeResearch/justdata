@@ -1,6 +1,6 @@
 """Load popular image classification datasets: one recipe per dataset.
 
-Each recipe names the source (a catalog URI or a ``justdata.sources`` builder call), the
+Each recipe names the source (a catalog URI or a ``xylax.sources`` builder call), the
 preset, and the label count. ``--list`` prints the table; ``--dataset NAME`` loads one
 batch. Hugging Face Hub and Zenodo datasets download on first use (``[hf]`` /
 ``[vision]`` extras); WILDS needs ``[wilds]``; ImageNet and Imagenette need a local copy
@@ -24,11 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import justdata
-from justdata.core import LoaderOptions
-from justdata.sources import from_folder, from_hf
-import justdata.vision  # noqa: F401 - registers presets and zenodo:/wilds: URIs
-from justdata.vision import VisionClassificationSpec
+import xylax
+from xylax.core import LoaderOptions
+from xylax.sources import from_folder, from_hf
+import xylax.vision  # noqa: F401 - registers presets and zenodo:/wilds: URIs
+from xylax.vision import VisionClassificationSpec
 
 
 @dataclass(frozen=True)
@@ -163,7 +163,7 @@ def build(name: str, args: argparse.Namespace, split: str) -> Any:
         num_classes=recipe.num_classes, **dict(recipe.overrides)
     )
     source = recipe.source(args, split)
-    return justdata.load(
+    return xylax.load(
         source,
         spec,
         # URIs name catalog datasets and need split=; RecordSources are one split.

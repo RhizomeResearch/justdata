@@ -1,6 +1,6 @@
 """Plot one clip through every model family's acoustic frontend.
 
-Each row loads the same clip with ``justdata.load`` under a built-in preset (EfficientAT,
+Each row loads the same clip with ``xylax.load`` under a built-in preset (EfficientAT,
 AST, CED, PANNs) or a generic preset whose ``FrontendConfig`` is swapped for MFCC or PCEN,
 and draws the device features of one eval batch. Presets keep their own sample rate,
 clip length (5 s clips are zero-padded to 10 s), mel scale, and normalization, which is
@@ -23,11 +23,11 @@ import numpy as np
 from PIL import Image
 import soundfile as sf
 
-import justdata
-import justdata.acoustic  # noqa: F401 - registers acoustic presets
-from justdata.acoustic import AudioPreset, FrontendConfig, LogCompressionConfig
-from justdata.core import LoaderOptions
-from justdata.sources import from_records
+import xylax
+import xylax.acoustic  # noqa: F401 - registers acoustic presets
+from xylax.acoustic import AudioPreset, FrontendConfig, LogCompressionConfig
+from xylax.core import LoaderOptions
+from xylax.sources import from_records
 
 REPO = Path(__file__).resolve().parents[2]
 PRESETS = (
@@ -61,7 +61,7 @@ def to_freq_time(features: np.ndarray, layout: str) -> np.ndarray:
 
 def first_features(source: Any, spec: AudioPreset) -> np.ndarray:
     """Load ``source`` with ``spec`` in eval mode and return the first example's features."""
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),

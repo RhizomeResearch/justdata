@@ -8,11 +8,11 @@ from typing import Any
 
 import numpy as np
 
-import justdata
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host.geometry import DenseGeometryConfig
-from justdata.vision.specs import VisionSegmentationSpec
+import xylax
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host.geometry import DenseGeometryConfig
+from xylax.vision.specs import VisionSegmentationSpec
 
 
 class _SyntheticSemanticSource:
@@ -62,7 +62,7 @@ def main() -> None:
         normalize_image=False,
         emit_semantic_targets=True,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

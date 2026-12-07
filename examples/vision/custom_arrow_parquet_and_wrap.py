@@ -26,11 +26,11 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 import pyarrow.parquet as pq
 
-import justdata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_arrow, from_arrow_table, wrap
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_arrow, from_arrow_table, wrap
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 NUM_CLASSES = 10
 
@@ -110,7 +110,7 @@ def main() -> None:
     parser.add_argument(
         "--work-dir",
         type=Path,
-        default=Path("/tmp/justdata-custom-sources"),
+        default=Path("/tmp/xylax-custom-sources"),
         help="Where the synthetic Arrow and Parquet inputs are written.",
     )
     parser.add_argument("--num-examples", type=int, default=64)
@@ -122,7 +122,7 @@ def main() -> None:
     spec = VisionClassificationSpec.from_preset("cifar").replace(
         num_classes=NUM_CLASSES
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

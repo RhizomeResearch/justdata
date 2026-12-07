@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.corruptions import apply_audio_corruption
-from justdata.acoustic.host.corruptions.dynamics import CLIPPING_THRESHOLD
+from xylax.acoustic.corruptions import apply_audio_corruption
+from xylax.acoustic.host.corruptions.dynamics import CLIPPING_THRESHOLD
 
 SAMPLE_RATE = 32000
 SEED = (11, 29)

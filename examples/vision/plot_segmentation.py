@@ -2,7 +2,7 @@
 
 The photo and its hand-built labels (``scene_semantic.png``: 0 sky, 1 town, 2 water,
 3 quay, 4 bollard; ``scene_instances.png``: one ID per bollard) are repeated as identical
-records and loaded with ``justdata.load``:
+records and loaded with ``xylax.load``:
 
 - semantic rows use ``from_records`` with image and mask *paths*, decoded on the host;
 - the panoptic row uses ``wrap`` over in-memory arrays, because a 2-D ``panoptic_mask``
@@ -27,11 +27,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
-import justdata
-from justdata.core import LoaderOptions
-from justdata.sources import from_records, wrap
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import (
+import xylax
+from xylax.core import LoaderOptions
+from xylax.sources import from_records, wrap
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import (
     PanopticGeometryConfig,
     VisionPanopticSpec,
     VisionSegmentationSpec,
@@ -71,7 +71,7 @@ def save_figure(fig: Any, output: Path) -> None:
 
 def draw_batch(source: Any, spec: Any, batch_size: int, seed: int) -> dict[str, Any]:
     """Draw the first training batch of ``spec`` over ``source``."""
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

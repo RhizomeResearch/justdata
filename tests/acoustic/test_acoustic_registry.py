@@ -2,20 +2,20 @@ from uuid import uuid4
 
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import (
     get_audio_corruption,
     has_audio_corruption,
     list_audio_corruptions,
     register_audio_corruption,
 )
-from justdata.acoustic.device.frontends import (
+from xylax.acoustic.device.frontends import (
     DEVICE_FRONTENDS,
     get_device_frontend,
 )
-from justdata.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
-from justdata.core.sources import get_source_loader
+from xylax.core.registry import DATASET_REGISTRY, PRESET_REGISTRY
+from xylax.core.sources import get_source_loader
 
 
 def test_registry_duplicate_name_raises():
@@ -72,4 +72,4 @@ def test_removed_acoustic_uri_prefixes_point_to_replacements(uri):
     with pytest.raises(ValueError, match="was removed") as excinfo:
         get_source_loader(uri)
     assert "'hf:'" in str(excinfo.value)
-    assert "justdata.sources" in str(excinfo.value)
+    assert "xylax.sources" in str(excinfo.value)

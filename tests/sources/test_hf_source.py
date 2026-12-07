@@ -13,18 +13,18 @@ from typing import Any
 import pyarrow as pa
 import pytest
 
-from justdata.core.filters import filter_by_metadata, groupby_metadata
-from justdata.core.protocols import (
+from xylax.core.filters import filter_by_metadata, groupby_metadata
+from xylax.core.protocols import (
     ColumnarMetadataSource,
     RecordSource,
     get_source_provenance,
 )
-from justdata.sources import HFRecordSource, ProjectedRecordSource, from_hf
+from xylax.sources import HFRecordSource, ProjectedRecordSource, from_hf
 
 
 def _import_optional(name: str) -> Any:
     # The optional-sources CI job sets this so a missing backend fails instead of skipping.
-    if os.environ.get("JUSTDATA_REQUIRE_OPTIONAL_SOURCES") == "1":
+    if os.environ.get("XYLAX_REQUIRE_OPTIONAL_SOURCES") == "1":
         return importlib.import_module(name)
     return pytest.importorskip(name)
 

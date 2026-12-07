@@ -12,16 +12,16 @@ from augmentation_harness import (
     assert_host_transform_different_rng_changes_output,
     assert_host_transform_same_rng_same_output,
 )
-from justdata.jax.stages import DeviceStage
-from justdata.vision.device.masking import IBOTBlockMaskOp
-from justdata.vision.device.mixing import MixupCutMixOp, RandomErasingOp
-from justdata.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
-from justdata.vision.host.auto_augment import (
+from xylax.jax.stages import DeviceStage
+from xylax.vision.device.masking import IBOTBlockMaskOp
+from xylax.vision.device.mixing import MixupCutMixOp, RandomErasingOp
+from xylax.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
+from xylax.vision.host.auto_augment import (
     RandAugment,
     TrivialAugment,
     TrivialAugmentWide,
 )
-from justdata.vision.host.crops import (
+from xylax.vision.host.crops import (
     ClassificationCropTransform,
     DINOv2MultiCropTransform,
 )

@@ -7,9 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.core.protocols import PipelineMode
-from justdata.jax.prng import fold_sample_keys
-from justdata.vision.device import (
+from xylax.core.protocols import PipelineMode
+from xylax.jax.prng import fold_sample_keys
+from xylax.vision.device import (
     IMAGENET_NORM,
     ColorJitterOp,
     DINOv2PhotometricOp,
@@ -34,7 +34,7 @@ from justdata.vision.device import (
     rgb_to_hsv,
     solarize_image,
 )
-from justdata.vision.host.crops import (
+from xylax.vision.host.crops import (
     EvalCropTransform,
     EvalViewTransform,
     center_crop_uint8,

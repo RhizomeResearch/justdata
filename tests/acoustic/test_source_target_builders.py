@@ -3,17 +3,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from justdata.acoustic import dcase2025
-from justdata.acoustic.configs import (
+from xylax.acoustic import dcase2025
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.acoustic.host.decoding import AudioDecoder
-from justdata.core.filters import filter_by_metadata
-from justdata.core.specs import LoaderOptions
+from xylax.acoustic.host.decoding import AudioDecoder
+from xylax.core.filters import filter_by_metadata
+from xylax.core.specs import LoaderOptions
 
 
 def _tiny_preset() -> AudioPreset:
@@ -50,7 +50,7 @@ def test_make_source_dataset_uses_dev_train_25(monkeypatch):
         )
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     result = dcase2025.make_source_dataset(global_batch_size=8)
 
@@ -71,7 +71,7 @@ def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
         calls["mode"] = loader_options.mode
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     dcase2025.make_target_dataset()
 
@@ -89,7 +89,7 @@ def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
         calls["mode"] = loader_options.mode
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     dcase2025.make_source_dataset(
         loader_options=LoaderOptions(global_batch_size=4, mode="eval")
@@ -115,7 +115,7 @@ def test_domain_and_caller_pre_filter_compose_with_and(
         calls.update(kwargs)
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     builder(**{domain_arg: domain, "pre_filter": extra_filter})
 

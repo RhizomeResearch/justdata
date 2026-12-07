@@ -1,14 +1,14 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.acoustic.host.preprocessing import (
+from xylax.acoustic.host.preprocessing import (
     PreprocessWaveformTransform,
     make_preprocessing,
     normalize_waveform,

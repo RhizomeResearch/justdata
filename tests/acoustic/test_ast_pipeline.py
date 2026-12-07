@@ -5,28 +5,28 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.compat.ast import (
-    AST_MIX_LABEL,
-    AST_MIX_LAMBDA,
-    AST_MIX_WAVEFORM,
-    ASTMixWaveformsOp,
-    ASTPadOrCropFbankOp,
-)
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.host.waveform_augment import RandomGain
-from justdata.acoustic.presets import (
-    ast_audioset_16k_10s_fbank128,
-    ast_esc50_16k_5s_fbank128,
-    ast_speechcommands_16k_1s_fbank128,
-)
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource
 from sharding_harness import (
     assert_zero_collectives,
     data_parallel_shardings,
     require_4_devices,
 )
+from xylax.acoustic.device.compat.ast import (
+    AST_MIX_LABEL,
+    AST_MIX_LAMBDA,
+    AST_MIX_WAVEFORM,
+    ASTMixWaveformsOp,
+    ASTPadOrCropFbankOp,
+)
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.host.waveform_augment import RandomGain
+from xylax.acoustic.presets import (
+    ast_audioset_16k_10s_fbank128,
+    ast_esc50_16k_5s_fbank128,
+    ast_speechcommands_16k_1s_fbank128,
+)
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 
 def _waveform(num_samples: int = 16000) -> np.ndarray:

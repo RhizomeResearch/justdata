@@ -22,11 +22,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
-import justdata
-import justdata.acoustic  # noqa: F401 - registers acoustic presets
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
-from justdata.sources import from_records
+import xylax
+import xylax.acoustic  # noqa: F401 - registers acoustic presets
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
+from xylax.sources import from_records
 
 REPO = Path(__file__).resolve().parents[2]
 ROWS: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -93,7 +93,7 @@ def draw_features(
     source: Any, spec: AudioPreset, batch_size: int, seed: int
 ) -> np.ndarray:
     """Return the first training batch's features as ``[batch, time, frequency]``."""
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

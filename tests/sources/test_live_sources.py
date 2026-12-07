@@ -13,13 +13,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.presets import ast_speechcommands_16k_1s_fbank128
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_hf
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.presets import ast_speechcommands_16k_1s_fbank128
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 pytestmark = pytest.mark.live_sources
 
@@ -70,7 +70,7 @@ def _bounded_live_run(tmp_path: Path, _isolated_hf_home: Path) -> Iterator[Path]
 
 
 def _ready_batch(source: Any, spec: Any) -> dict[str, Any]:
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(
@@ -120,11 +120,11 @@ def test_live_hf_librispeech_dummy_audio_without_torchcodec(tmp_path: Path) -> N
 
 
 def test_live_zenodo_uri(tmp_path: Path) -> None:
-    uri = os.environ.get("JUSTDATA_LIVE_ZENODO_URI")
+    uri = os.environ.get("XYLAX_LIVE_ZENODO_URI")
     if not uri:
-        pytest.skip("Set JUSTDATA_LIVE_ZENODO_URI (e.g. zenodo:<record>?file=<name>).")
-    split = os.environ.get("JUSTDATA_LIVE_ZENODO_SPLIT", "val")
-    bundle = justdata.load(
+        pytest.skip("Set XYLAX_LIVE_ZENODO_URI (e.g. zenodo:<record>?file=<name>).")
+    split = os.environ.get("XYLAX_LIVE_ZENODO_SPLIT", "val")
+    bundle = xylax.load(
         uri,
         VisionClassificationSpec.from_preset("cifar"),
         split=split,

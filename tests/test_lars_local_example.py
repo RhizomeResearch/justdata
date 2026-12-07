@@ -15,8 +15,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata import open_inventory
-from justdata.core.metadata import MetadataSidecar
+from xylax import open_inventory
+from xylax.core.metadata import MetadataSidecar
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "vision"
 INVENTORY_EXAMPLE = EXAMPLES / "lars_local_inventory.py"
@@ -410,9 +410,9 @@ def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
 
 
 def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision as jv
-    from justdata.vision.specs import VisionSegmentationSpec
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision as jv
+    from xylax.vision.specs import VisionSegmentationSpec
 
     images, annotations = _archives(tmp_path / "bucket-archives")
     output = tmp_path / "bucket-admitted"

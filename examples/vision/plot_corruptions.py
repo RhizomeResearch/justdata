@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
 
-from justdata.vision.host.corruptions import (
+from xylax.vision.host.corruptions import (
     Horizon,
     apply_corruption,
     apply_corruption_at,

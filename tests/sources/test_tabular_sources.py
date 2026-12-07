@@ -12,14 +12,14 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
-from justdata.core.filters import filter_by_metadata, groupby_metadata
-from justdata.core.protocols import (
+from xylax.core.engine import ConcatRecordSource, IndexedRecordSource
+from xylax.core.filters import filter_by_metadata, groupby_metadata
+from xylax.core.protocols import (
     ColumnarMetadataSource,
     RecordSource,
     get_source_provenance,
 )
-from justdata.sources import (
+from xylax.sources import (
     ProjectedRecordSource,
     TabularRecordSource,
     from_arrow_table,
@@ -28,7 +28,7 @@ from justdata.sources import (
     from_manifest,
     from_records,
 )
-from justdata.sources._types import DEFAULT_MEDIA_EXTENSIONS
+from xylax.sources._types import DEFAULT_MEDIA_EXTENSIONS
 
 
 def _touch(path: Path, payload: bytes = b"x") -> Path:

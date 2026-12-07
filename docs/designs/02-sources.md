@@ -1,4 +1,4 @@
-# Unified Random-Access Data Sources (`justdata.sources`) for v2.0.0
+# Unified Random-Access Data Sources (`xylax.sources`) for v2.0.0
 
 - **Author:** clementpoiret
 - **Status:** Implemented
@@ -8,29 +8,28 @@ ______________________________________________________________________
 
 ## Overview
 
-`justdata` v2.0.0 splits data loading into a JAX-free Grain host stage and a pure-JAX device stage, built on
-deterministic global Feistel shuffling, committed-batch `ReplayState` v2, pre-index `MetadataFilter`, `MetadataSidecar`
-(main-process JSONL metadata/view tracking), and stage-typed Arrow IPC v2 caching (`CachePolicy` v2). Currently, the
-source layer in front of that engine is split across modality-specific modules (`justdata.vision.host.sources` and
-`justdata.acoustic.host.sources`), lacks standard local dataset layouts, and forces users with custom Python, Grain, or
+`xylax` v2.0.0 splits data loading into a JAX-free Grain host stage and a pure-JAX device stage, built on deterministic
+global Feistel shuffling, committed-batch `ReplayState`, pre-index `MetadataFilter`, `MetadataSidecar` (main-process
+JSONL metadata/view tracking), and stage-typed Arrow IPC caching (`CachePolicy`). Currently, the source layer in front
+of that engine is split across modality-specific modules (`xylax.vision.host.sources` and
+`xylax.acoustic.host.sources`), lacks standard local dataset layouts, and forces users with custom Python, Grain, or
 PyTorch datasets to write repetitive `RecordSource` boilerplate.
 
-This design introduces a strictly random-access, modality-neutral `justdata.sources` package layered directly above
-`justdata.core` before tagging v2.0.0. It separates storage reading from payload projection and `HostStage.preprocess`
+This design introduces a strictly random-access, modality-neutral `xylax.sources` package layered directly above
+`xylax.core` before tagging v2.0.0. It separates storage reading from payload projection and `HostStage.preprocess`
 media decoding, keeps default runtime dependencies unchanged (`pyarrow>=18.0.0`), removes fragmented pre-2.0 source
 prefixes (`hf_audio:`, `local_audio:`) without compatibility shims, and preserves every import-firewall,
 worker-isolation, decode-safety, and split-leakage invariant.
 
 ## The Problem
 
-Users adopting `justdata` v2.0.0 for custom or third-party datasets hit six recurring failures in the current source
-layer:
+Users adopting `xylax` v2.0.0 for custom or third-party datasets hit six recurring failures in the current source layer:
 
 1. **Missing and rigid local ingestion:** Vision has no folder or manifest loader (ImageFolder scanning exists only
    inside the Zenodo downloader, and dense helpers rely on manual `FilePairRecordSource` path lists). Acoustic
    `local_audio:` accepts only 7-column manifests (`path`, `label`, `split`, `clip_id`, `source_id`, `start_time`,
    `end_time`) and has no audio-folder loader.
-1. **Boilerplate and worker traps for external datasets:** `justdata.load()` rejects any object missing any of the four
+1. **Boilerplate and worker traps for external datasets:** `xylax.load()` rejects any object missing any of the four
    `RecordSource` methods and interprets bare Python `Sequence` objects as `ConcatRecordSource` lists—blocking direct
    use of Python lists, Grain `RandomAccessDataSource`s (`ArrayRecordDataSource`, `bagz.Reader`), or PyTorch map-style
    `Dataset`s. Manually wrapping a PyTorch dataset into default spawned workers (`num_workers=4`) imports `torch` per
@@ -41,15 +40,14 @@ layer:
    Decoupling storage from decoding exposes four preprocess gaps: `VisionSegmentationSpec` and `VisionPanopticSpec` omit
    mask decoding; `load_dense_from_files(..., seeds=...)` omits `DecodeVisionImage` before validation;
    `PreprocessWaveformTransform` neither seeks/slices `[start_time, end_time]` windows nor strips top-level `"path"`;
-   and TFDS bypasses `justdata` decode guards while hiding audio sample rates and integer PCM scaling in dataset
-   metadata.
+   and TFDS bypasses `xylax` decode guards while hiding audio sample rates and integer PCM scaling in dataset metadata.
 1. **Scaling and cloud-mount bottlenecks:** Local sources store metadata as `tuple[dict[str, Any], ...]`, multiplying
    per-record Python heap across workers. `MetadataFilter` accelerates only `ArrowRecordStore` and `AdmittedInventory`,
    falling back to `O(N)` Python loops elsewhere. `source_digest()` calls `Path.stat()` on every file while serializing
    an `N`-entry JSON list—causing `O(N)` remote RPCs on mounted buckets and breaking cross-host cache/replay reuse when
    mount paths or `mtime_ns` differ.
-1. **Provenance and API friction:** `justdata.load()` requires `split` as a second positional argument and silently
-   ignores non-`None` `split` with `RecordSource`s. It evaluates `source_digest()` twice per `load()` (and 19× across
+1. **Provenance and API friction:** `xylax.load()` requires `split` as a second positional argument and silently ignores
+   non-`None` `split` with `RecordSource`s. It evaluates `source_digest()` twice per `load()` (and 19× across
    `create_minic_datasets`), records only `type(source).__name__` in `ExecutedConfig`, and fails late inside workers on
    column mismatches.
 1. **Incomplete optional-extra CI coverage:** PR CI tests only the default Nix environment, `[tfds]` pins an older
@@ -57,8 +55,8 @@ layer:
 
 ## Goals
 
-- **Modality-neutral lazy package:** Expose `justdata.sources` via PEP 562 lazy loading in a strict acyclic DAG
-  (`justdata.core <- justdata.sources <- justdata.jax / modalities`) with zero new default runtime dependencies.
+- **Modality-neutral lazy package:** Expose `xylax.sources` via PEP 562 lazy loading in a strict acyclic DAG
+  (`xylax.core <- xylax.sources <- xylax.jax / modalities`) with zero new default runtime dependencies.
 - **Consolidated local and Arrow IPC loading:** Provide one PyArrow-table source (`from_folder`, `from_manifest`,
   `from_records`, `from_columns`, `from_arrow_table`) and one sharded uncompressed `mmap` Arrow IPC source
   (`from_arrow`).
@@ -89,13 +87,13 @@ layer:
   `[arrayrecord]`/`[bagz]` extras, stem-matching `paired_folders`, or `folder:`/`manifest:`/`arrow:`/ `parquet:` URI
   prefixes in v2.0.0.
 - **Direct runtime cloud SDKs or engine-level FUSE staging:** No `gcsfs`/`s3fs`/`boto3`/`obstore` clients or
-  block-strided FUSE staging in `justdata.core.engine` in v2.0.0.
+  block-strided FUSE staging in `xylax.core.engine` in v2.0.0.
 - **PyTorch execution in spawned Grain workers:** No `allow_worker_torch` bypass or PyTorch thread-clamping hooks in
-  `justdata.core.engine`.
+  `xylax.core.engine`.
 - **Pre-2.0 compatibility shims:** No alias redirects or deprecated wrappers for `hf_audio:`, `local_audio:`, or deleted
   modality source modules.
 - **Default dependency expansion or import-firewall exceptions:** No new default runtime packages (only a verified
-  `pyarrow>=18.0.0` floor) and zero `torch`, `torchcodec`, or `tensorflow` imports under `src/justdata/`.
+  `pyarrow>=18.0.0` floor) and zero `torch`, `torchcodec`, or `tensorflow` imports under `src/xylax/`.
 - **Network calls in required PR CI:** Required PR checks run offline against local fixtures; live upstream checks run
   only in the non-gating manual/weekly `-m live_sources` job.
 
@@ -109,8 +107,8 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 
 - **Given:** A user has a class-directory tree (`<root>/<split>/<class>/<file>`), an unlabeled folder (`<root>/<file>`),
   or a CSV/TSV/JSONL manifest with custom column names and optional audio time windows.
-- **When:** The user calls `justdata.sources.from_folder(...)` or `justdata.sources.from_manifest(...)` with column
-  renaming, then passes the source to `justdata.load(...)` with a `MetadataFilter` and `CachePolicy`.
+- **When:** The user calls `xylax.sources.from_folder(...)` or `xylax.sources.from_manifest(...)` with column renaming,
+  then passes the source to `xylax.load(...)` with a `MetadataFilter` and `CachePolicy`.
 - **Then:** `from_folder` builds a deterministic cross-split class vocabulary and feeds vision or acoustic specs without
   renaming; `from_manifest` enforces path and split safety while preserving scalar columns for vectorized
   `MetadataFilter`; `HostStage.preprocess` decodes media within safety budgets (seeking `[start_time, end_time]` audio
@@ -123,9 +121,9 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
   Python sequences or a manifest), or mask-free evaluation images, and compiles a `VisionSegmentationSpec` or
   `VisionPanopticSpec` preset.
 - **When:** The user builds a source via `from_records(...)`, `from_columns(...)`, or `from_manifest(...)`, and loads it
-  via `justdata.load(...)`, `load_dense_from_files(...)`, or standalone `dense_views_from_files(...)`. Panoptic
-  `segments` tables are nested, so they come from `from_records(...)`, `from_columns(...)`, or Arrow sources; manifests
-  reject nested objects.
+  via `xylax.load(...)`, `load_dense_from_files(...)`, or standalone `dense_views_from_files(...)`. Panoptic `segments`
+  tables are nested, so they come from `from_records(...)`, `from_columns(...)`, or Arrow sources; manifests reject
+  nested objects.
 - **Then:** The source emits raw paths without eager decoding; `DecodeVisionImage` decodes grayscale semantic or RGB
   panoptic masks under safety guards while passing materialized integer masks (including negative ignore values) through
   and allowing mask-free evaluation; explicit `mask_dtype` is enforced consistently across dense helpers; and all pinned
@@ -135,9 +133,9 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 
 - **Given:** A user holds one or more uncompressed Arrow IPC files (possibly with non-uniform `RecordBatch` sizes across
   1,000+ shards) on local NVMe, or reads a small local Parquet file via `pyarrow.parquet.read_table(...)`.
-- **When:** The user passes `justdata.sources.from_arrow(paths)` or
-  `justdata.sources.from_arrow_table(table, fingerprint=...)` to
-  `justdata.load(..., loader_options=LoaderOptions(..., num_workers=4))`.
+- **When:** The user passes `xylax.sources.from_arrow(paths)` or
+  `xylax.sources.from_arrow_table(table, fingerprint=...)` to
+  `xylax.load(..., loader_options=LoaderOptions(..., num_workers=4))`.
 - **Then:** `from_arrow` indexes non-uniform batches via PyArrow C++ without faulting binary payload pages under default
   `mmap=True`, rejects Arrow IPC stream files with `ValueError`, keeps `PipelineBundle` at zero open OS FDs at rest,
   bounds per-worker handles to `max_open_shards`, streams `MetadataFilter` without reading binary blobs, and reports
@@ -147,9 +145,9 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 
 - **Given:** A user holds an in-memory Python list, a Grain `ArrayRecordDataSource` / `bagz.Reader` with a picklable
   parser, or a PyTorch map-style `Dataset` returning `(tensor, label)` tuples.
-- **When:** The user wraps it with `justdata.sources.wrap(obj, ...)` and calls `justdata.load(...)`, later enabling
+- **When:** The user wraps it with `xylax.sources.wrap(obj, ...)` and calls `xylax.load(...)`, later enabling
   `CachePolicy` or `load_replay_epoch()`.
-- **Then:** `justdata.sources` imports neither `grain` nor `torch`; uncached non-replay `load()` succeeds without a
+- **Then:** `xylax.sources` imports neither `grain` nor `torch`; uncached non-replay `load()` succeeds without a
   `fingerprint` while logging `provenance: "unverified"`; `CachePolicy` and `load_replay_epoch()` fail closed until
   `fingerprint=...` is set; duck-typed CPU tensors convert to NumPy arrays while out-of-range float images raise
   `ValueError`; any `torch`-referencing graph under `num_workers > 0` fails closed on uncached execution while a
@@ -157,10 +155,9 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 
 ### CUJ 5: Loading Hugging Face and TFDS datasets across vision and acoustic specs
 
-- **Given:** A user installs `justdata[vision,hf]`, `justdata[acoustic,hf]`, or `justdata[vision|acoustic,tfds]`
-  (`[tfds-audio]` for TFDS datasets with `Audio` features) and loads via `"hf:<repo>"`, `from_hf(...)`, `"tfds:<name>"`,
-  or `from_tfds(...)`—including datasets with auxiliary scalar columns or raw integer-PCM TFDS audio
-  (`speech_commands`).
+- **Given:** A user installs `xylax[vision,hf]`, `xylax[acoustic,hf]`, or `xylax[vision|acoustic,tfds]` (`[tfds-audio]`
+  for TFDS datasets with `Audio` features) and loads via `"hf:<repo>"`, `from_hf(...)`, `"tfds:<name>"`, or
+  `from_tfds(...)`—including datasets with auxiliary scalar columns or raw integer-PCM TFDS audio (`speech_commands`).
 - **When:** The user compiles a vision classification, DINOv2, segmentation, or acoustic `AudioPreset` bundle.
 - **Then:** `from_hf` casts every decodable feature (`Image`, `Audio`, and other features with a `decode` flag) to
   undecoded mode (zero `torchcodec`), keeps Arrow metadata aligned with active slice/filter indices, and serves both
@@ -189,16 +186,16 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 
 ### 1. Package Topology and Three-Layer Acyclic DAG
 
-`justdata` enforces a strict one-way three-layer dependency graph below the modality packages (arrows indicate allowed
+`xylax` enforces a strict one-way three-layer dependency graph below the modality packages (arrows indicate allowed
 import dependencies):
 
 ```mermaid
 flowchart TD
-    Core["justdata.core<br/>protocols, canonical tree walker, URI registry,<br/>storage, cache, replay, filters, metadata, engine"]
-    Sources["justdata.sources (PEP 562 lazy)<br/>tabular, arrow, wrapping, mapping, hf, tfds, uris<br/>zero jax, scipy, grain, torch, tensorflow, or modality imports"]
-    Jax["justdata.jax<br/>loader, prefetch, stages, mixing, etl"]
-    Vision["justdata.vision<br/>specs, DecodeVisionImage, host/device,<br/>domain sources: wilds, zenodo"]
-    Acoustic["justdata.acoustic<br/>configs, PreprocessWaveformTransform,<br/>domain source: dcase2025"]
+    Core["xylax.core<br/>protocols, canonical tree walker, URI registry,<br/>storage, cache, replay, filters, metadata, engine"]
+    Sources["xylax.sources (PEP 562 lazy)<br/>tabular, arrow, wrapping, mapping, hf, tfds, uris<br/>zero jax, scipy, grain, torch, tensorflow, or modality imports"]
+    Jax["xylax.jax<br/>loader, prefetch, stages, mixing, etl"]
+    Vision["xylax.vision<br/>specs, DecodeVisionImage, host/device,<br/>domain sources: wilds, zenodo"]
+    Acoustic["xylax.acoustic<br/>configs, PreprocessWaveformTransform,<br/>domain source: dcase2025"]
 
     Sources -->|imports| Core
     Jax -->|imports| Sources
@@ -211,24 +208,24 @@ flowchart TD
     Acoustic -->|imports| Core
 ```
 
-- **`justdata.core`** holds only schema-neutral primitives and never imports `justdata.sources`.
-- **`justdata.sources`** is exposed lazily via PEP 562 `__getattr__`. Importing `justdata.sources` registers built-in
-  `hf:` and `tfds:` URI loaders in the `justdata.core.sources` registry while keeping `pyarrow`, `datasets`,
+- **`xylax.core`** holds only schema-neutral primitives and never imports `xylax.sources`.
+- **`xylax.sources`** is exposed lazily via PEP 562 `__getattr__`. Importing `xylax.sources` registers built-in `hf:`
+  and `tfds:` URI loaders in the `xylax.core.sources` registry while keeping `pyarrow`, `datasets`,
   `tensorflow_datasets`, `grain`, `jax`, `jaxlib`, `scipy`, `PIL`, `cv2`, `soundfile`, `soxr`, `av`, `torch`, and
   `tensorflow` unimported.
-- **Firewall ownership:** `justdata.sources` sits inside the strict host import firewall; `justdata.sources.tfds` is the
-  sole module allowed to lazily import `tensorflow_datasets`, and `grain` stays confined to `justdata.core.engine`.
-  justdata never imports `tensorflow` itself: TFDS imports it to restore `Audio` features, and `justdata.sources.tfds`
-  only configures that already-imported module through `sys.modules`.
+- **Firewall ownership:** `xylax.sources` sits inside the strict host import firewall; `xylax.sources.tfds` is the sole
+  module allowed to lazily import `tensorflow_datasets`, and `grain` stays confined to `xylax.core.engine`. xylax never
+  imports `tensorflow` itself: TFDS imports it to restore `Audio` features, and `xylax.sources.tfds` only configures
+  that already-imported module through `sys.modules`.
 - **Modality source cleanup:** Legacy modality local, HF, and TFDS source modules are deleted without shims. Vision
   retains only `wilds` and `zenodo`; acoustic retains only `dcase2025` (plus `_dcase`, a JAX-free re-export of
   `DCASE_CLASSES`).
 
 ### 2. Core Protocols, Provenance, Traversal, and Streaming Metadata
 
-#### Provenance Protocol (`justdata.core.protocols`)
+#### Provenance Protocol (`xylax.core.protocols`)
 
-Add a single-source `Literal` alias and frozen descriptor in `justdata.core.protocols`, keeping `core.protocols` free of
+Add a single-source `Literal` alias and frozen descriptor in `xylax.core.protocols`, keeping `core.protocols` free of
 `pyarrow`, `core.cache`, and `core.replay` imports:
 
 ```python
@@ -254,7 +251,7 @@ class SourceProvenance:
   child digests plus combinator configuration via `canonical_config_sha256` whenever all children have non-`None`
   digests. `ConcatRecordSource` hashes each child's digest and length (plus its split name whenever the concat carries
   split names, as every loader-built concat does) in a stable payload, so existing cache fingerprints stay valid.
-- **Fail-closed caching and replay:** One shared source setup in `justdata.jax.loader` (used by `load()`,
+- **Fail-closed caching and replay:** One shared source setup in `xylax.jax.loader` (used by `load()`,
   `load_replay_epoch()`, multi-spec corruption loops, and acoustic spectrogram base-cache materialization) checks
   `SourceProvenance` before `MetadataFilter` runs: on `"unverified"` it raises
   `CacheError("unverified_source_provenance", ...)` when a cache is requested and
@@ -270,7 +267,7 @@ class SourceProvenance:
   source's lineage (descriptors, filter, source/split names, and backend versions); their provenance is the store's,
   since it identifies the active source.
 
-#### Canonical Source-Graph Traversal and Handle Lifecycle (`justdata.core.protocols`)
+#### Canonical Source-Graph Traversal and Handle Lifecycle (`xylax.core.protocols`)
 
 - Add optional `child_sources() -> tuple[RecordSource, ...]`, canonical pre-order
   `walk_record_sources(source: RecordSource) -> Iterator[RecordSource]` (discovering children through `child_sources()`,
@@ -284,7 +281,7 @@ class SourceProvenance:
   unwrapping subsets), whereas `ProjectedRecordSource` and `WrappedRecordSource` are schema-transforming (stopping
   preflight unwrapping and owning their emitted `record_keys()`).
 
-#### Streaming Columnar Metadata and Introspection (`justdata.core.protocols`, `justdata.core.filters`)
+#### Streaming Columnar Metadata and Introspection (`xylax.core.protocols`, `xylax.core.filters`)
 
 - **`ColumnarMetadataSource`:** Optional structural protocol implemented by columnar leaves (`ArrowRecordStore`,
   `AdmittedInventory`, `TabularRecordSource`, `ArrowIPCRecordSource`, `HFRecordSource`, and the
@@ -293,9 +290,9 @@ class SourceProvenance:
     non-columnar child, triggering fallback).
   - `iter_metadata_batches(columns: Sequence[str]) -> Iterator[Any]`: streams requested metadata columns in `O(1)` open
     FDs and `O(batch)` RAM without reading media payloads.
-- **`justdata.core.filters`:** Replaces concrete store lookups with `ColumnarMetadataSource` streaming, applies
-  type-safe Arrow comparisons with automatic per-column fallback to `get_record_metadata(idx)` on unsupported types,
-  evaluates `ConcatRecordSource` per child (preserving missing-key vs. `None` semantics), and streams monotonic
+- **`xylax.core.filters`:** Replaces concrete store lookups with `ColumnarMetadataSource` streaming, applies type-safe
+  Arrow comparisons with automatic per-column fallback to `get_record_metadata(idx)` on unsupported types, evaluates
+  `ConcatRecordSource` per child (preserving missing-key vs. `None` semantics), and streams monotonic
   `IndexedRecordSource` subsets in `O(batch)` RAM; when a subset's parent cannot stream columns, it reads
   `get_record_metadata` for the selected rows only.
 - **Optional introspection hooks:** `describe_source()` / `describe_source_tree(source)` (recorded in
@@ -304,7 +301,7 @@ class SourceProvenance:
   `backend_versions() -> Mapping[str, str]` (merged across the source graph with the spec's own versions; two reports of
   different versions of one package raise `ValueError`).
 
-### 3. Declarative Payload Projection and Leaf Metadata Retention (`justdata.sources.mapping`)
+### 3. Declarative Payload Projection and Leaf Metadata Retention (`xylax.sources.mapping`)
 
 Payload schema projection uses one minimal, frozen, JSON-serializable descriptor and composable wrapper:
 
@@ -320,7 +317,7 @@ class SchemaProjection:
     drop_unmapped: bool = False
 ```
 
-- **Payload-only `justdata.sources.project(...)`:** Exposed as
+- **Payload-only `xylax.sources.project(...)`:** Exposed as
   `project(source, *, columns=None, class_to_index=None, drop_unmapped=False) -> ProjectedRecordSource` for post-hoc
   composition on any `RecordSource` (including `AdmittedInventory`, `ConcatRecordSource`, `from_folder(...)`, and
   `wrap(...)`). With default `drop_unmapped=False`, `columns` renames mapped columns in place while keeping unmapped
@@ -333,10 +330,10 @@ class SchemaProjection:
   `source_digest()`, and propagates provenance monotonically. Chained `project(project(src, p1), p2)` validates `p2`
   against `p1`'s output keys without algebraic fusion. `SchemaProjection` validates its fields at construction
   (`TypeError` on wrong types, `ValueError` on invalid values) and also exposes `sha256()`, `output_keys()`,
-  `validate_input_keys()`, and `apply()`. `justdata.sources.mapping` also exports `KeepUnmapped` and `maybe_project`,
-  and `ProjectedRecordSource` exposes `.source` and `.projection`.
+  `validate_input_keys()`, and `apply()`. `xylax.sources.mapping` also exports `KeepUnmapped` and `maybe_project`, and
+  `ProjectedRecordSource` exposes `.source` and `.projection`.
 - **Leaf-only `metadata_columns` extraction:** Export
-  `justdata.core.metadata.RESERVED_METADATA_KEYS = frozenset({"row_id", "row_fingerprint", "view_id", "view_fingerprint"})`
+  `xylax.core.metadata.RESERVED_METADATA_KEYS = frozenset({"row_id", "row_fingerprint", "view_id", "view_fingerprint"})`
   as the single source of truth. The seven leaf-backed builders (`from_manifest`, `from_records`, `from_columns`,
   `from_arrow_table`, `from_arrow`, `from_hf`, `from_tfds`) accept
   `metadata_columns: Sequence[str] | Mapping[str, str] | None = None` directly and hash it into each leaf's
@@ -361,7 +358,7 @@ class SchemaProjection:
   - `TFDSRecordSource` emits identity-only metadata when `metadata_columns=None` and reads only opted-in scalar fields
     across both paths when explicit `metadata_columns` is provided.
 
-### 4. Built-In Modality-Neutral Sources (`justdata.sources`)
+### 4. Built-In Modality-Neutral Sources (`xylax.sources`)
 
 Every built-in source holds zero open OS FDs at rest on `PipelineBundle`, normalizes negative/out-of-bounds indices,
 emits matching `"example_id"` across `get_record_metadata(idx)` and `source[idx]["metadata"]`, and streams digest
@@ -370,11 +367,11 @@ kwargs `**projection_kwargs` (`columns=None, class_to_index=None, drop_unmapped=
 payload kwargs are default and wrapping with `project(...)` otherwise. Typed overloads make that visible: a call without
 projection kwargs is typed as the leaf, any other call as `Leaf | ProjectedRecordSource`.
 
-#### Unified Arrow-Table Source (`justdata.sources.tabular`)
+#### Unified Arrow-Table Source (`xylax.sources.tabular`)
 
 One immutable `pyarrow.Table`-backed `TabularRecordSource` replaces per-record Python dict lists across local loaders,
 implementing `ColumnarMetadataSource` and memoized structural digests (`stat_assets=False`) and exposing `.table`,
-`.kind` (the single-source `TabularSourceKind` alias, exported by `justdata.sources.tabular`), `.dataset_name`, and
+`.kind` (the single-source `TabularSourceKind` alias, exported by `xylax.sources.tabular`), `.dataset_name`, and
 `.split`. Every constructor raises `ValueError` for duplicate column names. Five constructors build it:
 
 - **`from_folder(root, *, split=None, layout="auto", classes=None, extensions=None, allow_symlinks=False, stat_assets=False, dataset_name=None) -> TabularRecordSource`**
@@ -419,20 +416,19 @@ implementing `ColumnarMetadataSource` and memoized structural digests (`stat_ass
     table without columns raises `ValueError`. A zero-copy `table.slice(...)` view pickles the full buffers of every
     parent chunk it overlaps, so callers pass a compacted copy (`table.take(...)`) to spawned workers instead.
 
-#### Sharded Arrow IPC Source (`justdata.sources.arrow`)
+#### Sharded Arrow IPC Source (`xylax.sources.arrow`)
 
 - **`from_arrow(paths, *, base_dir=None, mmap=True, max_open_shards=16, stat_assets=False, dataset_name=None, split="", metadata_columns=None, **projection_kwargs) -> ArrowIPCRecordSource | ProjectedRecordSource`**
   - Accepts a path, sequence of paths, or sorted glob (a `str` containing `*`, `?`, or `[` that names no existing file;
     a missing plain path or a glob matching nothing raises `FileNotFoundError`, and directories and repeated shards
     raise `ValueError`, including one file named twice through `..` segments or symlinks); validates Arrow IPC file
-    format (rejecting IPC streams with `ValueError`); rejects v1 store directories via the shared core
-    `detect_v1_artifact` (`StorageError("unsupported_v1_format")`) and `justdata.inventory.v2` / `justdata.cache.v2`
-    store directories, and the `records.arrow` / `metadata.arrow` files inside them, with a `ValueError` pointing to
-    `open_inventory(...)` / `CachePolicy`; and validates cross-shard schema equivalence on field names and types
-    (ignoring nullability and field metadata at every nesting depth, and schema metadata). `base_dir` roots the digest's
-    relative shard keys (a shard outside it raises `ValueError`; by default the shards' common path), and
-    `dataset_name=None` falls back to the single shard's stem or the shards' common parent directory name.
-    `ArrowIPCRecordSource` exposes `.paths` and `.schema`.
+    format (rejecting IPC streams with `ValueError`); rejects `xylax.inventory.v1` / `xylax.cache.v1` store directories,
+    and the `records.arrow` / `metadata.arrow` files inside them, with a `ValueError` pointing to `open_inventory(...)`
+    / `CachePolicy`; and validates cross-shard schema equivalence on field names and types (ignoring nullability and
+    field metadata at every nesting depth, and schema metadata). `base_dir` roots the digest's relative shard keys (a
+    shard outside it raises `ValueError`; by default the shards' common path), and `dataset_name=None` falls back to the
+    single shard's stem or the shards' common parent directory name. `ArrowIPCRecordSource` exposes `.paths` and
+    `.schema`.
   - **Batch indexing & lazy LRU handle pool:** Indexes non-uniform `RecordBatch` row offsets once at construction
     through PyArrow's IPC file reader, then closes all handles before returning. Reopens lazily per worker PID inside a
     bounded LRU pool (`max_open_shards=16`), streams `iter_metadata_batches` one shard at a time (`O(1)` open FDs,
@@ -445,9 +441,9 @@ implementing `ColumnarMetadataSource` and memoized structural digests (`stat_ass
     `(rel_key, file_size, shard_row_count, footer_sha256)`, schema, `metadata_columns`, total row count, and the
     `dataset` / `split` names every record's metadata carries (`stat_assets=True` adds `mtime_ns` unmemoized).
 
-#### Framework-Agnostic Protocol Wrapper (`justdata.sources.wrapping`)
+#### Framework-Agnostic Protocol Wrapper (`xylax.sources.wrapping`)
 
-The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily exported function.
+The module is named `wrapping` so that `xylax.sources.wrap` stays the lazily exported function.
 
 - **`wrap(source, *, keys=None, adapter=None, metadata_fn=None, fingerprint=None, dataset_name=None, split="") -> WrappedRecordSource`**
   - Duck-types strictly on `__len__` and `__getitem__` (zero `import grain` or `torch`), accepting Python sequences,
@@ -470,17 +466,17 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     non-`None` child digest; omitted `fingerprint` yields `"unverified"` whenever `source` is not a `RecordSource` or
     `adapter`/`metadata_fn` is set, and otherwise propagates child provenance monotonically.
   - **Unconditional zero-`torch` worker isolation & uniform Protocol 5 preflight:** After cache resolution, when
-    `num_workers > 0`, `justdata.core.engine` runs one uniform Pickle Protocol 5 preflight over the active
-    `RecordSource` graph (zero type special cases and zero `core -> sources` imports). One pass rejects unpicklable
-    closures (`TypeError`), warns when `num_workers * est_bytes > 256 MiB` (or `> 25%` available RAM), and rejects
-    transitive `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, `justdata.jax`, and `justdata`
-    device-package references (`RuntimeError`)—including inside mixed combinators—while allowing `num_workers=0`-warmed
-    caches to train at `num_workers=4` on cache hits. Preflight runs once per bundle (not repeated across epochs).
-    Inside spawned workers, `assert_worker_isolation()` checks the full banned module set and non-CPU XLA backends at
-    init and unpickle, and its read-only form repeats both checks after every `__getitem__` and host-transform pass,
-    directing PyTorch callers to `num_workers=0`, `from_records`/`from_columns`, or local Arrow staging.
+    `num_workers > 0`, `xylax.core.engine` runs one uniform Pickle Protocol 5 preflight over the active `RecordSource`
+    graph (zero type special cases and zero `core -> sources` imports). One pass rejects unpicklable closures
+    (`TypeError`), warns when `num_workers * est_bytes > 256 MiB` (or `> 25%` available RAM), and rejects transitive
+    `torch`, `torchvision`, `torchaudio`, `torchcodec`, `tensorflow`, `xylax.jax`, and `xylax` device-package references
+    (`RuntimeError`)—including inside mixed combinators—while allowing `num_workers=0`-warmed caches to train at
+    `num_workers=4` on cache hits. Preflight runs once per bundle (not repeated across epochs). Inside spawned workers,
+    `assert_worker_isolation()` checks the full banned module set and non-CPU XLA backends at init and unpickle, and its
+    read-only form repeats both checks after every `__getitem__` and host-transform pass, directing PyTorch callers to
+    `num_workers=0`, `from_records`/`from_columns`, or local Arrow staging.
 
-#### Unified Hugging Face Source (`justdata.sources.hf`, `[hf]` extra)
+#### Unified Hugging Face Source (`xylax.sources.hf`, `[hf]` extra)
 
 - **`from_hf(dataset_or_name, *, split=None, config_name=None, revision=None, data_dir=None, dataset_name=None, metadata_columns=None, **projection_kwargs) -> HFRecordSource | ProjectedRecordSource`**
   and catalog URI **`hf:<repo>[?config=...&revision=...]`**:
@@ -499,7 +495,7 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     `split=""` raises `ValueError`), and `dataset_name` falls back to `info.dataset_name`, then `info.builder_name`,
     then `"hf"`.
 
-#### Generalized TFDS Source (`justdata.sources.tfds`, `[tfds]` and `[tfds-audio]` extras)
+#### Generalized TFDS Source (`xylax.sources.tfds`, `[tfds]` and `[tfds-audio]` extras)
 
 - **`from_tfds(dataset_or_dir, *, split, data_dir=None, dataset_name=None, metadata_columns=None, **projection_kwargs) -> TFDSRecordSource | ProjectedRecordSource`**
   and catalog URI **`tfds:<name>`** (which reads datasets already prepared as ArrayRecord under `<data_dir>/tfds`;
@@ -511,7 +507,7 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     path, otherwise it is a dataset name, resolved under `data_dir` or, when `data_dir=None`, TFDS's own default data
     directory. The `tfds:` loader always resolves names under `<data_dir>/tfds`, so a same-named folder in the working
     directory never shadows the catalog. Combining `data_dir` with a directory raises `ValueError`.
-  - Requires `array_record` at construction (`ImportError` naming `justdata[tfds]`), since every read goes through it.
+  - Requires `array_record` at construction (`ImportError` naming `xylax[tfds]`), since every read goes through it.
   - Inspects dataset metadata without opening ArrayRecord shard FDs at construction, keeps `Image` features undecoded
     (`SkipDecoding`) at any nesting depth, and lazily opens the split per worker PID on first record access.
   - **TensorFlow-free reads:** construction records the split's ArrayRecord file instructions (failing closed with
@@ -522,15 +518,15 @@ The module is named `wrapping` so that `justdata.sources.wrap` stays the lazily 
     builder.
   - **Audio by stored form:** the public `to_json_content().lazy_decode` flag decides the output. Files kept with
     `lazy_decode=True` must read as bytes (else `TypeError`) and become `{"bytes", "fallback_sample_rate"}` (or
-    `{"bytes"}` when `feature.sample_rate` is `None`) so justdata's decoder applies its guards and container headers
-    remain authoritative. PCM decoded at preparation time (the TFDS default, as in `speech_commands`) is
-    validated/normalized fail-closed (handling TFDS's 16-bit-in-`int64` convention) and becomes
+    `{"bytes"}` when `feature.sample_rate` is `None`) so xylax's decoder applies its guards and container headers remain
+    authoritative. PCM decoded at preparation time (the TFDS default, as in `speech_commands`) is validated/normalized
+    fail-closed (handling TFDS's 16-bit-in-`int64` convention) and becomes
     `{"array": pcm_array, "sampling_rate": int(sample_rate)}` whenever `feature.sample_rate` is declared (or
     `{"array": pcm_array}` when `None`).
   - **TensorFlow containment (`[tfds-audio]`):** TFDS needs TensorFlow to construct `Audio` features, so opening such a
     dataset imports it once in the calling process; a missing TensorFlow raises `ImportError` naming `[tfds-audio]`. The
     extra installs CPU-only `tensorflow-cpu` on x86_64 Linux. As the first step of `TFDSRecordSource` construction,
-    before any check that can raise, `justdata.sources.tfds` hides `GPU` and `TPU` devices from that TensorFlow, logging
+    before any check that can raise, `xylax.sources.tfds` hides `GPU` and `TPU` devices from that TensorFlow, logging
     one warning when TensorFlow was already initialized and its devices can no longer be hidden; `from_tfds` also hides
     them when opening the dataset fails after TensorFlow was imported. Grain workers never import TensorFlow, so the
     worker ban stays unconditional.
@@ -570,7 +566,7 @@ flowchart TD
     Aug --> DevStage
 ```
 
-#### Boundary Input Selection and Preflight (`justdata.core.specs`, `justdata.jax.loader`)
+#### Boundary Input Selection and Preflight (`xylax.core.specs`, `xylax.jax.loader`)
 
 - **`SelectInputKeys` & `HostStage` contracts:** Add a frozen deterministic `HostTransform`,
   `SelectInputKeys(accepted_keys: tuple[str, ...])`, at `HostStage.preprocess[0]` on full (`start_cutpoint is None`)
@@ -582,7 +578,7 @@ flowchart TD
   any pinned `preset_hash()`. Custom `PipelineSpec` authors consuming multi-column sources should either prepend
   `SelectInputKeys(...)` or pass `drop_unmapped=True` so unconsumed non-numeric columns do not reach `DevicePrefetcher`
   or `ArrowRecordWriter`.
-- **Built-in spec input contracts (exact key tuples in `justdata.vision.specs` and `justdata.acoustic.configs`):**
+- **Built-in spec input contracts (exact key tuples in `xylax.vision.specs` and `xylax.acoustic.configs`):**
   `VisionClassificationSpec` requires image/path + `"label"` (image/path only, with any `label` stripped, when
   `labeled=False`, whose `compile()` raises `ValueError` when Mixup or CutMix would be active); `VisionDINOv2Spec`
   requires image/path (stripping any label); `VisionSegmentationSpec` requires image/path with optional mask/validity
@@ -600,7 +596,7 @@ flowchart TD
 
 #### Vision and Acoustic Host Decoding
 
-- **Vision (`justdata.vision.host.decode`, `geometry`, `pipelines`, `specs`):**
+- **Vision (`xylax.vision.host.decode`, `geometry`, `pipelines`, `specs`):**
   - Declare single-source `MaskDecodeMode = Literal["uint8", "uint16", "auto", "panoptic"]` (beside the narrower
     `MaskDtype = Literal["uint8", "uint16"]` and PNG-only `PngMaskDecodeMode = Literal["uint8", "uint16", "auto"]`; mask
     arguments also accept `np.uint8` / `np.uint16`), and default mask decoders to `mask_dtype="auto"`, returning
@@ -620,7 +616,7 @@ flowchart TD
     decodes each file once, in the worker's `HostStage.preprocess` via `DecodeVisionImage` with the resolved mask mode
     (with or without `seeds=[...]`): zero upfront main-process file opens, `mask_dtype` hashed into
     `describe_upstream_host_plan()`, and `preset_hash()` unchanged.
-- **Acoustic (`justdata.acoustic.host.decoding`, `adapters`, `preprocessing`, `configs`):**
+- **Acoustic (`xylax.acoustic.host.decoding`, `adapters`, `preprocessing`, `configs`):**
   - Add bounded-seek `AudioDecoder.decode_window(...)` (libsndfile frame seeking on seekable files with a known length;
     otherwise, and on libsndfile decode errors, PyAV demuxing only the selected stream + bounded seek/slice when
     allowed) with strict `(start_time, end_time)` validation and a bounded pre-roll discard ceiling
@@ -652,15 +648,15 @@ flowchart TD
   signatures. Resolve shared source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`;
   `19× -> 1×` for full Mini-C). `load_bucketed_eval` likewise prepares its source once and builds each bucket's bundle
   from that shared setup, recording the caller's source and an `eval_bucket_digest` in `ExecutedConfig["source"]`.
-- **Catalog-only generic URI registration:** `justdata.sources.uris.register_builtin_uri_loaders()` registers `hf:` and
+- **Catalog-only generic URI registration:** `xylax.sources.uris.register_builtin_uri_loaders()` registers `hf:` and
   `tfds:` (exported as `HF_PREFIX` and `TFDS_PREFIX`) idempotently without importing optional libraries; importing
-  `justdata.sources` or either modality package, and every loader source resolution, invokes it, preserving JAX-free
-  eager registration on modality import. The generic layer registers no local-path prefix, so `folder:`, `manifest:`,
+  `xylax.sources` or either modality package, and every loader source resolution, invokes it, preserving JAX-free eager
+  registration on modality import. The generic layer registers no local-path prefix, so `folder:`, `manifest:`,
   `arrow:`, and other unregistered or removed prefixes (`hf_audio:`, `local_audio:`) raise `ValueError` from
-  [`get_source_loader`](../../src/justdata/core/sources.py) listing active prefixes and directing local files to
-  `justdata.sources` Python builders. Modality domain adapters register their own dataset loaders:
-  [`justdata.vision.datasets`](../../src/justdata/vision/datasets.py) registers the `zenodo:` and `wilds:` catalogs, and
-  [`justdata.acoustic.datasets`](../../src/justdata/acoustic/datasets.py) registers `dcase2025:` and the bare
+  [`get_source_loader`](../../src/xylax/core/sources.py) listing active prefixes and directing local files to
+  `xylax.sources` Python builders. Modality domain adapters register their own dataset loaders:
+  [`xylax.vision.datasets`](../../src/xylax/vision/datasets.py) registers the `zenodo:` and `wilds:` catalogs, and
+  [`xylax.acoustic.datasets`](../../src/xylax/acoustic/datasets.py) registers `dcase2025:` and the bare
   `dcase2025_task1` name. `dcase2025:<path>` is the single local-path URI: it names a DCASE manifest file or directory
   (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`). It stays a domain
   loader rather than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir`
@@ -677,7 +673,7 @@ flowchart TD
   - `dcase2025.py` indexes manifests read via `from_manifest` in a `TabularRecordSource` while preserving DCASE split
     aliases, `data_dir` fallback, `decode_audio=True` via `decode_window`, and `manifest_path=None` structural digests.
     Manifest-backed digests hash the manifest bytes plus dataset, split, length, and `decode_audio`, not the host-local
-    `data_dir` that fallback paths resolve against. `justdata.acoustic.stats` validates DCASE splits across
+    `data_dir` that fallback paths resolve against. `xylax.acoustic.stats` validates DCASE splits across
     `ExecutedConfig["source"]["splits"]`, live source traversal, **and** recursive pre-cache
     `ExecutedConfig["source"]["descriptors"]` so cached pre-built DCASE bundles cannot bypass `SplitLeakageError`. The
     guard is deliberately conservative: a recorded split bearing a DCASE split name is checked whatever the source, and
@@ -718,8 +714,8 @@ flowchart TD
 
 - **Pros:** Supports streaming Hugging Face `IterableDataset`, PyTorch `IterableDataset`, `TFRecord`, and Grain
   `ParquetIterDataset`.
-- **Cons:** Splits `justdata.core.engine` into two execution contracts and breaks or degrades global Feistel shuffling,
-  multi-host sharding, `ReplayState` v2, pre-index `MetadataFilter`, `MetadataSidecar`, and `CachePolicy` v2.
+- **Cons:** Splits `xylax.core.engine` into two execution contracts and breaks or degrades global Feistel shuffling,
+  multi-host sharding, `ReplayState`, pre-index `MetadataFilter`, `MetadataSidecar`, and `CachePolicy`.
 - **Reason for Rejection:** Doubles engine surface and weakens core determinism/replay guarantees before v2.0.0.
 
 ### Alternative 2: Direct runtime cloud storage SDKs (`gcsfs`/`s3fs`/`obstore`) or engine-level FUSE block-striding
@@ -750,7 +746,7 @@ flowchart TD
 - **Pros:** Runs `torch.utils.data.Dataset` with `num_workers > 0` without staging or path extraction.
 - **Cons:** Importing `torch` in spawned workers adds hundreds of MiB RSS per worker, risks unclamped ATen threadpools
   and CUDA context conflicts alongside JAX XLA, violates zero-`torch` worker isolation, injects PyTorch hooks into
-  `justdata.core.engine`, and adds PyTorch install weight to PR CI.
+  `xylax.core.engine`, and adds PyTorch install weight to PR CI.
 - **Reason for Rejection:** Failing closed unconditionally on `torch`-referencing active graphs under `num_workers > 0`
   preserves worker isolation while `num_workers=0`, path extraction, and `num_workers=0`-warmed `CachePolicy` stores
   cover PyTorch interop.
@@ -812,7 +808,7 @@ flowchart TD
   active worker sources.
 - **Cutover & Compatibility:** Atomically remove `hf_audio:`, `local_audio:`, legacy modality source modules, and `hf:`
   column query options; standardize `(source, spec, *, split=None, ...)` signatures; unify HF cache under
-  `<data_dir>/hf`; and keep existing `justdata.inventory.v2` snapshots readable and the 27 acoustic and 5 DINOv2/dense
+  `<data_dir>/hf`; and keep existing `xylax.inventory.v1` snapshots readable and the 27 acoustic and 5 DINOv2/dense
   vision `spec.preset_hash()` digests bit-identical under the source redesign (pre-redesign caches/replays fail closed
   via updated digests and `backend_versions`). The 15 vision classification presets (including `wilds:*`) are pinned to
   digests that include the `VisionClassificationSpec.labeled` field.

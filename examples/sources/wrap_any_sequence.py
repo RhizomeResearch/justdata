@@ -23,13 +23,13 @@ from typing import Any
 import jax
 import numpy as np
 
-import justdata
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
-from justdata.core.filters import filter_by_metadata
-from justdata.sources import wrap
-import justdata.vision  # noqa: F401 - registers vision presets
-from justdata.vision import VisionClassificationSpec
+import xylax
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
+from xylax.core.filters import filter_by_metadata
+from xylax.sources import wrap
+import xylax.vision  # noqa: F401 - registers vision presets
+from xylax.vision import VisionClassificationSpec
 
 
 class TupleDataset:
@@ -56,7 +56,7 @@ def to_audio_record(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def first_batch(source: Any, spec: Any, **load_kwargs: Any) -> dict[str, Any]:
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),

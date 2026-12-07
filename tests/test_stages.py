@@ -9,16 +9,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.jax.prefetch import compile_device_runner
-from justdata.jax.stages import DeviceStage
-from justdata.vision.device.normalize import (
+from xylax.jax.prefetch import compile_device_runner
+from xylax.jax.stages import DeviceStage
+from xylax.vision.device.normalize import (
     NormalizeImage,
     PermuteNHWCToNCHW,
     ScaleUint8ToFloat32,
 )
-from justdata.vision.host.crops import EvalViewTransform
-from justdata.vision.host.decode import DecodeVisionImage
-from justdata.vision.specs import EvalViewConfig
+from xylax.vision.host.crops import EvalViewTransform
+from xylax.vision.host.decode import DecodeVisionImage
+from xylax.vision.specs import EvalViewConfig
 
 
 class TestV2VisionStages:

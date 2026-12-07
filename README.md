@@ -1,62 +1,63 @@
-# justdata
+# xylax
 
 A JAX- and Grain-native multimodal data pipeline library with a modality-neutral core and first-class computer vision
-and acoustic recipes. `justdata` separates **JAX-free Grain + NumPy host ingestion** (`justdata.core`,
-`justdata.vision.host`, `justdata.acoustic.host`) from **pure-JAX device execution** (`justdata.jax`,
-`justdata.vision.device`, `justdata.acoustic.device`) across CPU, single-GPU, multi-GPU, and multi-host GPU/TPU
-topologies — with **zero `tensorflow`, `torch`, or `torchcodec`** in runtime dependencies.
+and acoustic recipes. `xylax` separates **JAX-free Grain + NumPy host ingestion** (`xylax.core`, `xylax.vision.host`,
+`xylax.acoustic.host`) from **pure-JAX device execution** (`xylax.jax`, `xylax.vision.device`, `xylax.acoustic.device`)
+across CPU, single-GPU, multi-GPU, and multi-host GPU/TPU topologies — with **zero `tensorflow`, `torch`, or
+`torchcodec`** in runtime dependencies.
 
-> Upgrading from v1.x? See the [v2.0 Migration Guide](docs/migration_v2.md). Users requiring TensorFlow or v1 APIs
-> should pin `justdata>=1.7,<2.0`.
+**Why xylax?** The name comes from the *xylem*, the vascular tissue that draws raw water and minerals up from a plant's
+roots and delivers them to every leaf. `xylax` plays the same role for training: it draws raw records from the soil of
+your datasets (local files, Arrow snapshots, Hugging Face, TFDS), decodes and conditions them on the host, and delivers
+ready batches to each accelerator, at a steady flow that keeps the device fed.
 
 ______________________________________________________________________
 
 ## Installation
 
-**Requirements:** Python 3.11–3.13. Install platform-neutral base `justdata` alongside your preferred JAX accelerator
+**Requirements:** Python 3.11–3.13. Install platform-neutral base `xylax` alongside your preferred JAX accelerator
 plugin (`jax[cuda12]`, `jax[tpu]`, or CPU `jax`), plus the extras you need:
 
 ```bash
-pip install "justdata[vision,hf]"
+pip install "xylax[vision,hf]"
 # or for audio workloads:
-pip install "justdata[acoustic,hf]"
+pip install "xylax[acoustic,hf]"
 ```
 
 | Extra / Layer       | Packages                                                                                    | Purpose                                                                                                                                                                      |
 | :------------------ | :------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base (`justdata`)   | `grain`, `numpy`, `pyarrow`, `jax`, `loguru`, `filelock`, `threadpoolctl`                   | Modality-neutral core, Grain host engine, Arrow IPC v2 storage/cache/replay, and pure-JAX runtime. Zero `tensorflow`, `torch`, `torchcodec`; `scipy` only via `jax`.         |
+| Base (`xylax`)      | `grain`, `numpy`, `pyarrow`, `jax`, `loguru`, `filelock`, `threadpoolctl`                   | Modality-neutral core, Grain host engine, Arrow IPC storage/cache/replay, and pure-JAX runtime. Zero `tensorflow`, `torch`, `torchcodec`; `scipy` only via `jax`.            |
 | `[vision]`          | `pillow`, `opencv-python-headless`                                                          | `uint8` image decode with header guards, `timm`-parity crops, host CPU Pillow RA/TA, recorded dense geometry, OpenCV `restore_dense_scores`, and `2.0.0` vision corruptions. |
 | `[acoustic]`        | `soundfile`, `soxr`                                                                         | Torch-free WAV/FLAC/OGG decoding (with 256 MiB / 67M-sample guard) and GIL-releasing `soxr` resampling.                                                                      |
 | `[acoustic-ffmpeg]` | `av` (PyAV)                                                                                 | Optional torch-free demuxer for MP4/M4A/AAC/WebM/Opus audio containers.                                                                                                      |
-| `[hf]`              | `datasets`                                                                                  | Memory-mapped Hugging Face sources (`justdata.sources.from_hf` and `hf:` URIs, vision and audio) with every `Image`/`Audio` feature cast to `decode=False`.                  |
-| `[tfds]`            | `tensorflow-datasets`, `array-record`                                                       | Optional `justdata.sources.from_tfds` / `tfds:` reader for prepared ArrayRecord TFDS splits (no runtime TensorFlow; `array-record` is skipped on Windows).                   |
+| `[hf]`              | `datasets`                                                                                  | Memory-mapped Hugging Face sources (`xylax.sources.from_hf` and `hf:` URIs, vision and audio) with every `Image`/`Audio` feature cast to `decode=False`.                     |
+| `[tfds]`            | `tensorflow-datasets`, `array-record`                                                       | Optional `xylax.sources.from_tfds` / `tfds:` reader for prepared ArrayRecord TFDS splits (no runtime TensorFlow; `array-record` is skipped on Windows).                      |
 | `[tfds-audio]`      | `[tfds]`, `tensorflow-cpu` (x86_64 Linux) or `tensorflow` (arm64)                           | TFDS `Audio` datasets (TFDS restores them only with TensorFlow): imported once in the main process, runs no TF op, sees no accelerator; workers stay TF-free.                |
 | `[wilds]`           | `wilds`                                                                                     | Optional `wilds:` image classification sources (Camelyon17, FMoW, iWildCam, RxRx1); keeps `torch` confined to main-process manifest construction.                            |
 | `[golden]`          | `torch`, `torchaudio`, `torchlibrosa`, `opencv-python-headless`                             | Opt-in external-oracle certification suite only. Declared conflicting with `[wilds]` in `[tool.uv] conflicts` so `uv sync --extra golden` uses `pytorch-cpu` wheels cleanly. |
 | `[dev]`             | `pytest`, `datasets`, `pillow`, `opencv-python-headless`, `soundfile`, `soxr`, `matplotlib` | Test and example convenience extra mirroring the `dev` dependency group (without the lint tools) for `pip` users running the test suite or `examples/`.                      |
 
-> Downstream `pip` users installing `justdata[golden]` should pass
-> `--extra-index-url https://download.pytorch.org/whl/cpu` if CPU-only PyTorch wheels are desired, since `pip` does not
-> read `[tool.uv.sources]`.
+> Downstream `pip` users installing `xylax[golden]` should pass `--extra-index-url https://download.pytorch.org/whl/cpu`
+> if CPU-only PyTorch wheels are desired, since `pip` does not read `[tool.uv.sources]`.
 
 ______________________________________________________________________
 
 ## Quickstart
 
-A pipeline combines a **source** (a catalog URI or a `justdata.sources` builder), a **spec** (usually a built-in preset
-tuned with `.replace(...)`), and **`LoaderOptions`** (batch size, mode, seed, workers). `justdata.load` compiles them
-into a `PipelineBundle` whose iterators yield JAX batches:
+A pipeline combines a **source** (a catalog URI or a `xylax.sources` builder), a **spec** (usually a built-in preset
+tuned with `.replace(...)`), and **`LoaderOptions`** (batch size, mode, seed, workers). `xylax.load` compiles them into
+a `PipelineBundle` whose iterators yield JAX batches:
 
 ```python
-import justdata
-import justdata.vision  # registers vision presets and URI source loaders
-from justdata.core import LoaderOptions
-from justdata.sources import from_hf
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision  # registers vision presets and URI source loaders
+from xylax.core import LoaderOptions
+from xylax.sources import from_hf
+from xylax.vision import VisionClassificationSpec
 
 
 def main() -> None:
-    bundle = justdata.load(
+    bundle = xylax.load(
         # CIFAR-10 on the Hugging Face Hub names its image column "img".
         from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"}),
         VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10),
@@ -83,7 +84,7 @@ ______________________________________________________________________
 ## Gallery
 
 The figures below are rendered by the scripts in [examples/](examples/README.md#figures) from one CC0 photo and one CC0
-audio clip, through the same `justdata.load` pipelines you train with.
+audio clip, through the same `xylax.load` pipelines you train with.
 
 |                         Training augmentations (five presets)                         |                   Segmentation views (semantic and panoptic)                   |
 | :-----------------------------------------------------------------------------------: | :----------------------------------------------------------------------------: |
@@ -139,6 +140,6 @@ CI runs `lint` (`sh tests/doctor/test_lint.sh`), `test` (the default `devenv tes
 sharding tests), Python 3.11–3.13 `package-support` checks, `sources-optional` (the Hugging Face and TFDS backends on
 local fixtures), `sources-tfds-audio` (TFDS `Audio` datasets with TensorFlow), the scheduled or manual non-blocking
 `live-sources` smoke tests against upstream catalogs, and the manual 26-test `golden` job
-(`check_report.py --expected 26`). Tag pipelines publish wheels and sdists to [PyPI](https://pypi.org/project/justdata/)
+(`check_report.py --expected 26`). Tag pipelines publish wheels and sdists to [PyPI](https://pypi.org/project/xylax/)
 via GitLab trusted publishing after `build:distribution` and `golden` pass. Before tagging, update `pyproject.toml`,
-`src/justdata/__init__.py`, and `CHANGELOG.md`, and relock `uv.lock` with the CI-pinned `uv@0.11.16`.
+`src/xylax/__init__.py`, and `CHANGELOG.md`, and relock `uv.lock` with the CI-pinned `uv@0.11.16`.

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.host.adapters import standardize_waveform_layout
-from justdata.acoustic.host.resampling import ResampleAudioTransform, resample_waveform
+from xylax.acoustic.host.adapters import standardize_waveform_layout
+from xylax.acoustic.host.resampling import ResampleAudioTransform, resample_waveform
 
 
 def test_standardize_layout_rank1_to_t_c():

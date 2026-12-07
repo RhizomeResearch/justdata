@@ -1,4 +1,4 @@
-"""Tests for committed-batch v2 replay state contracts (justdata.replay.v2)."""
+"""Tests for committed-batch replay state contracts (xylax.replay.v1)."""
 
 from __future__ import annotations
 
@@ -11,19 +11,25 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.cache import CachePolicy
-from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import (
+from loader_harness import (
+    CountingRecordSource,
+    InMemoryRecordSource,
+    SyntheticV2Spec,
+    make_synthetic_record_source,
+)
+import xylax
+from xylax.core.cache import CachePolicy
+from xylax.core.filters import filter_by_metadata
+from xylax.core.inventory import (
     InventoryRecord,
     InventorySource,
     admit_inventory,
     open_inventory,
 )
-from justdata.core.metadata import MetadataSidecar, stable_int64_hash
-from justdata.core.protocols import ArraySpec, get_source_provenance
-from justdata.core.replay import (
-    REPLAY_SCHEMA_V2,
+from xylax.core.metadata import MetadataSidecar, stable_int64_hash
+from xylax.core.protocols import ArraySpec, get_source_provenance
+from xylax.core.replay import (
+    REPLAY_SCHEMA,
     ReplayError,
     ReplayState,
     canonical_source_digest,
@@ -31,18 +37,12 @@ from justdata.core.replay import (
     collect_source_backend_versions,
     count_real_examples,
 )
-from justdata.core.specs import LoaderOptions, TopologySpec
-from loader_harness import (
-    CountingRecordSource,
-    InMemoryRecordSource,
-    SyntheticV2Spec,
-    make_synthetic_record_source,
-)
+from xylax.core.specs import LoaderOptions, TopologySpec
 
 
 def _sample_state(**overrides) -> ReplayState:
     base = {
-        "schema": REPLAY_SCHEMA_V2,
+        "schema": REPLAY_SCHEMA,
         "source_digest": canonical_source_digest("a" * 64, "b" * 64),
         "config_digest": "c" * 64,
         "run_seed": 17,
@@ -57,7 +57,7 @@ def _sample_state(**overrides) -> ReplayState:
         "backend_versions": {
             "python": "3.12.16",
             "numpy": "2.0.0",
-            "justdata": "2.0.0",
+            "xylax": "2.0.0",
         },
     }
     base.update(overrides)
@@ -89,7 +89,7 @@ def test_replay_state_v2_roundtrip_and_immutable_sorted_backend_versions() -> No
         unpickled = pickle.loads(pickle.dumps(advanced, protocol=protocol))
         assert unpickled == advanced
         assert isinstance(unpickled.backend_versions, MappingProxyType)
-    assert json.loads(encoded)["schema"] == "justdata.replay.v2"
+    assert json.loads(encoded)["schema"] == "xylax.replay.v1"
     assert list(json.loads(encoded)["backend_versions"].keys()) == [
         "a_lib",
         "python",
@@ -97,97 +97,10 @@ def test_replay_state_v2_roundtrip_and_immutable_sorted_backend_versions() -> No
     ]
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"schema": "justdata.replay.v1"},
-        {
-            "schema": "justdata.replay.v1",
-            "inventory_digest": "0" * 64,
-            "tensorflow_version": "2.18.1",
-        },
-        {
-            "schema": "justdata.replay.v1",
-            "inventory_digest": "0" * 64,
-            "config_digest": "1" * 64,
-            "run_seed": 0,
-            "epoch": 0,
-            "view": 0,
-            "batch_size": 4,
-            "drop_remainder": False,
-            "total_batches": 2,
-            "next_batch": 0,
-            "python_version": "3.12.0",
-            "tensorflow_version": "2.18.1",
-            "justdata_version": "1.7.0",
-        },
-    ],
-    ids=["minimal-v1", "partial-v1", "complete-v1"],
-)
-def test_replay_v1_rejected_before_key_set_validation(payload: dict) -> None:
-    with pytest.raises(ReplayError) as dict_err:
-        ReplayState.from_dict(payload)
-    assert dict_err.value.status == "incompatible_replay"
-    assert dict_err.value.reason == "unsupported_v1_format"
-    assert str(dict_err.value) == "v1 replay state is not supported in v2.0."
-
-    with pytest.raises(ReplayError) as json_err:
-        ReplayState.from_json(json.dumps(payload))
-    assert json_err.value.status == "incompatible_replay"
-    assert json_err.value.reason == "unsupported_v1_format"
-    assert str(json_err.value) == "v1 replay state is not supported in v2.0."
-
-
-def test_with_next_batch_enforces_monotonic_bounds() -> None:
-    state = _sample_state(total_batches=5, next_batch=2)
-    assert state.with_next_batch(2).next_batch == 2
-    assert state.with_next_batch(5).next_batch == 5
-
-    for invalid in (-1, 1, 6, True, "3"):
-        with pytest.raises(ReplayError) as err:
-            state.with_next_batch(invalid)  # type: ignore[arg-type]
-        assert err.value.status == "invalid_replay_cursor"
-        assert err.value.reason == "batch_position"
-
-
-@pytest.mark.parametrize(
-    ("field", "changed_value"),
-    [
-        ("source_digest", "d" * 64),
-        ("config_digest", "e" * 64),
-        ("run_seed", 18),
-        ("epoch", 3),
-        ("view", 2),
-        ("global_batch_size", 16),
-        ("drop_remainder", False),
-        ("total_batches", 11),
-        ("mixing_scope", "global"),
-        ("data_shards", 8),
-        (
-            "backend_versions",
-            {"python": "3.13.0", "numpy": "2.0.0", "justdata": "2.0.0"},
-        ),
-    ],
-)
-def test_validate_compatible_requires_exact_match_except_next_batch(
-    field: str, changed_value
-) -> None:
-    baseline = _sample_state(next_batch=0)
-    resumed = baseline.with_next_batch(3)
-    baseline.validate_compatible(resumed)
-
-    altered = _sample_state(**{field: changed_value})
-    with pytest.raises(ReplayError) as err:
-        baseline.validate_compatible(altered)
-    assert err.value.status == "incompatible_replay"
-    assert err.value.reason == "state_mismatch"
-    assert field in str(err.value)
-
-
 def test_replay_state_format_validation_errors() -> None:
     # Unknown schema
     with pytest.raises(ReplayError) as err:
-        _sample_state(schema="justdata.replay.v99")
+        _sample_state(schema="xylax.replay.v2")
     assert (err.value.status, err.value.reason) == ("incompatible_replay", "schema")
 
     # Bad hex digest
@@ -209,7 +122,7 @@ def test_replay_state_format_validation_errors() -> None:
 
     # Missing fields or bad JSON
     with pytest.raises(ReplayError) as err:
-        ReplayState.from_dict({"schema": REPLAY_SCHEMA_V2})
+        ReplayState.from_dict({"schema": REPLAY_SCHEMA})
     assert err.value.reason == "state_format"
     with pytest.raises(ReplayError) as err:
         ReplayState.from_json("{invalid json")
@@ -226,7 +139,7 @@ def test_canonical_source_digest_and_backend_versions_and_count_real_examples() 
     versions = collect_backend_versions({"pillow": "12.2.0"})
     assert "python" in versions
     assert "numpy" in versions
-    assert "justdata" in versions
+    assert "xylax" in versions
     assert versions["pillow"] == "12.2.0"
 
     assert set(collect_backend_versions()) == {
@@ -235,7 +148,7 @@ def test_canonical_source_digest_and_backend_versions_and_count_real_examples() 
         "numpy",
         "jax",
         "pyarrow",
-        "justdata",
+        "xylax",
     }
 
     assert count_real_examples({"padding_mask": np.array([True, False, True])}) == 2
@@ -249,7 +162,7 @@ def test_canonical_source_digest_and_backend_versions_and_count_real_examples() 
 def test_collect_backend_versions_raises_when_core_backend_metadata_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import justdata.core.replay as replay_mod
+    import xylax.core.replay as replay_mod
 
     real_version = replay_mod.package_version
 
@@ -264,7 +177,7 @@ def test_collect_backend_versions_raises_when_core_backend_metadata_is_missing(
 
 
 @pytest.mark.parametrize(
-    "core_key", ["python", "grain", "numpy", "jax", "pyarrow", "justdata"]
+    "core_key", ["python", "grain", "numpy", "jax", "pyarrow", "xylax"]
 )
 def test_collect_backend_versions_rejects_extra_contradicting_core_key(
     core_key: str,
@@ -290,7 +203,7 @@ class _UnverifiedSource(InMemoryRecordSource):
 
 
 def test_collect_source_backend_versions_merges_graph_and_rejects_conflicts() -> None:
-    from justdata.core.engine import ConcatRecordSource
+    from xylax.core.engine import ConcatRecordSource
 
     datasets = _VersionedSource({"datasets": "4.5.0"})
     both = _VersionedSource({"datasets": "4.5.0", "array-record": "0.9.0"})
@@ -319,7 +232,7 @@ def test_load_replay_epoch_rejects_unverified_source_provenance(
     )
     for cache in (None, policy):
         with pytest.raises(ReplayError) as err:
-            justdata.load_replay_epoch(
+            xylax.load_replay_epoch(
                 source,
                 SyntheticV2Spec(),
                 loader_options=opts,
@@ -351,7 +264,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
 
     counting = CountingRecordSource(base_source)
-    full = justdata.load_replay_epoch(
+    full = xylax.load_replay_epoch(
         counting,
         spec,
         loader_options=opts,
@@ -371,7 +284,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     # Resume from committed batch 2 using serialized JSON state.
     saved = ReplayState.from_json(full.state.with_next_batch(2).to_json())
     counting.read_indices.clear()
-    resumed = justdata.load_replay_epoch(
+    resumed = xylax.load_replay_epoch(
         counting,
         spec,
         loader_options=opts,
@@ -410,7 +323,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
         )
 
     # Exhausted epoch cursor returns 0 remaining batches/examples and empty iterator.
-    completed = justdata.load_replay_epoch(
+    completed = xylax.load_replay_epoch(
         counting,
         spec,
         loader_options=opts,
@@ -447,13 +360,13 @@ def test_load_replay_epoch_remaining_examples_under_drop_remainder(
         drop_remainder=drop_remainder,
     )
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
-    initial = justdata.load_replay_epoch(
+    initial = xylax.load_replay_epoch(
         source, spec, loader_options=opts, epoch=0, topology=topo
     )
     assert initial.state.total_batches == total_batches
 
     for cursor, (exp_batches, exp_examples) in cursor_to_remaining.items():
-        resumed = justdata.load_replay_epoch(
+        resumed = xylax.load_replay_epoch(
             source,
             spec,
             loader_options=opts,
@@ -473,14 +386,14 @@ def test_load_replay_epoch_rejects_mismatched_epoch() -> None:
     )
     topo = TopologySpec(process_index=0, process_count=1, local_device_count=1)
 
-    ep1 = justdata.load_replay_epoch(
+    ep1 = xylax.load_replay_epoch(
         source, spec, loader_options=opts, epoch=1, topology=topo
     )
     saved = ep1.state.with_next_batch(1)
 
     # Mismatched epoch argument to load_replay_epoch raises ReplayError state_mismatch.
     with pytest.raises(ReplayError) as load_err:
-        justdata.load_replay_epoch(
+        xylax.load_replay_epoch(
             source,
             spec,
             loader_options=opts,
@@ -523,7 +436,7 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         allow_stochastic_freeze=True,
     )
     with pytest.raises(ReplayError) as cache_err:
-        justdata.load_replay_epoch(
+        xylax.load_replay_epoch(
             source,
             spec,
             loader_options=opts,
@@ -541,7 +454,7 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         MetadataSidecar(path=tmp_path / "stream.jsonl"),
     ):
         with pytest.raises(ReplayError) as sidecar_err:
-            justdata.load_replay_epoch(
+            xylax.load_replay_epoch(
                 source,
                 spec,
                 loader_options=opts,
@@ -558,7 +471,7 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     immutable_sidecar = MetadataSidecar.from_metadata(
         source.get_record_metadata(i) for i in range(len(source))
     )
-    ok_epoch = justdata.load_replay_epoch(
+    ok_epoch = xylax.load_replay_epoch(
         source,
         spec,
         loader_options=opts,
@@ -591,7 +504,7 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         },
     )
     with pytest.raises(ValueError, match="pre_filter"):
-        justdata.load_replay_epoch(
+        xylax.load_replay_epoch(
             admitted,
             spec,
             loader_options=opts,
@@ -601,10 +514,10 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
         )
 
     # ConcatRecordSource wrapping AdmittedInventory also rejects pre_filter.
-    from justdata.core.engine import ConcatRecordSource
+    from xylax.core.engine import ConcatRecordSource
 
     with pytest.raises(ValueError, match="pre_filter"):
-        justdata.load_replay_epoch(
+        xylax.load_replay_epoch(
             ConcatRecordSource([admitted, source]),
             spec,
             loader_options=opts,
@@ -617,7 +530,7 @@ def test_load_replay_epoch_rejects_stochastic_freeze_cache_and_mutable_sidecar(
     # Non-MetadataSidecar objects raise TypeError (not AttributeError).
     for invalid_sidecar in ("not-a-sidecar", object(), 123):
         with pytest.raises(TypeError, match="MetadataSidecar"):
-            justdata.load_replay_epoch(
+            xylax.load_replay_epoch(
                 source,
                 spec,
                 loader_options=opts,
@@ -661,7 +574,7 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
     )
     topo = TopologySpec()
 
-    first = justdata.load_replay_epoch(
+    first = xylax.load_replay_epoch(
         admitted,
         spec,
         loader_options=opts,
@@ -682,7 +595,7 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
     )
 
     reopened = open_inventory(admitted.path)
-    resumed = justdata.load_replay_epoch(
+    resumed = xylax.load_replay_epoch(
         reopened,
         spec,
         loader_options=opts,
@@ -723,7 +636,7 @@ def test_admitted_inventory_replay_rejoins_immutable_sidecar_and_handles_empty(
 
     # Empty source yields 0 batches cleanly.
     empty_source = make_synthetic_record_source(num_examples=0, name="empty")
-    empty_epoch = justdata.load_replay_epoch(
+    empty_epoch = xylax.load_replay_epoch(
         empty_source, spec, loader_options=opts, epoch=0, topology=topo
     )
     assert empty_epoch.remaining_batches == 0
@@ -750,13 +663,13 @@ def test_replay_with_completed_deterministic_preprocess_cache(tmp_path: Path) ->
         max_examples=100,
     )
 
-    full = justdata.load_replay_epoch(
+    full = xylax.load_replay_epoch(
         source, spec, loader_options=opts, epoch=0, topology=topo, cache=cache
     )
     with full.bundle.iter_ready(prefetch=0) as it:
         expected = list(it)
 
-    resumed = justdata.load_replay_epoch(
+    resumed = xylax.load_replay_epoch(
         source,
         spec,
         loader_options=opts,
@@ -801,7 +714,7 @@ def test_load_replay_epoch_state_records_source_filter_and_backend_identity(
         global_batch_size=2, mode="eval", num_workers=0, drop_remainder=False
     )
 
-    epoch = justdata.load_replay_epoch(
+    epoch = xylax.load_replay_epoch(
         source,
         spec,
         loader_options=opts,

@@ -15,14 +15,14 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.presets import (
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.presets import (
     ast_esc50_16k_5s_fbank128,
     ast_speechcommands_16k_1s_fbank128,
 )
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_hf, from_manifest
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf, from_manifest
 
 # The 35 command words of Speech Commands v0.02, in the dataset's alphabetical order.
 SPEECH_COMMANDS = (
@@ -77,7 +77,7 @@ def main() -> None:
         )
         spec = ast_speechcommands_16k_1s_fbank128()
 
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
         spec,
         loader_options=LoaderOptions(

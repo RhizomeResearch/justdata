@@ -1,6 +1,6 @@
 """Load popular audio datasets: one recipe per dataset.
 
-Each recipe names the source (a catalog URI or a ``justdata.sources`` builder call), an
+Each recipe names the source (a catalog URI or a ``xylax.sources`` builder call), an
 optional metadata pre-filter, and a preset. ``--list`` prints the table; ``--dataset
 NAME`` loads one batch. Fold-based datasets (ESC-50, UrbanSound8K) take the fold number
 as ``--split``. Hub datasets need the ``[hf]`` extra and download on first use;
@@ -22,12 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import justdata
-import justdata.acoustic  # noqa: F401 - registers presets and the dcase2025 URIs
-from justdata.acoustic import AudioPreset, LabelTransformConfig
-from justdata.core import LoaderOptions
-from justdata.core.filters import MetadataFilter, filter_by_metadata
-from justdata.sources import from_columns, from_hf, from_manifest
+import xylax
+import xylax.acoustic  # noqa: F401 - registers presets and the dcase2025 URIs
+from xylax.acoustic import AudioPreset, LabelTransformConfig
+from xylax.core import LoaderOptions
+from xylax.core.filters import MetadataFilter, filter_by_metadata
+from xylax.sources import from_columns, from_hf, from_manifest
 
 SPEECH_COMMANDS = (
     "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
@@ -212,7 +212,7 @@ def build(name: str, args: argparse.Namespace, split: str) -> Any:
         )
     source, pre_filter = recipe.source(args, split)
     is_uri = isinstance(source, str)
-    return justdata.load(
+    return xylax.load(
         source,
         spec,
         # URIs name catalog datasets and need split=; RecordSources are one split.

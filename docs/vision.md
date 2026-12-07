@@ -1,22 +1,21 @@
 # Vision Pipelines
 
-`justdata.vision` is the computer vision modality package for Grain + NumPy host ingestion and pure-JAX device execution
+`xylax.vision` is the computer vision modality package for Grain + NumPy host ingestion and pure-JAX device execution
 across image classification, DINOv2 self-supervised learning, recorded-geometry semantic and panoptic segmentation,
-compositing, and versioned `2.0.0` corruption benchmarks — with **zero `tensorflow` or `torch`** in `justdata[vision]`.
+compositing, and versioned `2.0.0` corruption benchmarks — with **zero `tensorflow` or `torch`** in `xylax[vision]`.
 
 Current pipeline support covers image classification, DINOv2 SSL, semantic segmentation, and panoptic segmentation.
-Object detection and depth estimation are out of scope in v2.0. Shared offline inventory, Arrow IPC v2 caching, and
-replay contracts live in [docs/inventory.md](inventory.md). Loading popular datasets is covered in
-[datasets.md](datasets.md), and the figures on this page come from the `plot_*.py` scripts in
-[`examples/vision/`](../examples/README.md#figures).
+Object detection and depth estimation are out of scope in v2.0. Shared offline inventory, Arrow IPC caching, and replay
+contracts live in [docs/inventory.md](inventory.md). Loading popular datasets is covered in [datasets.md](datasets.md),
+and the figures on this page come from the `plot_*.py` scripts in [`examples/vision/`](../examples/README.md#figures).
 
 ______________________________________________________________________
 
-## 1. Why justdata owns image transforms
+## 1. Why xylax owns image transforms
 
 Vision models depend on exact preprocessing semantics: header-guarded RGB decoding, crop and resize interpolation, pixel
-domain, normalization, label encoding, tensor layout, and recorded dense geometry. In v2.0, `justdata.vision` assigns
-every primitive one authoritative backend across a strict one-way H2D boundary:
+domain, normalization, label encoding, tensor layout, and recorded dense geometry. In v2.0, `xylax.vision` assigns every
+primitive one authoritative backend across a strict one-way H2D boundary:
 
 - **Pillow (`[vision]`):** `uint8` RGB decoding (with 256 MiB / 32,768 px / 64M-pixel header guards), `timm`-parity
   antialiased bicubic/bilinear crops and resizing, and permanent host CPU `RandAugment` / `TrivialAugment` /
@@ -25,7 +24,7 @@ every primitive one authoritative backend across a strict one-way H2D boundary:
   `restore_dense_predictions`, spatial 2D filters, and host vision corruptions.
 - **Pure NumPy (`np.float64`):** Recorded dense geometry coordinate math, compact `int16` semantic/panoptic target
   encoding, compositing, and FFT DST-I Poisson seamless cloning.
-- **Pure JAX (`justdata.vision.device`):** Post-H2D `uint8 -> float32 / 255.0` scaling, pointwise photometrics, DINOv2
+- **Pure JAX (`xylax.vision.device`):** Post-H2D `uint8 -> float32 / 255.0` scaling, pointwise photometrics, DINOv2
   asymmetric multi-crop transforms (including unconditional 2-pass separable `9×9` `GaussianBlur`), channel
   normalization, `NHWC -> NCHW`, `RandomErasing`, zero-collective `[D, B_local]` `Mixup`/`CutMix`, and late
   `ExpandTargetIndexMapOp`.
@@ -63,15 +62,15 @@ into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
 
 ```mermaid
 flowchart TD
-    Source["RecordSource (undecoded payloads)<br/>hf: / tfds: / zenodo: / wilds: catalogs /<br/>justdata.sources builders / AdmittedInventory"]
+    Source["RecordSource (undecoded payloads)<br/>hf: / tfds: / zenodo: / wilds: catalogs /<br/>xylax.sources builders / AdmittedInventory"]
 
-    subgraph Host["HostStage: justdata.vision.host (Grain workers, zero JAX, zero SciPy)"]
+    subgraph Host["HostStage: xylax.vision.host (Grain workers, zero JAX, zero SciPy)"]
         Preprocess["1. host_preprocess<br/>guarded decode, deterministic views"]
         Augment["2. host_augment<br/>corruptions, stochastic crops, CPU Pillow RA/TA"]
         Preprocess --> Augment
     end
 
-    subgraph Device["DeviceStage: justdata.vision.device (pure JAX)"]
+    subgraph Device["DeviceStage: xylax.vision.device (pure JAX)"]
         Scale["1. ScaleUint8ToFloat32"]
         Photometric["2. Photometrics"]
         Normalize["3. NormalizeImage, optional PermuteNHWCToNCHW"]
@@ -90,7 +89,7 @@ flowchart TD
   `panoptic_mask`, `annotation_valid_mask`, and `segments`. When a source reports `record_keys()`, `load()` checks them
   against the required inputs (`image` or `path`, plus `label` for classification unless `labeled=False`, and
   `panoptic_mask` and `segments` for panoptic) before spawning workers and raises `ValueError` suggesting
-  `justdata.sources.project(source, columns=...)` when one is missing.
+  `xylax.sources.project(source, columns=...)` when one is missing.
 - **`host_preprocess`:** decode with header guards (256 MiB encoded file, 32,768 px per side, 64,000,000 decoded
   pixels), PNG IHDR mask checks, and RGB `uint8` conversion, followed by every deterministic view: `EvalViewConfig`
   views, eval crops, non-stochastic `crop_type` crops, and eval-mode dense geometry plus compact `int16`
@@ -112,7 +111,7 @@ flowchart TD
 ### Permanent host CPU Pillow RA/TA backend
 
 `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` run permanently on **host CPU Pillow** inside Grain workers
-(`justdata.vision.host.auto_augment`, compiled into `HostStage.augment`). Empirical GPU and TPU benchmarks showed that
+(`xylax.vision.host.auto_augment`, compiled into `HostStage.augment`). Empirical GPU and TPU benchmarks showed that
 unconditional 4-family pure-JAX RA/TA exceeded the 3% end-to-end step-time gate on Tesla T4 and degraded TPU v5e1
 throughput, whereas CPU Pillow RA/TA executes in parallel Grain workers at ~0% accelerator step overhead and ~3× v1.7.0
 input throughput.
@@ -135,8 +134,8 @@ Non-recorded segmentation emits the paired `mask` (no `geometry` or `targets`). 
 `geometry`, `photometric`, `color_jitter`, `keep_original_mask=True`, and `augment_type="color_jitter"`:
 
 ```python
-import justdata.vision
-from justdata.vision import RandAugmentConfig, VisionSegmentationSpec
+import xylax.vision
+from xylax.vision import RandAugmentConfig, VisionSegmentationSpec
 
 paired_spec = VisionSegmentationSpec(
     recorded_geometry=False,
@@ -152,7 +151,7 @@ paired_spec = VisionSegmentationSpec(
 ### Classification crops, `EvalViewConfig`, and caching
 
 - All 7 `crop_type` modes (`none`, `random_resized`, `random_resized_hvflip`, `random_pad`, `random_hflip`,
-  `resize_random_hflip`, `random_rot90_hflip`) live in `justdata.vision.host.crops` with record-addressed `PCG64` RNG.
+  `resize_random_hflip`, `random_rot90_hflip`) live in `xylax.vision.host.crops` with record-addressed `PCG64` RNG.
 - `EvalViewConfig(mode="center_crop"|"resize_crop"|"multi_crop", resize_size=None, num_crops=1, include_flip=False, interpolation="bilinear")`
   inherits target `image_size` from `VisionClassificationSpec.image_size` (using `resize_size` when set else
   `val_resize_size`, where `"auto"` — or `None` under `mode="resize_crop"` — resolves to `int(image_size / 0.875)`).
@@ -172,7 +171,7 @@ paired_spec = VisionSegmentationSpec(
 mode when `augment_type="color_jitter"` (the `imagenet_resnet` preset uses
 `brightness=contrast=saturation=0.4, hue=0.1`). Setting `color_jitter` with any other `augment_type` raises `ValueError`
 instead of being ignored. Normalization uses `normalization_params=(mean, std)` in `[0, 1]` units; `IMAGENET_MEAN`,
-`IMAGENET_STD`, and `IMAGENET_NORM` (the `(mean, std)` pair) are exported from `justdata.vision`, and
+`IMAGENET_STD`, and `IMAGENET_NORM` (the `(mean, std)` pair) are exported from `xylax.vision`, and
 `normalization_mode="per_image"` standardizes each image instead.
 
 To look at augmentations, set `normalize_image=False` and `permute_image=False` so device outputs stay `[0, 1]` NHWC
@@ -189,10 +188,10 @@ ______________________________________________________________________
 
 ## 4. How to choose a preset
 
-Import `justdata.vision` to register all **20 built-in vision presets** and **5 explicit exact-key aliases**
+Import `xylax.vision` to register all **20 built-in vision presets** and **5 explicit exact-key aliases**
 (`cifar10 -> cifar`, `imagenet -> _default`, `imagenette -> _default`, `stanford_dogs -> _default`,
 `zenodo -> _default`). Customize any preset with `Spec.from_preset(...).replace(...)` and record `spec.preset_hash()`
-(`justdata.preset.v2:` SHA-256) in experiment metadata:
+(`xylax.preset.v1:` SHA-256) in experiment metadata:
 
 | Use case                                   | Preset & Spec Class                                                                                                  |
 | :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
@@ -207,7 +206,7 @@ Import `justdata.vision` to register all **20 built-in vision presets** and **5 
 | Recorded semantic segmentation             | `VisionSegmentationSpec.from_preset("segmentation_a2")` (`a3` lighter, `a1` large scale jitter).                     |
 | Recorded panoptic segmentation             | `VisionPanopticSpec` built from a `segmentation_a*` geometry ([§15](#15-generic-segmentation-augmentation-presets)). |
 
-Two preset families need specializing before `compile()` or `justdata.load()`:
+Two preset families need specializing before `compile()` or `xylax.load()`:
 
 - **Classification label count:** `VisionClassificationSpec.compile()` raises `ValueError` when `num_classes` is `None`
   and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. Every CIFAR
@@ -228,13 +227,13 @@ ______________________________________________________________________
 example to extract embeddings with a pretrained model or to make pseudo-labels:
 
 ```python
-import justdata
-from justdata.core.specs import LoaderOptions
-from justdata.sources import from_folder
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_folder
+from xylax.vision.specs import VisionClassificationSpec
 
 spec = VisionClassificationSpec.from_preset("imagenet_resnet").replace(labeled=False)
-bundle = justdata.load(
+bundle = xylax.load(
     from_folder("images/", layout="unlabeled"),
     spec,
     loader_options=LoaderOptions(
@@ -258,25 +257,25 @@ train-mode image augmentation still apply. Mixup and CutMix mix images through t
 
 ## 5. WILDS source loading
 
-Install `justdata[vision,wilds]` and import `justdata.vision`. WILDS sources (`wilds:`) construct their path and
-metadata tables strictly in the **main process** (`justdata.vision.host.sources.wilds`) so spawned Grain workers never
-import `torch` or `wilds`. A dataset exposing on-disk image paths raises `FileNotFoundError` for a missing image file
-and `ValueError` for a missing `metadata_array` or required `y_array`; only datasets exposing no on-disk paths are
-decoded into in-memory `uint8` arrays:
+Install `xylax[vision,wilds]` and import `xylax.vision`. WILDS sources (`wilds:`) construct their path and metadata
+tables strictly in the **main process** (`xylax.vision.host.sources.wilds`) so spawned Grain workers never import
+`torch` or `wilds`. A dataset exposing on-disk image paths raises `FileNotFoundError` for a missing image file and
+`ValueError` for a missing `metadata_array` or required `y_array`; only datasets exposing no on-disk paths are decoded
+into in-memory `uint8` arrays:
 
 ```python
 from pathlib import Path
 
-import justdata
-import justdata.vision
-from justdata.core import CachePolicy, LoaderOptions
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.vision
+from xylax.core import CachePolicy, LoaderOptions
+from xylax.vision import VisionClassificationSpec
 
-local_ssd = Path("/local_ssd/justdata")
+local_ssd = Path("/local_ssd/xylax")
 wilds_ds = "wilds:fmow?split_scheme=time_after_2016&download=true"
 spec = VisionClassificationSpec.from_preset("wilds:fmow").replace(num_classes=62)
 
-bundle = justdata.load(
+bundle = xylax.load(
     wilds_ds,
     spec,
     split="train",
@@ -312,9 +311,9 @@ Inspect string `wilds_source` fields on host via `bundle.iter_host(metadata_mode
 
 ### Other source URIs and extras
 
-Import `justdata.vision` to register the `zenodo:` and `wilds:` catalogs along with the modality-neutral `hf:` and
-`tfds:` catalogs from `justdata.sources` (shared with `justdata.acoustic`). URI strings require `split=...`. Install the
-extras listed for each prefix:
+Import `xylax.vision` to register the `zenodo:` and `wilds:` catalogs along with the modality-neutral `hf:` and `tfds:`
+catalogs from `xylax.sources` (shared with `xylax.acoustic`). URI strings require `split=...`. Install the extras listed
+for each prefix:
 
 | URI                                 | Extras                         | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | :---------------------------------- | :----------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -323,27 +322,27 @@ extras listed for each prefix:
 | `wilds:<dataset>[?option=...]`      | `[vision,wilds]`               | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Catalog URIs never rename columns. When a dataset's columns differ from the spec's input keys, build the source in
-Python and pass it to `justdata.load` with `split=None`. For example, CIFAR-10 on the Hugging Face Hub names its image
+Python and pass it to `xylax.load` with `split=None`. For example, CIFAR-10 on the Hugging Face Hub names its image
 column `img`:
 
 ```python
-import justdata
-import justdata.sources
-import justdata.vision  # noqa: F401
-from justdata.core import LoaderOptions
-from justdata.vision import VisionClassificationSpec
+import xylax
+import xylax.sources
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.vision import VisionClassificationSpec
 
-cifar_test = justdata.sources.from_hf(
+cifar_test = xylax.sources.from_hf(
     "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
-bundle = justdata.load(
+bundle = xylax.load(
     cifar_test,
     VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10),
     loader_options=LoaderOptions(global_batch_size=256, mode="eval"),
 )
 ```
 
-`justdata.sources.project(source, columns={...})` renames columns on any existing `RecordSource`, and `from_folder`,
+`xylax.sources.project(source, columns={...})` renames columns on any existing `RecordSource`, and `from_folder`,
 `from_manifest`, `from_records`, `from_columns`, `from_arrow_table`, `from_arrow`, `from_tfds`, and `wrap` build sources
 from local folders, CSV/TSV/JSONL manifests, in-memory data, Arrow IPC shards, prepared TFDS splits, or any indexable
 object (see [docs/sources.md](sources.md)). Sources emit undecoded payloads (paths, bytes, or `{bytes, path}` mappings);
@@ -354,9 +353,9 @@ specs decode `mask` with `mask_dtype="auto"` (8-/16-bit grayscale PNG following 
 `mask_dtype="panoptic"` (COCO RGB/RGBA PNG as `R + 256*G + 65536*B`, or grayscale ids, into `int64`).
 
 For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/`, `wilds/`, `zenodo/`, and `tfds/`
-(default `~/.cache/justdata`).
+(default `~/.cache/xylax`).
 
-**Untrusted-media and Zenodo security bounds:** Shared `justdata.vision.host.decode` enforces the **256 MiB encoded file
+**Untrusted-media and Zenodo security bounds:** Shared `xylax.vision.host.decode` enforces the **256 MiB encoded file
 cap, 32,768 px per-dimension limit, and 64,000,000-pixel decoded budget** on every image and mask the built-in specs
 decode, whatever the source. `hf:` and `from_hf` force `decode=False` on every media feature so raw bytes always pass
 through these guards, and `normalize_rgb_array` raises `ValueError` on materialized non-`uint8` images containing
@@ -415,10 +414,10 @@ ______________________________________________________________________
 ## 9. Golden compatibility and contract tests
 
 - `tests/test_golden_poisson.py` provides **3 golden tests** comparing pure-NumPy `np.float64`
-  `justdata.vision.host.poisson.seamless_clone` against pinned `opencv-python-headless==5.0.0.93`
+  `xylax.vision.host.poisson.seamless_clone` against pinned `opencv-python-headless==5.0.0.93`
   `cv2.seamlessClone(NORMAL_CLONE)` (part of the 26-test golden suite in [docs/golden_tests.md](golden_tests.md)).
 - `tests/test_vision_preset_contracts.py` pins the `spec.preset_hash()` of all 20 built-in vision presets and validates
-  the 16 classification/SSL presets and 5 aliases (`justdata.preset.v2:` hex format, distinctness, round-trip hash
+  the 16 classification/SSL presets and 5 aliases (`xylax.preset.v1:` hex format, distinctness, round-trip hash
   stability, normalization, and deterministic eval contracts). The behavior of the 4 dense segmentation presets
   (`kitti_road`, `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
   `tests/test_segmentation_presets.py`.
@@ -429,12 +428,12 @@ ______________________________________________________________________
 
 ## 10. Versioned image corruptions
 
-All 19 decoded-image corruptions live in `justdata.vision.host.corruptions` (NumPy, OpenCV, Pillow) and bump their
+All 19 decoded-image corruptions live in `xylax.vision.host.corruptions` (NumPy, OpenCV, Pillow) and bump their
 registered descriptor version to **`2.0.0`** in v2.0. `get_corruption_descriptor(name, version)` returns an immutable
 plain-Python `CorruptionDescriptor`; `list_corruption_descriptors()` lists all descriptors in stable order.
 
 ```python
-from justdata.vision.host.corruptions import apply_corruption
+from xylax.vision.host.corruptions import apply_corruption
 
 shifted = apply_corruption(
     decoded_rgb_uint8,
@@ -457,7 +456,7 @@ shifted = apply_corruption(
 
 ![Standard and Mini-C image corruptions of one harbour photo at severities 1 to 5](assets/vision-corruptions.jpg)
 
-`justdata.vision.minic.create_minic_datasets` (also dispatched via `justdata.create_corruption_datasets("vision", ...)`)
+`xylax.vision.minic.create_minic_datasets` (also dispatched via `xylax.create_corruption_datasets("vision", ...)`)
 returns a `PipelineBundle` for a single string or `list[PipelineBundle]` for a sequence. It prepends the corruption to
 `HostStage.augment`, so the corruption runs after `host_preprocess` (decode plus any deterministic view: eval
 resize/center crop, `EvalViewConfig` views, non-stochastic `crop_type` crops, or eval-mode dense geometry) and before
@@ -468,14 +467,14 @@ not the original image. Each bundle records `corruption`, `corruption_version`, 
 `"host_preprocessed"`, and an explicit `"host_ready"` or `"device_frontend"` raises `ValueError`:
 
 ```python
-import justdata.sources
-import justdata.vision
-from justdata.core import LoaderOptions
-from justdata.vision import VisionClassificationSpec
-from justdata.vision.minic import create_minic_datasets
+import xylax.sources
+import xylax.vision
+from xylax.core import LoaderOptions
+from xylax.vision import VisionClassificationSpec
+from xylax.vision.minic import create_minic_datasets
 
 spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
-cifar_test = justdata.sources.from_hf(
+cifar_test = xylax.sources.from_hf(
     "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
 bundles = create_minic_datasets(
@@ -494,7 +493,7 @@ integers match severity rows, intermediate values interpolate via `linear`, `log
 `resolve_parameters(name, version, strength)` returns the float32-rounded parameters without rendering:
 
 ```python
-from justdata.vision.host.corruptions import Horizon, apply_corruption_at
+from xylax.vision.host.corruptions import Horizon, apply_corruption_at
 
 result = apply_corruption_at(
     frame_uint8,
@@ -567,11 +566,11 @@ rejects simultaneous `photometric` and `color_jitter`, and forbids all RA/TA (`a
 ```python
 import numpy as np
 
-import justdata
-import justdata.vision
-from justdata.core import LoaderOptions
-from justdata.vision import DenseGeometryConfig, VisionSegmentationSpec
-from justdata.vision.host.geometry import (
+import xylax
+import xylax.vision
+from xylax.core import LoaderOptions
+from xylax.vision import DenseGeometryConfig, VisionSegmentationSpec
+from xylax.vision.host.geometry import (
     read_original_mask,
     restore_dense_predictions,
 )
@@ -604,7 +603,7 @@ spec = VisionSegmentationSpec(
   upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (when `None`, falls back to
   `geometry.eval_canvas` before defaulting to the patch-aligned square derived from `eval_long_side`; pass an explicit
   patch-aligned `(H, W)` rectangle such as `(576, 1024)` for 16:9 frames). For mixed-aspect evaluation sets, call
-  `justdata.vision.load_bucketed_eval(source, spec, *, split=None, loader_options, buckets, data_dir=None, topology=None)`.
+  `xylax.vision.load_bucketed_eval(source, spec, *, split=None, loader_options, buckets, data_dir=None, topology=None)`.
   It partitions records into $K \le 6$ fixed-canvas bundles without decoding pixels and returns
   `list[tuple[tuple[int, int], PipelineBundle]]` in caller bucket order. Iterate those bundles in lockstep across hosts;
   empty buckets are omitted consistently on every host. It requires:
@@ -624,14 +623,14 @@ spec = VisionSegmentationSpec(
   `overflow_policy="exclude_supervision"`; `padding_mask` marks real batch rows.
 - **Original ground-truth mask lookup:** Static batched evaluation omits variable-shape `original_mask`. Retrieve
   original-resolution ground truth on host via
-  `justdata.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
-  `key="panoptic_mask"`), which reads `source[index][key]` from any `RecordSource` (`AdmittedInventory`,
-  `justdata.sources` builders, `ConcatRecordSource`, `hf:`, or custom) and returns a 2-D `[H, W]` array.
-  `"panoptic_mask"` decodes through `decode_panoptic_mask_payload` (8-bit RGB/RGBA PNGs or `uint8[H, W, 3|4]` arrays as
-  `R + 256*G + 65536*B`, 8-/16-bit grayscale PNGs or integer arrays as ids, all `int64`); every other key decodes
-  through `decode_mask_payload(dtype="auto")` (PNG bytes, paths, and `{bytes, path}` payloads as 8-/16-bit grayscale
-  PNGs, or materialized integer `[H, W]` / `[H, W, 1]` arrays). Alternatively, use `iter_host` at `global_batch_size=1`
-  with `keep_original_mask=True`.
+  `xylax.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
+  `key="panoptic_mask"`), which reads `source[index][key]` from any `RecordSource` (`AdmittedInventory`, `xylax.sources`
+  builders, `ConcatRecordSource`, `hf:`, or custom) and returns a 2-D `[H, W]` array. `"panoptic_mask"` decodes through
+  `decode_panoptic_mask_payload` (8-bit RGB/RGBA PNGs or `uint8[H, W, 3|4]` arrays as `R + 256*G + 65536*B`, 8-/16-bit
+  grayscale PNGs or integer arrays as ids, all `int64`); every other key decodes through
+  `decode_mask_payload(dtype="auto")` (PNG bytes, paths, and `{bytes, path}` payloads as 8-/16-bit grayscale PNGs, or
+  materialized integer `[H, W]` / `[H, W, 1]` arrays). Alternatively, use `iter_host` at `global_batch_size=1` with
+  `keep_original_mask=True`.
 
 ### Numeric records and replay
 
@@ -650,7 +649,7 @@ carry any other value:
 | `alignment`           | `1` (half-pixel centers)                                                      |
 | `image_pad_mode`      | `0` = `"CONSTANT"`, `1` = `"REFLECT"`, `2` = `"SYMMETRIC"` (never renumbered) |
 
-Direct host helpers in `justdata.vision.host.geometry`:
+Direct host helpers in `xylax.vision.host.geometry`:
 
 - `sample_dense_geometry(original_size, config, *, is_training, seed=None, rng=None, eval_canvas=None)`
 - `center_dense_crop(record, center, *, offset=(0, 0))` (object-centric crop repositioning on training records)
@@ -658,27 +657,27 @@ Direct host helpers in `justdata.vision.host.geometry`:
   paired integer/boolean HW maps without an RNG)
 - `decode_mask_png(contents, *, dtype="auto")` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
   Pillow decode and returns a 2-D `[H, W]` mask; `"auto"` follows the IHDR bit depth, `"uint8"` / `"uint16"` require it;
-  rejects palette, RGB, and JPEG masks); `justdata.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also
+  rejects palette, RGB, and JPEG masks); `xylax.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also
   accepts paths, `{bytes, path}` mappings, grayscale PIL images, and integer arrays, always returning 2-D `[H, W]`, with
   `MaskDecodeMode` `"uint8"`, `"uint16"`, `"auto"`, or `"panoptic"` (`int64` panoptic ids)
 - `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype="auto", seeds=None, eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
   (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes then
   applies dense geometry) and
-  `justdata.vision.pipelines.load_dense_from_files(..., mask_dtype="auto", allow_symlinks=False) -> PipelineBundle`
+  `xylax.vision.pipelines.load_dense_from_files(..., mask_dtype="auto", allow_symlinks=False) -> PipelineBundle`
   (wrapped bundle builder). Both reject symlinked image or mask files unless `allow_symlinks=True`.
 
 ### Semantic class-mask targets (compact `int16` transport)
 
-When `emit_semantic_targets=True`, host workers run `justdata.vision.host.semantic_targets.semantic_map_to_targets` and
+When `emit_semantic_targets=True`, host workers run `xylax.vision.host.semantic_targets.semantic_map_to_targets` and
 emit 1D target metadata (`class_ids`, `class_indices`, `target_valid_mask`, `num_targets`, `supervision_valid`) plus a
 compact 2D **`target_index_map: int16[H, W]`** (sparse `class_values` slot indices `0..len(class_values)-1`, `-1` for
-void/ignore). At the **end** of `DeviceStage`, `ExpandTargetIndexMapOp` (`justdata.vision.device.targets`) expands
+void/ignore). At the **end** of `DeviceStage`, `ExpandTargetIndexMapOp` (`xylax.vision.device.targets`) expands
 `target_index_map` into 4D boolean `targets["masks"]` (`[B, T, H, W]`) while retaining `target_index_map` for
 index-aware losses.
 
 ### Original-coordinate scoring
 
-`justdata.vision.host.geometry.restore_dense_scores(scores, record, *, from_model_input=False)` and
+`xylax.vision.host.geometry.restore_dense_scores(scores, record, *, from_model_input=False)` and
 `restore_dense_predictions(logits, record, *, from_model_input=False)` run on the main host process using OpenCV
 `cv2.INTER_LINEAR` (`half_pixel_centers=True`, matching v1.7 TF eager bilinear within `atol <= 1e-4`): by default
 (`from_model_input=False`), they first bilinearly resize `scores` to `model_input_size` (skipped when
@@ -687,7 +686,7 @@ index-aware losses.
 raise `ValueError` for training records, flipped views, pre-padded views, or any `crop_box` other than
 `[0, 0, *resized_size]`. Transfer compact patch-grid logits D2H (up to `256×` smaller than canvas resolution at
 `patch_size=16`) to avoid XLA recompilations. When static-shape device canvas upsampling is desired inside JIT, call
-`justdata.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
+`xylax.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
 
 ______________________________________________________________________
 
@@ -700,23 +699,23 @@ Source samples provide `image`, `panoptic_mask` (`int64` HW; `decode_panoptic_rg
 (`bool`), and `valid_mask` (`bool`); other dtypes raise `ValueError`. Batched `segments` keep only segments visible in
 the view, padded to `max_segments`, and add recomputed `area` (`int32 [B, S]`) and `bbox` (`int32 [B, S, 4]`).
 
-- Host workers run `justdata.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values`
-  order then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
+- Host workers run `xylax.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values` order
+  then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
   `("error", "exclude_supervision", "merge_by_category")`, and tracking `num_overflow_things`) and ship compact
   `int16[H, W]` `target_index_map` (contiguously packed `0..count-1`, `-1` for void) over IPC/PCIe — cutting mask
   transport volume by `(T / 2)×` (32×–64× for `max_targets=64..128`).
 - `ExpandTargetIndexMapOp` expands `target_index_map` to `targets["masks"]` (`bool [B, max_targets, H, W]`) at the end
   of `DeviceStage`.
 - Direct host helpers `sample_panoptic_geometry`, `replay_panoptic_geometry`, `panoptic_map_to_targets`, and
-  `panoptic_map_to_semantic` live in `justdata.vision.host.geometry` and `justdata.vision.host.panoptic_targets`.
+  `panoptic_map_to_semantic` live in `xylax.vision.host.geometry` and `xylax.vision.host.panoptic_targets`.
 
 ______________________________________________________________________
 
 ## 14. Loading local LaRS archives
 
 [`examples/vision/lars_local_inventory.py`](../examples/vision/lars_local_inventory.py) admits one LaRS v1.0.0 split
-into an Arrow IPC v2 snapshot (`justdata.inventory.v2`), writes `metadata.jsonl`, `source.json`, and
-`executed_config.json`, and inspects the first `PipelineBundle` batch:
+into an Arrow IPC snapshot (`xylax.inventory.v1`), writes `metadata.jsonl`, `source.json`, and `executed_config.json`,
+and inspects the first `PipelineBundle` batch:
 
 ```bash
 uv run python examples/vision/lars_local_inventory.py \
@@ -736,10 +735,10 @@ Inspect admitted records directly (remember `AdmittedInventory` implements `Reco
 
 ```python
 from pathlib import Path
-import justdata
+import xylax
 
-semantic = justdata.open_inventory(Path("/tmp/lars-val-semantic") / "snapshot")
-panoptic = justdata.open_inventory(Path("/tmp/lars-val-panoptic") / "snapshot")
+semantic = xylax.open_inventory(Path("/tmp/lars-val-semantic") / "snapshot")
+panoptic = xylax.open_inventory(Path("/tmp/lars-val-panoptic") / "snapshot")
 with semantic, panoptic:
     semantic_row = semantic[0]
     panoptic_row = panoptic[0]
@@ -795,8 +794,8 @@ outside the original image are black):
 Specialize a preset for semantic or panoptic tasks with `.replace(...)`:
 
 ```python
-import justdata.vision
-from justdata.vision import (
+import xylax.vision
+from xylax.vision import (
     PanopticGeometryConfig,
     VisionPanopticSpec,
     VisionSegmentationSpec,
@@ -830,19 +829,19 @@ ______________________________________________________________________
 
 ## 16. Compositing annotated instances
 
-`justdata.vision.host.compositing.composite_instances` (version `2.1.0`, pure NumPy + Pillow with deterministic `PCG64`
+`xylax.vision.host.compositing.composite_instances` (version `2.1.0`, pure NumPy + Pillow with deterministic `PCG64`
 seeds) pastes annotated object crops — or depth-matched null background pastes (`class_id=None`) — into a frame and
 updates dense class and instance maps offline:
 
 ```python
-from justdata.vision.host.colorspace import estimate_illuminant
-from justdata.vision.host.compositing import (
+from xylax.vision.host.colorspace import estimate_illuminant
+from xylax.vision.host.compositing import (
     BlendingRule,
     Instance,
     PlacementRule,
     composite_instances,
 )
-from justdata.vision.host.horizon import Horizon
+from xylax.vision.host.horizon import Horizon
 
 boat = Instance(
     image=crop_rgb_uint8,  # [h, w, 3] uint8; bottom row is the waterline
@@ -883,5 +882,5 @@ result = composite_instances(
 - **Depth-matched null pastes (`class_id=None`):** Sample non-overlapping background windows within
   `null_source_max_shift` paste heights (default `0.5`) of the destination depth, enforcing alpha-weighted
   `max_outside_allowed_share` and strict `valid` coverage.
-- **Standalone Poisson cloning:** `justdata.vision.host.poisson.seamless_clone` implements pure-NumPy `np.float64` FFT
+- **Standalone Poisson cloning:** `xylax.vision.host.poisson.seamless_clone` implements pure-NumPy `np.float64` FFT
   DST-I cloning matching OpenCV's `seamlessClone(NORMAL_CLONE)` (verified by `tests/test_golden_poisson.py`).

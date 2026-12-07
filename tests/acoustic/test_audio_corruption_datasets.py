@@ -6,29 +6,29 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import (
+from loader_harness import InMemoryRecordSource
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import (
     CorruptedAudioSpec,
     CorruptedSpectrogramSpec,
     create_audio_corruption_datasets,
     register_audio_corruption,
 )
-from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
-from justdata.core.cache import CacheError, CachePolicy
-from justdata.core.engine import HostWorkerError
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.protocols import ArraySpec, BatchSchema, get_source_provenance
-from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
-from justdata.core.specs import (
+from xylax.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.engine import HostWorkerError
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.protocols import ArraySpec, BatchSchema, get_source_provenance
+from xylax.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
+from xylax.core.specs import (
     HostStage,
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
     TopologySpec,
 )
-from justdata.corruptions import create_corruption_datasets
-from justdata.jax.stages import DeviceStage
-from loader_harness import InMemoryRecordSource
+from xylax.corruptions import create_corruption_datasets
+from xylax.jax.stages import DeviceStage
 
 _ECHO_SAMPLE_RATE = "test_echo_sample_rate"
 

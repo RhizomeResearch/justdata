@@ -10,10 +10,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
 
 
 def _nested_metadata_source() -> InMemoryRecordSource:

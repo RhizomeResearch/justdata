@@ -7,7 +7,7 @@ from augmentation_harness import (
     assert_host_transform_different_rng_changes_output,
     assert_host_transform_same_rng_same_output,
 )
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AdditiveNoiseConfig,
     AudioPreprocessConfig,
     AudioPreset,
@@ -23,7 +23,7 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     SpeedPerturbConfig,
 )
-from justdata.acoustic.host.waveform_augment import (
+from xylax.acoustic.host.waveform_augment import (
     AdditiveNoise,
     CodecSimulation,
     DynamicRangeCompression,
@@ -47,7 +47,7 @@ from justdata.acoustic.host.waveform_augment import (
     speed_perturb,
     time_shift,
 )
-from justdata.acoustic.schema import METADATA, SAMPLE_RATE, WAVEFORM
+from xylax.acoustic.schema import METADATA, SAMPLE_RATE, WAVEFORM
 
 
 def _waveform(length: int = 2048) -> np.ndarray:

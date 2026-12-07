@@ -1,6 +1,6 @@
 import numpy as np
 
-from justdata.acoustic.host.channel import (
+from xylax.acoustic.host.channel import (
     ChannelSelectTransform,
     first,
     index,
@@ -9,7 +9,7 @@ from justdata.acoustic.host.channel import (
     mono_mix,
     mono_right,
 )
-from justdata.acoustic.host.preprocessing import remove_dc_offset
+from xylax.acoustic.host.preprocessing import remove_dc_offset
 
 
 def test_channel_mono_mean_matches_manual_mean():

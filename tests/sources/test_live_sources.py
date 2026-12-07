@@ -24,7 +24,9 @@ from xylax.vision.specs import VisionClassificationSpec
 pytestmark = pytest.mark.live_sources
 
 TIMEOUT_SECONDS = 120
-MAX_CACHE_BYTES = 256 * 1024**2
+# `datasets` fetches and converts every split of a Hub dataset even for split="test[:16]":
+# CIFAR-10 alone needs ~268 MiB (137 MiB of Parquet plus its Arrow copy).
+MAX_CACHE_BYTES = 384 * 1024**2
 
 
 def _on_timeout(signum: int, frame: Any) -> None:
@@ -32,7 +34,10 @@ def _on_timeout(signum: int, frame: Any) -> None:
 
 
 def _tree_bytes(root: Path) -> int:
-    return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+    # Hub snapshots are symlinks into blobs/; following them counts every download twice.
+    return sum(
+        p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()
+    )
 
 
 @pytest.fixture(scope="session")

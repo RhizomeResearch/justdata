@@ -706,7 +706,8 @@ flowchart TD
   an opt-in Zenodo URI; no live TFDS) run only in a manual/weekly `allow_failure: true` job installing
   `[vision,acoustic,hf]`, triaging upstream drift separately from library/decoder regressions. They stay bounded: each
   test reads `<= 16` examples per dataset (the Zenodo smoke still downloads its whole archive), runs under a `120 s`
-  timeout, and fails if its temporary cache, Hugging Face Hub files included, grows past `256 MiB`.
+  timeout, and fails if its temporary cache, Hugging Face Hub files included, grows past `384 MiB`. The cap is set by
+  CIFAR-10: `datasets` downloads and converts every split even for `test[:16]`, about `268 MiB`.
 
 ## Alternatives Considered
 
@@ -826,7 +827,7 @@ flowchart TD
 | Row-oriented TFDS metadata reads & `array-record` Windows support                               | Explicit `metadata_columns` on `from_tfds` performs `O(N)` protobuf reads; `array-record` has no Windows wheels.                                                                                       | Default `from_tfds` to identity-only metadata; recommend Arrow staging for repeated filtering; gate `array-record` to `sys_platform != 'win32'` and fail at construction with `ImportError` when it is missing. |
 | TensorFlow in the main process for TFDS `Audio` datasets                                        | `[tfds-audio]` adds a large dependency; opening an `Audio` dataset imports TensorFlow once (seconds, ~0.5 GiB RSS), and a GPU `tensorflow` build initialized elsewhere could claim accelerator memory. | Separate opt-in extra with CPU-only `tensorflow-cpu` on x86_64 Linux; no TensorFlow op runs; GPUs/TPUs hidden after opening (warning if TensorFlow was already initialized); workers stay TensorFlow-free.      |
 | Multi-million-row JSONL manifest startup speed                                                  | Streaming Python JSON parsing (~100k–300k rows/s) is slower than C++ CSV parsing on very large manifests.                                                                                              | Keep C++ Arrow CSV for CSV/TSV manifests and recommend CSV or Arrow IPC for multi-million-row datasets.                                                                                                         |
-| Upstream dataset drift in live smoke tests                                                      | External Hub/Zenodo outages or schema edits can break `-m live_sources`.                                                                                                                               | Keep `live-sources` non-gating (`allow_failure: true`, manual + weekly, `<= 256 MiB` disk cap) with drift-vs-bug triage.                                                                                        |
+| Upstream dataset drift in live smoke tests                                                      | External Hub/Zenodo outages or schema edits can break `-m live_sources`.                                                                                                                               | Keep `live-sources` non-gating (`allow_failure: true`, manual + weekly, `<= 384 MiB` disk cap) with drift-vs-bug triage.                                                                                        |
 
 ## Additional Resources
 

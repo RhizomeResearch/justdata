@@ -173,7 +173,7 @@ decoding.
   `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources` (`tests/conftest.py`
   sets a temporary `HF_HOME` before collection, because `huggingface_hub` reads it once at import;
   `tests/sources/test_live_sources.py` bounds each test with a 120 s `SIGALRM` plus socket default timeout, asserts
-  temporary-cache plus Hub-cache growth stays `<= 256 MiB`, fails if the Hub cache resolves outside the test `HF_HOME`,
-  and runs the Zenodo smoke only when `XYLAX_LIVE_ZENODO_URI` is set, with split `XYLAX_LIVE_ZENODO_SPLIT`, default
-  `val`)
+  temporary-cache plus Hub-cache growth stays `<= 384 MiB` (Hub snapshot symlinks not counted twice; CIFAR-10 uses ~268
+  MiB), fails if the Hub cache resolves outside the test `HF_HOME`, and runs the Zenodo smoke only when
+  `XYLAX_LIVE_ZENODO_URI` is set, with split `XYLAX_LIVE_ZENODO_SPLIT`, default `val`)
 - User guide: `docs/sources.md`.

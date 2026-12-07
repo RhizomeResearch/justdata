@@ -124,20 +124,6 @@ def normalize_record_index(index: Any, length: int, *, label: str = "source") ->
     return idx
 
 
-def file_stat_entry(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Return a canonical ``path``/``size``/``mtime_ns`` stat dict for source digests."""
-    path_str = os.fspath(path)
-    try:
-        st = Path(path_str).stat()
-    except OSError:
-        return {"path": path_str, "exists": False}
-    return {
-        "path": path_str,
-        "size": int(st.st_size),
-        "mtime_ns": int(st.st_mtime_ns),
-    }
-
-
 def stream_sha256_entries(header: Mapping[str, Any], entries: Iterable[Any]) -> str:
     """Hash ``header`` then each entry as length-prefixed canonical JSON in O(1) RAM."""
     hasher = hashlib.sha256()
@@ -214,7 +200,6 @@ def list_source_prefixes() -> tuple[str, ...]:
 
 __all__ = [
     "SourceLoader",
-    "file_stat_entry",
     "get_source_loader",
     "list_source_prefixes",
     "normalize_record_index",

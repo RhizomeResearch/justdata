@@ -21,7 +21,7 @@ from justdata.core.inventory import (
     open_inventory,
 )
 from justdata.core.metadata import MetadataSidecar, stable_int64_hash
-from justdata.core.protocols import ArraySpec
+from justdata.core.protocols import ArraySpec, get_source_provenance
 from justdata.core.replay import (
     REPLAY_SCHEMA_V2,
     ReplayError,
@@ -777,3 +777,47 @@ def test_replay_with_completed_deterministic_preprocess_cache(tmp_path: Path) ->
             np.asarray(res_b["global_record_index"]),
             np.asarray(exp_b["global_record_index"]),
         )
+
+
+@pytest.mark.parametrize("use_filter", [False, True])
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_load_replay_epoch_state_records_source_filter_and_backend_identity(
+    tmp_path: Path, use_filter: bool, use_cache: bool
+) -> None:
+    source = make_synthetic_record_source(num_examples=10)
+    spec = SyntheticV2Spec()
+    pre_filter = filter_by_metadata(device="a") if use_filter else None
+    cache = (
+        CachePolicy(
+            tmp_path / "cache",
+            cutpoint="host_ready",
+            max_bytes=1 << 20,
+            max_examples=16,
+        )
+        if use_cache
+        else None
+    )
+    opts = LoaderOptions(
+        global_batch_size=2, mode="eval", num_workers=0, drop_remainder=False
+    )
+
+    epoch = justdata.load_replay_epoch(
+        source,
+        spec,
+        loader_options=opts,
+        topology=TopologySpec(),
+        cache=cache,
+        pre_filter=pre_filter,
+    )
+
+    filter_digest, expected_examples = None, 10
+    if pre_filter is not None:
+        indices, filter_digest = pre_filter.select_with_digest(source)
+        expected_examples = len(indices)
+    assert epoch.state.source_digest == canonical_source_digest(
+        get_source_provenance(source).digest, filter_digest
+    )
+    assert dict(epoch.state.backend_versions) == collect_backend_versions(
+        dict(spec.backend_versions())
+    )
+    assert epoch.remaining_examples == expected_examples

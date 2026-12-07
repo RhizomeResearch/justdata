@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 import os
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -249,6 +249,59 @@ def _is_list_type(dtype: pa.DataType) -> bool:
     )
 
 
+CellReader = Callable[[pa.Array, int], Any]
+
+
+def _read_as_py(column: pa.Array, index: int) -> Any:
+    return column[index].as_py()
+
+
+def cell_reader(dtype: pa.DataType) -> CellReader:
+    """Return the ``arrow_cell_value`` reader for cells of ``dtype``.
+
+    Resolving it once per column skips the per-cell type dispatch; readers are
+    closures, so callers rebuild them per process instead of pickling them.
+    """
+    if pa.types.is_struct(dtype):
+        fields = [dtype.field(i) for i in range(dtype.num_fields)]
+        names = tuple(field.name for field in fields)
+        children = tuple(cell_reader(field.type) for field in fields)
+
+        def read_struct(column: pa.Array, index: int) -> Any:
+            if not column[index].is_valid:
+                return None
+            # flatten() applies the parent's offset, unlike field().
+            return {
+                name: read(child, index)
+                for name, read, child in zip(
+                    names, children, column.flatten(), strict=True
+                )
+            }
+
+        return read_struct
+    if _is_list_type(dtype):
+        inner_dims, leaf = _fixed_list_leaf(dtype.value_type)
+        if _is_numeric_type(leaf):
+            shape: tuple[int, ...] | None
+            if pa.types.is_fixed_size_list(dtype):
+                shape = (dtype.list_size, *inner_dims)
+            else:
+                shape = (-1, *inner_dims) if inner_dims else None
+
+            def read_numeric_list(column: pa.Array, index: int) -> Any:
+                scalar = column[index]
+                if not scalar.is_valid:
+                    return None
+                values = scalar.values
+                for _ in inner_dims:
+                    values = values.flatten()
+                array = values.to_numpy(zero_copy_only=False)
+                return array if shape is None else array.reshape(shape)
+
+            return read_numeric_list
+    return _read_as_py
+
+
 def arrow_cell_value(column: pa.Array, index: int) -> Any:
     """Extract one cell without boxing numeric list elements into Python objects.
 
@@ -258,27 +311,7 @@ def arrow_cell_value(column: pa.Array, index: int) -> Any:
     ``bytes``, and everything else (strings, string lists, scalars) its ``as_py()``
     value.
     """
-    scalar = column[index]
-    if not scalar.is_valid:
-        return None
-    dtype = column.type
-    if pa.types.is_struct(dtype):
-        # flatten() applies the parent's offset, unlike field().
-        return {
-            dtype.field(i).name: arrow_cell_value(child, index)
-            for i, child in enumerate(column.flatten())
-        }
-    if _is_list_type(dtype):
-        inner_dims, leaf = _fixed_list_leaf(dtype.value_type)
-        if _is_numeric_type(leaf):
-            values = scalar.values
-            for _ in inner_dims:
-                values = values.flatten()
-            array = values.to_numpy(zero_copy_only=False)
-            if pa.types.is_fixed_size_list(dtype):
-                return array.reshape((dtype.list_size, *inner_dims))
-            return array.reshape((-1, *inner_dims)) if inner_dims else array
-    return scalar.as_py()
+    return cell_reader(column.type)(column, index)
 
 
 def _is_scalar_metadata_type(dtype: pa.DataType) -> bool:
@@ -424,6 +457,9 @@ def metadata_batch_column(column: pa.Array, *, name: str) -> pa.Array:
     """Return ``column`` as streamed metadata, decoding opted-in binary as UTF-8."""
     if not _is_binary_type(column.type):
         return column
+    if pa.types.is_binary_view(column.type):
+        # binary_length has no binary_view kernel.
+        column = column.cast(pa.large_binary())
     lengths = pc.binary_length(column)
     longest = pc.max(lengths).as_py()
     if longest is not None and longest > MAX_METADATA_BINARY_BYTES:
@@ -500,6 +536,7 @@ __all__ = [
     "PathGuard",
     "RESERVED_METADATA_KEYS",
     "arrow_cell_value",
+    "cell_reader",
     "constant_string_column",
     "decode_metadata_binary",
     "example_id_column",

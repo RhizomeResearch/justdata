@@ -441,9 +441,6 @@ class TFDSRecordSource:
         state["_ds_pid"] = None
         return state
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-
     def _data_source(self) -> Any:
         pid = os.getpid()
         if self._ds is None or self._ds_pid != pid:

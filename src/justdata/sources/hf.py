@@ -91,6 +91,15 @@ def _basename(path: str | None) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+# Per-process lookup columns: (indices, example_id, media path, metadata columns).
+_ColumnCache = tuple[
+    pa.ChunkedArray | None,
+    pa.ChunkedArray | None,
+    pa.ChunkedArray | None,
+    tuple[pa.ChunkedArray, ...],
+]
+
+
 class HFRecordSource:
     """Random-access ``RecordSource`` over a Hugging Face ``datasets.Dataset``.
 
@@ -146,6 +155,15 @@ class HFRecordSource:
             label=f"from_hf source {dataset_name!r}",
         )
         self._has_example_id = _EXAMPLE_ID in names
+        # Built per process on first read: column wrappers cost more than a cell read,
+        # and pickling them would ship column data to every worker. `datasets`
+        # transforms return new Datasets rather than mutating this one's table/indices.
+        self._column_cache: _ColumnCache | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__.copy()
+        state["_column_cache"] = None
+        return state
 
     @property
     def dataset(self) -> Any:
@@ -161,31 +179,37 @@ class HFRecordSource:
         indices = self._dataset._indices
         return None if indices is None else indices.column(0)
 
-    def _physical(self, idx: int) -> int:
-        indices = self._indices()
-        return idx if indices is None else int(indices[idx].as_py())
+    def _cached_columns(self) -> _ColumnCache:
+        cache = self._column_cache
+        if cache is None:
+            table = self._table()
+            cache = self._column_cache = (
+                self._indices(),
+                table.column(_EXAMPLE_ID) if self._has_example_id else None,
+                None
+                if self._media_column is None
+                # struct_field folds parent nulls into the child: null media reads as None.
+                else pc.struct_field(table.column(self._media_column), "path"),
+                tuple(table.column(source) for _, source in self._metadata_pairs),
+            )
+        return cache
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
         return self._metadata_row(normalize_record_index(index, self._length))
 
     def _metadata_row(self, idx: int) -> dict[str, Any]:
-        row = self._physical(idx)
-        table = self._table()
-        raw_id = (
-            table.column(_EXAMPLE_ID)[row].as_py() if self._has_example_id else None
-        )
+        indices, ids, paths, columns = self._cached_columns()
+        row = idx if indices is None else int(indices[idx].as_py())
+        raw_id = None if ids is None else ids[row].as_py()
         meta: dict[str, Any] = {
             "dataset": self._dataset_name,
             "split": self._split,
             "example_id": example_id_value(idx, raw_id),
         }
-        if self._media_column is not None:
-            media = table.column(self._media_column)[row]
-            meta[_FILENAME] = _basename(
-                media["path"].as_py() if media.is_valid else None
-            )
-        for target, source in self._metadata_pairs:
-            meta[target] = metadata_cell_value(table.column(source), row, name=source)
+        if paths is not None:
+            meta[_FILENAME] = _basename(paths[row].as_py())
+        for (target, source), column in zip(self._metadata_pairs, columns, strict=True):
+            meta[target] = metadata_cell_value(column, row, name=source)
         return meta
 
     def __getitem__(self, index: int) -> dict[str, Any]:

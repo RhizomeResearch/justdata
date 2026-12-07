@@ -238,10 +238,16 @@ def _decode_soundfile(
                 handle.seek(start)
 
         chunk_frames = max(1, min(_CHUNK_FRAMES, max_samples // channels + 1))
+        # A known, budget-checked frame count is read in one call (one allocation, no
+        # concatenate copy); bounded chunks only cover headers that understate length.
+        read_frames = header_frames if remaining is None else remaining
+        if read_frames <= 0:
+            read_frames = chunk_frames
         chunks: list[np.ndarray] = []
         total_samples = 0
         while remaining is None or remaining > 0:
-            frames = chunk_frames if remaining is None else min(chunk_frames, remaining)
+            frames = read_frames if remaining is None else min(read_frames, remaining)
+            read_frames = chunk_frames
             chunk = handle.read(
                 frames=frames,
                 dtype="float32",

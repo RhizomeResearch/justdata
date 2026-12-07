@@ -553,7 +553,6 @@ def _imagefolder_records(
     class_to_label: Mapping[str, np.int64],
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    vocabulary = sorted(class_to_label)
     for split in splits:
         class_dirs = _split_class_dirs(root / split)
         unknown_classes = sorted(
@@ -578,17 +577,21 @@ def _imagefolder_records(
         scanned = from_folder(
             root,
             split=split,
-            layout="class_folders",
-            classes=vocabulary,
+            layout="unlabeled",
             extensions=sorted(_IMAGE_EXTENSIONS),
             dataset_name=dataset_name,
         )
         for index in range(len(scanned)):
             row = scanned[index]
+            meta = row["metadata"]
+            parts = meta["example_id"].split("/")
+            # As in v1.7 and torchvision's ImageFolder, files directly under a split
+            # directory belong to no class and are not records.
+            if len(parts) == 2:
+                continue
             path = str(row["path"])
             _validate_image_file(Path(path))
-            meta = row["metadata"]
-            label = np.int64(row["label"])
+            label = class_to_label[parts[1]]
             records.append(
                 {
                     "_path": path,
@@ -598,7 +601,7 @@ def _imagefolder_records(
                         "record_id": spec.record_id,
                         "archive": spec.filename,
                         "split": split,
-                        "class_name": meta["class_name"],
+                        "class_name": parts[1],
                         "class_index": label,
                         "filename": meta["filename"],
                         "path": path,

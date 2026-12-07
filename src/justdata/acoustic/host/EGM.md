@@ -30,7 +30,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[adapters.py:resolve_audio_window]` / `[adapters.py:audio_window_frames]`, `[adapters.py:slice_waveform_window]`,
     `[adapters.py:adapt_acoustic_sample]`, dataset helpers (`[adapters.py:acoustic_source_adapter]`,
     `[adapters.py:esc50_adapter]`, `[adapters.py:speech_commands_adapter]`, `[adapters.py:audioset_adapter]`), and
-    `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias `[adapters.py:NormalizeAcousticRecord]`).
+    `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias `[adapters.py:NormalizeAcousticRecord]`). It and
+    `PreprocessWaveformTransform` share `[adapters.py:_load_canonical_waveform]`, which applies `layout_hint` only to
+    in-memory arrays: decoded bytes/paths are already `[T, C]` and are never transposed.
 - **Bounded Decoding (`decoding.py`)**: `[decoding.py:MAX_DECODED_AUDIO_BYTES]` (`256 MiB`),
   `[decoding.py:MAX_DECODED_AUDIO_SAMPLES]` (`67_108_864`), `[decoding.py:SOUNDFILE_EXTENSIONS]`,
   `[decoding.py:AV_EXTENSIONS]`, the `[decoding.py:AudioWindow]` alias (`(start_seconds, end_seconds | None)`),
@@ -99,14 +101,15 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   imports anywhere in `src/justdata/acoustic/host/**`. Optional native audio dependencies (`soundfile`, `soxr`, `av`)
   are imported strictly lazily inside decode/resample calls.
 - **256 MiB Decoded Audio Budget**: `AudioDecoder` enforces `MAX_DECODED_AUDIO_SAMPLES = 67_108_864` (256 MiB of
-  `float32`) by inspecting container headers first and reading in bounded chunks (`65_536` frames) before allocating the
-  concatenated waveform. Whole-file header checks compare `frames * channels` in `[decoding.py:_decode_soundfile]` (when
-  `frames > 0`) and estimate `int(duration * time_base * sample_rate) * channels` in `[decoding.py:_decode_av]` (when
-  the stream exposes a duration, a time base, a positive rate, and a channel count). A `max_samples` argument may only
-  lower this budget: values above it, non-positive values, and non-integers raise `ValueError`. `decode_window` checks
-  only the requested window against the budget (seeking with `soundfile`, or seeking the selected PyAV stream and
-  discarding at most `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, _MIN_PREROLL_DISCARD_SAMPLES))` pre-roll samples,
-  where `[decoding.py:_MIN_PREROLL_DISCARD_SAMPLES]` is `2_000_000`); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)`
+  `float32`) by inspecting container headers first; `[decoding.py:_decode_soundfile]` reads a budget-checked header
+  frame count (or window) in one call and falls back to bounded chunks (`65_536` frames) only past it. Whole-file header
+  checks compare `frames * channels` in `[decoding.py:_decode_soundfile]` (when `frames > 0`) and estimate
+  `int(duration * time_base * sample_rate) * channels` in `[decoding.py:_decode_av]` (when the stream exposes a
+  duration, a time base, a positive rate, and a channel count). A `max_samples` argument may only lower this budget:
+  values above it, non-positive values, and non-integers raise `ValueError`. `decode_window` checks only the requested
+  window against the budget (seeking with `soundfile`, or seeking the selected PyAV stream and discarding at most
+  `min(MAX_DECODED_AUDIO_SAMPLES, max(max_samples, _MIN_PREROLL_DISCARD_SAMPLES))` pre-roll samples, where
+  `[decoding.py:_MIN_PREROLL_DISCARD_SAMPLES]` is `2_000_000`); in-memory arrays (HF arrays, TFDS PCM, `wrap(...)`
   output) are checked whole against the resolved `max_samples` budget before windowing, since they are converted to
   `float32` in full; windows are validated once (non-negative finite seconds, `end > start`; a `0`/`None` start means
   `0.0` and a `0`/`None` end means the clip end, because float manifest columns encode a missing end as `0.0`) and never
@@ -146,8 +149,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 - `AudioDecoder.decode_file`, `AudioDecoder.decode_window`, `AudioDecoder.decode_payload`, `decode_audio_file`,
   `decode_wav_file`, `decode_audio_payload`, `DecodeAudioTransform`, `adapt_acoustic_sample`,
-  `AdaptAcousticRecordTransform`, and `PreprocessWaveformTransform` (via `_decode_or_get_waveform`) perform read-only
-  local filesystem reads when given path or `{"path": ...}` payloads.
+  `AdaptAcousticRecordTransform`, and `PreprocessWaveformTransform` (via `[adapters.py:_load_canonical_waveform]`)
+  perform read-only local filesystem reads when given path or `{"path": ...}` payloads.
 - All resampling, channel selection, standalone preprocessing helpers (`remove_dc_offset`, `normalize_waveform`,
   `clip_value`), segmentation, metadata projection, and waveform augmentation transforms are pure in-memory
   computations.

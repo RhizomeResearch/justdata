@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+import numpy as np
+
 from justdata.core.executed_config import canonical_config_sha256
 from justdata.core.protocols import (
     RecordSource,
@@ -50,7 +52,13 @@ def _tensor_to_numpy(value: Any) -> Any:
     return value.detach().cpu().numpy()
 
 
+# Exact leaf types that can be neither tensors nor containers, skipping the duck-typing probes.
+_PLAIN_LEAF_TYPES = frozenset({np.ndarray, int, float, bool, str, bytes, type(None)})
+
+
 def _convert_tensors(value: Any) -> Any:
+    if type(value) in _PLAIN_LEAF_TYPES:
+        return value
     if _is_tensor_like(value):
         return _tensor_to_numpy(value)
     if isinstance(value, Mapping):
@@ -90,8 +98,9 @@ class WrappedRecordSource:
     convert to NumPy; GPU tensors and ``requires_grad`` tensors are rejected.
     ``get_record_metadata`` never reads items: it combines identity fields
     (``dataset``, ``split``, ``example_id=str(idx)``), the wrapped ``RecordSource``'s
-    own metadata, and ``metadata_fn(idx)``; adapter-emitted ``metadata`` overlays
-    those in ``__getitem__``.
+    own metadata, and ``metadata_fn(idx)``. ``__getitem__`` merges an item- or
+    adapter-emitted ``metadata`` mapping before ``metadata_fn(idx)``, so
+    ``metadata_fn`` wins for samples exactly as it does for filters.
     """
 
     def __init__(
@@ -141,7 +150,11 @@ class WrappedRecordSource:
         return len(self._source)
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx = normalize_record_index(index, len(self._source))
+        return self._metadata(normalize_record_index(index, len(self._source)))
+
+    def _metadata(
+        self, idx: int, emitted: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
         meta: dict[str, Any] = {
             "dataset": self._dataset_name,
             "split": self._split,
@@ -149,6 +162,8 @@ class WrappedRecordSource:
         }
         if self._is_record_source:
             meta.update(self._source.get_record_metadata(idx))
+        if emitted is not None:
+            meta.update(emitted)
         if self._metadata_fn is not None:
             extra = self._metadata_fn(idx)
             if not isinstance(extra, Mapping):
@@ -188,15 +203,12 @@ class WrappedRecordSource:
                 "for tuple items or a picklable adapter=... to build record dicts."
             )
         out = {key: _convert_tensors(value) for key, value in record.items()}
-        meta = dict(self.get_record_metadata(idx))
         emitted = out.get(METADATA_KEY)
-        if isinstance(emitted, Mapping):
-            meta.update(emitted)
-        elif emitted is not None:
+        if emitted is not None and not isinstance(emitted, Mapping):
             raise TypeError(
                 f"Record 'metadata' must be a mapping; got {type(emitted).__name__}."
             )
-        out[METADATA_KEY] = meta
+        out[METADATA_KEY] = self._metadata(idx, emitted)
         return out
 
     def child_sources(self) -> tuple[RecordSource, ...]:

@@ -192,6 +192,18 @@ def test_wrap_adapter_over_byte_readers_and_metadata_fn() -> None:
         wrap(reader, adapter=_decode_record, metadata_fn=str).get_record_metadata(0)
 
 
+def test_wrap_metadata_fn_overrides_child_identity_for_samples_and_filters() -> None:
+    source = wrap(
+        from_records([{"a": 1}, {"a": 2}]),
+        metadata_fn=lambda idx: {"example_id": f"x{idx}", "dataset": "renamed"},
+    )
+
+    assert source[1]["metadata"] == source.get_record_metadata(1)
+    assert source[1]["metadata"]["example_id"] == "x1"
+    assert source[1]["metadata"]["dataset"] == "renamed"
+    assert filter_by_metadata(example_id="x1").select_indices(source).tolist() == [1]
+
+
 def test_wrap_converts_nested_cpu_tensors_and_rejects_unsafe_ones() -> None:
     source = wrap(
         [

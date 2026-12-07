@@ -23,7 +23,7 @@ from justdata.core.cache import (
 )
 from justdata.core.replay import collect_backend_versions
 from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
+from justdata.jax.loader import _load_bundles_for_specs, load
 from loader_harness import (
     InMemoryRecordSource,
     SyntheticV2Spec,
@@ -587,3 +587,20 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
                 ),
             )
     assert cont_err.value.code == "concurrent_multihost_build"
+
+
+def test_specs_loaded_together_must_share_one_cache_prefix(tmp_path: Path) -> None:
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    with pytest.raises(ValueError, match="share one cache prefix"):
+        _load_bundles_for_specs(
+            make_synthetic_record_source(num_examples=4),
+            [SyntheticV2Spec(host_scale=1.0), SyntheticV2Spec(host_scale=2.0)],
+            loader_options=opts,
+            topology=TopologySpec(),
+            cache=CachePolicy(
+                tmp_path / "cache",
+                cutpoint="host_ready",
+                max_bytes=1 << 20,
+                max_examples=8,
+            ),
+        )

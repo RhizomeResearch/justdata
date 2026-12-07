@@ -28,12 +28,13 @@ from justdata.core.sources import (
 from justdata.sources._types import (
     IDENTITY_METADATA_KEYS,
     METADATA_KEY,
+    CellReader,
     FolderExtensions,
     FolderLayout,
     ManifestFormat,
     PathGuard,
     _is_within,
-    arrow_cell_value,
+    cell_reader,
     constant_string_column,
     example_id_column,
     example_id_value,
@@ -187,7 +188,25 @@ class TabularRecordSource:
         self._digest_path_root = digest_path_root
         self._fingerprint = fingerprint
         self._has_example_id = _EXAMPLE_ID in self._positions
+        self._payload_positions = tuple(
+            (name, self._positions[name]) for name in payload
+        )
+        self._metadata_positions = tuple(
+            (target, source, self._positions[source])
+            for target, source in self._metadata_pairs
+        )
         self._memo_digest: str | None = None
+        # Built per process on first read: batch.column() wrappers cost far more than a
+        # cell read, and cell readers are closures that cannot be pickled.
+        self._column_cache: tuple[tuple[pa.Array, ...], ...] | None = None
+        self._payload_readers: tuple[CellReader, ...] | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        # Cached Arrays share the batches' buffers; pickling them would ship data twice.
+        state = self.__dict__.copy()
+        state["_column_cache"] = None
+        state["_payload_readers"] = None
+        return state
 
     @property
     def table(self) -> pa.Table:
@@ -208,16 +227,25 @@ class TabularRecordSource:
     def __len__(self) -> int:
         return self._num_rows
 
-    def _locate(self, index: int) -> tuple[int, pa.RecordBatch, int]:
+    def _locate(self, index: int) -> tuple[int, tuple[pa.Array, ...], int]:
         idx = normalize_record_index(index, self._num_rows)
         batch_idx = bisect_right(self._offsets, idx) - 1
-        return idx, self._batches[batch_idx], idx - self._offsets[batch_idx]
+        cache = self._column_cache
+        if cache is None:
+            self._payload_readers = tuple(
+                cell_reader(self._schema.field(position).type)
+                for _, position in self._payload_positions
+            )
+            cache = self._column_cache = tuple(
+                tuple(batch.columns) for batch in self._batches
+            )
+        return idx, cache[batch_idx], idx - self._offsets[batch_idx]
 
     def _metadata_row(
-        self, batch: pa.RecordBatch, local: int, idx: int
+        self, columns: tuple[pa.Array, ...], local: int, idx: int
     ) -> dict[str, Any]:
         raw_id = (
-            batch.column(self._positions[_EXAMPLE_ID])[local].as_py()
+            columns[self._positions[_EXAMPLE_ID]][local].as_py()
             if self._has_example_id
             else None
         )
@@ -226,24 +254,26 @@ class TabularRecordSource:
             "split": self._split,
             "example_id": example_id_value(idx, raw_id),
         }
-        for target, source in self._metadata_pairs:
-            meta[target] = metadata_cell_value(
-                batch.column(self._positions[source]), local, name=source
-            )
+        for target, source, position in self._metadata_positions:
+            meta[target] = metadata_cell_value(columns[position], local, name=source)
         return meta
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        idx, batch, local = self._locate(index)
+        idx, columns, local = self._locate(index)
+        readers = self._payload_readers
+        assert readers is not None
         record = {
-            name: arrow_cell_value(batch.column(self._positions[name]), local)
-            for name in self._payload
+            name: read(columns[position], local)
+            for (name, position), read in zip(
+                self._payload_positions, readers, strict=True
+            )
         }
-        record[METADATA_KEY] = self._metadata_row(batch, local, idx)
+        record[METADATA_KEY] = self._metadata_row(columns, local, idx)
         return record
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        idx, batch, local = self._locate(index)
-        return self._metadata_row(batch, local, idx)
+        idx, columns, local = self._locate(index)
+        return self._metadata_row(columns, local, idx)
 
     def _metadata_keys(self) -> tuple[str, ...]:
         return (

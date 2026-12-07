@@ -155,6 +155,20 @@ def test_glob_paths_and_default_names(tmp_path: Path, shards: list[Path]) -> Non
         from_arrow([])
     with pytest.raises(ValueError, match="repeat"):
         from_arrow([shards[0], shards[0]])
+    data = shards[0].parent
+    (data / "sub").mkdir()
+    (data / "alias.arrow").symlink_to(shards[0])
+    for alias in (data / "sub" / ".." / shards[0].name, data / "alias.arrow"):
+        with pytest.raises(ValueError, match="repeat"):
+            from_arrow([shards[0], alias])
+    # ``link/..`` resolves through the symlink target, so it names a different shard.
+    other = tmp_path / "other"
+    (other / "nested").mkdir(parents=True)
+    shutil.copy(shards[0], other / shards[0].name)
+    (data / "link").symlink_to(other / "nested")
+    assert len(
+        from_arrow([shards[0], data / "link" / ".." / shards[0].name])
+    ) == 2 * len(from_arrow(shards[0]))
     with pytest.raises(ValueError, match="is a directory"):
         from_arrow(tmp_path / "data")
 
@@ -357,6 +371,7 @@ def test_unmapped_projection_prunes_payload_columns(shards: list[Path]) -> None:
         names.index(name) for name in ("example_id", "label", "speaker")
     )
     assert leaf.source_digest() == full.source_digest()
+    assert leaf.record_keys() == {"example_id", "label", "speaker", "metadata"}
     record = pruned[9]
     assert set(record) == {"target", "metadata"}
     assert record["target"] == 9 % 3

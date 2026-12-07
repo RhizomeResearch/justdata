@@ -36,7 +36,8 @@ from justdata.core.sources import (
 from justdata.sources._types import (
     IDENTITY_METADATA_KEYS,
     METADATA_KEY,
-    arrow_cell_value,
+    CellReader,
+    cell_reader,
     constant_string_column,
     example_id_column,
     example_id_value,
@@ -137,10 +138,14 @@ def _resolve_shard_paths(paths: Any) -> list[Path]:
             f"{type(paths).__name__}."
         )
     out: list[Path] = []
+    files: set[tuple[int, int]] = set()
     for path in resolved:
         _reject_store_path(path)
         out.append(path.absolute())
-    if len(set(out)) != len(out):
+        # File identity, not spelling: ``..`` segments and symlinks name the same shard.
+        st = path.stat()
+        files.add((st.st_dev, st.st_ino))
+    if len(files) != len(out):
         raise ValueError("paths must not repeat a shard.")
     return out
 
@@ -416,9 +421,13 @@ class ArrowIPCRecordSource:
             Any, tuple[pa.NativeFile, ipc.RecordBatchFileReader]
         ] = OrderedDict()
         self._pool_pid: int | None = None
-        self._batches: OrderedDict[tuple[int, int, bool], pa.RecordBatch] = (
+        # Cached batches are kept as name -> Array maps: batch.column(name) builds a new
+        # wrapper per call, which costs more than reading the cell itself.
+        self._batches: OrderedDict[tuple[int, int, bool], dict[str, pa.Array]] = (
             OrderedDict()
         )
+        # Closures, so rebuilt per process (and per pruned clone) on first read.
+        self._payload_readers: tuple[CellReader, ...] | None = None
         self._closed = False
         self._finalizer = weakref.finalize(self, _close_pool, self._pool)
 
@@ -429,6 +438,7 @@ class ArrowIPCRecordSource:
             "_pool",
             "_pool_pid",
             "_batches",
+            "_payload_readers",
             "_finalizer",
         ):
             state.pop(key, None)
@@ -510,22 +520,25 @@ class ArrowIPCRecordSource:
             if self._closed:
                 raise RuntimeError("ArrowIPCRecordSource is closed.")
 
-    def _batch(self, shard: int, batch_idx: int, metadata_only: bool) -> pa.RecordBatch:
+    def _batch(
+        self, shard: int, batch_idx: int, metadata_only: bool
+    ) -> dict[str, pa.Array]:
         effective = metadata_only and not self._mmap
         key = (shard, batch_idx, effective)
         with self._lock:
             if self._closed:
                 raise RuntimeError("ArrowIPCRecordSource is closed.")
-            batch = self._batches.get(key)
-            if batch is not None:
+            columns = self._batches.get(key)
+            if columns is not None:
                 self._batches.move_to_end(key)
-                return batch
+                return columns
             batch = self._reader(shard, effective).get_batch(batch_idx)
-            self._batches[key] = batch
+            columns = dict(zip(batch.schema.names, batch.columns, strict=True))
+            self._batches[key] = columns
             limit = _MMAP_CACHED_BATCHES if self._mmap and not _owns_heap(batch) else 1
             while len(self._batches) > limit:
                 self._batches.popitem(last=False)
-            return batch
+            return columns
 
     def _read_error(self, exc: Exception, shard: int, idx: int) -> RuntimeError:
         local = idx - self._shard_starts[shard]
@@ -535,11 +548,11 @@ class ArrowIPCRecordSource:
         )
 
     def _metadata_from_batch(
-        self, batch: pa.RecordBatch | None, local: int, idx: int, shard: int
+        self, columns: dict[str, pa.Array] | None, local: int, idx: int, shard: int
     ) -> dict[str, Any]:
         raw_id = None
-        if batch is not None and self._example_id_field is not None:
-            raw_id = batch.column(_EXAMPLE_ID)[local].as_py()
+        if columns is not None and self._example_id_field is not None:
+            raw_id = columns[_EXAMPLE_ID][local].as_py()
         meta: dict[str, Any] = {
             "dataset": self._dataset_name,
             "split": self._split,
@@ -547,8 +560,8 @@ class ArrowIPCRecordSource:
             "path": self._paths[shard],
         }
         for target, source in self._metadata_pairs:
-            assert batch is not None
-            meta[target] = metadata_cell_value(batch.column(source), local, name=source)
+            assert columns is not None
+            meta[target] = metadata_cell_value(columns[source], local, name=source)
         return meta
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
@@ -557,8 +570,8 @@ class ArrowIPCRecordSource:
             self._check_open()
             return self._metadata_from_batch(None, local, idx, shard)
         try:
-            batch = self._batch(shard, batch_idx, metadata_only=True)
-            return self._metadata_from_batch(batch, local, idx, shard)
+            columns = self._batch(shard, batch_idx, metadata_only=True)
+            return self._metadata_from_batch(columns, local, idx, shard)
         except (pa.ArrowException, OSError, ValueError) as exc:
             raise self._read_error(exc, shard, idx) from exc
 
@@ -566,14 +579,20 @@ class ArrowIPCRecordSource:
         idx, shard, batch_idx, local = self._locate(index)
         if self._included_fields == ():
             return {METADATA_KEY: dict(self.get_record_metadata(idx))}
-        try:
-            batch = self._batch(shard, batch_idx, metadata_only=False)
-            record = {
-                name: arrow_cell_value(batch.column(name), local)
+        readers = self._payload_readers
+        if readers is None:
+            readers = self._payload_readers = tuple(
+                cell_reader(self._schema.field(name).type)
                 for name in self._payload_columns
+            )
+        try:
+            columns = self._batch(shard, batch_idx, metadata_only=False)
+            record = {
+                name: read(columns[name], local)
+                for name, read in zip(self._payload_columns, readers, strict=True)
             }
             # Payload batches always carry the metadata columns (pruned reads include them).
-            record[METADATA_KEY] = self._metadata_from_batch(batch, local, idx, shard)
+            record[METADATA_KEY] = self._metadata_from_batch(columns, local, idx, shard)
         except (pa.ArrowException, OSError, ValueError) as exc:
             raise self._read_error(exc, shard, idx) from exc
         return record
@@ -680,7 +699,7 @@ class ArrowIPCRecordSource:
         return pa.RecordBatch.from_arrays(arrays, names=requested)
 
     def record_keys(self) -> frozenset[str]:
-        return frozenset(self._schema.names) | {METADATA_KEY}
+        return frozenset(self._payload_columns) | {METADATA_KEY}
 
     def release_handles(self) -> None:
         """Close pooled handles; the source stays usable and reopens lazily."""

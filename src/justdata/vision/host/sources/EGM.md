@@ -20,10 +20,12 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
   whether records come from `image_paths` rather than in-memory `images`.
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
   verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
-  scanning each split via `justdata.sources.from_folder(layout="class_folders", extensions=sorted(_IMAGE_EXTENSIONS))`
-  against the archive-wide vocabulary and header-validating every image in the main process via
-  `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The empty-split check
-  ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported as empty.
+  scanning each split via `justdata.sources.from_folder(layout="unlabeled", extensions=sorted(_IMAGE_EXTENSIONS))` and
+  taking the class from the first path component under the split (files directly under a split directory are ignored, as
+  in v1.7 and torchvision's ImageFolder) against the archive-wide vocabulary and header-validating every image in the
+  main process via `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The
+  empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported
+  as empty.
 
 ## Invariants
 

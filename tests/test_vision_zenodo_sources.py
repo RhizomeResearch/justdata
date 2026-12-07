@@ -58,6 +58,10 @@ def _write_tiny_imagefolder_zip(tmp_path: Path) -> tuple[Path, str]:
             "tiny-root/train/.hidden/ignored.png",
             _pil_png_bytes(0),
         )
+        # Loose files directly under a split belong to no class and are ignored, so
+        # this undecodable one is never header-validated.
+        archive.writestr("tiny-root/train/preview.png", b"not a png")
+        archive.writestr("tiny-root/train/README.txt", b"not an image")
         archive.writestr(
             "tiny-root/.hidden_split/class_0/ignored.png",
             _pil_png_bytes(0),
@@ -526,21 +530,32 @@ def test_zenodo_registry_and_missing_file_or_empty_split_errors(
         )
 
 
-def test_zenodo_split_with_only_hidden_images_has_no_images(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("split", "members"),
+    [
+        # Dotfiles and dot-directories are not data, as in ``from_folder``.
+        ("dotonly", ("class_a/.hidden.png", "class_a/.cache/b.png")),
+        # Files directly under a split belong to no class.
+        ("looseonly", ("preview.png", "class_a/.hidden.png")),
+    ],
+)
+def test_zenodo_split_without_class_images_has_no_images(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    split: str,
+    members: tuple[str, ...],
 ) -> None:
-    """Dotfiles and dot-directories are not data, as in ``from_folder``."""
     archive_path = tmp_path / "tiny.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
         archive.writestr("tiny-root/train/class_a/a.png", _pil_png_bytes(1))
-        archive.writestr("tiny-root/dotonly/class_a/.hidden.png", _pil_png_bytes(2))
-        archive.writestr("tiny-root/dotonly/class_a/.cache/b.png", _pil_png_bytes(3))
+        for index, member in enumerate(members, start=2):
+            archive.writestr(f"tiny-root/{split}/{member}", _pil_png_bytes(index))
     checksum = hashlib.md5(archive_path.read_bytes()).hexdigest()
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
 
-    with pytest.raises(ValueError, match="split 'dotonly' has no images"):
+    with pytest.raises(ValueError, match=f"split '{split}' has no images"):
         host_zenodo.load_zenodo_imagefolder_splits(
-            DATASET, ["dotonly"], data_dir=tmp_path / "cache"
+            DATASET, [split], data_dir=tmp_path / "cache"
         )
 
 

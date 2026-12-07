@@ -16,8 +16,9 @@ decoding.
 - `[tabular.py:from_folder]`, `[tabular.py:from_manifest]`, `[tabular.py:from_records]`, `[tabular.py:from_columns]`,
   `[tabular.py:from_arrow_table]` — Build `[tabular.py:TabularRecordSource]` (`kind`: `[tabular.py:TabularSourceKind]`)
   over an immutable in-memory `pa.Table` (`O(log num_batches)` row lookup; numeric/bool list cells extracted as
-  zero-copy NumPy arrays, struct cells field by field, so nested numeric lists keep their dtypes). Zero-column inputs
-  and duplicate column names raise `ValueError`.
+  zero-copy NumPy arrays, struct cells field by field, so nested numeric lists keep their dtypes; per-batch column
+  wrappers and per-column `[_types.py:cell_reader]` readers are built once per process and never pickled). Zero-column
+  inputs and duplicate column names raise `ValueError`.
   - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
     `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
     when `split` is set, or sorted class directories (`classes` on a tree resolving to `"unlabeled"` raises).
@@ -32,12 +33,15 @@ decoding.
   map with `mmap=True`, otherwise reading only the cheapest primitive or string column picked by
   `[arrow.py:_smallest_scalar_field]` when one exists; an unreadable file raises `ValueError`); records read through a
   per-process LRU handle pool (`max_open_shards`, `pa.memory_map` or `OSFile` with `mmap=False`) and an LRU record-batch
-  cache holding up to `[arrow.py:_MMAP_CACHED_BATCHES]` zero-copy memory-mapped batches but at most one heap-backed
-  batch (`OSFile` reads, or decompressed/realigned buffers; `[arrow.py:_owns_heap]`); cached batches are dropped with
-  their shard's handle, on fork, and by `release_handles()` / `close()` (final, surviving pickle and copy). Cross-shard
-  schemas compare names and types with nullability and field metadata ignored at every nesting depth.
+  cache (kept as column-name maps) holding up to `[arrow.py:_MMAP_CACHED_BATCHES]` zero-copy memory-mapped batches but
+  at most one heap-backed batch (`OSFile` reads, or decompressed/realigned buffers; `[arrow.py:_owns_heap]`); cached
+  batches are dropped with their shard's handle, on fork, and by `release_handles()` / `close()` (final, surviving
+  pickle and copy). Cross-shard schemas compare names and types with nullability and field metadata ignored at every
+  nesting depth. Repeated shards are detected by file identity (device and inode, so `..` and symlink spellings count),
+  and a pruned leaf (`mmap=False`, `drop_unmapped=True`) reports only its read columns from `record_keys()`.
 - `[wrapping.py:wrap]`, `[wrapping.py:WrappedRecordSource]` — Adapt any `__len__`/`__getitem__` object via `keys`, a
-  picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata; duck-typed CPU tensors
+  picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata, applied after a wrapped
+  `RecordSource`'s and an item's own `"metadata"`, so samples and filters see the same overrides; duck-typed CPU tensors
   become NumPy arrays.
 - `[mapping.py:project]`, `[mapping.py:SchemaProjection]`, `[mapping.py:ProjectedRecordSource]` — Rename/fan-out
   (`columns={target: source}`), `drop_unmapped`, and `class_to_index` string-label mapping of the
@@ -52,9 +56,11 @@ decoding.
   typed as its leaf, otherwise as `Leaf | ProjectedRecordSource`.
 - `[hf.py:from_hf]`, `[hf.py:HFRecordSource]` — Map-style `datasets.Dataset` (or repository name + `split` loaded into
   `<data_dir>/hf`) with every decodable feature recursively cast to `decode=False`; metadata reads Arrow through the
-  active `_indices` mapping. `metadata["filename"]` is the basename of the `path` field of the first media feature
-  column (an `Image`/`Audio`-style feature stored as an Arrow struct with a `path` field); datasets without one emit no
-  `filename`.
+  active `_indices` mapping; per-record reads use per-process cached `_indices`/`example_id`/media-`path`/metadata
+  `ChunkedArray`s (built on first read, dropped on pickle; valid because `datasets` transforms return new `Dataset`s
+  rather than mutating a wrapped dataset's table or indices). `metadata["filename"]` is the basename of the `path` field
+  of the first media feature column (an `Image`/`Audio`-style feature stored as an Arrow struct with a `path` field);
+  datasets without one emit no `filename`.
 - `[tfds.py:from_tfds]`, `[tfds.py:TFDSRecordSource]` — Prepared TFDS ArrayRecord split by name (under `data_dir`) or
   builder directory (the `tfds:` loader resolves names only, via `[tfds.py:_open_tfds_leaf]`, so a same-named working
   directory folder never shadows `<data_dir>/tfds`); `SkipDecoding` for `Image`; `Audio` follows its public
@@ -72,8 +78,9 @@ decoding.
   `from_folder(extensions=None)` default; internal, not re-exported by `justdata.sources`), `IDENTITY_METADATA_KEYS`,
   `MAX_METADATA_BINARY_BYTES`, `METADATA_KEY`, `PathGuard` (and the `_is_within` containment check shared with
   `tabular.py`), `validate_fingerprint`, digest `schema_entries`, leaf `metadata_columns` resolution
-  (`resolve_metadata_columns`), binary-ID decoding (`decode_metadata_binary`, `metadata_batch_column`), and
-  `example_id_value`.
+  (`resolve_metadata_columns`), binary-ID decoding (`decode_metadata_binary`, `metadata_batch_column`, which casts
+  `binary_view` to `large_binary` first because `binary_length` has no `binary_view` kernel), Arrow cell extraction
+  (`arrow_cell_value`, and `cell_reader` to resolve its dtype dispatch once per column), and `example_id_value`.
 
 ## Invariants
 

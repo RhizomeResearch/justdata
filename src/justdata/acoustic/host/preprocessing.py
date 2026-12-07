@@ -25,15 +25,9 @@ from justdata.acoustic.host.adapters import (
     WAVEFORM,
     LayoutHint,
     _basename,
-    _decode_or_get_waveform,
-    _get,
-    _resolve_original_sample_rate,
-    _resolve_sample_rate,
+    _load_canonical_waveform,
     _window_metadata_value,
     infer_duration,
-    slice_waveform_window,
-    standardize_waveform_layout,
-    to_float32_waveform,
 )
 from justdata.acoustic.host.channel import (
     VALID_CHANNEL_STRATEGIES,
@@ -246,36 +240,15 @@ class PreprocessWaveformTransform:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         del rng
-        start_time = sample.get(START_TIME)
-        end_time = sample.get(END_TIME)
-        raw_waveform, decoded_sr, payload_sr, detected_layout, already_windowed = (
-            _decode_or_get_waveform(
-                sample,
-                audio_key=AUDIO,
-                path_key=PATH,
-                max_samples=self.max_samples,
-                allow_ffmpeg=self.allow_ffmpeg,
-                start_time=start_time,
-                end_time=end_time,
-                record_sample_rate=_get(sample, SAMPLE_RATE, "sampling_rate"),
-            )
+        audio, sample_rate, original_sample_rate = _load_canonical_waveform(
+            sample,
+            audio_key=AUDIO,
+            path_key=PATH,
+            sample_rate_key=SAMPLE_RATE,
+            layout_hint=self.layout_hint,
+            max_samples=self.max_samples,
+            allow_ffmpeg=self.allow_ffmpeg,
         )
-        sample_rate = _resolve_sample_rate(
-            decoded_sr, _get(sample, SAMPLE_RATE, "sampling_rate"), payload_sr
-        )
-        if sample_rate is None:
-            raise ValueError("Acoustic sample is missing a sample rate.")
-        original_sample_rate = _resolve_original_sample_rate(sample, sample_rate)
-
-        effective_layout: LayoutHint = (
-            detected_layout
-            if self.layout_hint == "auto" and detected_layout is not None
-            else self.layout_hint
-        )
-        audio = to_float32_waveform(raw_waveform, input_dtype=raw_waveform.dtype)
-        audio = standardize_waveform_layout(audio, layout_hint=effective_layout)
-        if not already_windowed:
-            audio = slice_waveform_window(audio, sample_rate, start_time, end_time)
 
         original_duration = infer_duration(int(audio.shape[0]), sample_rate)
 

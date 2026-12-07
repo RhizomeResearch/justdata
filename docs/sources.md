@@ -164,6 +164,10 @@ Serves a caller-owned `pyarrow.Table`. Without `fingerprint` the source is `"unv
 is copied into each spawned worker, so this route suits tables that fit comfortably in RAM `1 + num_workers` times;
 convert larger Parquet datasets to Arrow IPC and use `from_arrow`.
 
+A zero-copy view such as `table.slice(start, length)` still references its parent's buffers, and pickling it ships every
+parent chunk the slice overlaps (the whole table when it has one chunk) to every worker. Pass a compacted copy instead,
+for example `table.take(pa.array(range(start, start + length)))`.
+
 ### `from_arrow`
 
 ```python

@@ -379,6 +379,65 @@ def _decode_or_get_waveform(
     return waveform, int(decoded_sr), None, "tc", True
 
 
+def _load_canonical_waveform(
+    sample: Mapping[str, Any],
+    *,
+    audio_key: str,
+    path_key: str,
+    sample_rate_key: str,
+    layout_hint: LayoutHint,
+    max_samples: int | None,
+    allow_ffmpeg: bool,
+    default_sample_rate: int | None = None,
+    clip_value: float | None = None,
+) -> tuple[np.ndarray, int, int]:
+    """Return ``(waveform_tc, sample_rate, original_sample_rate)`` for one record.
+
+    The waveform is owned ``float32`` ``[T, C]`` cut to the record's window.
+    ``layout_hint`` only describes in-memory arrays: decoded bytes/paths are already
+    canonical ``[T, C]``, so an explicit hint never transposes them.
+    """
+    start_time = sample.get(START_TIME)
+    end_time = sample.get(END_TIME)
+    record_sr = _get(sample, sample_rate_key, "sampling_rate")
+    waveform, decoded_sr, payload_sr, detected_layout, already_windowed = (
+        _decode_or_get_waveform(
+            sample,
+            audio_key=audio_key,
+            path_key=path_key,
+            max_samples=max_samples,
+            allow_ffmpeg=allow_ffmpeg,
+            start_time=start_time,
+            end_time=end_time,
+            record_sample_rate=record_sr,
+        )
+    )
+    raw_sr = _resolve_sample_rate(decoded_sr, record_sr, payload_sr)
+    if raw_sr is None:
+        raw_sr = default_sample_rate
+    if raw_sr is None:
+        raise ValueError("Acoustic sample is missing a sample rate.")
+    sample_rate = int(raw_sr)
+    original_sample_rate = _resolve_original_sample_rate(sample, sample_rate)
+
+    effective_layout: LayoutHint = (
+        detected_layout
+        if detected_layout is not None and (already_windowed or layout_hint == "auto")
+        else layout_hint
+    )
+    waveform_tc = standardize_waveform_layout(
+        to_float32_waveform(
+            waveform, input_dtype=waveform.dtype, clip_value=clip_value
+        ),
+        layout_hint=effective_layout,
+    )
+    if not already_windowed:
+        waveform_tc = slice_waveform_window(
+            waveform_tc, sample_rate, start_time, end_time
+        )
+    return waveform_tc, sample_rate, original_sample_rate
+
+
 def slice_waveform_window(
     waveform: np.ndarray,
     sample_rate: int,
@@ -408,52 +467,21 @@ def adapt_acoustic_sample(
     allow_ffmpeg: bool = True,
 ) -> dict[str, Any]:
     """Normalize a raw acoustic record into canonical pure-NumPy ``[T, C]`` form."""
-    start_time = sample.get(START_TIME)
-    end_time = sample.get(END_TIME)
-    waveform, decoded_sr, payload_sr, detected_layout, already_windowed = (
-        _decode_or_get_waveform(
-            sample,
-            audio_key=audio_key,
-            path_key=path_key,
-            max_samples=max_samples,
-            allow_ffmpeg=allow_ffmpeg,
-            start_time=start_time,
-            end_time=end_time,
-            record_sample_rate=_get(sample, sample_rate_key, "sampling_rate"),
-        )
+    waveform_tc, raw_sr, raw_original_sr = _load_canonical_waveform(
+        sample,
+        audio_key=audio_key,
+        path_key=path_key,
+        sample_rate_key=sample_rate_key,
+        layout_hint=layout_hint,
+        max_samples=max_samples,
+        allow_ffmpeg=allow_ffmpeg,
+        default_sample_rate=default_sample_rate,
+        clip_value=clip_value,
     )
-    input_dtype = waveform.dtype
+    sample_rate = np.int32(raw_sr)
+    original_sample_rate = np.int32(raw_original_sr)
 
-    raw_sr = _resolve_sample_rate(
-        decoded_sr, _get(sample, sample_rate_key, "sampling_rate"), payload_sr
-    )
-    if raw_sr is None:
-        raw_sr = default_sample_rate
-    if raw_sr is None:
-        raise ValueError("Acoustic sample is missing a sample rate.")
-
-    sample_rate = np.int32(int(raw_sr))
-    original_sample_rate = np.int32(
-        _resolve_original_sample_rate(sample, int(sample_rate))
-    )
-
-    effective_layout: LayoutHint = (
-        detected_layout
-        if layout_hint == "auto" and detected_layout is not None
-        else layout_hint
-    )
-    waveform_f32 = to_float32_waveform(
-        waveform, input_dtype=input_dtype, clip_value=clip_value
-    )
-    waveform_tc = standardize_waveform_layout(
-        waveform_f32, layout_hint=effective_layout
-    )
-    if not already_windowed:
-        waveform_tc = slice_waveform_window(
-            waveform_tc, int(sample_rate), start_time, end_time
-        )
-
-    duration = infer_duration(int(waveform_tc.shape[0]), int(sample_rate))
+    duration = infer_duration(int(waveform_tc.shape[0]), raw_sr)
 
     result: dict[str, Any] = {
         WAVEFORM: waveform_tc,

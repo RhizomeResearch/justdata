@@ -991,77 +991,23 @@ def _build_bundle(
     replay: bool = False,
     _compiled_plan: PipelinePlan | None = None,
     _extra_source_fields: Mapping[str, Any] | None = None,
-) -> tuple[PipelineBundle, str | None, str | None, int, dict[str, str]]:
-    """Build one bundle; ``_compiled_plan`` replaces ``spec``'s full (uncached) plan.
-
-    With a cache, ``_compiled_plan`` defines the cached upstream prefix while the
-    cache-hit tail is still compiled from ``spec``.
-    """
-    from justdata.core.engine import preflight_worker_source
-
-    resolved_topology = _validate_load_args(
-        spec, loader_options=loader_options, topology=topology, sidecar=sidecar
-    )
-    full_plan = (
-        _compile_full_plan(spec, loader_options, resolved_topology)
-        if _compiled_plan is None
-        else _compiled_plan
-    )
-    setup = _prepare_source(
+) -> PipelineBundle:
+    """Build one bundle; ``_compiled_plan`` replaces ``spec``'s full (uncached) plan."""
+    (bundle,) = _load_bundles_for_specs(
         source,
-        (full_plan,),
+        (spec,),
         split=split,
-        data_dir=data_dir,
-        pre_filter=pre_filter,
-        cache=cache,
-        replay=replay,
-    )
-    backend_versions = _merge_backend_versions(spec, setup.source_backend_versions)
-    run_key = make_run_key(loader_options.seed, loader_options.view)
-
-    active_source = setup.active_source
-    resolution: _CacheResolution | None = None
-    if cache is not None:
-        resolution = _resolve_cache(
-            cache,
-            full_plan,
-            setup,
-            backend_versions=backend_versions,
-            loader_options=loader_options,
-        )
-        active_source = _materialize_cache(
-            resolution,
-            full_plan,
-            cache,
-            setup,
-            loader_options=loader_options,
-            topology=resolved_topology,
-            run_key=run_key,
-        )
-    if loader_options.num_workers > 0:
-        preflight_worker_source(active_source, loader_options.num_workers)
-
-    bundle = _bundle_from_setup(
-        setup,
-        spec,
-        full_plan,
-        active_source=active_source,
-        resolution=resolution,
-        cache=cache,
         loader_options=loader_options,
-        topology=resolved_topology,
+        data_dir=data_dir,
+        topology=topology,
+        cache=cache,
         sidecar=sidecar,
-        run_key=run_key,
-        backend_versions=backend_versions,
+        pre_filter=pre_filter,
+        replay=replay,
+        plans=None if _compiled_plan is None else (_compiled_plan,),
         extra_source_fields=_extra_source_fields,
     )
-    return (
-        bundle,
-        setup.provenance.digest,
-        setup.pre_filter_digest,
-        len(active_source),
-        backend_versions,
-    )
+    return bundle
 
 
 def _load_bundles_for_specs(
@@ -1076,6 +1022,9 @@ def _load_bundles_for_specs(
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
     lineage: _SourceSetup | None = None,
+    replay: bool = False,
+    plans: Sequence[PipelinePlan] | None = None,
+    extra_source_fields: Mapping[str, Any] | None = None,
 ) -> list[PipelineBundle]:
     """Load one bundle per spec, resolving source, filter, and cache setup once.
 
@@ -1085,6 +1034,9 @@ def _load_bundles_for_specs(
     bundles then record that source (splits, descriptors, filter, backend versions) in
     their config, as cache-hit bundles do, so split guards still see it, while their
     ``provenance`` and ``source_digest`` remain those of ``source`` itself.
+
+    ``plans`` replaces the specs' full (uncached) plans; with a cache they define the
+    cached upstream prefix while each cache-hit tail is still compiled from its spec.
     """
     from justdata.core.engine import preflight_worker_source
 
@@ -1098,10 +1050,14 @@ def _load_bundles_for_specs(
         for spec in spec_list
     ]
     resolved_topology = topologies[0]
-    full_plans = [
-        _compile_full_plan(spec, loader_options, resolved_topology)
-        for spec in spec_list
-    ]
+    full_plans = (
+        [
+            _compile_full_plan(spec, loader_options, resolved_topology)
+            for spec in spec_list
+        ]
+        if plans is None
+        else list(plans)
+    )
     setup = _prepare_source(
         source,
         full_plans,
@@ -1109,6 +1065,7 @@ def _load_bundles_for_specs(
         data_dir=data_dir,
         pre_filter=pre_filter,
         cache=cache,
+        replay=replay,
     )
     if lineage is not None:
         # The store is the active source, so provenance and digest stay its own.
@@ -1125,11 +1082,11 @@ def _load_bundles_for_specs(
             split_name=lineage.split_name,
             source_backend_versions=lineage.source_backend_versions,
         )
-    run_key = make_run_key(loader_options.seed, loader_options.view)
     versions = [
         _merge_backend_versions(spec, setup.source_backend_versions)
         for spec in spec_list
     ]
+    run_key = make_run_key(loader_options.seed, loader_options.view)
 
     active_source = setup.active_source
     resolutions: list[_CacheResolution | None] = [None] * len(spec_list)
@@ -1175,6 +1132,7 @@ def _load_bundles_for_specs(
             sidecar=sidecar,
             run_key=run_key,
             backend_versions=backend_versions,
+            extra_source_fields=extra_source_fields,
         )
         for spec, plan, resolution, backend_versions in zip(
             spec_list, full_plans, resolutions, versions, strict=True
@@ -1199,7 +1157,7 @@ def load(
     ``source`` is a catalog URI (``"hf:..."``, ``"tfds:..."``, ...) with ``split``,
     a ``RecordSource`` (``split=None``), or a homogeneous sequence of either.
     """
-    bundle, *_ = _build_bundle(
+    return _build_bundle(
         source,
         spec,
         split=split,
@@ -1210,7 +1168,6 @@ def load(
         sidecar=sidecar,
         pre_filter=pre_filter,
     )
-    return bundle
 
 
 def load_inventory(
@@ -1284,25 +1241,29 @@ def load_replay_epoch(
                 "or sidecar=None.",
             )
 
-    bundle, raw_source_digest, pre_filter_digest, num_examples, backend_versions = (
-        _build_bundle(
-            source,
-            spec,
-            split=split,
-            loader_options=loader_options,
-            data_dir=data_dir,
-            topology=topology,
-            cache=cache,
-            sidecar=sidecar,
-            pre_filter=pre_filter,
-            replay=True,
-        )
+    bundle = _build_bundle(
+        source,
+        spec,
+        split=split,
+        loader_options=loader_options,
+        data_dir=data_dir,
+        topology=topology,
+        cache=cache,
+        sidecar=sidecar,
+        pre_filter=pre_filter,
+        replay=True,
     )
-    assert raw_source_digest is not None  # replay=True rejects unverified sources
+    # Replay identity is what the bundle's config records; replay=True already
+    # rejected unverified sources, so the source digest is set.
+    config = bundle.config.to_dict()
+    filter_config = config["pre_filter"]
+    pre_filter_digest = None if filter_config is None else filter_config["digest"]
 
     expected_state = ReplayState(
         schema=REPLAY_SCHEMA_V2,
-        source_digest=canonical_source_digest(raw_source_digest, pre_filter_digest),
+        source_digest=canonical_source_digest(
+            config["source"]["source_digest"], pre_filter_digest
+        ),
         config_digest=bundle.config.sha256(),
         run_seed=loader_options.seed,
         epoch=epoch,
@@ -1313,7 +1274,7 @@ def load_replay_epoch(
         next_batch=0,
         mixing_scope=loader_options.mixing_scope,
         data_shards=bundle.topology.effective_data_shards,
-        backend_versions=backend_versions,
+        backend_versions=config["backend_versions"],
     )
 
     if state is not None:
@@ -1328,7 +1289,7 @@ def load_replay_epoch(
         remaining_examples = remaining_batches * loader_options.global_batch_size
     else:
         remaining_examples = max(
-            0, num_examples - cursor * loader_options.global_batch_size
+            0, len(bundle._source) - cursor * loader_options.global_batch_size
         )
 
     bound_bundle = replace(

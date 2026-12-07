@@ -162,7 +162,7 @@ def load_dense_from_files(
                 for op in plan.host.preprocess
             )
             custom_plan = replace(plan, host=replace(plan.host, preprocess=preprocess))
-        bundle, *_ = _build_bundle(
+        bundle = _build_bundle(
             source,
             spec,
             loader_options=resolved_options,
@@ -222,7 +222,7 @@ def load_dense_from_files(
         num_repeats=1,
         view_descriptors=(),
     )
-    bundle, *_ = _build_bundle(
+    bundle = _build_bundle(
         source,
         spec,
         loader_options=resolved_options,

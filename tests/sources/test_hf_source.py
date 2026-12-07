@@ -6,9 +6,11 @@ import importlib
 from importlib.metadata import version as package_version
 import os
 from pathlib import Path
+import pickle
 import sys
 from typing import Any
 
+import pyarrow as pa
 import pytest
 
 from justdata.core.filters import filter_by_metadata, groupby_metadata
@@ -58,6 +60,13 @@ def _audio_dataset() -> Any:
         }
     )
     return ds.cast_column("audio", datasets.Audio(sampling_rate=16_000))
+
+
+def _multi_chunk(ds: Any) -> Any:
+    # Rewriting two rows per Arrow batch exercises chunked lookups and chunk offsets.
+    return ds.map(
+        None, batched=True, batch_size=2, writer_batch_size=2, keep_in_memory=True
+    )
 
 
 def _metadata_rows(source: Any, columns: list[str]) -> list[dict[str, Any]]:
@@ -241,10 +250,51 @@ def _check_alignment(view: Any) -> None:
         lambda ds: ds.train_test_split(test_size=0.5, seed=0)["test"],
         lambda ds: ds.select([4, 2]).select([1]),
         lambda ds: ds.select([]),
+        lambda ds: _multi_chunk(ds).select([5, 1, 3]),
+        lambda ds: _multi_chunk(ds).shard(num_shards=2, index=1, contiguous=True),
+        lambda ds: _multi_chunk(ds).shuffle(seed=0),
     ],
 )
 def test_metadata_follows_the_active_index_mapping(make_view: Any) -> None:
     _check_alignment(make_view(_image_dataset()))
+
+
+def test_hf_source_pickles_without_its_column_cache() -> None:
+    source = from_hf(
+        _image_dataset().select([5, 1, 3]),
+        dataset_name="toy",
+        metadata_columns=["speaker"],
+    )
+    before = len(pickle.dumps(source, protocol=5))
+    source[0]
+    source.get_record_metadata(2)
+
+    assert len(pickle.dumps(source, protocol=5)) == before
+    clone = pickle.loads(pickle.dumps(source, protocol=5))
+    for idx in range(len(source)):
+        assert clone[idx] == source[idx]
+        assert clone.get_record_metadata(idx) == source.get_record_metadata(idx)
+
+
+def test_null_media_struct_has_an_empty_filename() -> None:
+    # The null struct keeps a real path in its child, so only a parent-null-aware read
+    # yields "" instead of "hidden.png".
+    image = pa.StructArray.from_arrays(
+        [pa.array([b"png", b"png"]), pa.array(["/data/a.png", "/data/hidden.png"])],
+        names=["bytes", "path"],
+        mask=pa.array([False, True]),
+    )
+    ds = datasets.Dataset(pa.table({"image": image, "example_id": ["a", "b"]}))
+    source = from_hf(ds.cast_column("image", datasets.Image()), dataset_name="toy")
+
+    assert [source.get_record_metadata(i)["filename"] for i in range(2)] == [
+        "a.png",
+        "",
+    ]
+    assert [row["filename"] for row in _metadata_rows(source, ["filename"])] == [
+        "a.png",
+        "",
+    ]
 
 
 def test_columnar_filters_and_groups_over_hf_metadata() -> None:

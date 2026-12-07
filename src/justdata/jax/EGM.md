@@ -17,32 +17,36 @@ prefetching, host-local JAX ETL for caches and single-host `float64` Welford sta
   `[loader.py:load_replay_epoch]`, `[loader.py:_build_bundle]` — Immutable, zero-resource compiled pipeline descriptor
   (`iter_host`, `iter_device`, `iter_ready`, `describe`), bound replay handle (`bundle`, `state`, `remaining_batches`,
   `remaining_examples`), primary v2 loading entrypoints, and internal single-bundle builder shared cross-package with
-  `justdata.vision.pipelines`. `[loader.py:_build_bundle]` chains `[loader.py:_prepare_source]` (URI/`RecordSource`
-  resolution via `[loader.py:_resolve_sources]` plus input-key, `pre_filter`, and provenance checks into a
-  `[loader.py:_SourceSetup]`), `[loader.py:_resolve_cache]` (cutpoint and fingerprint as a
-  `[loader.py:_CacheResolution]`), `[loader.py:_materialize_cache]`, the worker preflight, and
+  `justdata.vision.pipelines`. `[loader.py:_build_bundle]` is the single-spec wrapper (`replay`, `_compiled_plan`,
+  `_extra_source_fields`) over `[loader.py:_load_bundles_for_specs]`, the one orchestrator, which chains
+  `[loader.py:_prepare_source]` (URI/`RecordSource` resolution via `[loader.py:_resolve_sources]` plus input-key,
+  `pre_filter`, and provenance checks into a `[loader.py:_SourceSetup]`), `[loader.py:_resolve_cache]` (cutpoint and
+  fingerprint as a `[loader.py:_CacheResolution]`), `[loader.py:_materialize_cache]`, the worker preflight, and
   `[loader.py:_bundle_from_setup]` (cache-hit tail plan from `[loader.py:_cache_tail_plan]`, then
-  `[loader.py:_assemble_pipeline_bundle]`). `load(source, spec, *, split=None, ...)` and `load_replay_epoch` accept one
-  URI, one `RecordSource`, or a homogeneous sequence of either: `split` is required for URIs and must be `None` for
-  `RecordSource`s, and mixed sequences raise `ValueError`. `[loader.py:_resolve_sources]` names each resolved URI source
-  after its requested split when the catalog loader returns exactly one source per split, otherwise `"<uri>[<i>]"`
-  (`RecordSource` inputs get `""`), and combines several sources into one `ConcatRecordSource` carrying those names.
-  `[loader.py:_prepare_source]` builds the canonical `ExecutedConfig["source"]` descriptor (`sources`: URIs or
-  `RecordSource` type names; `splits`: requested URI splits, empty for `RecordSource` inputs; `provenance`,
-  `source_digest`, `num_examples`, `is_admitted_inventory`, `descriptors`), into which `[loader.py:_source_descriptor]`
-  merges internal callers' extra fields (e.g. `record_seeds_sha256` for seeded dense files, `eval_bucket_digest` for
-  bucketed eval), raising `ValueError` when one collides with a canonical key. `[loader.py:_merge_backend_versions]`
-  merges `spec.backend_versions()` with the source graph's versions (`ValueError` on a conflicting key) through
-  `collect_backend_versions`. `[loader.py:_load_bundles_for_specs]` resolves the source, `pre_filter`, cache, and worker
-  preflight once for multi-spec callers (corruption builders), requiring every spec to share one cache prefix; its
-  private `lineage` argument lets spectrogram corruption bundles built over a feature cache record the raw source's
-  names, splits, descriptors, `pre_filter`, and backend versions, so DCASE split guards and cache/replay keys still see
-  them, while `provenance` and `source_digest` stay the store's own. `justdata.vision.eval_buckets` reuses
-  `_SourceSetup`, `_prepare_source`, `_bundle_from_setup`, `_compile_full_plan`, `_merge_backend_versions`, and
-  `_validate_load_args` to build every bucket's bundle from one setup; `justdata.acoustic.corruptions` reuses
-  `_SourceSetup`, `_prepare_source`, and `_merge_backend_versions` for its spectrogram base cache and
-  `_load_bundles_for_specs` (as does `justdata.vision.minic`) for corruption bundles. `[loader.py:_prepare_source]` runs
-  under `memoize_source_provenance()`, so each node's digest is evaluated once per setup.
+  `[loader.py:_assemble_pipeline_bundle]`); `load_replay_epoch` reads its replay identity (source digest, `pre_filter`
+  digest, backend versions) back from the bundle's `ExecutedConfig`. `load(source, spec, *, split=None, ...)` and
+  `load_replay_epoch` accept one URI, one `RecordSource`, or a homogeneous sequence of either: `split` is required for
+  URIs and must be `None` for `RecordSource`s, and mixed sequences raise `ValueError`. `[loader.py:_resolve_sources]`
+  names each resolved URI source after its requested split when the catalog loader returns exactly one source per split,
+  otherwise `"<uri>[<i>]"` (`RecordSource` inputs get `""`), and combines several sources into one `ConcatRecordSource`
+  carrying those names. `[loader.py:_prepare_source]` builds the canonical `ExecutedConfig["source"]` descriptor
+  (`sources`: URIs or `RecordSource` type names; `splits`: requested URI splits, empty for `RecordSource` inputs;
+  `provenance`, `source_digest`, `num_examples`, `is_admitted_inventory`, `descriptors`), into which
+  `[loader.py:_source_descriptor]` merges internal callers' extra fields (e.g. `record_seeds_sha256` for seeded dense
+  files, `eval_bucket_digest` for bucketed eval), raising `ValueError` when one collides with a canonical key.
+  `[loader.py:_merge_backend_versions]` merges `spec.backend_versions()` with the source graph's versions (`ValueError`
+  on a conflicting key) through `collect_backend_versions`. `[loader.py:_load_bundles_for_specs]` resolves the source,
+  `pre_filter`, cache, and worker preflight once for all its specs (one for `_build_bundle`, several for corruption
+  builders), requiring every spec to share one cache prefix, and takes the private `replay`, `plans`, and
+  `extra_source_fields` arguments; its private `lineage` argument lets spectrogram corruption bundles built over a
+  feature cache record the raw source's names, splits, descriptors, `pre_filter`, and backend versions, so DCASE split
+  guards and cache/replay keys still see them, while `provenance` and `source_digest` stay the store's own.
+  `justdata.vision.eval_buckets` reuses `_SourceSetup`, `_prepare_source`, `_bundle_from_setup`, `_compile_full_plan`,
+  `_merge_backend_versions`, and `_validate_load_args` to build every bucket's bundle from one setup;
+  `justdata.acoustic.corruptions` reuses `_SourceSetup`, `_prepare_source`, and `_merge_backend_versions` for its
+  spectrogram base cache and `_load_bundles_for_specs` (as does `justdata.vision.minic`) for corruption bundles.
+  `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest is evaluated once per
+  setup.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.

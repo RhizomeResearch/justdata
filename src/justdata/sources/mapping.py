@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 
 import numpy as np
@@ -87,10 +87,13 @@ class SchemaProjection:
     columns: Mapping[str, str] | None = None
     class_to_index: Mapping[str, int] | None = None
     drop_unmapped: bool = False
+    _sources: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Plain dict copies keep the projection picklable for spawned workers.
         object.__setattr__(self, "columns", _validate_columns(self.columns))
+        # Derived once so apply() does not rebuild it per record; outside eq/repr/to_dict.
+        object.__setattr__(self, "_sources", frozenset((self.columns or {}).values()))
         object.__setattr__(
             self, "class_to_index", _validate_class_to_index(self.class_to_index)
         )
@@ -118,12 +121,12 @@ class SchemaProjection:
         if self.drop_unmapped:
             kept = {METADATA_KEY} & input_keys
         else:
-            kept = set(input_keys) - set(columns.values())
+            kept = input_keys - self._sources
         return frozenset(kept | mapped)
 
     def validate_input_keys(self, input_keys: frozenset[str]) -> None:
         columns = self.columns or {}
-        missing = sorted(set(columns.values()) - input_keys)
+        missing = sorted(self._sources - input_keys)
         if missing:
             raise ValueError(
                 f"Projection source columns {missing} are not emitted by the source "
@@ -131,7 +134,7 @@ class SchemaProjection:
             )
         if self.drop_unmapped:
             return
-        unmapped = input_keys - set(columns.values())
+        unmapped = input_keys - self._sources
         collisions = sorted(target for target in columns if target in unmapped)
         if collisions:
             raise ValueError(
@@ -146,7 +149,7 @@ class SchemaProjection:
             if self.drop_unmapped and METADATA_KEY in sample:
                 out[METADATA_KEY] = sample[METADATA_KEY]
         else:
-            sources = set(columns.values())
+            sources = self._sources
             if self.drop_unmapped:
                 out = (
                     {METADATA_KEY: sample[METADATA_KEY]}

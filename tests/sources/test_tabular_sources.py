@@ -682,6 +682,16 @@ def test_binary_metadata_is_bounded_utf8(value: bytes, match: str) -> None:
         list(source.iter_metadata_batches(["blob"]))
 
 
+def test_binary_view_metadata_streams_as_text() -> None:
+    table = pa.table(
+        {"x": [1, 2], "tag": pa.array([b"keep", b"drop"], pa.binary_view())}
+    )
+    source = from_arrow_table(table, metadata_columns=["tag"])
+
+    assert source.get_record_metadata(0)["tag"] == "keep"
+    assert filter_by_metadata(tag="keep").select_indices(source).tolist() == [0]
+
+
 def test_metadata_column_is_reserved() -> None:
     with pytest.raises(ValueError, match="'metadata' column"):
         from_records([{"metadata": 1}])

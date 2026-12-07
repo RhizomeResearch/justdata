@@ -45,10 +45,10 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
 - **Canonical `DeviceStage` Order & `device_frontend` Cutpoint**:
   - **Standard path**: optional pre-STFT `WavMix` (`is_stochastic=True`) -> `EfficientATLogMelOp` or
     `AcousticFrontendOp` (`cutpoint="device_frontend"`, `apply_norm=False`, emitting canonical `features` in
-    `[B, (V,) T, F, C]` or `[B, (V,) T, C]`) -> optional `FeatureNormalizationOp` -> per-sample spectrogram
-    augmentations -> `ConvertAudioLayoutOp` (remapping to `output_key` and target layout) -> optional `Patchout` ->
-    post-frontend batch mixers (`AudioMixup`, `AudioCutMix`, `BatchMixStyle`) -> optional `CastAudioDtypeOp` -> optional
-    `PrepareAudioLabelsOp`.
+    `[B, (V,) T, F, C]` or `[B, (V,) T, C]`) -> optional `RandomEQOp` -> optional `FeatureNormalizationOp` -> per-sample
+    spectrogram augmentations -> `ConvertAudioLayoutOp` (remapping to `output_key` and target layout) -> optional
+    `Patchout` -> post-frontend batch mixers (`AudioMixup`, `AudioCutMix`, `BatchMixStyle`) -> optional
+    `CastAudioDtypeOp` -> optional `PrepareAudioLabelsOp`.
   - **AST path**: optional `ASTMixWaveformsOp` -> `ASTKaldiFbankOp` -> `ASTPadOrCropFbankOp`
     (`cutpoint="device_frontend"`) -> optional `ASTSpecAugmentOp` -> `ASTNormalizeFbankOp` -> optional
     `ASTAddNoiseAndRollOp` -> `ConvertAudioLayoutOp` -> optional `CastAudioDtypeOp` -> optional `PrepareAudioLabelsOp`.
@@ -59,17 +59,20 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   `build_acoustic_device_stage` rejects generic spectrogram/batch specs on AST presets, spectrogram/Patchout ops on
   `raw_waveform` presets, and a `layout` other than `"tfc"` or `None` (which infers `"tfc"` from the rank-3 per-sample
   features) or a `feature_key` other than `"features"` on every spectrogram op but `Patchout` (those run on the
-  canonical features before `ConvertAudioLayoutOp`). Unknown spectrogram/batch augmentation names and `AudioCutMix`
-  (unless the label transform mode is `"text"`, which skips `cutmix_spec` before that check) / `BatchMixStyle` on
-  `raw_waveform` presets are rejected only while building the ops, i.e. when augmentation applies without a view axis.
-  It also rejects sliding segmentation that is effective in `mode` (the same rule as `AudioPreset.compile`):
-  `duration_policy="sliding_windows"` always, and a `"sliding"` `eval_mode` (eval) or `train_mode` (train) only when
-  `duration_policy` is `None` / `"none"`, because any other duration policy overrides the segment mode. It enables
-  training augmentations and label smoothing in `"eval"` mode when `preset.augment_eval=True` (disabling both whenever
-  multi-crop eval views `[B, V, ...]` are active, so `PrepareAudioLabelsOp` is built with `apply_smoothing=False`), and
-  skips emitting `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` or when the label transform mode is `"text"`
-  (and skips `ASTMixWaveformsOp` under `"text"`), so inert mixers do not suppress `PrepareAudioLabelsOp` or consume
-  `label_smoothing`; `BatchMixStyle` still applies.
+  canonical features before `ConvertAudioLayoutOp`). It rejects `random_eq` on frontends without a fixed dB scale
+  (anything but `logmel`, `kaldi_fbank`, or `efficientat_logmel` with log kind `log`/`log10`/`db`, or linear
+  `stft_magnitude`/`mel_power`) and user-set `domain`/`units_per_db`, which it derives from `frontend.stft.power` and
+  the log kind. Unknown spectrogram/batch augmentation names and `AudioCutMix` (unless the label transform mode is
+  `"text"`, which skips `cutmix_spec` before that check) / `BatchMixStyle` on `raw_waveform` presets are rejected only
+  while building the ops, i.e. when augmentation applies without a view axis. It also rejects sliding segmentation that
+  is effective in `mode` (the same rule as `AudioPreset.compile`): `duration_policy="sliding_windows"` always, and a
+  `"sliding"` `eval_mode` (eval) or `train_mode` (train) only when `duration_policy` is `None` / `"none"`, because any
+  other duration policy overrides the segment mode. It enables training augmentations and label smoothing in `"eval"`
+  mode when `preset.augment_eval=True` (disabling both whenever multi-crop eval views `[B, V, ...]` are active, so
+  `PrepareAudioLabelsOp` is built with `apply_smoothing=False`), and skips emitting `WavMix` / `AudioMixup` /
+  `AudioCutMix` when `prob <= 0.0` or when the label transform mode is `"text"` (and skips `ASTMixWaveformsOp` under
+  `"text"`), so inert mixers do not suppress `PrepareAudioLabelsOp` or consume `label_smoothing`; `BatchMixStyle` still
+  applies.
 - **Multi-Crop View-Axis Detection**: Under multi-crop eval views, `[layouts.py:ConvertAudioLayoutOp]`,
   `[normalization.py:FeatureNormalizationOp]`, and `[compat/ast.py:ASTPadOrCropFbankOp]` detect the leading view axis
   from input rank (sample rank + 2), whereas the frontend ops (`AcousticFrontendOp`, `EfficientATLogMelOp`,

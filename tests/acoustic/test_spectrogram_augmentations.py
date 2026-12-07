@@ -230,8 +230,8 @@ def test_time_frequency_erasing_shape():
     assert y.shape == x.shape
 
 
-def test_random_eq_changes_frequency_bands():
-    x = jnp.ones((5, 12), dtype=jnp.float32)
+def test_random_eq_adds_db_offsets_to_log_feature_bands():
+    x = jnp.asarray(np.random.default_rng(0).standard_normal((5, 12)), jnp.float32)
 
     y = random_eq(
         x,
@@ -241,15 +241,48 @@ def test_random_eq_changes_frequency_bands():
         max_db=6.0,
         min_band_width=2,
         max_band_width=2,
+        units_per_db=0.5,
+    )
+
+    offset = np.asarray(y) - np.asarray(x)
+    np.testing.assert_allclose(
+        offset, np.broadcast_to(offset[:1], offset.shape), atol=1e-6
+    )
+    # Two 2-bin bands of 6 dB at 0.5 units/dB; overlapping bands stack to 6 units.
+    assert set(np.round(offset[0], 4).tolist()) <= {0.0, 3.0, 6.0}
+    assert float(offset[0].sum()) == pytest.approx(12.0, abs=1e-4)
+
+
+def test_random_eq_multiplies_linear_feature_bands_by_db_gain():
+    x = jnp.asarray(
+        np.random.default_rng(1).uniform(0.5, 2.0, (5, 12)), dtype=jnp.float32
+    )
+
+    y = random_eq(
+        x,
+        key=jax.random.key(4),
+        num_bands=1,
+        min_db=6.0,
+        max_db=6.0,
+        min_band_width=3,
+        max_band_width=3,
+        domain="linear",
+        units_per_db=float(np.log(10.0) / 20.0),
     )
 
     ratio = np.asarray(y) / np.asarray(x)
-    assert np.any(np.abs(ratio - 1.0) > 1e-5)
-    np.testing.assert_allclose(
-        ratio,
-        np.broadcast_to(ratio[:1, :], ratio.shape),
-        rtol=1e-6,
-    )
+    boosted = np.isclose(ratio, 10.0 ** (6.0 / 20.0), rtol=1e-5)
+    assert np.all(boosted | np.isclose(ratio, 1.0, rtol=1e-6))
+    assert boosted.sum(axis=1).tolist() == [3] * 5
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [({"domain": "db"}, "domain"), ({"units_per_db": 0.0}, "units_per_db")],
+)
+def test_random_eq_rejects_invalid_gain_scale(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        random_eq(jnp.ones((5, 12)), key=jax.random.key(0), **kwargs)
 
 
 def test_mixstyle_same_shape():

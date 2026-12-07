@@ -84,11 +84,15 @@ time-frequency perturbations, wrapped in the picklable `AudioCorruptionTransform
   - `[reverb.py:reverb_rir]` builds a unit impulse followed by an `N(0, 0.05)` tail under `10^(-3 t / RT60)` decay with
     `min(max(round(RT60 * sample_rate), 2), max_ir_samples)` taps (config `max_ir_samples`, default `4096`; or config
     `rir`), L2-normalizes it, and convolves with peak-delay compensation.
-  - `[timefreq.py:time_stretch]` / `[timefreq.py:pitch_shift]` resize to `round(T * factor)` /
-    `round(T / 2^(semitones / 12))` samples (config `factor` / `semitones`) with `_resize_time` and trim or zero-pad
-    back to `T`; `[timefreq.py:packet_dropout_gaps]` zeroes `gap_ms`-long segments, each dropped with
-    `PACKET_DROPOUT_PROBABILITY` (config `probability`, `gap_ms`), forcing one randomly chosen segment to drop when none
-    is drawn.
+  - `[timefreq.py:time_stretch]` / `[timefreq.py:pitch_shift]` reproduce `librosa.effects.time_stretch` /
+    `librosa.effects.pitch_shift` 1.0 in pure NumPy, per channel: a centered, zero-padded 2048/512 periodic-Hann STFT,
+    the `librosa.phase_vocoder` 1.0 update (cumulative inter-frame phase differences, linearly interpolated magnitudes),
+    and a window-normalized ISTFT. `time_stretch` stretches to `round(T * factor)` samples (config `factor`) and trims
+    or zero-pads back to `T`; `pitch_shift` stretches by `2^(semitones / 12)` (config `semitones`), resamples from
+    `sample_rate * 2^(semitones / 12)` to `sample_rate` with lazily imported `soxr` HQ, and fits the result to `T`.
+    Non-finite or non-positive amounts raise `ValueError`; `[timefreq.py:packet_dropout_gaps]` zeroes `gap_ms`-long
+    segments, each dropped with `PACKET_DROPOUT_PROBABILITY` (config `probability`, `gap_ms`), forcing one randomly
+    chosen segment to drop when none is drawn.
 - **Record-Addressed Seeding**: Stochastic corruptions (registered with `uses_randomness=True`, surfaced as
   `AudioCorruptionTransform.is_stochastic`) require an explicit `np.random.Generator` in
   `AudioCorruptionTransform.__call__` and derive deterministic `PCG64` streams via `SeedSequence`.

@@ -66,6 +66,18 @@ ROWS: tuple[tuple[str, dict[str, Any]], ...] = (
         "device: time-frequency\nerasing",
         {"time_frequency_erasing": {"max_time_width": 120, "max_freq_width": 40}},
     ),
+    (
+        "device: random EQ,\n3 bands of ±12 dB",
+        {
+            "random_eq": {
+                "num_bands": 3,
+                "min_db": -12.0,
+                "max_db": 12.0,
+                "min_band_width": 8,
+                "max_band_width": 32,
+            }
+        },
+    ),
 )
 
 

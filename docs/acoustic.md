@@ -70,7 +70,7 @@ flowchart TD
         ASTFbank["ASTKaldiFbankOp -> ASTPadOrCropFbankOp"]
         CutStd{{"cutpoint: device_frontend"}}
         CutAST{{"cutpoint: device_frontend"}}
-        Norm["FeatureNormalizationOp"]
+        Norm["RandomEQOp -> FeatureNormalizationOp"]
         SpecAug["SpecAugment + per-sample spectrogram augs"]
         Layout["ConvertAudioLayoutOp -> Patchout"]
         Mixers["AudioMixup / AudioCutMix / BatchMixStyle"]
@@ -308,7 +308,7 @@ them.
 | Group                    | Names (aliases)                                                                                                                                                                                                                   | Where it runs                                                                   |
 | :----------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------ |
 | `waveform` (host)        | `random_gain`, `time_shift` (`random_time_shift`), `random_crop`, `additive_noise`, `colored_noise`, `polarity_inversion`, `random_clipping`, `dynamic_range_compression`, `rir_convolution`, `speed_perturb`, `codec_simulation` | `HostStage.augment`, before segmentation                                        |
-| `spectrogram` (device)   | `spec_augment` (`specaugment`), `frequency_mask`, `time_mask`, `spectrogram_time_roll`, `mel_bin_shift`, `time_frequency_erasing`, `random_eq`, `patchout` (`passt_patchout`)                                                     | After `FeatureNormalizationOp`; `patchout` after `ConvertAudioLayoutOp`         |
+| `spectrogram` (device)   | `spec_augment` (`specaugment`), `frequency_mask`, `time_mask`, `spectrogram_time_roll`, `mel_bin_shift`, `time_frequency_erasing`, `random_eq`, `patchout` (`passt_patchout`)                                                     | After `FeatureNormalizationOp`; `random_eq` before it; `patchout` after layout  |
 | `batch` (device)         | `wavmix`, `mixup`, `cutmix` (`cutmix_spec`), `batch_mixstyle` (`mixstyle`), `frequency_mixstyle`                                                                                                                                  | `wavmix` before the frontend; the others after layout conversion and `Patchout` |
 | `ast` (AST presets only) | `freqm`, `timem`, `noise`, `mixup`                                                                                                                                                                                                | `ASTMixWaveformsOp`, `ASTSpecAugmentOp`, `ASTAddNoiseAndRollOp`                 |
 
@@ -322,6 +322,12 @@ Write each augmentation as a top-level key whose value is one of:
 Alternatively, group them under `"waveform"`, `"spectrogram"`, or `"batch"`, as a mapping or as a list of
 `{"name": ..., **kwargs}` dicts. A group key replaces the top-level keys of that group. Top-level keys that match no
 name are ignored. Inside a group key, an unknown name raises `ValueError`.
+
+`random_eq` boosts or cuts `num_bands` random frequency bands by a gain drawn from `[min_db, max_db]` dB of signal
+level. It runs on the unnormalized frontend output, where that gain is exact: an offset of `gain * power / 20` decades
+in `log` / `log10` / `db` features (`power` from `frontend.stft`), or a factor of `10 ** (gain * power / 20)` on
+`stft_magnitude` and `mel_power`. PCEN and MFCC features have no fixed dB scale, so `random_eq` raises `ValueError` on
+them.
 
 ```python
 from justdata.acoustic import AudioPreset
@@ -342,8 +348,8 @@ plan = spec.compile("train")
 ```
 
 [`plot_augmentations.py`](../examples/acoustic/plot_augmentations.py) draws several training views per row: host
-waveform augmentations (gain, time shift, pink noise), then device SpecAugment, time roll with mel-bin shift, and
-time-frequency erasing, all on one colour scale:
+waveform augmentations (gain, time shift, pink noise), then device SpecAugment, time roll with mel-bin shift,
+time-frequency erasing, and random EQ, all on one colour scale:
 
 ![Training views of one clip under host waveform augmentations and device spectrogram augmentations](assets/acoustic-augmentations.jpg)
 
@@ -544,9 +550,12 @@ rank of `2`.
 | `timefreq`                    | `time_stretch`              |   no   | `<= 2`     |
 | `registry`                    | `identity`                  |   no   | any        |
 
-`pitch_shift` and `time_stretch` both resample the clip in time (varispeed), then pad or crop it back to its original
-length. `pitch_shift` raises the pitch by 0.5–4 semitones and plays the content faster; `time_stretch` slows the content
-by a factor of 1.02–1.35 and lowers its pitch by the same ratio. Neither keeps pitch and duration independent.
+`pitch_shift` and `time_stretch` change pitch and tempo independently, like `librosa.effects.pitch_shift` and
+`librosa.effects.time_stretch` (which they match to float32 precision): a phase vocoder over a 2048-sample, 512-hop Hann
+STFT, plus `soxr` resampling for the pitch shift. `pitch_shift` raises the pitch by 0.5–4 semitones (config `semitones`,
+`sample_rate`) and keeps the timing; `time_stretch` slows the content by a factor of 1.02–1.35 (config `factor`) at
+unchanged pitch, then crops it back to the input length. Phase vocoding smears transients over about one frame, so both
+add mild "phasiness" on top of the intended change.
 
 [`plot_corruptions.py`](../examples/acoustic/plot_corruptions.py) shows 11 of the 18 operators at every severity, as the
 log-mel spectrograms a model would see:

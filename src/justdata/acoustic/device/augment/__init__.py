@@ -35,6 +35,7 @@ from justdata.acoustic.device.augment.patchout import (
 )
 from justdata.acoustic.device.augment.spectrogram import (
     BatchSpectrogramLayout,
+    EqualizerDomain,
     FillValue,
     FrequencyMaskOp,
     MelBinShiftOp,
@@ -64,6 +65,7 @@ __all__ = [
     "BatchMixStyleOp",
     "BatchSpectrogramLayout",
     "CutMixAxes",
+    "EqualizerDomain",
     "FillValue",
     "FrequencyMaskOp",
     "MelBinShiftOp",

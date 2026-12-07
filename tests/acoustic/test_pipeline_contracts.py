@@ -24,6 +24,7 @@ from justdata.acoustic.device.augment.batch import (
 )
 from justdata.acoustic.device.augment.patchout import passt_patchout
 from justdata.acoustic.device.augment.spectrogram import (
+    RandomEQOp,
     frequency_mask,
     mel_bin_shift,
     random_eq,
@@ -35,6 +36,7 @@ from justdata.acoustic.device.augment.spectrogram import (
 from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
 from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
 from justdata.acoustic.device.frontends import AcousticFrontendOp
+from justdata.acoustic.device.normalization import FeatureNormalizationOp
 from justdata.acoustic.device.pipelines import build_acoustic_device_stage
 from justdata.acoustic.host.decoding import DecodeAudioTransform
 from justdata.acoustic.host.waveform_augment import (
@@ -338,6 +340,69 @@ def test_pre_layout_spectrogram_augment_accepts_rank_inferred_layout():
         outputs.append(jax.jit(stage)(batch, jax.random.key(0)))
 
     jax.tree.map(np.testing.assert_array_equal, outputs[0], outputs[1])
+
+
+def _random_eq_preset(frontend_name, log_kind, power=2.0, **eq_kwargs):
+    base = PRESET_REGISTRY.get("passt_32k_10s_logmel128")
+    frontend = replace(
+        base.frontend,
+        name=frontend_name,
+        stft=replace(base.frontend.stft, power=power),
+        log=None if log_kind is None else replace(base.frontend.log, kind=log_kind),
+    )
+    return replace(
+        base,
+        frontend=frontend,
+        train_augment={"spectrogram": {"random_eq": {"num_bands": 2, **eq_kwargs}}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("frontend_name", "log_kind", "power", "domain", "units_per_db"),
+    [
+        # 10*log10 of power: one feature unit per dB.
+        ("logmel", "db", 2.0, "log", 1.0),
+        # log10 of magnitude: 1/20 decade per dB.
+        ("kaldi_fbank", "log10", 1.0, "log", 0.05),
+        # Natural log of power: 2/20 decade per dB, ln(10) units per decade.
+        ("efficientat_logmel", "log", 2.0, "log", math.log(10.0) / 10.0),
+        # Linear power: features scale by 10 ** (g / 10) = exp(g * ln(10) / 10).
+        ("mel_power", None, 2.0, "linear", math.log(10.0) / 10.0),
+    ],
+)
+def test_random_eq_runs_before_normalization_in_frontend_db_units(
+    frontend_name, log_kind, power, domain, units_per_db
+):
+    preset = _random_eq_preset(frontend_name, log_kind, power)
+
+    ops = build_acoustic_device_stage(preset, mode="train").ops
+
+    eq_index = next(i for i, op in enumerate(ops) if isinstance(op, RandomEQOp))
+    norm_index = next(
+        i for i, op in enumerate(ops) if isinstance(op, FeatureNormalizationOp)
+    )
+    assert eq_index < norm_index
+    assert ops[eq_index].domain == domain
+    assert ops[eq_index].units_per_db == pytest.approx(units_per_db)
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize(
+    ("frontend_name", "log_kind", "eq_kwargs", "match"),
+    [
+        ("logmel", "pcen", {}, "no exact equivalent"),
+        ("pcen_mel", "pcen", {}, "no exact equivalent"),
+        ("mfcc", "log", {}, "no exact equivalent"),
+        ("logmel", "log", {"units_per_db": 1.0}, "derives domain"),
+    ],
+)
+def test_random_eq_rejects_frontends_without_db_scale_and_scale_overrides(
+    frontend_name, log_kind, eq_kwargs, match, mode
+):
+    preset = _random_eq_preset(frontend_name, log_kind, **eq_kwargs)
+
+    with pytest.raises(ValueError, match=match):
+        build_acoustic_device_stage(preset, mode=mode)
 
 
 def test_acoustic_cache_auto_cutpoint_gating(tmp_path):

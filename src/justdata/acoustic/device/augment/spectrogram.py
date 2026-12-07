@@ -15,6 +15,7 @@ from justdata.jax.prng import require_key, resolve_sample_keys
 SpectrogramLayout = Literal["tf", "ft", "tfc", "cft"]
 BatchSpectrogramLayout = Literal["tf", "ft", "tfc", "cft", "btf", "bft", "btfc", "bcft"]
 FillValue = Literal["zero", "mean", "min"]
+EqualizerDomain = Literal["log", "linear"]
 
 _VALID_SAMPLE_LAYOUTS: frozenset[str] = frozenset(get_args(SpectrogramLayout))
 _VALID_BATCH_LAYOUTS: frozenset[str] = frozenset(get_args(BatchSpectrogramLayout))
@@ -448,6 +449,17 @@ def time_frequency_erasing(
     return _restore_from_tfc(_apply_prob(x, erased, prob, gate_key), resolved_layout)
 
 
+def _validate_eq_scale(domain: str, units_per_db: float) -> None:
+    if domain not in get_args(EqualizerDomain):
+        raise ValueError(
+            f"domain must be one of {get_args(EqualizerDomain)}, got {domain!r}"
+        )
+    if not math.isfinite(units_per_db) or units_per_db <= 0.0:
+        raise ValueError(
+            f"units_per_db must be a positive finite number, got {units_per_db!r}"
+        )
+
+
 def random_eq(
     spectrogram: jax.Array,
     *,
@@ -459,8 +471,17 @@ def random_eq(
     max_band_width: int | None = None,
     prob: float = 1.0,
     layout: SpectrogramLayout | None = None,
+    domain: EqualizerDomain = "log",
+    units_per_db: float = 1.0,
 ) -> jax.Array:
-    """Apply multiplicative random dB equalization across random frequency bands."""
+    """Boost or cut random frequency bands by a uniform gain in ``[min_db, max_db]`` dB.
+
+    ``units_per_db`` is the feature change per dB of signal gain: the additive band
+    offset for ``domain="log"`` features, or the change of the features' natural log
+    for ``domain="linear"`` ones. The defaults fit power spectrograms in decibels;
+    ``build_acoustic_device_stage`` derives both from the frontend.
+    """
+    _validate_eq_scale(domain, units_per_db)
     if isinstance(num_bands, bool) or num_bands < 0:
         raise ValueError("num_bands must be non-negative")
     if isinstance(min_band_width, bool) or min_band_width <= 0:
@@ -479,7 +500,7 @@ def random_eq(
     band_keys = keys[1:]
     freq = x.shape[1]
     positions = jnp.arange(freq, dtype=jnp.int32)
-    gains = jnp.ones((freq,), dtype=jnp.float32)
+    offsets = jnp.zeros((freq,), dtype=jnp.float32)
     width_max = freq if max_band_width is None else min(int(max_band_width), freq)
     width_min = min(int(min_band_width), width_max)
 
@@ -491,11 +512,17 @@ def random_eq(
         max_start = jnp.maximum(jnp.int32(freq) - width, jnp.int32(0))
         start = _uniform_int_inclusive(sk, 0, max_start)
         gain_db = _uniform_float(gk, min_db, max_db)
-        gain = jnp.power(jnp.float32(10.0), gain_db / jnp.float32(20.0))
         mask = (positions >= start) & (positions < start + width)
-        gains = jnp.where(mask, gains * gain, gains)
+        offsets = jnp.where(
+            mask, offsets + gain_db * jnp.float32(units_per_db), offsets
+        )
 
-    equalized = (x.astype(jnp.float32) * gains[None, :, None]).astype(x.dtype)
+    features = x.astype(jnp.float32)
+    if domain == "log":
+        equalized = features + offsets[None, :, None]
+    else:
+        equalized = features * jnp.exp(offsets)[None, :, None]
+    equalized = equalized.astype(x.dtype)
     return _restore_from_tfc(_apply_prob(x, equalized, prob, gate_key), resolved_layout)
 
 
@@ -811,11 +838,14 @@ class RandomEQOp(_PerSampleSpectrogramOpMixin):
     prob: float = 1.0
     feature_key: str = "features"
     layout: SpectrogramLayout | None = None
+    domain: EqualizerDomain = "log"
+    units_per_db: float = 1.0
     cutpoint: str | None = None
 
     scope: OpScope = "per_sample"
 
     def __post_init__(self) -> None:
+        _validate_eq_scale(self.domain, self.units_per_db)
         if isinstance(self.num_bands, bool) or self.num_bands < 0:
             raise ValueError("num_bands must be non-negative")
         if isinstance(self.min_band_width, bool) or self.min_band_width <= 0:
@@ -843,12 +873,15 @@ class RandomEQOp(_PerSampleSpectrogramOpMixin):
                 max_band_width=self.max_band_width,
                 prob=self.prob,
                 layout=self.layout,
+                domain=self.domain,
+                units_per_db=self.units_per_db,
             ),
         )
 
 
 __all__ = [
     "BatchSpectrogramLayout",
+    "EqualizerDomain",
     "FillValue",
     "FrequencyMaskOp",
     "MelBinShiftOp",

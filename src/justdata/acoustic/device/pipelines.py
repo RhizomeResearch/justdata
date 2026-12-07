@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import Any, cast, get_args
 
 from justdata.acoustic.configs import (
@@ -21,6 +22,7 @@ from justdata.acoustic.device.augment.batch import (
 )
 from justdata.acoustic.device.augment.patchout import Patchout
 from justdata.acoustic.device.augment.spectrogram import (
+    EqualizerDomain,
     FrequencyMaskOp,
     MelBinShiftOp,
     RandomEQOp,
@@ -169,17 +171,6 @@ def _build_spectrogram_op(
             feature_key=feature_key,
             layout=op_layout,
         )
-    if name == "random_eq":
-        return RandomEQOp(
-            num_bands=int(kwargs.get("num_bands", 1)),
-            min_db=float(kwargs.get("min_db", -6.0)),
-            max_db=float(kwargs.get("max_db", 6.0)),
-            min_band_width=int(kwargs.get("min_band_width", 1)),
-            max_band_width=kwargs.get("max_band_width"),
-            prob=float(kwargs.get("prob", 1.0)),
-            feature_key=feature_key,
-            layout=op_layout,
-        )
     if name == "passt_patchout":
         return Patchout(
             structured_frequency=int(
@@ -194,6 +185,52 @@ def _build_spectrogram_op(
             debug=bool(kwargs.get("debug", False)),
         )
     raise ValueError(f"Unsupported acoustic device spectrogram augmentation: {name!r}")
+
+
+# A ``g`` dB signal gain multiplies ``|STFT| ** power`` features by ``10 ** (g * power / 20)``,
+# shifting their logarithm by ``g * power / 20`` decades; these are feature units per decade.
+_LOG_UNITS_PER_DECADE: dict[str, float] = {
+    "log": math.log(10.0),
+    "log10": 1.0,
+    "db": 10.0,
+}
+_LOG_FEATURE_FRONTENDS = frozenset({"logmel", "kaldi_fbank", "efficientat_logmel"})
+_LINEAR_FEATURE_FRONTENDS = frozenset({"stft_magnitude", "mel_power"})
+
+
+def _random_eq_scale(frontend: Any) -> tuple[EqualizerDomain, float]:
+    """Return how ``random_eq`` maps a dB gain onto this frontend's unnormalized features."""
+    name = str(_get_field(frontend, "name"))
+    power = float(_get_field(_get_field(frontend, "stft", None), "power", 2.0))
+    decades_per_db = power / 20.0
+    if name in _LINEAR_FEATURE_FRONTENDS:
+        return "linear", decades_per_db * math.log(10.0)
+    log_kind = str(_get_field(_get_field(frontend, "log", None), "kind", "log"))
+    if name in _LOG_FEATURE_FRONTENDS and log_kind in _LOG_UNITS_PER_DECADE:
+        return "log", decades_per_db * _LOG_UNITS_PER_DECADE[log_kind]
+    raise ValueError(
+        "random_eq applies a fixed dB gain per frequency band, which has no exact "
+        f"equivalent on frontend {name!r} with log kind {log_kind!r}; use a "
+        f"{sorted(_LOG_FEATURE_FRONTENDS | _LINEAR_FEATURE_FRONTENDS)} frontend "
+        f"with log kind in {sorted(_LOG_UNITS_PER_DECADE)}."
+    )
+
+
+def _build_random_eq_op(spec: Mapping[str, Any], frontend: Any) -> RandomEQOp:
+    kwargs = _unwrap_spec_kwargs(spec)
+    domain, units_per_db = _random_eq_scale(frontend)
+    return RandomEQOp(
+        num_bands=int(kwargs.get("num_bands", 1)),
+        min_db=float(kwargs.get("min_db", -6.0)),
+        max_db=float(kwargs.get("max_db", 6.0)),
+        min_band_width=int(kwargs.get("min_band_width", 1)),
+        max_band_width=kwargs.get("max_band_width"),
+        prob=float(kwargs.get("prob", 1.0)),
+        feature_key="features",
+        layout="tfc",
+        domain=domain,
+        units_per_db=units_per_db,
+    )
 
 
 def _build_ast_stage(
@@ -307,9 +344,11 @@ def build_acoustic_device_stage(
     Marks the post-frontend op (``ASTPadOrCropFbankOp`` for AST, or the frontend op for
     all other frontends) with ``cutpoint="device_frontend"`` emitting ``"features"`` before
     feature normalization, ``SpecAugment``, layout remapping (``output_key``), ``Patchout``,
-    and post-frontend batch mixing. Pre-STFT ``WavMix`` / ``ASTMixWaveformsOp`` execute
-    before the frontend with ``is_stochastic=True`` so ``CachePolicy(cutpoint="auto")``
-    rejects ``"device_frontend"`` caching automatically when pre-STFT mixing is active.
+    and post-frontend batch mixing. ``random_eq`` runs between the frontend and feature
+    normalization, where a dB gain maps exactly onto the features. Pre-STFT ``WavMix`` /
+    ``ASTMixWaveformsOp`` execute before the frontend with ``is_stochastic=True`` so
+    ``CachePolicy(cutpoint="auto")`` rejects ``"device_frontend"`` caching automatically
+    when pre-STFT mixing is active.
     """
     _validate_acoustic_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
@@ -354,6 +393,14 @@ def build_acoustic_device_stage(
                     f"{canonical!r} features before the layout conversion; it does not "
                     f"accept {field}={kwargs[field]!r}."
                 )
+        if spec["name"] == "random_eq":
+            derived = sorted({"domain", "units_per_db"} & kwargs.keys())
+            if derived:
+                raise ValueError(
+                    "random_eq derives domain and units_per_db from the frontend; "
+                    f"remove {derived}."
+                )
+            _random_eq_scale(frontend)
 
     has_view_axis = (
         _resolve_static_segment_views(_get_field(preset, "segment", None), mode=mode)
@@ -395,7 +442,10 @@ def build_acoustic_device_stage(
     )
     pre_stft_wavmix_specs = [s for s in batch_specs if s["name"] == "wavmix"]
     post_frontend_batch_specs = [s for s in batch_specs if s["name"] != "wavmix"]
-    pre_layout_spec_specs = [s for s in spec_specs if s["name"] != "passt_patchout"]
+    random_eq_specs = [s for s in spec_specs if s["name"] == "random_eq"]
+    pre_layout_spec_specs = [
+        s for s in spec_specs if s["name"] not in ("passt_patchout", "random_eq")
+    ]
     patchout_specs = [s for s in spec_specs if s["name"] == "passt_patchout"]
 
     ops: list[DeviceOp] = []
@@ -443,7 +493,12 @@ def build_acoustic_device_stage(
             )
         )
 
-    # 3. Post-cutpoint feature normalization (runs on canonical [B, T, F, C] or [B, T, C]).
+    # 3. Random EQ on unnormalized features, whose dB scale the frontend fixes.
+    if apply_aug and not has_view_axis:
+        for spec in random_eq_specs:
+            ops.append(_build_random_eq_op(spec, frontend))
+
+    # 4. Post-cutpoint feature normalization (runs on canonical [B, T, F, C] or [B, T, C]).
     norm_cfg = _get_field(frontend, "norm", None)
     norm_kind = str(_get_field(norm_cfg, "kind", "none"))
     if norm_kind != "none":
@@ -455,14 +510,14 @@ def build_acoustic_device_stage(
             )
         )
 
-    # 4. Per-sample spectrogram augmentations on canonical [B, T, F, C] before layout permute.
+    # 5. Per-sample spectrogram augmentations on canonical [B, T, F, C] before layout permute.
     if apply_aug and not has_view_axis:
         for spec in pre_layout_spec_specs:
             ops.append(
                 _build_spectrogram_op(spec, feature_key="features", layout="tfc")
             )
 
-    # 5. Layout permutation and output_key remapping.
+    # 6. Layout permutation and output_key remapping.
     ops.append(
         ConvertAudioLayoutOp(
             layout=layout,
@@ -472,7 +527,7 @@ def build_acoustic_device_stage(
         )
     )
 
-    # 6. PaSST Patchout after layout conversion (handles structured + unstructured cleanly).
+    # 7. PaSST Patchout after layout conversion (handles structured + unstructured cleanly).
     if apply_aug and not has_view_axis:
         sample_layout = _BATCH_TO_SAMPLE_LAYOUT.get(layout, "tfc")
         for spec in patchout_specs:
@@ -484,7 +539,7 @@ def build_acoustic_device_stage(
                 )
             )
 
-    # 7. Post-frontend batch mixers (AudioMixup, AudioCutMix, BatchMixStyle).
+    # 8. Post-frontend batch mixers (AudioMixup, AudioCutMix, BatchMixStyle).
     if apply_aug and not has_view_axis:
         for spec in post_frontend_batch_specs:
             name = str(spec["name"])
@@ -538,7 +593,7 @@ def build_acoustic_device_stage(
             else:
                 raise ValueError(f"Unsupported acoustic batch augmentation: {name!r}")
 
-    # 8. Final dtype cast and label preparation.
+    # 9. Final dtype cast and label preparation.
     if dtype != "float32":
         ops.append(CastAudioDtypeOp(dtype=dtype, keys=(resolved_output_key,)))
     if label_transform is not None and lt_mode != "text" and not mixed_labels_handled:

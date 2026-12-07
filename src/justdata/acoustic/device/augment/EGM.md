@@ -12,13 +12,16 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
   types, and functional wrappers.
 - **Per-Sample Spectrogram Augmentations (`spectrogram.py`)**:
   - Layout and fill types `[spectrogram.py:SpectrogramLayout]` (`"tf"`, `"ft"`, `"tfc"`, `"cft"`),
-    `[spectrogram.py:BatchSpectrogramLayout]`, `[spectrogram.py:FillValue]` (`"zero"`, `"mean"`, `"min"`).
+    `[spectrogram.py:BatchSpectrogramLayout]`, `[spectrogram.py:FillValue]` (`"zero"`, `"mean"`, `"min"`),
+    `[spectrogram.py:EqualizerDomain]` (`"log"`, `"linear"`).
   - Functional primitives `[spectrogram.py:frequency_mask]`, `[spectrogram.py:time_mask]`,
     `[spectrogram.py:spec_augment]`, `[spectrogram.py:spectrogram_time_roll]`, `[spectrogram.py:mel_bin_shift]`,
     `[spectrogram.py:time_frequency_erasing]`, `[spectrogram.py:random_eq]`.
   - Per-sample `DeviceOp`s `[spectrogram.py:SpecAugment]` (`[spectrogram.py:SpecAugmentOp]`),
     `[spectrogram.py:FrequencyMaskOp]`, `[spectrogram.py:TimeMaskOp]`, `[spectrogram.py:SpectrogramTimeRollOp]`,
     `[spectrogram.py:MelBinShiftOp]`, `[spectrogram.py:TimeFrequencyErasingOp]`, `[spectrogram.py:RandomEQOp]`.
+  - `[spectrogram.py:random_eq]` gives each band a gain in dB scaled by `units_per_db` (> 0): an additive offset on
+    `"log"` features, or a factor `exp(offset)` on `"linear"` ones; overlapping bands stack.
 - **PaSST Patchout (`patchout.py`)**:
   - Functional primitives `[patchout.py:structured_patchout_frequency]`, `[patchout.py:structured_patchout_time]`,
     `[patchout.py:unstructured_patchout]`, `[patchout.py:passt_patchout]`.

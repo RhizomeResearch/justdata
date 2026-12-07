@@ -214,6 +214,7 @@ pyrightconfig.json
 _tests/
 .wandb/
 tmp/
+artifact-staging/
 
 # Devenv
 .devenv*

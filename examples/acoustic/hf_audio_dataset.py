@@ -1,4 +1,11 @@
-"""Load a Hugging Face audio dataset using the hf: catalog URI."""
+"""Load a Hugging Face audio dataset using the hf: catalog URI.
+
+A URI passes Hub columns through unchanged, so it suits repositories that already have an
+``audio`` column and an integer ``label`` (a ``ClassLabel``), such as the 36-class
+``mteb/speech-commands-mini`` keyword-spotting subset used here (496 MB). Use
+``justdata.sources.from_hf`` instead to rename columns or map string labels with
+``class_to_index`` (see popular_datasets.py).
+"""
 
 from __future__ import annotations
 
@@ -18,10 +25,10 @@ def main() -> None:
 
     spec = AudioPreset.from_preset("audio_default_16k_waveform")
     spec = spec.replace(
-        label_transform=spec.label_transform.replace(num_classes=35),
+        label_transform=spec.label_transform.replace(num_classes=36),
     )
     bundle = justdata.load(
-        "hf:google/speech_commands?config=v0.02",
+        "hf:mteb/speech-commands-mini",
         spec,
         split="train",
         loader_options=LoaderOptions(

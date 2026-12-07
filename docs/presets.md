@@ -5,7 +5,10 @@ Presets in `justdata` v2.0 are frozen, validated, canonically serializable `Pipe
 policies, label transforms, normalization, and tensor layout while staying strictly seed- and mode-agnostic.
 
 Runtime execution settings (`global_batch_size`, `mode`, `seed`, `view`, `num_workers`, `per_worker_buffer_size`,
-`intra_op_threads`, `drop_remainder`, `mixing_scope`, `metadata_mode`) are owned solely by `LoaderOptions`.
+`intra_op_threads`, `drop_remainder`, `mixing_scope`, `metadata_mode`) are owned solely by `LoaderOptions`. How a preset
+is chosen for each task is in [vision.md §4](vision.md#4-how-to-choose-a-preset) and
+[acoustic.md §4](acoustic.md#4-choosing-a-preset-and-loading-data); [datasets.md](datasets.md) pairs presets with
+popular datasets.
 
 ______________________________________________________________________
 
@@ -159,11 +162,22 @@ Every `PipelineBundle` returned by `load` or `load_inventory`, and the `.bundle`
 ```python
 from pathlib import Path
 
+import justdata
+import justdata.sources
+import justdata.vision  # noqa: F401
+from justdata.core import LoaderOptions
+from justdata.vision import VisionClassificationSpec
+
+cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 # CIFAR-10 on the Hugging Face Hub names its image column "img".
 cifar_test = justdata.sources.from_hf(
     "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
-bundle = justdata.load(cifar_test, cifar_spec, loader_options=options)
+bundle = justdata.load(
+    cifar_test,
+    cifar_spec,
+    loader_options=LoaderOptions(global_batch_size=256, mode="eval"),
+)
 Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
 full_digest = bundle.config.sha256()
 ```

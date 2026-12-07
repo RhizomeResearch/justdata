@@ -6,6 +6,12 @@ acoustic scene classification. All manifest parsing, `DCASE2025RecordSource`, an
 JAX-free in `justdata.acoustic.host.sources.dcase2025` and re-exported from `justdata.acoustic.dcase2025` and
 `justdata.acoustic`.
 
+General acoustic loading is in [acoustic.md](acoustic.md), and statistics outside DCASE in
+[extending.md](extending.md#dataset-statistics). Runnable scripts:
+[`dcase2025_efficientat.py`](../examples/acoustic/dcase2025_efficientat.py),
+[`compute_dcase_source_stats.py`](../examples/acoustic/compute_dcase_source_stats.py), and
+[`create_audio_corruptions.py`](../examples/acoustic/create_audio_corruptions.py).
+
 ## Direct EfficientAT 1-second view
 
 ```python

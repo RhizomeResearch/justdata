@@ -5,7 +5,9 @@ augmentations, batch mixing, DCASE 2025 helpers, feature statistics, and audio c
 `tensorflow`, `torch`, `torchcodec`, or `librosa`** in runtime dependencies.
 
 The vision counterpart is [docs/vision.md](vision.md). Shared inventory, Arrow IPC v2 caching, and replay contracts live
-in [docs/inventory.md](inventory.md).
+in [docs/inventory.md](inventory.md). Loading popular audio datasets is covered in [datasets.md](datasets.md), and the
+figures on this page come from the `plot_*.py` scripts in [`examples/acoustic/`](../examples/README.md#figures), which
+run one CC0 bird-call clip through `justdata.load`.
 
 ______________________________________________________________________
 
@@ -208,6 +210,12 @@ flowchart TD
   `Patchout`, and batch mixing; multi-host jobs build `"device_frontend"` caches on node-local SSD or reuse
   pre-materialized ones).
 
+[`plot_frontends.py`](../examples/acoustic/plot_frontends.py) runs one clip through the frontend of each model family
+and through MFCC and PCEN variants of a generic preset. Each preset keeps its own sample rate, clip length, mel scale,
+and normalization, so the panels differ in size and value range:
+
+![One bird-call clip through the EfficientAT, AST, CED, PANNs, MFCC, and PCEN frontends](assets/acoustic-frontends.jpg)
+
 ______________________________________________________________________
 
 ## 4. Choosing a preset and loading data
@@ -333,6 +341,12 @@ plan = spec.compile("train")
 #         -> AudioMixup -> BatchMixStyle
 ```
 
+[`plot_augmentations.py`](../examples/acoustic/plot_augmentations.py) draws several training views per row: host
+waveform augmentations (gain, time shift, pink noise), then device SpecAugment, time roll with mel-bin shift, and
+time-frequency erasing, all on one colour scale:
+
+![Training views of one clip under host waveform augmentations and device spectrogram augmentations](assets/acoustic-augmentations.jpg)
+
 ### Record sources and manifest formats
 
 `justdata.load(source, spec, *, split=None, ...)` takes a catalog URI string with a required keyword `split=`, or any
@@ -406,6 +420,10 @@ audio/dog_009.wav,dog,test,,
 ```
 
 ```python
+import justdata
+import justdata.acoustic  # noqa: F401
+from justdata.acoustic import AudioPreset
+from justdata.core import LoaderOptions
 from justdata.sources import from_folder, from_manifest
 
 # <root>/train/<class>/<file> trees
@@ -476,20 +494,10 @@ ______________________________________________________________________
 
 ## 6. Metadata modes and sidecars
 
-`LoaderOptions.metadata_mode` is shared across vision and acoustic (default `"numeric_only"`):
-
-| Mode           | Behavior                                                                                                              |
-| :------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `numeric_only` | Default. Keeps numeric metadata plus `row_id` and `view_id` (`int64`); omits strings so batches transfer cleanly H2D. |
-| `none`         | Drops `metadata` from emitted batches.                                                                                |
-| `full`         | Supported on `bundle.iter_host(metadata_mode="full")` only (raises `ValueError` on `iter_device` / `iter_ready`).     |
-
-Pass `sidecar=MetadataSidecar(path="metadata.jsonl", policy="resume")` (single-host, buffered in main-process RAM and
-flushed atomically on iterator `.close()`) or an immutable `MetadataSidecar.from_inventory(admitted)` /
-`MetadataSidecar.from_metadata(records)` (required when `topology.process_count > 1` or under `load_replay_epoch`). Join
-`(row_id, view_id)` to `sidecar.records` and `sidecar.view_records` only where `padding_mask` is `True`. `view_id` is
-reserved in record metadata: it always comes from `PipelinePlan.view_descriptors`, and a record that carries a `view_id`
-key raises `ValueError` under `metadata_mode="numeric_only"`.
+`LoaderOptions.metadata_mode` (`"numeric_only"` by default, `"none"`, or host-only `"full"`) and `MetadataSidecar` joins
+work as for vision and are described in [inventory.md](inventory.md#metadata-sidecars). `view_id` is reserved in record
+metadata: it always comes from `PipelinePlan.view_descriptors`, so a record carrying a `view_id` key raises `ValueError`
+under `metadata_mode="numeric_only"`.
 
 ______________________________________________________________________
 
@@ -535,6 +543,15 @@ rank of `2`.
 | `timefreq`                    | `pitch_shift`               |   no   | `<= 2`     |
 | `timefreq`                    | `time_stretch`              |   no   | `<= 2`     |
 | `registry`                    | `identity`                  |   no   | any        |
+
+`pitch_shift` and `time_stretch` both resample the clip in time (varispeed), then pad or crop it back to its original
+length. `pitch_shift` raises the pitch by 0.5–4 semitones and plays the content faster; `time_stretch` slows the content
+by a factor of 1.02–1.35 and lowers its pitch by the same ratio. Neither keeps pitch and duration independent.
+
+[`plot_corruptions.py`](../examples/acoustic/plot_corruptions.py) shows 11 of the 18 operators at every severity, as the
+log-mel spectrograms a model would see:
+
+![Log-mel spectrograms of one clip under 11 audio corruptions at severities 1 to 5](assets/acoustic-corruptions.jpg)
 
 `create_audio_corruption_datasets` returns one `PipelineBundle` for a single corruption name and a list in input order
 for a sequence. It supports two domains:

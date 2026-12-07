@@ -1,0 +1,94 @@
+# Public API Map
+
+Where each public name lives and which page explains it. Every module listed here declares `__all__`; names outside it
+are internal. Docstrings are the reference for arguments.
+
+## `justdata`
+
+| Name                                          | Purpose                                           | Docs                                                        |
+| :-------------------------------------------- | :------------------------------------------------ | :---------------------------------------------------------- |
+| `load`, `load_inventory`, `load_replay_epoch` | Compile a source and spec into a `PipelineBundle` | [getting_started.md](getting_started.md)                    |
+| `PipelineBundle`, `ReplayEpoch`               | Compiled pipeline; replay result                  | [getting_started.md](getting_started.md#iterating-a-bundle) |
+| `admit_inventory`, `open_inventory`           | Content-pinned Arrow IPC snapshots                | [inventory.md](inventory.md)                                |
+| `compute_feature_stats`                       | Exact `float64` dataset statistics                | [extending.md](extending.md#dataset-statistics)             |
+| `create_corruption_datasets`                  | Corruption benchmark bundles for either modality  | [vision.md §10](vision.md#10-versioned-image-corruptions)   |
+| `sources`, `__version__`                      | The source builders; the installed version        | [sources.md](sources.md)                                    |
+
+`import justdata` imports no JAX until one of the runtime functions is first used.
+
+## `justdata.sources`
+
+| Name                                                                                                                                | Purpose                                               |
+| :---------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------- |
+| `from_folder`, `from_manifest`                                                                                                      | Directory trees; CSV, TSV, and JSONL manifests        |
+| `from_records`, `from_columns`, `from_arrow_table`, `from_arrow`                                                                    | In-memory records and columns; Arrow tables and files |
+| `from_hf`, `from_tfds`                                                                                                              | Hugging Face and prepared TFDS datasets               |
+| `wrap`, `project`                                                                                                                   | Any indexable object; post-hoc column projection      |
+| `FolderLayout`, `FolderExtensions`, `ManifestFormat`, `SchemaProjection`                                                            | Option types                                          |
+| `ArrowIPCRecordSource`, `HFRecordSource`, `TFDSRecordSource`, `TabularRecordSource`, `WrappedRecordSource`, `ProjectedRecordSource` | Returned source classes                               |
+
+All are explained in [sources.md](sources.md), with runnable versions in
+[`examples/sources/`](../examples/README.md#sources).
+
+## `justdata.core`
+
+JAX-free building blocks shared by every modality.
+
+| Group                  | Names                                                                                                                                                                                             | Docs                                                           |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------- |
+| Options and topology   | `LoaderOptions`, `TopologySpec`                                                                                                                                                                   | [getting_started.md](getting_started.md#topology-and-sharding) |
+| Specs and plans        | `PipelineSpec`, `PipelinePlan`, `HostStage`, `HostTransform`, `DeviceOp`, `DeviceTransform`, `SelectInputKeys`, `ArraySpec`, `BatchSchema`                                                        | [presets.md](presets.md)                                       |
+| Executed configuration | `ExecutedConfig`, `canonical_config_json`                                                                                                                                                         | [presets.md](presets.md#executed-configuration)                |
+| Sources and URIs       | `RecordSource`, `register_source_loader`, `get_source_loader`, `source_cache_dir`, `get_record_keys`, `walk_record_sources`, `describe_source_tree`, `release_source_handles`                     | [extending.md](extending.md#custom-uri-schemes)                |
+| Provenance             | `SourceProvenance`, `ProvenanceMode`, `get_source_provenance`                                                                                                                                     | [sources.md](sources.md#provenance-caching-and-replay)         |
+| Caches                 | `CachePolicy`, `CacheError`, `inspect_cache`                                                                                                                                                      | [inventory.md](inventory.md#stage-typed-arrow-ipc-caches)      |
+| Inventories            | `admit_inventory`, `open_inventory`, `AdmittedInventory`, `InventoryAsset`, `InventoryRecord`, `InventorySource`, `InventoryFilter`, `InventoryLoadError`                                         | [inventory.md](inventory.md)                                   |
+| Replay                 | `ReplayState`, `ReplayError`, `count_real_examples`                                                                                                                                               | [inventory.md](inventory.md#deterministic-epoch-replay)        |
+| Metadata               | `MetadataFilter`, `filter_by_metadata`, `groupby_metadata`, `MetadataSidecar`, `ColumnarMetadataSource`, `apply_metadata_mode`, `numeric_metadata`, `RESERVED_METADATA_KEYS`, `stable_int64_hash` | [inventory.md](inventory.md#metadata-sidecars)                 |
+| Statistics             | `WelfordAccumulator`, `accumulate_batch_stats`                                                                                                                                                    | [extending.md](extending.md#dataset-statistics)                |
+| Registries             | `Registry`, `PRESET_REGISTRY`, `DATASET_REGISTRY`, `DatasetInfo`, `CORRUPTION_REGISTRIES`, `VISION_CORRUPTION_REGISTRY`, `ACOUSTIC_CORRUPTION_REGISTRY`, `get_corruption_registry`                | [presets.md](presets.md)                                       |
+
+## `justdata.jax`
+
+The pure-JAX runtime. Most code needs only `topology_from_jax`; the rest is for custom device stages and launchers.
+
+| Group                 | Names                                                                                                                                                                |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loading               | `load`, `load_inventory`, `load_replay_epoch`, `PipelineBundle`, `ReplayEpoch`, `compute_feature_stats`                                                              |
+| Topology and sharding | `topology_from_jax`, `resolve_device_sharding`, `build_leaf_shardings`, `batch_axis_shard_count`, `validate_sharding_for_topology`, `validate_host_batch_for_device` |
+| Iteration             | `DevicePrefetcher`, `DeviceBatchIterator`, `ReadyBatchIterator`, `DeviceStage`                                                                                       |
+| Random keys           | `fold_sample_keys`, `fold_batch_key`, `require_key`                                                                                                                  |
+| Batch mixing          | `apply_scoped_batch_mix`, `sample_beta`, `sample_valid_partner_indices`, `smooth_labels`, `MixingScope`                                                              |
+| Offline transforms    | `etl`                                                                                                                                                                |
+
+Custom batch mixers must sample through `sample_beta` via `apply_scoped_batch_mix`, never `jax.random.beta`, whose
+rejection loop emits cross-device collectives under `vmap` and `NamedSharding`.
+
+## `justdata.vision`
+
+Importing it registers the vision presets and the `zenodo:` and `wilds:` URIs without importing JAX.
+
+| Group               | Names                                                                                                                                                                                                                 | Docs                                                                           |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| Specs               | `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`, `VisionPanopticSpec`                                                                                                                        | [vision.md §4](vision.md#4-how-to-choose-a-preset)                             |
+| Augmentation config | `RandAugmentConfig`, `TrivialAugmentConfig`, `ColorJitterConfig`, `PhotometricDistortionConfig`, `EvalViewConfig`                                                                                                     | [vision.md §3](vision.md#3-hostdevice-architecture-and-locked-cpu-pillow-rata) |
+| Dense geometry      | `DenseGeometryConfig`, `PanopticGeometryConfig`, `load_bucketed_eval`, `eval_buckets`                                                                                                                                 | [vision.md §12](vision.md#12-replayable-dense-segmentation)                    |
+| Normalization       | `IMAGENET_MEAN`, `IMAGENET_STD`, `IMAGENET_NORM`                                                                                                                                                                      | [vision.md §3](vision.md#3-hostdevice-architecture-and-locked-cpu-pillow-rata) |
+| Corruptions         | `minic.create_minic_datasets`; `host.corruptions.apply_corruption`, `apply_corruption_at`, `apply_corruption_stack`, `apply_minic_corruption`, `register_corruption`, `list_corruptions`, `severity_table`, `Horizon` | [vision.md §10](vision.md#10-versioned-image-corruptions)                      |
+| Subpackages         | `host` (CPU transforms), `device` (JAX ops), `presets`, `pipelines`, `datasets`, `specs`                                                                                                                              |                                                                                |
+
+## `justdata.acoustic`
+
+Importing it registers the acoustic presets and the `dcase2025:` / `dcase2025_task1` URIs without importing JAX.
+
+| Group             | Names                                                                                                                                                                                                                                                                                            | Docs                                                                        |
+| :---------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- |
+| Spec and presets  | `AudioPreset`, one function per preset (`ast_esc50_16k_5s_fbank128`, `efficientat_32k_10s_logmel128`, ...)                                                                                                                                                                                       | [acoustic.md §4](acoustic.md#4-choosing-a-preset-and-loading-data)          |
+| Frontend config   | `FrontendConfig`, `STFTConfig`, `MelConfig`, `LogCompressionConfig`, `FeatureNormConfig`, `*_frontend` helpers                                                                                                                                                                                   | [extending.md](extending.md#custom-acoustic-frontends)                      |
+| Preprocess config | `AudioPreprocessConfig`, `SegmentStrategyConfig`, `LabelTransformConfig`                                                                                                                                                                                                                         | [acoustic.md §3](acoustic.md#3-hostdevice-architecture-and-execution-order) |
+| Augment config    | `RandomGainConfig`, `RandomTimeShiftConfig`, `AdditiveNoiseConfig`, `RIRConvolutionConfig`, `SpeedPerturbConfig`, `RandomClippingConfig`, `CodecSimulationConfig`, `DynamicRangeCompressionConfig`, `AudioMixupConfig`, `AudioCutMixSpecConfig`, `AudioWavMixConfig`, `AudioBatchMixStyleConfig` | [acoustic.md](acoustic.md#configuring-augmentations-train_augment)          |
+| Corruptions       | `apply_audio_corruption`, `register_audio_corruption`, `list_audio_corruptions`, `create_audio_corruption_datasets`, `CorruptedAudioSpec`, `CorruptedSpectrogramSpec`                                                                                                                            | [acoustic.md §8](acoustic.md#8-audio-corruption-benchmark)                  |
+| DCASE 2025        | `make_source_dataset`, `make_target_dataset`, `SplitLeakageError`, `assert_stats_allowed`, `allow_stats_on_split`, the `parse_*` helpers, and device lists                                                                                                                                       | [dcase2025.md](dcase2025.md)                                                |
+| Evaluation        | `macro_classwise_accuracy`, `per_device_accuracy`, `per_scene_accuracy`, `confusion_matrix`                                                                                                                                                                                                      | [dcase2025.md](dcase2025.md)                                                |
+| Statistics        | `compute_feature_stats`                                                                                                                                                                                                                                                                          | [extending.md](extending.md#dataset-statistics)                             |
+| Schema keys       | `WAVEFORM`, `FEATURES`, `LABEL`, `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `METADATA`, ...                                                                                                                                                                                                               | [acoustic.md §2](acoustic.md#2-acoustic-canonical-schema)                   |

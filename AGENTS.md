@@ -60,6 +60,11 @@ Non-obvious tooling and verification traps:
   `JAX_COMPILATION_CACHE_DIR` at a session temp dir (both inherited by subprocess tests). Subprocesses that set their
   own `XLA_FLAGS` must append to the inherited value. Run device stages under `jax.jit` in tests (eager dispatch
   compiles every primitive) and avoid needless `num_workers > 0`: each Grain worker pool spawn imports JAX (~5 s).
+- **Examples and docs figures:** `tests/test_examples.py` (default suite, ~5 min) runs every argparse example's `--help`
+  and every offline example; add new offline examples to its `OFFLINE_RUNS` / `PLOT_RUNS`. The `docs/assets/*.jpg`
+  figures come from `examples/{vision,acoustic}/plot_*.py` (default `--output-dir docs/assets`, inputs in
+  `docs/assets/inputs/`); rerun them with `MPLBACKEND=Agg` after changing a preset, augmentation, or corruption they
+  show. Hub repositories that ship only a loading script (e.g. `google/speech_commands`) fail under `datasets>=4`.
 - **Shared-layer verification:** Changes to shared `core/` or `jax/` contracts should run
   `tests/test_import_firewall.py`, `tests/test_cross_modal_parity.py`, and the 4-device
   `tests/test_device_prefetch_sharding.py` suite.

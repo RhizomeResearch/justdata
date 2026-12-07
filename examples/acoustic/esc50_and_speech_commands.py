@@ -3,7 +3,10 @@
 ESC-50 (``ESC-50-master/``) ships ``audio/*.wav`` clips and ``meta/esc50.csv`` with
 ``filename``, ``fold``, ``target``, and ``category`` columns; ``fold`` serves as the
 split column, so folds 1-4 train and fold 5 evaluates. Speech Commands v0.02 loads
-through ``from_hf`` with its audio kept undecoded until the host pipeline decodes it.
+through ``from_hf`` with its audio kept undecoded until the host pipeline decodes it. The
+original ``google/speech_commands`` repository needs a dataset loading script, which
+``datasets>=4`` no longer runs, so this reads the parquet copy
+``pollen-robotics/speech-commands-v0.02`` and maps its string labels to indices.
 """
 
 from __future__ import annotations
@@ -20,6 +23,14 @@ from justdata.acoustic.presets import (
 )
 from justdata.core.specs import LoaderOptions
 from justdata.sources import from_hf, from_manifest
+
+# The 35 command words of Speech Commands v0.02, in the dataset's alphabetical order.
+SPEECH_COMMANDS = (
+    "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
+    "forward", "four", "go", "happy", "house", "learn", "left", "marvin", "nine",
+    "no", "off", "on", "one", "right", "seven", "sheila", "six", "stop", "three",
+    "tree", "two", "up", "visual", "wow", "yes", "zero",
+)  # fmt: skip
 
 
 def esc50_sources(root: Path, folds: list[str]) -> list[Any]:
@@ -59,12 +70,12 @@ def main() -> None:
         spec = ast_esc50_16k_5s_fbank128()
     else:
         split = "train" if args.mode == "train" else "validation"
-        source = from_hf("google/speech_commands", config_name="v0.02", split=split)
-        spec = ast_speechcommands_16k_1s_fbank128()
-        num_classes = source.dataset.features["label"].num_classes
-        spec = spec.replace(
-            label_transform=spec.label_transform.replace(num_classes=num_classes),
+        source = from_hf(
+            "pollen-robotics/speech-commands-v0.02",
+            split=split,
+            class_to_index={word: i for i, word in enumerate(SPEECH_COMMANDS)},
         )
+        spec = ast_speechcommands_16k_1s_fbank128()
 
     bundle = justdata.load(
         source,

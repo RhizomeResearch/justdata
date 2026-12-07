@@ -6,7 +6,9 @@ compositing, and versioned `2.0.0` corruption benchmarks — with **zero `tensor
 
 Current pipeline support covers image classification, DINOv2 SSL, semantic segmentation, and panoptic segmentation.
 Object detection and depth estimation are out of scope in v2.0. Shared offline inventory, Arrow IPC v2 caching, and
-replay contracts live in [docs/inventory.md](inventory.md).
+replay contracts live in [docs/inventory.md](inventory.md). Loading popular datasets is covered in
+[datasets.md](datasets.md), and the figures on this page come from the `plot_*.py` scripts in
+[`examples/vision/`](../examples/README.md#figures).
 
 ______________________________________________________________________
 
@@ -160,6 +162,26 @@ paired_spec = VisionSegmentationSpec(
   `HostStage.augment` is stochastic) and `"host_ready"` (auto-selected for deterministic vision pipelines, keeping
   cached images 4× smaller as `uint8`).
 
+### Device photometrics and normalization
+
+`VisionClassificationSpec.color_jitter` takes a
+`ColorJitterConfig(brightness=0.0, contrast=0.0, saturation=0.0, hue=0.0, probability=1.0)`, applied on device in train
+mode when `augment_type="color_jitter"` (the `imagenet_resnet` preset uses
+`brightness=contrast=saturation=0.4, hue=0.1`). Setting `color_jitter` with any other `augment_type` raises `ValueError`
+instead of being ignored. Normalization uses `normalization_params=(mean, std)` in `[0, 1]` units; `IMAGENET_MEAN`,
+`IMAGENET_STD`, and `IMAGENET_NORM` (the `(mean, std)` pair) are exported from `justdata.vision`, and
+`normalization_mode="per_image"` standardizes each image instead.
+
+To look at augmentations, set `normalize_image=False` and `permute_image=False` so device outputs stay `[0, 1]` NHWC
+images, and disable Mixup/CutMix (`mixup_alpha=0.0, cutmix_alpha=0.0`). This is how
+[`plot_augmentations.py`](../examples/vision/plot_augmentations.py) draws five training views of one photo per preset:
+
+![Five training views of one harbour photo under the imagenet_resnet, _default, TrivialAugmentWide, imagenet_a3, and wilds:rxrx1_strong presets](assets/vision-augmentations.jpg)
+
+DINOv2 emits two global and eight local crops per image, each with its own photometric draw:
+
+![DINOv2 global and local crops of one photo](assets/vision-dinov2-crops.jpg)
+
 ______________________________________________________________________
 
 ## 4. How to choose a preset
@@ -291,24 +313,31 @@ Import `justdata.vision` to register the `zenodo:` and `wilds:` catalogs along w
 `tfds:` catalogs from `justdata.sources` (shared with `justdata.acoustic`). URI strings require `split=...`. Install the
 extras listed for each prefix:
 
-| URI                                   | Extras           | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| :------------------------------------ | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `hf:<repo>[?config=...&revision=...]` | `[vision,hf]`    | Calls `justdata.sources.from_hf(repo, split=..., config_name=..., revision=...)`, downloading into `<data_dir>/hf`. Every media feature is cast to `decode=False`, so records keep the dataset's column names with raw payloads. `config` and `revision` are the only options; any other option (including column renames) raises `ValueError`.                                                                                                         |
-| `tfds:<name>`                         | `[vision,tfds]`  | Calls `justdata.sources.from_tfds(name, split=...)` on a prepared ArrayRecord split under `<data_dir>/tfds`; it never downloads or prepares data. Images are served undecoded (`SkipDecoding`).                                                                                                                                                                                                                                                         |
-| `zenodo:<record_id>?file=<archive>`   | `[vision]`       | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory; files directly under a split directory are ignored. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`). |
-| `wilds:<dataset>[?option=...]`        | `[vision,wilds]` | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| URI                                 | Extras                         | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| :---------------------------------- | :----------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hf:<repo>`, `tfds:<name>`          | `[vision,hf]`, `[vision,tfds]` | Modality-neutral catalogs; see [sources.md](sources.md#from_hf).                                                                                                                                                                                                                                                                                                                                                                                        |
+| `zenodo:<record_id>?file=<archive>` | `[vision]`                     | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory; files directly under a split directory are ignored. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`). |
+| `wilds:<dataset>[?option=...]`      | `[vision,wilds]`               | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Catalog URIs never rename columns. When a dataset's columns differ from the spec's input keys, build the source in
 Python and pass it to `justdata.load` with `split=None`. For example, CIFAR-10 on the Hugging Face Hub names its image
 column `img`:
 
 ```python
+import justdata
 import justdata.sources
+import justdata.vision  # noqa: F401
+from justdata.core import LoaderOptions
+from justdata.vision import VisionClassificationSpec
 
 cifar_test = justdata.sources.from_hf(
     "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
-bundle = justdata.load(cifar_test, spec, loader_options=options)
+bundle = justdata.load(
+    cifar_test,
+    VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10),
+    loader_options=LoaderOptions(global_batch_size=256, mode="eval"),
+)
 ```
 
 `justdata.sources.project(source, columns={...})` renames columns on any existing `RecordSource`, and `from_folder`,
@@ -366,21 +395,10 @@ ______________________________________________________________________
 
 ## 8. Metadata modes for JAX
 
-`LoaderOptions.metadata_mode` is shared by vision and acoustic (default `"numeric_only"`):
-
-| Mode           | Behavior                                                                                                                |
-| :------------- | :---------------------------------------------------------------------------------------------------------------------- |
-| `numeric_only` | Default. Strips strings, keeps numeric metadata plus `row_id` and `view_id` (`int64`) for clean H2D transfer.           |
-| `none`         | Drops `metadata` from batches.                                                                                          |
-| `full`         | Supported on `bundle.iter_host(metadata_mode="full")` only (joined in $O(B)$ on the main process; zero strings in IPC). |
-
-For string-identity joins alongside numeric JAX batches, pass `sidecar=MetadataSidecar.from_inventory(admitted)` or
-`MetadataSidecar.from_metadata(records)` (immutable, required for multi-host and `load_replay_epoch`), or
-`MetadataSidecar(path="metadata.jsonl", policy="resume")` (single-host, buffered in RAM and flushed atomically on
-iterator `.close()`). Always check `padding_mask` before joining `row_id` or `(row_id, view_id)` against
-`sidecar.records` / `sidecar.view_records`. `view_id` is reserved in record metadata: it always comes from
-`PipelinePlan.view_descriptors`, and a record that carries a `view_id` key raises `ValueError` under
-`metadata_mode="numeric_only"`.
+`LoaderOptions.metadata_mode` (`"numeric_only"` by default, `"none"`, or host-only `"full"`) and `MetadataSidecar` joins
+are shared with acoustic pipelines and described in [inventory.md](inventory.md#metadata-sidecars). For vision,
+`view_id` is reserved in record metadata: it always comes from `PipelinePlan.view_descriptors`, so a record carrying a
+`view_id` key raises `ValueError` under `metadata_mode="numeric_only"`.
 
 ______________________________________________________________________
 
@@ -423,6 +441,11 @@ shifted = apply_corruption(
   0.75, 0.6, 0.45, 0.3 around 127.5), and `brightness_reduction` (factor 0.9, 0.8, 0.7, 0.6, 0.5).
 - **Four Mini-C family operators** (`blur`, `noise`, `digital`, `weather` at version `2.0.0`) remain available directly
   via `apply_minic_corruption` and through `create_minic_datasets`.
+
+[`plot_corruptions.py`](../examples/vision/plot_corruptions.py) renders every standard and Mini-C operator at severities
+1–5:
+
+![Standard and Mini-C image corruptions of one harbour photo at severities 1 to 5](assets/vision-corruptions.jpg)
 
 `justdata.vision.minic.create_minic_datasets` (also dispatched via `justdata.create_corruption_datasets("vision", ...)`)
 returns a `PipelineBundle` for a single string or `list[PipelineBundle]` for a sequence. It prepends the corruption to
@@ -506,6 +529,14 @@ other six use `"absolute_pixels"` and have no reference width:
 | `white_balance_warm` | Red and blue gains from Planckian blackbody table relative to 6500 K in display space.                                                                                        | 5500, 4500, 4000, 3500, 3000 K                                                            | Albumentations / Kornia Planckian table                |
 | `white_balance_cool` | Same as `white_balance_warm`.                                                                                                                                                 | 7500, 9000, 10500, 12500, 15000 K                                                         | Albumentations / Kornia Planckian table                |
 | `shot_noise`         | `Poisson(x / q) q` in display space, `q = 1 / c`.                                                                                                                             | `c` 60, 25, 12, 5, 3                                                                      | ImageNet-C                                             |
+
+The same script sweeps each condition through strengths 1–5 with `apply_corruption_at` (passing a `Horizon` to
+`sun_glitter`) and stacks haze, rain, and lens droplets with `apply_corruption_stack`:
+
+![Scene condition corruptions of one harbour photo at strengths 1 to 5, plus a haze, rain, and lens droplet stack](assets/vision-conditions.jpg)
+
+[`maritime_conditions.py`](../examples/vision/maritime_conditions.py) drifts a condition over an episode of frames and
+records each frame's parameters.
 
 ______________________________________________________________________
 
@@ -655,9 +686,9 @@ ______________________________________________________________________
 Configure panoptic pipelines with
 `VisionPanopticSpec(geometry=PanopticGeometryConfig(...), class_values=..., thing_class_values=..., void_value=0, max_segments=128, max_targets=None, overflow_policy="error", eval_canvas=None, ...)`.
 Source samples provide `image`, `panoptic_mask` (`int64` HW; `decode_panoptic_rgb` computes `R + 256*G + 65536*B` in
-`int64`), and `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`). Batched `segments` keep only
-segments visible in the view, padded to `max_segments`, and add recomputed `area` (`int32 [B, S]`) and `bbox`
-(`int32 [B, S, 4]`).
+`int64`), and `segments`: a mapping of equal-length arrays `segment_ids` (`int64`), `category_ids` (`int32`), `is_crowd`
+(`bool`), and `valid_mask` (`bool`); other dtypes raise `ValueError`. Batched `segments` keep only segments visible in
+the view, padded to `max_segments`, and add recomputed `area` (`int32 [B, S]`) and `bbox` (`int32 [B, S, 4]`).
 
 - Host workers run `justdata.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values`
   order then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
@@ -744,6 +775,12 @@ ImageNet normalization:
 | `segmentation_a3` | Low      | Uniform `[0.8, 1.25]` | None                                                                   |
 | `segmentation_a2` | Medium   | Uniform `[0.5, 2.0]`  | Enabled (`p=0.5`, brightness `32/255`, contrast/sat `0.5`, hue `0.05`) |
 | `segmentation_a1` | High     | Uniform `[0.1, 2.0]`  | Enabled (`p=0.5`, brightness `32/255`, contrast/sat `0.5`, hue `0.05`) |
+
+[`plot_segmentation.py`](../examples/vision/plot_segmentation.py) shows paired training views under each preset, with
+semantic labels and the panoptic segments of a `VisionPanopticSpec` built from `segmentation_a3` (unlabelled pixels
+outside the original image are black):
+
+![Paired image and label views of one harbour scene under segmentation_a3, a2, a1, and a panoptic spec](assets/vision-segmentation.jpg)
 
 Specialize a preset for semantic or panoptic tasks with `.replace(...)`:
 

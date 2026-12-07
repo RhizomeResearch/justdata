@@ -15,6 +15,9 @@ Both formats use uncompressed Arrow IPC (`metadata.arrow` + `records.arrow` + `m
 inventories). Opening legacy v1 artifacts (`records.tfrecord`, `justdata.inventory.v1`, `justdata.cache.v1`, or
 `justdata.replay.v1`) fails immediately with `"unsupported_v1_format"`.
 
+Caches and replay accept any source with verified provenance ([sources.md](sources.md#provenance-caching-and-replay));
+[getting_started.md](getting_started.md#checkpointing-and-mid-epoch-resume) shows them in a training loop.
+
 ______________________________________________________________________
 
 ## Inventory admission inputs and ordering
@@ -219,6 +222,9 @@ from pathlib import Path
 import justdata
 from justdata.core import CachePolicy, LoaderOptions, inspect_cache
 
+admitted = justdata.open_inventory("/path/to/snapshot")
+spec = ...  # the spec the snapshot was admitted for
+
 policy = CachePolicy(
     Path("/local_ssd/justdata-cache/cifar-eval"),
     cutpoint="auto",
@@ -304,8 +310,23 @@ metadata, strings included, in the main process while batches carry only numeric
 `dataset`/`split`/`clip_id` when all three are set), and batches gain `metadata.row_id` and `metadata.view_id` for
 joining back to the sidecar.
 
+`LoaderOptions.metadata_mode` decides what metadata reaches batches, for every modality:
+
+| Mode           | Behavior                                                                                                          |
+| :------------- | :---------------------------------------------------------------------------------------------------------------- |
+| `numeric_only` | Default. Drops strings and keeps numeric metadata plus `row_id` and `view_id` (`int64`), so batches go to device. |
+| `none`         | Drops `metadata` from batches.                                                                                    |
+| `full`         | Only on `bundle.iter_host(metadata_mode="full")`, joined on the main process; `iter_device` / `iter_ready` raise. |
+
+Always check `padding_mask` before joining `row_id` or `(row_id, view_id)` against `sidecar.records` /
+`sidecar.view_records`.
+
 ```python
+import justdata
 from justdata.core import LoaderOptions, MetadataSidecar
+
+admitted = justdata.open_inventory("/path/to/snapshot")
+spec = ...  # the spec the snapshot was admitted for
 
 sidecar = MetadataSidecar(path="eval-metadata.jsonl", policy="create")
 bundle = justdata.load_inventory(
@@ -352,7 +373,10 @@ ______________________________________________________________________
 
 `justdata.load_replay_epoch` binds any random-access `RecordSource` with verified or user-fingerprinted provenance
 (including `AdmittedInventory`, `hf:`, `tfds:`, `dcase2025:`, `wilds:`, `zenodo:`, or `justdata.sources` builders) to an
-explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding:
+explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding. In this sketch, `spec`,
+`sharding`, `train_step`, `saved_checkpoint`, and `save_checkpoint` stand for your own spec, device sharding, jitted
+step, and checkpoint I/O; [`equinox_training_loop.py`](../examples/vision/equinox_training_loop.py) is a runnable
+version:
 
 ```python
 import justdata

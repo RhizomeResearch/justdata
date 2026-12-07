@@ -40,6 +40,9 @@ column renames.
 
 ## Loading a Source
 
+Runnable versions of every builder below live in [`examples/sources/`](../examples/README.md#sources), and
+[datasets.md](datasets.md) lists ready-made recipes for popular datasets.
+
 Every loader entrypoint (`justdata.load`, `justdata.load_replay_epoch`, `create_minic_datasets`,
 `create_audio_corruption_datasets`, `load_bucketed_eval`, `justdata.create_corruption_datasets`) takes
 `(source, spec, *, split=None, ...)`:
@@ -56,11 +59,13 @@ import justdata.vision  # noqa: F401
 from justdata.vision.specs import VisionClassificationSpec
 
 options = LoaderOptions(global_batch_size=64, mode="train", seed=0, num_workers=4)
-spec = VisionClassificationSpec.from_preset("imagenet")
+spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 
-from_uri = justdata.load("tfds:imagenette", spec, split="train", loader_options=options)
+# A catalog URI names the dataset; split= picks the split.
+from_uri = justdata.load("hf:ylecun/mnist", spec, split="train", loader_options=options)
+# A RecordSource is already one split, so split= stays None.
 from_disk = justdata.load(
-    from_folder("/data/imagenet", split="train"), spec, loader_options=options
+    from_folder("/data/digits", split="train"), spec, loader_options=options
 )
 ```
 
@@ -72,8 +77,9 @@ failing inside a worker.
 
 All builders below normalize negative indices, emit a matching `metadata["example_id"]` from both
 `source.get_record_metadata(idx)` and `source[idx]["metadata"]`, hold no open file descriptors at rest, and pickle into
-spawned workers. Unless noted, they accept the payload projection keywords `columns`, `class_to_index`, and
-`drop_unmapped` (see [Projection](#projection-and-metadata)) plus leaf `metadata_columns`.
+spawned workers. All builders except `from_folder` and `wrap` accept the payload projection keywords `columns`,
+`class_to_index`, and `drop_unmapped` (see [Projection](#projection-and-metadata)) plus leaf `metadata_columns`. For
+`from_folder` and `wrap` sources, apply the same projection afterwards with `project(source, columns=...)`.
 
 ### `from_folder`
 
@@ -193,7 +199,9 @@ source = from_arrow("/nvme/shards/train-*.arrow", columns={"image": "img"})
 from justdata.sources import from_hf
 
 cifar = from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"})
-speech = from_hf("google/speech_commands", config_name="v0.02", split="validation")
+librispeech = from_hf(
+    "hf-internal-testing/librispeech_asr_dummy", config_name="clean", split="validation"
+)
 ```
 
 - Accepts a repository name (with required `split`, cached under `<data_dir>/hf`) or an open map-style
@@ -203,6 +211,9 @@ speech = from_hf("google/speech_commands", config_name="v0.02", split="validatio
 - `IterableDataset`s, `with_transform`, and custom or column-subsetted formats are rejected; call `ds.reset_format()`
   first. Metadata stays aligned with `.select()`, `.filter()`, `.shard()`, and `.train_test_split()` views.
 - `hf:<repo>?config=<name>&revision=<rev>` is the URI form; any other query option raises `ValueError`.
+- `datasets>=4` no longer runs dataset loading scripts, so repositories that ship only a `<name>.py` script (for example
+  `google/speech_commands` and `frgfm/imagenette`) fail to load. Use a parquet copy of the dataset or its original
+  files; [datasets.md](datasets.md) lists working repositories.
 
 ### `from_tfds`
 
@@ -266,6 +277,7 @@ source = wrap(
   tensors and tensors requiring gradients raise `ValueError`. Float images must be unnormalized `[0, 1]` or `[0, 255]`
   values: vision normalization raises `ValueError` on negative, `> 255`, or non-finite inputs.
 - `metadata_fn(idx)` supplies metadata without reading the item, which keeps `MetadataFilter` cheap.
+- `wrap` takes no projection keywords; rename keys through `keys=` / `adapter=` or with `project(...)`.
 - See [Workers](#workers-and-pytorch-datasets) for `num_workers` rules.
 
 ## Projection and Metadata
@@ -361,19 +373,10 @@ through file locks and atomic renames, which FUSE mounts do not support reliably
 
 ## Dataset Recipes
 
-| Dataset                  | Source                                                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| ImageNet (class folders) | `from_folder(root, split="train")`; [`imagenet_class_folder.py`](../examples/vision/imagenet_class_folder.py) |
-| CIFAR-10                 | `from_hf("uoft-cs/cifar10", split=..., columns={"image": "img"})`                                             |
-| Arrow, Parquet, wrapped  | [`custom_arrow_parquet_and_wrap.py`](../examples/vision/custom_arrow_parquet_and_wrap.py)                     |
-| COCO / LaRS segmentation | `from_manifest` or `from_columns` with `image` + `mask` path columns (mask-free rows for evaluation)          |
-| ESC-50                   | `from_manifest(meta/esc50.csv, split_column="fold", columns={"path": "filename", "label": "target"})`         |
-| Speech Commands          | `from_folder(root, split=...)`, `from_hf("google/speech_commands", config_name="v0.02", ...)`, or `tfds:`     |
-| AudioSet (multi-label)   | JSONL `from_manifest(..., columns={"label": "labels"})` with integer label lists                              |
-| DCASE 2025 Task 1        | `"dcase2025:..."` URI; see [dcase2025.md](dcase2025.md)                                                       |
-
-[`esc50_and_speech_commands.py`](../examples/acoustic/esc50_and_speech_commands.py) shows the two acoustic routes end to
-end.
+[datasets.md](datasets.md) gives the source call, preset, and download notes for CIFAR, MNIST, Imagenette, ImageNet,
+Food-101, WILDS, Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, and more, backed by the runnable catalogs
+[`examples/vision/popular_datasets.py`](../examples/vision/popular_datasets.py) and
+[`examples/acoustic/popular_datasets.py`](../examples/acoustic/popular_datasets.py).
 
 ## Testing
 

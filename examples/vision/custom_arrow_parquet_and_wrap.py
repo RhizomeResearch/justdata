@@ -8,7 +8,8 @@ Every route yields the same ``{"image": <encoded bytes>, "label": int}`` records
 - ``wrap``: any indexable Python object (a list, Grain source, or PyTorch dataset)
   adapted with ``wrap``.
 
-Without ``--input`` the script writes a tiny synthetic dataset under ``--work-dir``.
+The script writes a tiny synthetic dataset under ``--work-dir`` and loads it through the
+chosen ``--route``; replace ``_write_inputs`` with your own files to load real data.
 """
 
 from __future__ import annotations

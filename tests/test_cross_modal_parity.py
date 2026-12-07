@@ -539,6 +539,7 @@ def test_docs_and_examples_cover_both_modalities() -> None:
         "docs/presets.md",
         "docs/golden_tests.md",
         "docs/sources.md",
+        "docs/datasets.md",
     ):
         assert (REPO_ROOT / path).is_file()
 
@@ -562,6 +563,18 @@ def test_docs_and_examples_cover_both_modalities() -> None:
         (
             "examples/vision/imagenet_class_folder.py",
             "examples/acoustic/esc50_and_speech_commands.py",
+        ),
+        (
+            "examples/vision/popular_datasets.py",
+            "examples/acoustic/popular_datasets.py",
+        ),
+        (
+            "examples/vision/plot_augmentations.py",
+            "examples/acoustic/plot_augmentations.py",
+        ),
+        (
+            "examples/vision/plot_corruptions.py",
+            "examples/acoustic/plot_corruptions.py",
         ),
     )
     for vision_example, acoustic_example in example_pairs:

@@ -9,6 +9,10 @@ prevent Ampere/TPU TF32 drift, and are verified against the **unmodified** exter
 tolerances under `tests/acoustic/golden/`. Vision Poisson seamless cloning runs in pure NumPy `np.float64`
 (`justdata.vision.host.poisson.seamless_clone`) and is verified against pinned `opencv-python-headless`.
 
+The certified frontend parameters are listed in [presets.md](presets.md#acoustic-frontend-contracts), and the modality
+guides summarize what each suite covers ([vision.md §9](vision.md#9-golden-compatibility-and-contract-tests),
+[acoustic.md §7](acoustic.md#7-golden-compatibility-tests)).
+
 ## Certification levels
 
 - **Declared**: the intended external contract is documented, but no checked-in oracle proves it.

@@ -18,8 +18,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     exported `Literal` aliases (`AugmentType`, `CropType`, `EvalViewMode`, `InterpolationMode`, `LabelMode`,
     `NormalizationMode`, `OverflowPolicy`, `PadMode`).
   - Config dataclasses `[specs.py:RandAugmentConfig]`, `[specs.py:TrivialAugmentConfig]`,
-    `[specs.py:ColorJitterConfig]`, `[specs.py:PhotometricDistortionConfig]`, `[specs.py:EvalViewConfig]`, plus
-    re-exported `[host/geometry.py:DenseGeometryConfig]` and `[host/geometry.py:PanopticGeometryConfig]`.
+    `[specs.py:ColorJitterConfig]`, `[specs.py:PhotometricDistortionConfig]`, `[specs.py:IBOTMaskingConfig]`,
+    `[specs.py:EvalViewConfig]`, plus re-exported `[host/geometry.py:DenseGeometryConfig]` and
+    `[host/geometry.py:PanopticGeometryConfig]`.
   - `PipelineSpec` implementations `[specs.py:VisionClassificationSpec]`, `[specs.py:VisionDINOv2Spec]`,
     `[specs.py:VisionSegmentationSpec]`, and `[specs.py:VisionPanopticSpec]`, plus shared eval geometry helper
     `[specs.py:resolve_eval_resize_size]` (re-exported by `vision/host/crops.py`). Each spec compiles via
@@ -95,6 +96,12 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     mutually non-`None` `photometric` and `color_jitter`.
   - `VisionClassificationSpec` rejects a non-`None` `color_jitter` unless `augment_type="color_jitter"`, the only type
     whose stage adds `ColorJitterOp` (`[specs.py:_validate_classification_color_jitter]`).
+  - `VisionDINOv2Spec` defaults to `global_crop_size=224`, `local_crop_size=98` (ViT-\*/14 aligned), and
+    `ibot_masking=IBOTMaskingConfig(patch_size=14)`; when `ibot_masking` is not `None`, validation requires
+    `global_crop_size % patch_size == 0`, `grid = global_crop_size // patch_size >= 2`,
+    `min_num_patches <= (grid - 1) ** 2`, and `max_num_patches <= grid ** 2` (when set), and train `device_schema`
+    declares `ibot_masks` (`bool[B, n_global, grid, grid]`) and `ibot_mask_weights`
+    (`float32[B, n_global, grid, grid]`).
   - `EvalViewConfig` has no `image_size` field and always inherits `image_size` from the parent classification spec.
 - **Static-Shape Dense Eval Buckets**: `load_bucketed_eval` accepts only
   `VisionSegmentationSpec(recorded_geometry=True)` or `VisionPanopticSpec` in eval mode, caps active buckets at

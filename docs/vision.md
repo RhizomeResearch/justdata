@@ -36,18 +36,20 @@ ______________________________________________________________________
 
 Raw, host, and device vision samples use these keys:
 
-| Key                 | Meaning                                                                                                                                                                                                   |
-| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`             | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                      |
-| `label`             | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                           |
-| `mask`              | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                                                                                                                     |
-| `panoptic_mask`     | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                                                                                                                           |
-| `segments`          | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`); batches add recomputed `area` (`int32`) and `bbox` (`int32 [S, 4]`).                                           |
-| `geometry`          | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).                                                                                                          |
-| `source_valid_mask` | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                          |
-| `pixel_valid_mask`  | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds); panoptic `targets["pixel_valid_mask"]` also drops overflow things under `overflow_policy="exclude_supervision"`. |
-| `targets`           | Optional semantic/panoptic targets: compact `int16` `target_index_map` on host; 4D bool `masks` on device.                                                                                                |
-| `metadata`          | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                             |
+| Key                               | Meaning                                                                                                                                                                                                   |
+| :-------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`                           | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                      |
+| `global_crops`, `local_crops`     | DINOv2 SSL views (`[B, n_global, ...]` and optional `[B, n_local, ...]`); `uint8` on host, normalized `float32` on device.                                                                                |
+| `ibot_masks`, `ibot_mask_weights` | DINOv2 train-only device outputs when `ibot_masking` is enabled: `bool[B, n_global, H_p, W_p]` block masks and `float32` inverse-count weights (`0.0` on unmasked/padded rows).                           |
+| `label`                           | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                           |
+| `mask`                            | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                                                                                                                     |
+| `panoptic_mask`                   | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                                                                                                                           |
+| `segments`                        | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`); batches add recomputed `area` (`int32`) and `bbox` (`int32 [S, 4]`).                                           |
+| `geometry`                        | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).                                                                                                          |
+| `source_valid_mask`               | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                          |
+| `pixel_valid_mask`                | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds); panoptic `targets["pixel_valid_mask"]` also drops overflow things under `overflow_policy="exclude_supervision"`. |
+| `targets`                         | Optional semantic/panoptic targets: compact `int16` `target_index_map` on host; 4D bool `masks` on device.                                                                                                |
+| `metadata`                        | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                             |
 
 Every batched `PipelineBundle` element also carries `padding_mask`, `global_record_index`, `epoch`, `view`, and
 `batch_index` (plus `repetition_index` when Repeated Augmentation `num_repeats > 1` is active).
@@ -73,7 +75,7 @@ flowchart TD
         Scale["1. ScaleUint8ToFloat32"]
         Photometric["2. Photometrics"]
         Normalize["3. NormalizeImage, optional PermuteNHWCToNCHW"]
-        Mix["4. RandomErasingOp, MixupCutMixOp or PrepareLabelsOp"]
+        Mix["4. RandomErasingOp, MixupCutMixOp / PrepareLabelsOp, or IBOTBlockMaskOp"]
         Expand["5. ExpandTargetIndexMapOp"]
         Scale --> Photometric --> Normalize --> Mix --> Expand
     end
@@ -101,8 +103,9 @@ flowchart TD
   (`source_valid_mask`-masked contrast plus `CONSTANT` restore), unmasked `ColorJitterOp`, or `DINOv2PhotometricOp`
   (ColorJitter, Grayscale, `9×9` separable GaussianBlur, Solarize).
 - **Step 3:** `mean_std` or `per_image` normalization, then `NHWC -> NCHW` when `permute_image=True`.
-- **Step 4 (classification):** `RandomErasingOp`, then zero-collective `[D, B_local]` `padding_mask`-aware
-  `MixupCutMixOp` (or `PrepareLabelsOp` when mixing is off).
+- **Step 4 (classification & DINOv2):** `RandomErasingOp`, then zero-collective `[D, B_local]` `padding_mask`-aware
+  `MixupCutMixOp` (or `PrepareLabelsOp` when mixing is off) for classification; or zero-collective stratified
+  `IBOTBlockMaskOp` (`ibot_masks`, `ibot_mask_weights`) for DINOv2 training when `ibot_masking` is enabled.
 - **Step 5 (dense semantic/panoptic targets):** late expansion of `int16[B, H, W]` into `bool[B, T, H, W]`
   `targets["masks"]`.
 
@@ -374,10 +377,17 @@ ______________________________________________________________________
   `train_image_size=160` for FixRes A3), host CPU Pillow RandAugment (or device ColorJitter for `imagenet_resnet`),
   optional Repeated Augmentation via `.replace(num_repeats=3)`, and device Mixup/CutMix.
 - **DINOv2 (`dinov2`):** Host extracts stacked `uint8` `global_crops` (`[B, 2, 224, 224, 3]`) and `local_crops`
-  (`[B, 8, 96, 96, 3]`); device applies asymmetric `ColorJitter`, `RandomGrayscale`, unconditional 2-pass separable
-  `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at threshold `0.5`, ImageNet normalization, and `NCHW`. In
-  `mode="eval"` it emits no crops: a single `image` (`[B, 224, 224, 3]` on host) resized on the shorter side to
-  `int(224 / 0.875) = 256` px and center-cropped, then normalized without photometric augmentation.
+  (`[B, 8, 98, 98, 3]`, $7 \times 14$ for ViT-\*/14 patch alignment); device applies asymmetric `ColorJitter` (with
+  per-crop random permutation of active brightness/contrast/saturation/hue ops matching `torchvision`),
+  `RandomGrayscale`, unconditional 2-pass separable `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at
+  threshold `0.5`, ImageNet normalization, `NCHW`, and stratified rectangular `IBOTBlockMaskOp` (`IBOTMaskingConfig`,
+  `patch_size=14`, `mask_probability=0.5`, `mask_ratio_min_max=(0.1, 0.5)`) emitting `ibot_masks` (`bool[B, 2, 16, 16]`)
+  and `ibot_mask_weights` (`float32[B, 2, 16, 16]`, zeroed on padded rows; pass `ibot_masking=None` to opt out).
+  `global_blur_probs=(1.0, 0.1)` and `local_blur_prob=0.5` apply blur with probability `p`, matching the intended
+  BYOL/DINO/DINOv2 design rather than the inverted `keep_p = 1 - p` bug in `facebookresearch/dinov2`
+  (`dinov2/data/transforms.py`); pass `.replace(global_blur_probs=(0.0, 0.9))` only if bug-for-bug parity is explicitly
+  required. In `mode="eval"` it emits no crops or iBOT masks: a single `image` (`[B, 224, 224, 3]` on host) resized on
+  the shorter side to `int(224 / 0.875) = 256` px and center-cropped, then normalized without photometric augmentation.
 - **WILDS (`wilds:*` and `wilds:*_strong`):** Benchmark-faithful defaults (`camelyon17` 96 px, `fmow` 224 px, `iwildcam`
   448 px, `rxrx1` 256 px with `random_rot90_hflip` and `normalization_mode="per_image"`) plus opt-in `_strong` recipes
   with Mixup/CutMix disabled by default.

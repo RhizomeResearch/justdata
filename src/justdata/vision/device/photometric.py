@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
 from typing import Any, get_args
@@ -407,12 +407,12 @@ def _color_jitter_single(
     ):
         return img
 
-    k_gate, k_b, k_c, k_s, k_h = jax.random.split(sample_key, 5)
+    k_gate, k_perm, k_b, k_c, k_s, k_h = jax.random.split(sample_key, 6)
     should_apply = jax.random.uniform(k_gate, (), dtype=jnp.float32) < jnp.float32(
         probability
     )
 
-    out = img
+    active_ops: list[Callable[[jax.Array], jax.Array]] = []
     if brightness > 0.0:
         b_factor = jax.random.uniform(
             k_b,
@@ -421,7 +421,7 @@ def _color_jitter_single(
             minval=max(0.0, 1.0 - brightness),
             maxval=1.0 + brightness,
         )
-        out = adjust_brightness(out, b_factor)
+        active_ops.append(lambda x, f=b_factor: adjust_brightness(x, f))
     if contrast > 0.0:
         c_factor = jax.random.uniform(
             k_c,
@@ -430,7 +430,7 @@ def _color_jitter_single(
             minval=max(0.0, 1.0 - contrast),
             maxval=1.0 + contrast,
         )
-        out = adjust_contrast(out, c_factor)
+        active_ops.append(lambda x, f=c_factor: adjust_contrast(x, f))
     if saturation > 0.0:
         s_factor = jax.random.uniform(
             k_s,
@@ -439,12 +439,23 @@ def _color_jitter_single(
             minval=max(0.0, 1.0 - saturation),
             maxval=1.0 + saturation,
         )
-        out = adjust_saturation(out, s_factor)
+        active_ops.append(lambda x, f=s_factor: adjust_saturation(x, f))
     if hue > 0.0:
         h_delta = jax.random.uniform(
             k_h, (), dtype=jnp.float32, minval=-hue, maxval=hue
         )
-        out = adjust_hue(out, h_delta)
+        active_ops.append(lambda x, d=h_delta: adjust_hue(x, d))
+
+    # Randomly permute active sub-ops per sample/crop, matching torchvision ColorJitter.
+    if len(active_ops) == 1:
+        out = active_ops[0](img)
+    else:
+        order = jax.random.permutation(k_perm, len(active_ops))
+        out, _ = jax.lax.scan(
+            lambda x, op_id: (jax.lax.switch(op_id, active_ops, x), None),
+            img,
+            order,
+        )
 
     return jnp.where(should_apply, out, img)
 
@@ -728,6 +739,10 @@ class DINOv2PhotometricOp:
     independently to each crop of ``global_crops: [B, n_global, H, W, 3]`` (using
     per-crop ``global_blur_probs`` / ``global_solarize_probs``) and optionally
     ``local_crops: [B, n_local, h, w, 3]``.
+
+    ``global_blur_probs=(1.0, 0.1)`` and ``local_blur_prob=0.5`` apply blur with
+    probability ``p``, matching the intended BYOL/DINO/DINOv2 recipe rather than
+    the inverted ``keep_p = 1 - p`` wrapper bug in ``facebookresearch/dinov2``.
     """
 
     brightness: float = 0.4

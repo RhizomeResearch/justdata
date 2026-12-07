@@ -2,16 +2,17 @@
 
 ## Overview
 
-Pure-JAX device-side vision operations and `DeviceStage` builders for classification, DINOv2 asymmetric multi-crop SSL,
-semantic segmentation, and panoptic segmentation. This package owns float32 `[0, 1]` scaling, channel normalization,
-NHWC-to-NCHW permutation, pointwise photometric/blur/solarize augmentations, `RandomErasing`, label preparation,
-mesh-agnostic zero-collective Mixup/CutMix, late 4D boolean target mask expansion, and static-shape logit upsampling.
-Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md), not here.
+Pure-JAX device-side vision operations and `DeviceStage` builders for classification, DINOv2 asymmetric multi-crop SSL
+(including stratified iBOT rectangular block masking), semantic segmentation, and panoptic segmentation. This package
+owns float32 `[0, 1]` scaling, channel normalization, NHWC-to-NCHW permutation, pointwise photometric/blur/solarize
+augmentations, iBOT block masking, `RandomErasing`, label preparation, mesh-agnostic zero-collective Mixup/CutMix, late
+4D boolean target mask expansion, and static-shape logit upsampling. Host-side CPU Pillow RandAugment and TrivialAugment
+live in [`../host/EGM.md`](../host/EGM.md), not here.
 
 ## Interface
 
-- `[__init__.py:__all__]` — Re-exports 39 public symbols across `geometry`, `mixing`, `normalize`, `photometric`,
-  `pipelines`, and `targets`.
+- `[__init__.py:__all__]` — Re-exports 43 public symbols across `geometry`, `masking`, `mixing`, `normalize`,
+  `photometric`, `pipelines`, and `targets`.
 - `[normalize.py:ScaleUint8ToFloat32]`, `[normalize.py:NormalizeImage]`, `[normalize.py:PermuteNHWCToNCHW]`,
   `[normalize.py:scale_uint8_to_float32]`, `[normalize.py:normalize_mean_std]`, `[normalize.py:normalize_per_image]`,
   `[normalize.py:permute_nhwc_to_nchw]`, `[normalize.py:IMAGENET_MEAN]`, `[normalize.py:IMAGENET_STD]`,
@@ -24,9 +25,14 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   `[photometric.py:PhotometricDistortionOp]`, `[photometric.py:rgb_to_hsv]`, `[photometric.py:hsv_to_rgb]`,
   `[photometric.py:rgb_to_grayscale_3ch]`, `[photometric.py:adjust_brightness]`, `[photometric.py:adjust_contrast]`,
   `[photometric.py:adjust_saturation]`, `[photometric.py:adjust_hue]`, `[photometric.py:solarize_image]`,
-  `[photometric.py:gaussian_blur_9x9]` — Pure-JAX `[0, 1]` float32 per-sample photometric ops, BT.601 luminance
-  grayscale, unconditional dense 2-pass separable 9x9 Gaussian blur, valid-mask-aware dense photometric distortion, and
-  DINOv2 asymmetric per-crop transforms.
+  `[photometric.py:gaussian_blur_9x9]` — Pure-JAX `[0, 1]` float32 per-sample photometric ops (with per-sample/crop
+  random op-order permutation in `ColorJitter`), BT.601 luminance grayscale, unconditional dense 2-pass separable 9x9
+  Gaussian blur, valid-mask-aware dense photometric distortion, and DINOv2 asymmetric per-crop transforms (applying blur
+  with probability `p`, matching the intended BYOL/DINO/DINOv2 design).
+- `[masking.py:IBOTBlockMaskOp]`, `[masking.py:sample_ibot_block_mask]`, `[masking.py:sample_ibot_block_masks_batch]`,
+  `[masking.py:compute_ibot_mask_weights]` — Static-shape pure-JAX BEiT/iBOT rectangular block masking (`lax.scan`,
+  10-failure bailout, zero `while_loop`) with shard-local ratio stratification matching `dinov2/data/collate.py`,
+  emitting `ibot_masks` (`bool[B, n_global, H_p, W_p]`) and `ibot_mask_weights` (`float32` inverse-count weights).
 - `[mixing.py:RandomErasingOp]`, `[mixing.py:random_erasing_batch]`, `[mixing.py:PrepareLabelsOp]`,
   `[mixing.py:MixupCutMixOp]`, `[../../core/protocols.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`,
   deterministic label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
@@ -71,6 +77,10 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
   `label_mode='single_label'` activates one-hot, smoothing, BCE, or mixing.
   `[pipelines.py:build_classification_device_stage]` adds neither op with `labeled=False` and raises `ValueError` when
   Mixup/CutMix would be active, since `MixupCutMixOp` silently skips image mixing on label-free batches.
+  `[masking.py:IBOTBlockMaskOp]` (`scope="per_batch"`) stratifies target ratios across valid global crops per shard via
+  `jax.vmap` with zero cross-device collectives under `mixing_scope="per_device"`, always zeroes `ibot_masks` and
+  `ibot_mask_weights` on `padding_mask == False` rows without letting padded rows steal masked slots, and skips silently
+  when `global_crops` is absent.
 - **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_segmentation_device_stage]` and
   `[pipelines.py:build_panoptic_device_stage]` place `[targets.py:ExpandTargetIndexMapOp]` last in `DeviceStage` so 4D
   boolean `targets["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks
@@ -98,5 +108,5 @@ Host-side CPU Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](.
 ## Verification
 
 - Run:
-  `XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_vision_mixing.py tests/test_transforms.py tests/test_classification.py tests/test_segmentation.py`
+  `XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_ibot_masking.py tests/test_vision_mixing.py tests/test_transforms.py tests/test_classification.py tests/test_segmentation.py`
 - Run: `uv run pytest tests/test_pipelines.py tests/test_import_firewall.py`

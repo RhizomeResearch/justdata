@@ -8,6 +8,7 @@ from justdata.core.protocols import DeviceOp, PipelineMode
 from justdata.core.specs import get_config_field
 from justdata.jax.mixing import MixingScope
 from justdata.jax.stages import DeviceStage
+from justdata.vision.device.masking import IBOTBlockMaskOp
 from justdata.vision.device.mixing import (
     LabelMixMode,
     MixupCutMixOp,
@@ -298,6 +299,7 @@ def build_dinov2_device_stage(
     spec: Any = None,
     *,
     mode: PipelineMode = "train",
+    global_crop_size: int = _UNSET,
     n_global_crops: int = _UNSET,
     n_local_crops: int = _UNSET,
     color_jitter: Any = _UNSET,
@@ -308,9 +310,12 @@ def build_dinov2_device_stage(
     local_solarize_prob: float = _UNSET,
     blur_sigma_range: tuple[float, float] = _UNSET,
     solarize_threshold: float = _UNSET,
+    ibot_masking: Any = _UNSET,
     normalize_image: bool = _UNSET,
     normalization_params: tuple[tuple[float, ...], tuple[float, ...]] | None = _UNSET,
     permute_image: bool = _UNSET,
+    mixing_scope: MixingScope = "per_device",
+    data_shards: int = 1,
 ) -> DeviceStage:
     """Compile a pure-JAX ``DeviceStage`` for DINOv2 asymmetric multi-crop SSL.
 
@@ -320,6 +325,9 @@ def build_dinov2_device_stage(
     if mode not in get_args(PipelineMode):
         raise ValueError(f"`mode` must be 'train' or 'eval', got {mode!r}.")
 
+    eff_global_size: int = int(
+        _resolve_field(spec, global_crop_size, "global_crop_size", 224)
+    )
     eff_n_global: int = int(_resolve_field(spec, n_global_crops, "n_global_crops", 2))
     eff_cj = _resolve_field(spec, color_jitter, "color_jitter", None)
     eff_gray_prob: float = float(
@@ -352,6 +360,7 @@ def build_dinov2_device_stage(
     eff_sol_thresh: float = float(
         _resolve_field(spec, solarize_threshold, "solarize_threshold", 0.5)
     )
+    eff_ibot = _resolve_field(spec, ibot_masking, "ibot_masking", None)
     eff_normalize: bool = bool(
         _resolve_field(spec, normalize_image, "normalize_image", True)
     )
@@ -395,6 +404,33 @@ def build_dinov2_device_stage(
         permute_image=eff_permute,
         keys=image_keys,
     )
+
+    if mode == "train" and eff_ibot is not None:
+        patch_size = int(get_config_field(eff_ibot, "patch_size", 14))
+        if patch_size < 1 or eff_global_size % patch_size != 0:
+            raise ValueError(
+                f"global_crop_size ({eff_global_size}) must be divisible by "
+                f"ibot_masking.patch_size ({patch_size})."
+            )
+        grid = eff_global_size // patch_size
+        ratio_pair = tuple(get_config_field(eff_ibot, "mask_ratio_min_max", (0.1, 0.5)))
+        max_num = get_config_field(eff_ibot, "max_num_patches", None)
+        max_asp = get_config_field(eff_ibot, "max_aspect", None)
+        ops.append(
+            IBOTBlockMaskOp(
+                grid_size=(grid, grid),
+                mask_probability=float(
+                    get_config_field(eff_ibot, "mask_probability", 0.5)
+                ),
+                mask_ratio_min_max=(float(ratio_pair[0]), float(ratio_pair[1])),
+                min_num_patches=int(get_config_field(eff_ibot, "min_num_patches", 4)),
+                max_num_patches=None if max_num is None else int(max_num),
+                min_aspect=float(get_config_field(eff_ibot, "min_aspect", 0.3)),
+                max_aspect=None if max_asp is None else float(max_asp),
+                mixing_scope=mixing_scope,
+                data_shards=data_shards,
+            )
+        )
 
     return DeviceStage(tuple(ops))
 

@@ -355,8 +355,8 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     )
 
     spec = VisionDINOv2Spec.from_preset("dinov2").replace(
-        global_crop_size=32,
-        local_crop_size=16,
+        global_crop_size=56,
+        local_crop_size=28,
         n_global_crops=2,
         n_local_crops=4,
     )
@@ -376,21 +376,26 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
         with bundle.iter_ready() as it:
             batches = list(it)
         assert len(batches) == 2
-        assert batches[0]["global_crops"].shape == (4, 2, 3, 32, 32)
-        assert batches[0]["local_crops"].shape == (4, 4, 3, 16, 16)
+        assert batches[0]["global_crops"].shape == (4, 2, 3, 56, 56)
+        assert batches[0]["local_crops"].shape == (4, 4, 3, 28, 28)
+        assert batches[0]["ibot_masks"].shape == (4, 2, 4, 4)
+        assert batches[0]["ibot_mask_weights"].shape == (4, 2, 4, 4)
         assert "image" not in batches[0]
         assert "label" not in batches[0]
         np.testing.assert_array_equal(
             np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
         )
+        assert not np.asarray(batches[1]["ibot_masks"][1:]).any()
 
-    # n_local_crops=0 omits local_crops cleanly.
-    no_local = spec.replace(n_local_crops=0)
+    # n_local_crops=0 omits local_crops cleanly; ibot_masking=None omits iBOT masks.
+    no_local = spec.replace(n_local_crops=0, ibot_masking=None)
     plan_no_local = no_local.compile("train")
     assert "local_crops" not in plan_no_local.host_schema
     assert "local_crops" not in plan_no_local.device_schema
+    assert "ibot_masks" not in plan_no_local.device_schema
+    assert "ibot_mask_weights" not in plan_no_local.device_schema
 
-    # Eval emits deterministic single image.
+    # Eval emits deterministic single image and no iBOT masks.
     eval_bundle = justdata.load(
         labeled_source,
         spec,
@@ -401,7 +406,8 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
     with eval_bundle.iter_ready() as it:
         eval_batches = list(it)
     assert len(eval_batches) == 2
-    assert eval_batches[0]["image"].shape == (4, 3, 32, 32)
+    assert eval_batches[0]["image"].shape == (4, 3, 56, 56)
+    assert "ibot_masks" not in eval_batches[0]
 
 
 def test_v2_classification_unlabeled_eval_reuses_preset_preprocessing():

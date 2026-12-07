@@ -477,8 +477,8 @@ ONLINE TRAINING / EVALUATION (Strict One-Way H2D)
    |  - Vision order:       ScaleUint8ToFloat32 (uint8->f32/255.0, restoring float32 CONSTANT
    |                        spec.geometry.image_pad_value/255.0 on ~source_valid_mask)
    |                        -> [0, 1] photometrics (source_valid_mask contrast + CONSTANT restore)
-   |                           / DINOv2PhotometricOp (fused jitter, grayscale,
-   |                           9x9 blur, solarize@0.5 kernels)
+   |                           / DINOv2PhotometricOp (fused permuted jitter, grayscale,
+   |                           9x9 blur, solarize@0.5 kernels) + IBOTBlockMaskOp
    |                        -> optional NormalizeImage (normalize_image=True, the default)
    |                        -> optional PermuteNHWCToNCHW
    |                        -> classification only: optional RandomErasingOp (train or augment_eval,
@@ -1493,12 +1493,18 @@ spawning workers).
       `VisionClassificationSpec` declares no `photometric`, `image_pad_mode`, or `image_pad_value` field, so
       classification stages add `PhotometricDistortionOp` only through those `build_classification_device_stage`
       keywords, while `spec.compile()` reaches it through the segmentation and panoptic `photometric` configs.
-    - DINOv2 stages consume stacked `uint8` `global_crops` and `local_crops` in `"train"` and a single `"image"` in
-      `"eval"`; in either mode, scaling, normalization, and permutation also cover `global_crops` and `local_crops`
-      whenever a batch carries them, independent of `n_local_crops`. `build_dinov2_device_stage` compiles a single fused
-      `DINOv2PhotometricOp`, whose `solarize_threshold: float = 0.5` is configurable only through the builder keyword
-      since `VisionDINOv2Spec` declares no such field; `ColorJitterOp`, `RandomGrayscaleOp`, `GaussianBlur9x9Op`, and
-      `SolarizeOp` are also exported standalone.
+    - DINOv2 stages consume stacked `uint8` `global_crops` and `local_crops` (default `224` / `98` px for ViT-\*/14
+      alignment) in `"train"` and a single `"image"` in `"eval"`; in either mode, scaling, normalization, and
+      permutation also cover `global_crops` and `local_crops` whenever a batch carries them, independent of
+      `n_local_crops`. `build_dinov2_device_stage` compiles a single fused `DINOv2PhotometricOp` (whose `ColorJitter`
+      randomly permutes active brightness/contrast/saturation/hue sub-ops, whose `global_blur_probs=(1.0, 0.1)` /
+      `local_blur_prob=0.5` follow the intended BYOL/DINO/DINOv2 design rather than Meta's inverted `keep_p = 1 - p`
+      bug, and whose `solarize_threshold: float = 0.5` is configurable only through the builder keyword since
+      `VisionDINOv2Spec` declares no such field), followed in `"train"` mode by a zero-collective stratified
+      `IBOTBlockMaskOp` (in [`src/justdata/vision/device/masking.py`](../../src/justdata/vision/device/masking.py)) when
+      `ibot_masking` (`IBOTMaskingConfig`, enabled by default with `patch_size=14`) is set, emitting `ibot_masks` and
+      `ibot_mask_weights`. `ColorJitterOp`, `RandomGrayscaleOp`, `GaussianBlur9x9Op`, `SolarizeOp`, and
+      `IBOTBlockMaskOp` are also exported standalone.
     - Classification label handling uses `MixupCutMixOp` when Mixup/CutMix is active, else `PrepareLabelsOp` (in
       [`src/justdata/vision/device/mixing.py`](../../src/justdata/vision/device/mixing.py)) when `one_hot_labels`,
       `keep_hard_label_in_metadata`, or, when augmentation applies, positive `label_smoothing` or `bce_target` is set.

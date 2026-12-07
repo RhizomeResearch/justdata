@@ -315,6 +315,34 @@ class TestDevicePhotometricsAndPipelines:
         assert np.all((out_cj1 >= 0.0) & (out_cj1 <= 1.0))
         assert not np.allclose(out_cj1, np.asarray(imgs))
 
+        # ColorJitter randomly permutes active sub-ops (matching torchvision), not fixed B->C->S->H.
+        single_img = jnp.broadcast_to(imgs[0:1], (32, 12, 12, 3))
+        perm_keys = fold_sample_keys(
+            jax.random.key(99), 0, 0, jnp.arange(32, dtype=jnp.int32), op_index=0
+        )
+        perm_outs = np.asarray(
+            jax.jit(cj_on)({"image": single_img}, perm_keys)["image"]
+        )
+
+        def _fixed_order(k: jax.Array) -> jax.Array:
+            _, _, k_b, k_c, k_s, k_h = jax.random.split(k, 6)
+            bf = jax.random.uniform(k_b, (), dtype=jnp.float32, minval=0.6, maxval=1.4)
+            cf = jax.random.uniform(k_c, (), dtype=jnp.float32, minval=0.6, maxval=1.4)
+            sf = jax.random.uniform(k_s, (), dtype=jnp.float32, minval=0.6, maxval=1.4)
+            hd = jax.random.uniform(k_h, (), dtype=jnp.float32, minval=-0.1, maxval=0.1)
+            return adjust_hue(
+                adjust_saturation(
+                    adjust_contrast(adjust_brightness(imgs[0], bf), cf), sf
+                ),
+                hd,
+            )
+
+        fixed_outs = np.asarray(jax.jit(jax.vmap(_fixed_order))(perm_keys))
+        fixed_matches = int(
+            np.sum(np.all(np.isclose(perm_outs, fixed_outs, atol=1e-5), axis=(1, 2, 3)))
+        )
+        assert fixed_matches < 12  # ~1/24 expected under uniform random permutation
+
         # RandomGrayscale: p=1 matches BT.601 luma
         gray_out = np.asarray(
             jax.jit(RandomGrayscaleOp(probability=1.0))({"image": imgs}, keys)["image"]
@@ -449,6 +477,20 @@ class TestDevicePhotometricsAndPipelines:
         assert dino_out["global_crops"].shape == (2, 2, 3, 16, 16)
         assert dino_out["local_crops"].shape == (2, 8, 3, 10, 10)
         assert dino_out["global_crops"].dtype == jnp.float32
+        assert "ibot_masks" not in dino_out
+
+        # DINOv2 DeviceStage with iBOT block masking enabled
+        dino_ibot = build_dinov2_device_stage(
+            mode="train",
+            global_crop_size=56,
+            ibot_masking={"patch_size": 14, "mask_probability": 0.5},
+            permute_image=True,
+        )
+        ibot_out = jax.jit(dino_ibot)(batch_u8, jax.random.key(5))
+        assert ibot_out["ibot_masks"].shape == (2, 2, 4, 4)
+        assert ibot_out["ibot_masks"].dtype == jnp.bool_
+        assert ibot_out["ibot_mask_weights"].shape == (2, 2, 4, 4)
+        assert ibot_out["ibot_mask_weights"].dtype == jnp.float32
 
         dino_eval = build_dinov2_device_stage(mode="eval", permute_image=True)
         assert not dino_eval.is_stochastic

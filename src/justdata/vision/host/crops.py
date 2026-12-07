@@ -774,7 +774,7 @@ class DINOv2MultiCropTransform:
     """Picklable HostTransform producing stacked ``uint8`` DINOv2 global/local crops."""
 
     global_crop_size: int = 224
-    local_crop_size: int = 96
+    local_crop_size: int = 98
     n_global_crops: int = 2
     n_local_crops: int = 8
     global_crop_scale: tuple[float, float] = (0.32, 1.0)

@@ -13,7 +13,11 @@ import justdata
 from justdata.core.registry import PRESET_REGISTRY
 from justdata.core.specs import LoaderOptions, TopologySpec
 import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
+from justdata.vision.specs import (
+    IBOTMaskingConfig,
+    VisionClassificationSpec,
+    VisionDINOv2Spec,
+)
 from loader_harness import InMemoryRecordSource
 
 EXPECTED_CONTRACTS = {
@@ -195,7 +199,7 @@ V2_PINNED_PRESET_HASHES = {
     "_default": "f9ab22493787517dcc6dfdb37a54f1584e42af6741628695bbcd563b0efb0a86",
     "cifar": "aa1a4f5597b80179b651316fcf28a31a5711b18387cabb61daddee7c85a1972c",
     "cifar100": "6908a0a31f46383255dea92665cb281abbfb4c7a45c70675740c20750325241e",
-    "dinov2": "e64beb3835e6db5072c455ece6e9e3c2f6f21958f26d45d7861d390119d95cb1",
+    "dinov2": "86ce97c86176e5c4ddb22d3b92dcfcc7f932047e5eee916ac2f5f2224f53de72",
     "imagenet_a1": "2b32b6188ac4e85cbfba61bcaeb85d0981e869de1e79f7b53994e413e71f1b03",
     "imagenet_a2": "858c69856663002bcbacdd006140924fa0dbeaa397a127756b0be17a9ac68198",
     "imagenet_a3": "68a08bf769136820b30f0640912174d770b0328f36980e3962344b7c6b4bbe6e",
@@ -276,7 +280,7 @@ def test_v2_preset_roundtrip_hash_and_contract_parity(name: str) -> None:
     if name == "dinov2":
         assert isinstance(spec, VisionDINOv2Spec)
         assert spec.global_crop_size == 224
-        assert spec.local_crop_size == 96
+        assert spec.local_crop_size == 98
         assert spec.n_global_crops == 2
         assert spec.n_local_crops == 8
         assert spec.global_crop_scale == (0.32, 1.0)
@@ -291,6 +295,15 @@ def test_v2_preset_roundtrip_hash_and_contract_parity(name: str) -> None:
         assert spec.local_blur_prob == 0.5
         assert spec.global_solarize_probs == (0.0, 0.2)
         assert spec.local_solarize_prob == 0.0
+        assert spec.ibot_masking == IBOTMaskingConfig(
+            patch_size=14,
+            mask_probability=0.5,
+            mask_ratio_min_max=(0.1, 0.5),
+            min_num_patches=4,
+            max_num_patches=None,
+            min_aspect=0.3,
+            max_aspect=None,
+        )
         assert spec.normalization_params == expected["normalization"]
         assert spec.permute_image is True
         return
@@ -381,8 +394,8 @@ def test_v2_preset_deterministic_eval_end_to_end(name: str) -> None:
         )
         expected_size = min(spec.image_size, 64)
     else:
-        run_spec = spec.replace(global_crop_size=64, local_crop_size=32)
-        expected_size = 64
+        run_spec = spec.replace(global_crop_size=56, local_crop_size=28)
+        expected_size = 56
 
     image = (
         (np.arange(80 * 96 * 3, dtype=np.uint32) % 256)

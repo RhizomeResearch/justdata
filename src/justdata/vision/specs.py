@@ -462,6 +462,68 @@ class PhotometricDistortionConfig(_PhotometricConfigMixin):
 
 
 @dataclass(frozen=True)
+class IBOTMaskingConfig(_SerializableConfig):
+    """Frozen DINOv2 / iBOT rectangular block masking configuration (executed in DeviceStage)."""
+
+    patch_size: int = 14
+    mask_probability: float = 0.5
+    mask_ratio_min_max: tuple[float, float] = (0.1, 0.5)
+    min_num_patches: int = 4
+    max_num_patches: int | None = None
+    min_aspect: float = 0.3
+    max_aspect: float | None = None
+
+    def validate(self) -> Self:
+        object.__setattr__(
+            self, "patch_size", _require_int("patch_size", self.patch_size, minimum=1)
+        )
+        object.__setattr__(
+            self,
+            "mask_probability",
+            _require_float(
+                "mask_probability", self.mask_probability, minimum=0.0, maximum=1.0
+            ),
+        )
+        object.__setattr__(
+            self,
+            "mask_ratio_min_max",
+            _coerce_float_pair(
+                "mask_ratio_min_max",
+                self.mask_ratio_min_max,
+                minimum=0.0,
+                maximum=1.0,
+            ),
+        )
+        min_patches = _require_int("min_num_patches", self.min_num_patches, minimum=1)
+        object.__setattr__(self, "min_num_patches", min_patches)
+        if self.max_num_patches is not None:
+            object.__setattr__(
+                self,
+                "max_num_patches",
+                _require_int(
+                    "max_num_patches", self.max_num_patches, minimum=min_patches
+                ),
+            )
+        min_asp = _require_float(
+            "min_aspect", self.min_aspect, minimum=0.0, strict_min=True
+        )
+        object.__setattr__(self, "min_aspect", min_asp)
+        if self.max_aspect is None:
+            if min_asp > 1.0:
+                raise ValueError(
+                    "min_aspect must be <= 1.0 when max_aspect is None "
+                    f"(implied max_aspect = 1 / min_aspect); got {min_asp!r}."
+                )
+        else:
+            object.__setattr__(
+                self,
+                "max_aspect",
+                _require_float("max_aspect", self.max_aspect, minimum=min_asp),
+            )
+        return self
+
+
+@dataclass(frozen=True)
 class EvalViewConfig(_SerializableConfig):
     """Deterministic evaluation view policy inheriting target size from its parent spec."""
 
@@ -1239,7 +1301,7 @@ class VisionDINOv2Spec(_VisionSpecMixin):
     """Declarative v2.0 DINOv2 asymmetric multi-crop SSL pipeline specification."""
 
     global_crop_size: int = 224
-    local_crop_size: int = 96
+    local_crop_size: int = 98
     n_global_crops: int = 2
     n_local_crops: int = 8
     global_crop_scale: tuple[float, float] = (0.32, 1.0)
@@ -1252,6 +1314,7 @@ class VisionDINOv2Spec(_VisionSpecMixin):
     global_solarize_probs: tuple[float, ...] = (0.0, 0.2)
     local_solarize_prob: float = 0.0
     blur_sigma_range: tuple[float, float] = (0.1, 2.0)
+    ibot_masking: IBOTMaskingConfig | None = IBOTMaskingConfig()
     normalize_image: bool = True
     normalization_params: tuple[
         tuple[float, float, float], tuple[float, float, float]
@@ -1362,6 +1425,34 @@ class VisionDINOv2Spec(_VisionSpecMixin):
                 strict_min=True,
             ),
         )
+        ibot = _coerce_nested_config(
+            "ibot_masking", IBOTMaskingConfig, self.ibot_masking, allow_none=True
+        )
+        if ibot is not None:
+            if self.global_crop_size % ibot.patch_size != 0:
+                raise ValueError(
+                    f"global_crop_size ({self.global_crop_size}) must be divisible by "
+                    f"ibot_masking.patch_size ({ibot.patch_size})."
+                )
+            grid = self.global_crop_size // ibot.patch_size
+            if grid < 2:
+                raise ValueError(
+                    "global_crop_size // ibot_masking.patch_size must be >= 2; "
+                    f"got {grid} ({self.global_crop_size} // {ibot.patch_size})."
+                )
+            max_block_area = (grid - 1) * (grid - 1)
+            if ibot.min_num_patches > max_block_area:
+                raise ValueError(
+                    f"ibot_masking.min_num_patches ({ibot.min_num_patches}) exceeds "
+                    f"largest strict sub-block ({grid - 1}x{grid - 1} = {max_block_area}) "
+                    f"on a {grid}x{grid} patch grid."
+                )
+            if ibot.max_num_patches is not None and ibot.max_num_patches > grid * grid:
+                raise ValueError(
+                    f"ibot_masking.max_num_patches ({ibot.max_num_patches}) exceeds "
+                    f"total patches ({grid * grid}) on a {grid}x{grid} patch grid."
+                )
+        object.__setattr__(self, "ibot_masking", ibot)
         self._validate_normalization()
         return self
 
@@ -1401,6 +1492,13 @@ class VisionDINOv2Spec(_VisionSpecMixin):
             )
             host_fields["local_crops"] = host_local
             device_fields["local_crops"] = dev_local
+        if self.ibot_masking is not None:
+            grid = self.global_crop_size // self.ibot_masking.patch_size
+            mask_shape = (None, self.n_global_crops, grid, grid)
+            device_fields["ibot_masks"] = ArraySpec(shape=mask_shape, dtype="bool")
+            device_fields["ibot_mask_weights"] = ArraySpec(
+                shape=mask_shape, dtype="float32"
+            )
         return BatchSchema(host_fields), BatchSchema(device_fields)
 
     def compile(
@@ -1423,7 +1521,12 @@ class VisionDINOv2Spec(_VisionSpecMixin):
 
         from justdata.vision.device.pipelines import build_dinov2_device_stage
 
-        device_stage = build_dinov2_device_stage(self, mode=mode)
+        device_stage = build_dinov2_device_stage(
+            self,
+            mode=mode,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
+        )
         host_schema, device_schema = self._build_schemas(mode=mode)
         return self._build_plan(
             host=host_stage,
@@ -2178,6 +2281,7 @@ __all__ = [
     "DenseGeometryConfig",
     "EvalViewConfig",
     "EvalViewMode",
+    "IBOTMaskingConfig",
     "IMAGENET_MEAN",
     "IMAGENET_NORM",
     "IMAGENET_STD",

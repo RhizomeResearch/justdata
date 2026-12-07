@@ -114,8 +114,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
 - **Crop Placement**: `[crops.py:_eval_view_crop_boxes]` places `multi_crop` views as one center crop at `num_crops=1`,
   4 corners + center at `num_crops=5`, otherwise `np.linspace`-spaced crops in one row (column) when only `W` (`H`)
   exceeds the crop size, else a `ceil(sqrt(num_crops))`-column grid read row-major and truncated to `num_crops`.
-  `[crops.py:DINOv2MultiCropTransform]` resizes each sampled RandomResizedCrop box to the crop size in a single Pillow
-  `resize(..., box=...)` call.
+  `[crops.py:DINOv2MultiCropTransform]` (default `global_crop_size=224`, `local_crop_size=98`) resizes each sampled
+  RandomResizedCrop box to the crop size in a single Pillow `resize(..., box=...)` call.
 - **Recorded-Geometry Safety**:
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
     (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling

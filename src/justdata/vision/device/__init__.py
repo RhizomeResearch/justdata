@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 from justdata.vision.device.geometry import upsample_logits_to_canvas
+from justdata.vision.device.masking import (
+    IBOTBlockMaskOp,
+    compute_ibot_mask_weights,
+    sample_ibot_block_mask,
+    sample_ibot_block_masks_batch,
+)
 from justdata.vision.device.mixing import (
     LabelMixMode,
     MixupCutMixOp,
@@ -57,6 +63,7 @@ __all__ = [
     "DINOv2PhotometricOp",
     "ExpandTargetIndexMapOp",
     "GaussianBlur9x9Op",
+    "IBOTBlockMaskOp",
     "IMAGENET_MEAN",
     "IMAGENET_NORM",
     "IMAGENET_STD",
@@ -80,6 +87,7 @@ __all__ = [
     "build_dinov2_device_stage",
     "build_panoptic_device_stage",
     "build_segmentation_device_stage",
+    "compute_ibot_mask_weights",
     "expand_target_index_map",
     "gaussian_blur_9x9",
     "hsv_to_rgb",
@@ -89,6 +97,8 @@ __all__ = [
     "random_erasing_batch",
     "rgb_to_grayscale_3ch",
     "rgb_to_hsv",
+    "sample_ibot_block_mask",
+    "sample_ibot_block_masks_batch",
     "scale_uint8_to_float32",
     "solarize_image",
     "upsample_logits_to_canvas",

@@ -262,7 +262,7 @@ class TestV2VisionPipelines:
                 )
 
         dino_spec = VisionDINOv2Spec.from_preset("dinov2").replace(
-            global_crop_size=32, local_crop_size=16, n_local_crops=2
+            global_crop_size=56, local_crop_size=28, n_local_crops=2
         )
         d0 = justdata.load(
             source,

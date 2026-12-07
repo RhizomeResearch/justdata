@@ -28,7 +28,9 @@ metadata parsers, and split-leakage guards. Generic local files, manifests, Arro
   - `[dcase2025.py:_resolve_manifest_path]` resolves `dcase2025:<path>` (user-expanded): a relative path is joined to
     `data_dir` when that candidate exists or the path does not exist relative to the working directory. A bare
     `dcase2025:` and the bare `dcase2025_task1` name use `data_dir` and raise `ValueError` without it; other names raise
-    `ValueError`.
+    `ValueError`. When the resolved path is a directory, it uses the first existing file among `manifest.csv`,
+    `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`, and
+    raises `ValueError` if none exists.
   - Split-safety constants & guard `[dcase2025.py:SplitLeakageError]`, `[dcase2025.py:known_train_devices]`,
     `[dcase2025.py:real_devices]`, `[dcase2025.py:simulated_devices]`, `[dcase2025.py:allow_stats_on_split]` (a
     split-name to bool table), `[dcase2025.py:assert_stats_allowed]`.
@@ -52,7 +54,9 @@ metadata parsers, and split-leakage guards. Generic local files, manifests, Arro
 
 ## Side Effects
 
-- `load_dcase2025_task1_splits` and `__getitem__` perform read-only local filesystem reads.
+- `load_dcase2025_task1_splits` and `__getitem__` perform read-only local filesystem reads; when built with a manifest
+  path, `source_digest()` / `provenance()` re-read and SHA-256-hash the manifest file on every call, so the digest
+  tracks the on-disk manifest and raises if the file is removed.
 - `assert_stats_allowed(..., allow_override=True)` emits a `RuntimeWarning` and logs a warning via `loguru`.
 
 ## Verification

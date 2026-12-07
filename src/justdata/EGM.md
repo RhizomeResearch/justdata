@@ -20,6 +20,7 @@ flowchart TD
     Acoustic["justdata.acoustic (AudioPreset, schema, 27 presets, DCASE, stats, corruptions)"]
     AcousticHost["justdata.acoustic.host (soundfile/av, soxr, segment, wf-aug, corruptions, sources)"]
     AcousticDev["justdata.acoustic.device (frontends, AST/EfficientAT compat, augment, layouts)"]
+    Lazy["justdata._lazy (shared PEP 562 bind_lazy_exports helper)"]
 
     Root --> Core
     Root --> Jax
@@ -52,6 +53,13 @@ flowchart TD
     AcousticDev --> Core
     AcousticDev --> Acoustic
     AcousticDev --> AcousticHost
+    Root --> Lazy
+    Core --> Lazy
+    Sources --> Lazy
+    Vision --> Lazy
+    VisionHost --> Lazy
+    Acoustic --> Lazy
+    AcousticHost --> Lazy
 ```
 
 ## Local Interface & Invariants
@@ -139,9 +147,13 @@ flowchart TD
 - **Deterministic Reproducibility & Provenance**: Host stochasticity uses record-addressed `PCG64` seeded by
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)` and device stochasticity uses stateless
   `Threefry` keys (`per_sample` folding `(epoch, view, op_index, global_record_index, repetition_index)` and `per_batch`
-  folding `(epoch, view, batch_index, shard_id, op_index)` into the run key), yielding bit-identical batches independent
-  of worker count or mesh topology. Every `PipelineBundle` exposes a canonical SHA-256 `ExecutedConfig` written to
-  provenance sidecars on caches and inventories.
+  folding `(epoch, view, batch_index, shard_id, op_index)` into the run key). Host draws and `per_sample` keys are
+  bit-identical independent of worker count or mesh topology. Under the default `mixing_scope="per_device"`, batch
+  mixers draw partners inside each of the `D = topology.effective_data_shards` shards, so mixed batches are reproducible
+  for a fixed data-shard count (any worker count) but change with `D`; `mixing_scope="global"` folds `shard_id=0` and
+  mixes across the global batch, independent of `D`. `ReplayState` v2 records `data_shards` and `mixing_scope`. Every
+  `PipelineBundle` exposes a canonical SHA-256 `ExecutedConfig` written to provenance sidecars on caches and
+  inventories.
 - **Zero-Collective Sharded Mixing**: All vision and acoustic batch mixers (`MixupCutMixOp`, `WavMix`,
   `ASTMixWaveformsOp`, `AudioMixup`, `AudioCutMix`, `BatchMixStyle`) operate via `justdata.jax.mixing`
   (`apply_scoped_batch_mix` + fixed-step Marsaglia-Tsang `sample_beta`) over `[D, B_local]` shards with zero GSPMD

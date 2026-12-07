@@ -349,6 +349,7 @@ def test_from_manifest_jsonl_streaming_and_type_promotion(tmp_path: Path) -> Non
         ('{"x": [1, "a"]}', "mixes list element types"),
         ("[1, 2]", "must be objects"),
         ("{not json", "invalid JSON"),
+        ("{}", "no columns"),
     ],
 )
 def test_from_manifest_jsonl_rejects_unsupported_rows(

@@ -1,7 +1,10 @@
 """Pure NumPy + OpenCV 2D spatial filters (JAX-, TensorFlow-, and SciPy-free).
 
-Every HWC filter keeps the spatial size of its input and pads with reflect-101
-borders, matching v1 ``justdata.vision.filters`` semantics without TensorFlow.
+``gaussian_blur_hwc`` and ``correlate_hwc`` keep the spatial size of their input
+and pad with reflect-101 borders, matching v1 ``justdata.vision.filters`` semantics
+without TensorFlow. ``depthwise_hwc`` is a VALID correlation: callers pre-pad
+(``reflect_pad_hwc`` or a constant ``np.pad``) to choose the border.
+``gaussian_filter2d`` keeps shape and dtype and takes its padding mode explicitly.
 """
 
 from __future__ import annotations

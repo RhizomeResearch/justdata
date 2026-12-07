@@ -9,7 +9,7 @@ from typing import Any, get_args
 import jax
 import jax.numpy as jnp
 
-from justdata.acoustic.configs import _to_plain_dict
+from justdata.acoustic.configs import _reject_ast_frontend_norm, _to_plain_dict
 from justdata.acoustic.device.augment.spectrogram import (
     _apply_per_sample_masked,
     _apply_span_mask_1d,
@@ -484,6 +484,7 @@ class ASTKaldiFbankOp:
         plain = _to_plain_dict(self.frontend)
         if plain.get("stft") is None or plain.get("mel") is None:
             raise ValueError("ASTKaldiFbankOp requires STFT and mel configs")
+        _reject_ast_frontend_norm(plain)
         object.__setattr__(self, "frontend", plain)
 
     def to_dict(self) -> dict[str, Any]:

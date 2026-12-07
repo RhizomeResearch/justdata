@@ -888,6 +888,17 @@ class FeatureNormConfig(_SerializableConfig):
         return self
 
 
+def _reject_ast_frontend_norm(frontend: Any) -> None:
+    """Reject ``frontend.norm`` on ``ast_kaldi_fbank``, whose ops never apply it."""
+    norm_kind = str(_get_field(_get_field(frontend, "norm"), "kind", "none"))
+    if norm_kind != "none":
+        raise ValueError(
+            f"ast_kaldi_fbank does not apply frontend.norm (kind={norm_kind!r}); "
+            "AST fbanks are normalized by ASTNormalizeFbankOp with "
+            "train_augment['ast'] 'mean'/'std'."
+        )
+
+
 @dataclass(frozen=True)
 class FrontendConfig(_SerializableConfig):
     name: FrontendName
@@ -922,6 +933,8 @@ class FrontendConfig(_SerializableConfig):
             raise ValueError("log must be a LogCompressionConfig or None")
         if not isinstance(self.norm, FeatureNormConfig):
             raise ValueError("norm must be a FeatureNormConfig")
+        if self.name == "ast_kaldi_fbank":
+            _reject_ast_frontend_norm(self)
         if (
             self.stft is not None
             and self.mel is not None

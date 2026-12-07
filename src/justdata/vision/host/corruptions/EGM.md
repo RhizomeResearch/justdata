@@ -84,7 +84,7 @@ corruptions, plus ordered float32 corruption stack composition and picklable `Ho
 - **Explicit Versioned Registry**: Built-in corruptions are registered into
   `justdata.core.registry.VISION_CORRUPTION_REGISTRY` under an explicit `(name, version)` pair (`"2.0.0"`) with an
   immutable `CorruptionDescriptor` declaring severity tables, modes, and `label_effect`;
-  `register_corruption(name, descriptor=None)` also supports unversioned custom extensions consumed by
+  `register_corruption(name, *, descriptor=None)` also supports unversioned custom extensions consumed by
   `apply_minic_corruption`. Descriptor `implementation_parameters` record the kernels: standard `gaussian_blur` declares
   `convolution="opencv_depthwise_filter2d"`, standard `gaussian_noise` `random_algorithm="pcg64"`, `jpeg_compression`
   its Pillow encode options (`subsampling="4:2:0"`, `optimize_size=False`, `progressive=False`), and `shot_noise`

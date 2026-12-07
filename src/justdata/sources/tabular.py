@@ -796,6 +796,8 @@ def _read_jsonl(path: Path, pinned: set[str]) -> pa.Table:
                     column.append(None)
     if num_rows == 0:
         raise ValueError(f"JSONL manifest {os.fspath(path)!r} has no rows.")
+    if not values:
+        raise ValueError(f"JSONL manifest {os.fspath(path)!r} has no columns.")
 
     arrays: dict[str, pa.Array] = {}
     for key, column in values.items():

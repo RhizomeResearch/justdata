@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 import pytest
 
@@ -76,6 +78,25 @@ def test_generate_eval_views_supports_sliding_while_static_pipeline_rejects_it()
 
     with pytest.raises(ValueError, match="sliding"):
         AudioEvalViewsTransform.from_config(sliding_cfg)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        AudioEvalViewsTransform.from_config,
+        make_eval_views,
+        functools.partial(make_eval_views, allow_sliding=True),
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides,field",
+    [({"drop_short": True}, "drop_short"), ({"min_duration": 0.5}, "min_duration")],
+)
+def test_eval_view_builders_reject_short_clip_controls_in_mappings(
+    build, overrides, field
+):
+    with pytest.raises(ValueError, match=field):
+        build({"clip_duration": 1.0, "eval_mode": "center_crop", **overrides})
 
 
 def test_make_eval_views_preserves_metadata_and_view_metadata():

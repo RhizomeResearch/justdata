@@ -19,7 +19,9 @@ from justdata.acoustic.host.adapters import (
 from justdata.acoustic.host.segment import (
     DurationPolicy,
     SegmentPadMode,
+    SegmentWaveformTransform,
     _pack_segmented_sample,
+    _reject_short_clip_filtering,
     min_reflect_stft_length,
     segment_waveform,
 )
@@ -127,6 +129,10 @@ class AudioEvalViewsTransform:
         squeeze_mono: bool = False,
     ) -> AudioEvalViewsTransform:
         """Build a static ``AudioEvalViewsTransform`` from a ``SegmentStrategyConfig`` or mapping."""
+        _reject_short_clip_filtering(
+            drop_short=_get_field(config, "drop_short", False),
+            min_duration=_get_field(config, "min_duration", None),
+        )
         validate_static_eval_views(config)
         return cls(
             clip_duration=float(_get_field(config, "clip_duration")),
@@ -195,6 +201,16 @@ def make_eval_views(
             min_reflect_n_fft=min_reflect_n_fft,
             squeeze_mono=squeeze_mono,
         )
+    # Fail at build time, like the static path, instead of on the first sample.
+    SegmentWaveformTransform.from_config(
+        config,
+        is_training=False,
+        static_length=static_length,
+        min_reflect_n_fft=min_reflect_n_fft,
+        audio_key=audio_key,
+        squeeze_mono=squeeze_mono,
+        allow_sliding=True,
+    )
 
     def _eval_views(sample: dict[str, Any]) -> dict[str, Any]:
         sample_rate = int(sample[SAMPLE_RATE])

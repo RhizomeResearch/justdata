@@ -31,9 +31,11 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
     (`[batch.py:BatchMixStyleOp]`).
   - Functional wrappers `[batch.py:audio_wavmix]` (`[batch.py:wavmix]`), `[batch.py:audio_mixup]` (`[batch.py:mixup]`),
     `[batch.py:audio_cutmix_spec]` (`[batch.py:cutmix_spec]`), `[batch.py:audio_batch_mixstyle]`
-    (`[batch.py:batch_mixstyle]`, `[batch.py:mixstyle]`, `[batch.py:frequency_mixstyle]`); `audio_wavmix`,
-    `audio_cutmix_spec`, and `audio_batch_mixstyle` type `input_kind` as `[../../configs.py:AudioDomain]` (`"waveform"`,
-    `"spectrogram"`) and reject the domain they do not support.
+    (`[batch.py:batch_mixstyle]`); `audio_wavmix`, `audio_cutmix_spec`, and `audio_batch_mixstyle` type `input_kind` as
+    `[../../configs.py:AudioDomain]` (`"waveform"`, `"spectrogram"`) and reject the domain they do not support.
+  - Fixed-mode wrappers `[batch.py:mixstyle]` (`mix="global"`) and `[batch.py:frequency_mixstyle]` (`mix="frequency"`)
+    take no `labels`, `input_kind`, `mixing_scope`, or `data_shards`, always run with `mixing_scope="global"`, and
+    return only the features.
 
 ## Invariants
 
@@ -49,6 +51,11 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
     `justdata.jax.mixing.mask_prepared_labels`), which zeroes padded rows when labels were sparse class indices and
     keeps their raw values when preparation left shape and dtype unchanged.
 - **Sampling Mechanics**:
+  - Batch mixers return the batch untouched when `prob <= 0.0`; otherwise each `apply_scoped_batch_mix` shard draws one
+    uniform scalar against `prob` that decides whether the whole shard mixes (no per-sample gate). Label mixers still
+    emit prepared dense `float32` targets when the shard does not mix.
+  - `WavMix`, `AudioMixup`, and `AudioCutMix` draw per-row `lam ~ Beta(alpha, alpha)` via `sample_beta` and, with the
+    default `keep_max_lambda=True`, fold it to `max(lam, 1 - lam)`, so the dominant sample is the original row.
   - Spectrogram masks draw a width uniformly from the integers in `[0, min(max_width, size)]` (the full axis for a
     `None` width) and a start uniformly from `[0, size - width]`; `"mean"` / `"min"` fills are computed over the whole
     sample.
@@ -58,14 +65,16 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
     frequency size `F`, or `min(max_band_width, F)`) and gain uniform in `[min_db, max_db]` dB applied as
     `10 ** (dB / 20)`; overlapping bands compound.
   - `AudioCutMix` widths are `round(T * (1 - lam))` time bins (`"time"`), the frequency analogue (`"frequency"`), or
-    `round(size * sqrt(1 - lam))` on both axes (`"time_frequency"`), each clamped to `[1, size]` with a uniform start.
+    `round(size * sqrt(1 - lam))` on both axes (`"time_frequency"`), each clamped to `[1, size]` with a uniform start;
+    the default `keep_max_lambda=True` caps the cut fraction `1 - lam` at 0.5.
   - `BatchMixStyle` standardizes with mean and `sqrt(var + eps)` over `(T, F, C)` (`"global"`), `(T, C)`
     (`"frequency"`), or `(T, F)` (`"channel"`), and returns a shard of `<= 1` rows unchanged.
 - **Pre-STFT WavMix & Length Semantics**: `WavMix` executes before frontend extraction with `is_stochastic=True`
   (blocking automatic `device_frontend` caching) and updates `waveform_length = jnp.maximum(len_a, len_b)` when applied.
-- **Event-Frame & Area-Exact CutMix**: `AudioCutMix` blends `event_frames` labels frame-by-frame when `axes="time"`
-  (requiring label time dimension to match spectrogram time bins) and blends clip-level labels by exact unreplaced area
-  ratio `1 - (time_width * freq_width) / (T * F)` otherwise.
+- **Event-Frame & Area-Exact CutMix**: With `label_mode="event_frames"`, `AudioCutMix` requires `[B, T_frames, C]`
+  labels whose `T_frames` matches the spectrogram time bins for every `axes` value (`ValueError` otherwise). When
+  `axes="time"` it splices the partner's frame labels inside the cut; otherwise it blends labels (clip-level or
+  event-frame) by the exact unreplaced area ratio `1 - (time_width * freq_width) / (T * F)`.
 - **Static-Shape Patchout**: `Patchout` drops fixed counts `(structured_frequency, structured_time, unstructured)` via
   `jnp.argsort` + `jnp.take` so output shapes are statically known at XLA trace time.
 

@@ -31,12 +31,15 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `just
 
 - **Host Import Firewall & Lazy Optional Extras**: All modules obey Ruff `TID251` (zero `jax`, `jaxlib`, `scipy`) and
   contain zero `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain` imports.
-- **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_parse_wilds_spec]` and
-  `[wilds.py:_validate_wilds_splits]` restrict support to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, reject mixing
-  labeled and unlabeled splits or passing `?unlabeled=true` with labeled splits, forbid target-equivalent `fmow`
-  `source_metadata` (`category`, `y`), restrict `source_metadata` to `fmow` `('location_id', 'timestamp')` requiring
-  explicit UTC/timezone offsets and unique `dataset.full_idxs`, and keep `wilds`/`torch`/`pandas` strictly out of
-  `WILDSVisionRecordSource` instances passed to Grain workers.
+- **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_parse_wilds_spec]` (via
+  `[wilds.py:_parse_wilds_source_metadata]`) restricts support to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, forbids
+  target-equivalent `fmow` `source_metadata` (`category`, `y`), and restricts `source_metadata` to `fmow`
+  `('location_id', 'timestamp')`; `[wilds.py:_validate_wilds_splits]` rejects mixing labeled and unlabeled splits or
+  passing `?unlabeled=true` with labeled splits. After `wilds.get_dataset`, `[wilds.py:_prepare_fmow_source_metadata]`
+  (only when `source_metadata` is requested) requires a 1-D integer `dataset.full_idxs` whose length matches the public
+  dataset and whose entries are unique and within `[0, len(dataset.metadata))`, and `[wilds.py:_fmow_timestamp]`
+  requires ISO-8601 timestamps with an explicit UTC designator or timezone offset. `wilds`/`torch`/`pandas` stay
+  strictly out of `WILDSVisionRecordSource` instances passed to Grain workers.
 - **WILDS Image Path Resolution**: `[wilds.py:_wilds_disk_path_candidates]` resolves each image to the first existing
   candidate among `dataset.image_paths[i]`; for FMoW `<root>/rgb_img_<r>.png` then `<_data_dir>/images/rgb_img_<r>.png`
   with `r = dataset.full_idxs[i]` (`r = i` without `full_idxs`); then `_input_array[i]` as given, then (iWildCam)

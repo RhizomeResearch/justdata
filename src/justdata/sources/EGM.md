@@ -15,10 +15,12 @@ decoding.
   lazily as `justdata.sources`.
 - `[tabular.py:from_folder]`, `[tabular.py:from_manifest]`, `[tabular.py:from_records]`, `[tabular.py:from_columns]`,
   `[tabular.py:from_arrow_table]` — Build `[tabular.py:TabularRecordSource]` (`kind`: `[tabular.py:TabularSourceKind]`)
-  over an immutable in-memory `pa.Table` (`O(log num_batches)` row lookup; numeric/bool list cells extracted as
-  zero-copy NumPy arrays, struct cells field by field, so nested numeric lists keep their dtypes; per-batch column
-  wrappers and per-column `[_types.py:cell_reader]` readers are built once per process and never pickled). Zero-column
-  inputs and duplicate column names raise `ValueError`.
+  over an immutable in-memory `pa.Table` (`O(log num_batches)` row lookup; numeric/bool list cells extracted as NumPy
+  arrays, zero-copy for null-free numeric values, while bit-packed bool lists and lists containing nulls are copied,
+  integer lists with nulls widening to `float64` (`NaN`) and bool lists with nulls to `object`; struct cells field by
+  field, so null-free nested numeric lists keep their dtypes; per-batch column wrappers and per-column
+  `[_types.py:cell_reader]` readers are built once per process and never pickled). Zero-column inputs and duplicate
+  column names raise `ValueError`.
   - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
     `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
     when `split` is set, or sorted class directories (`classes` on a tree resolving to `"unlabeled"` raises).
@@ -42,7 +44,7 @@ decoding.
 - `[wrapping.py:wrap]`, `[wrapping.py:WrappedRecordSource]` — Adapt any `__len__`/`__getitem__` object via `keys`, a
   picklable `adapter`, or mapping items; `metadata_fn(idx)` supplies payload-free metadata, applied after a wrapped
   `RecordSource`'s and an item's own `"metadata"`, so samples and filters see the same overrides; duck-typed CPU tensors
-  become NumPy arrays.
+  become NumPy arrays, while tensors on a non-CPU device or with `requires_grad=True` raise `ValueError`.
 - `[mapping.py:project]`, `[mapping.py:SchemaProjection]`, `[mapping.py:ProjectedRecordSource]` — Rename/fan-out
   (`columns={target: source}`), `drop_unmapped`, and `class_to_index` string-label mapping of the
   `[mapping.py:LABEL_KEY]` (`"label"`) field to `int64`; every builder's `columns`/`class_to_index`/`drop_unmapped`
@@ -60,7 +62,9 @@ decoding.
   `ChunkedArray`s (built on first read, dropped on pickle; valid because `datasets` transforms return new `Dataset`s
   rather than mutating a wrapped dataset's table or indices). `metadata["filename"]` is the basename of the `path` field
   of the first media feature column (an `Image`/`Audio`-style feature stored as an Arrow struct with a `path` field);
-  datasets without one emit no `filename`.
+  datasets without one emit no `filename`. With an open `datasets.Dataset`, `config_name`/`revision`/`data_dir` raise
+  `ValueError`; `split` defaults to `ds.split` (else `""`) and `dataset_name` to `ds.info.dataset_name`, then
+  `builder_name`, then `"hf"`.
 - `[tfds.py:from_tfds]`, `[tfds.py:TFDSRecordSource]` — Prepared TFDS ArrayRecord split by name (under `data_dir`) or
   builder directory (the `tfds:` loader resolves names only, via `[tfds.py:_open_tfds_leaf]`, so a same-named working
   directory folder never shadows `<data_dir>/tfds`); `SkipDecoding` for `Image`; `Audio` follows its public
@@ -77,10 +81,14 @@ decoding.
 - `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat` aliases, `DEFAULT_MEDIA_EXTENSIONS` (the
   `from_folder(extensions=None)` default; internal, not re-exported by `justdata.sources`), `IDENTITY_METADATA_KEYS`,
   `MAX_METADATA_BINARY_BYTES`, `METADATA_KEY`, `PathGuard` (and the `_is_within` containment check shared with
-  `tabular.py`), `validate_fingerprint`, digest `schema_entries`, leaf `metadata_columns` resolution
-  (`resolve_metadata_columns`), binary-ID decoding (`decode_metadata_binary`, `metadata_batch_column`, which casts
-  `binary_view` to `large_binary` first because `binary_length` has no `binary_view` kernel), Arrow cell extraction
-  (`arrow_cell_value`, and `cell_reader` to resolve its dtype dispatch once per column), and `example_id_value`.
+  `tabular.py`), argument validators (`validate_literal` against a `Literal` alias, `require_str`, `require_bool`,
+  `validate_fingerprint`, and `validate_split_name`, which rejects split names containing `/` or `\` or equal to
+  `.`/`..`), folder-scan helpers (`is_hidden_name`, `normalize_extensions`), digest `schema_entries`, leaf
+  `metadata_columns` resolution (`resolve_metadata_columns`), binary-ID decoding (`decode_metadata_binary`,
+  `metadata_batch_column`, which casts `binary_view` to `large_binary` first because `binary_length` has no
+  `binary_view` kernel), Arrow cell extraction (`arrow_cell_value`, and `cell_reader` returning a per-column
+  `CellReader` so dtype dispatch resolves once), `metadata_cell_value` (row-level binary-ID decoding),
+  `constant_string_column` (dictionary-encoded constant column), and `example_id_value`.
 
 ## Invariants
 
@@ -103,11 +111,13 @@ decoding.
   HF leaves use a non-null `example_id` column when present, else the record index, and `[_types.py:example_id_column]`
   stringifies streamed cells exactly as per-row `str(cell.as_py())` does, so float, bool, and binary ids agree on both
   paths); Arrow shards add `path` and media-bearing HF datasets add `filename`. `metadata_columns=None` auto-includes
-  primitive scalar columns (skipping `RESERVED_METADATA_KEYS` with one warning each); explicit lists/mappings may rename
-  reserved columns and opt in binary IDs (`<= 256 B`, UTF-8). Columnar leaves implement `ColumnarMetadataSource` and
-  expose identity keys in `metadata_column_paths()` so `MetadataFilter` and `groupby_metadata` scan Arrow batches
-  without reading payloads (HF `iter_metadata_batches` keeps its `example_id`/`filename` helper columns apart from user
-  targets, so any non-reserved target name is safe). A `"metadata"` payload column is rejected.
+  primitive scalar columns for tabular, Arrow, and HF leaves (skipping `RESERVED_METADATA_KEYS` with one warning each);
+  TFDS metadata is identity-only unless features are opted in, each opted-in feature costing a record read in
+  `get_record_metadata`; explicit lists/mappings may rename reserved columns and opt in binary IDs (`<= 256 B`, UTF-8).
+  Columnar leaves implement `ColumnarMetadataSource` and expose identity keys in `metadata_column_paths()` so
+  `MetadataFilter` and `groupby_metadata` scan Arrow batches without reading payloads (HF `iter_metadata_batches` keeps
+  its `example_id`/`filename` helper columns apart from user targets, so any non-reserved target name is safe). A
+  `"metadata"` payload column is rejected.
 - **Path Safety**: Folder scans skip dotfiles and reject symlinks unless `allow_symlinks=True` (then confined to
   `root`). `PathGuard` rejects symlinked leaves unconditionally (and symlinked directories below `base_dir`) unless
   `allow_symlinks=True`, and paths escaping a set `base_dir` unless `allow_external_paths=True`.
@@ -120,8 +130,12 @@ decoding.
   TFDS included, hashes `dataset_name`, which each record's `metadata["dataset"]` carries; structural digests are
   memoized and `stat_assets=True` re-stats files on every call, keying entries relative to the absolute
   `root`/`base_dir` (records/columns without `base_dir`, and paths outside it, keep host-absolute keys). Both stream
-  table cells in 4,096-row batches. `describe_source()` hooks read provenance through `get_source_provenance`, so the
-  loader's per-setup memo covers them.
+  table cells in 4,096-row batches. HF, `wrap`, and projection `describe_source()` hooks read provenance through
+  `get_source_provenance`, so the loader's per-setup memo covers them; tabular, Arrow IPC, and TFDS leaves report their
+  digest-free mode directly (tabular from its `kind`/`fingerprint`, Arrow and TFDS always `"verified"`).
+  `HFRecordSource.backend_versions()` reports `datasets` and `TFDSRecordSource.backend_versions()` reports
+  `tensorflow-datasets` and `array-record`; core `collect_source_backend_versions` merges them into replay and cache
+  lineage.
 - **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC
   streams, v2 inventory/cache stores (redirected to `open_inventory`/`CachePolicy`), and v1 artifacts
   (`StorageError("unsupported_v1_format")`) are rejected: `[arrow.py:_reject_store_path]` checks core
@@ -148,7 +162,7 @@ decoding.
 ## Verification
 
 - Run:
-  `uv run pytest tests/sources/test_tabular_sources.py tests/sources/test_arrow_sources.py tests/sources/test_wrap_and_provenance.py tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/test_import_firewall.py`
+  `uv run pytest tests/sources/test_tabular_sources.py tests/sources/test_arrow_sources.py tests/sources/test_wrap_and_provenance.py tests/sources/test_projection_and_preflight.py tests/sources/test_host_decode_handoff.py tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/test_import_firewall.py`
 - Optional backends with realistic offline fixtures (CI `sources-optional`; missing backends fail instead of skipping;
   `tests/sources/test_realistic_datasets.py` models CIFAR-10 over Arrow, Parquet, HF, TFDS, and `wrap` routes, ImageNet,
   COCO panoptic, LaRS, ESC-50, Speech Commands, and AudioSet; `build:distribution` needs `sources-optional` and

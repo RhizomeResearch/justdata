@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 import os
-from pathlib import Path
 from typing import Any, Literal, get_args
 
 from loguru import logger
@@ -520,10 +519,6 @@ def validate_split_name(split: Any) -> str:
     if "/" in split or "\\" in split or split in {".", ".."}:
         raise ValueError(f"split must be a plain directory name; got {split!r}.")
     return split
-
-
-def root_display_name(path: Path) -> str:
-    return path.name or os.fspath(path)
 
 
 __all__ = [

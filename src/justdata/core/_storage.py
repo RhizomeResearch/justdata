@@ -2348,24 +2348,6 @@ class ArrowRecordStore:
         ]
         self._open_pid = os.getpid()
 
-    def read_metadata_batch(self) -> pa.RecordBatch:
-        """Return the single-RecordBatch ``metadata.arrow`` for vectorized PyArrow scans."""
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("ArrowRecordStore is closed.")
-            if not self._manifest.metadata_columns:
-                return pa.RecordBatch.from_arrays([], schema=pa.schema([]))
-            self._ensure_metadata_open_locked()
-            assert self._metadata_batch is not None
-            return self._metadata_batch
-
-    def read_metadata_table(self) -> pa.Table:
-        """Return ``metadata.arrow`` as a zero-copy ``pyarrow.Table``."""
-        batch = self.read_metadata_batch()
-        if batch.num_columns == 0:
-            return pa.table({})
-        return pa.Table.from_batches([batch])
-
     def get_metadata_column(self, key: str | Sequence[str]) -> pa.Array:
         """Return one PyArrow column from ``metadata.arrow`` by key name or nested path."""
         with self._lock:

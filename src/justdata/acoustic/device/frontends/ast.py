@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from justdata.acoustic.configs import _reject_ast_frontend_norm
 from justdata.acoustic.device.frontends.stft import (
     ensure_waveform_tc,
     frame_signal,
@@ -64,6 +65,7 @@ def ast_kaldi_fbank(
     audio: jax.Array,
     config: Any,
     *,
+    apply_norm: bool = True,
     waveform_length: jax.Array | int | None = None,
 ) -> jax.Array:
     """Pure-JAX AST subset of ``torchaudio.compliance.kaldi.fbank``.
@@ -73,7 +75,10 @@ def ast_kaldi_fbank(
     - Zero-masks fbank frames at ``frame_idx >= valid_frames`` to ``0.0`` (matching
       AST's ``ZeroPad2d`` semantics instead of leaking ``log(eps)``).
     - Enforces ``jax.lax.Precision.HIGHEST`` on spectrum-by-mel matmul.
+    - Rejects ``apply_norm`` with a configured ``norm``: AST normalizes after pad/crop.
     """
+    if apply_norm:
+        _reject_ast_frontend_norm(config)
     stft = _get_field(config, "stft", None)
     mel = _get_field(config, "mel", None)
     if stft is None:

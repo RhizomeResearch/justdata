@@ -374,6 +374,10 @@ def _validate_segment_fields(
         )
     if duration_policy not in VALID_DURATION_POLICIES:
         raise ValueError(f"Unknown duration_policy: {duration_policy!r}")
+    _reject_short_clip_filtering(drop_short=drop_short, min_duration=min_duration)
+
+
+def _reject_short_clip_filtering(*, drop_short: Any, min_duration: Any) -> None:
     if drop_short:
         raise ValueError(
             "drop_short is not supported because dataset-level filtering "
@@ -625,16 +629,10 @@ class SegmentWaveformTransform:
         allow_sliding: bool = False,
     ) -> SegmentWaveformTransform:
         """Build a ``SegmentWaveformTransform`` from a ``SegmentStrategyConfig`` or mapping."""
-        if _get_field(config, "drop_short", False):
-            raise ValueError(
-                "drop_short is not supported because dataset-level filtering "
-                "is not implemented"
-            )
-        if _get_field(config, "min_duration", None) is not None:
-            raise ValueError(
-                "min_duration is not supported because dataset-level filtering "
-                "is not implemented"
-            )
+        _reject_short_clip_filtering(
+            drop_short=_get_field(config, "drop_short", False),
+            min_duration=_get_field(config, "min_duration", None),
+        )
         return cls(
             clip_duration=float(_get_field(config, "clip_duration")),
             train_mode=_get_field(config, "train_mode", "random_crop"),

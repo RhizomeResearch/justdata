@@ -42,11 +42,17 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`), `cifar` (alias `cifar10`), `cifar100`, `imagenet_resnet`,
   `imagenet_a1`–`imagenet_a3`, `dinov2`, four `wilds:*` presets and four `wilds:*_strong` variants, `kitti_road`, and
   `segmentation_a3`–`segmentation_a1` (abstract templates with `class_values=()`).
-- **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec` to inject a
-  host `[host/corruptions/registry.py:VisionCorruptionTransform]` into `HostStage.augment` and attach a corruption view
-  descriptor; `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s (enforcing
+- **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec`; full and
+  `host_preprocessed` tail plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to
+  `HostStage.augment`, while `host_ready` tail plans keep the base host stage (cached records already carry the
+  corruption); every plan carries the corruption view descriptor, merged into any base view descriptors.
+  `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s (enforcing
   `justdata.core.cache._corruption_base_cache` so shared corruption-independent base caches allow only `cutpoint="auto"`
-  or `"host_preprocessed"`); default Mini-C versions come from `[host/corruptions/registry.py:_MINIC_VERSIONS]`.
+  or `"host_preprocessed"`). `[minic.py:_resolve_corruption_version]` takes each name's version from the caller's
+  `corruption_versions` entry, then `[host/corruptions/registry.py:_MINIC_VERSIONS]` (`blur`/`digital`/`noise`/`weather`
+  at `2.0.0`), then the name's only registered version; an unknown name, or several registered versions without an
+  explicit choice, raises `ValueError`. `severity` (an `int`, not `bool`) must be in every resolved descriptor's
+  `severity_values`, checked before the source is loaded.
 - **Bucketed Dense Evaluation (`eval_buckets.py`)**: `[eval_buckets.py:MAX_EVAL_BUCKETS]` (`6`) and
   `[eval_buckets.py:load_bucketed_eval]` partition recorded-geometry dense eval datasets into fixed-canvas
   `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels. The source is prepared once through
@@ -106,8 +112,10 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 
 - Importing `justdata.vision` mutates the process-global `DATASET_REGISTRY`, `PRESET_REGISTRY`, and
   `justdata.core.sources` URI loader table to register vision datasets, presets, and URI prefixes.
-- `load_bucketed_eval`, `create_minic_datasets`, and `load_dense_from_files` trigger dataset resolution/caching and
-  lazily initialize `justdata.jax` device pipelines when executed.
+- `load_bucketed_eval` and `create_minic_datasets` resolve (and may download) their dataset source,
+  `load_dense_from_files` builds its source from local file paths, and all three lazily initialize `justdata.jax` device
+  pipelines when executed; `create_minic_datasets` and `load_dense_from_files` also materialize Arrow IPC stage caches
+  when given a `CachePolicy` (`load_bucketed_eval` takes no `cache` and never caches).
 
 ## Verification
 

@@ -10,8 +10,11 @@ and benchmark catalog record sources (Zenodo, WILDS).
 
 ## Interface
 
-- **Lazy Package Facade (`__init__.py`)**: Exposes host classes, functions, and constants via PEP 562 `__getattr__` so
-  importing `justdata.vision.host` or any submodule (such as `sources.zenodo`) avoids eagerly loading Pillow or OpenCV.
+- **Lazy Package Facade (`__init__.py`)**: Exposes host classes, functions, and constants via PEP 562 `__getattr__` (as
+  does `sources/__init__.py`), so importing the package, `decode`, `geometry`, `semantic_targets`, `panoptic_targets`,
+  `poisson`, `heatmaps`, `horizon`, or `sources.*` loads neither Pillow nor OpenCV. `crops`, `auto_augment`, and
+  `compositing` import Pillow at module scope, `filters` (and so `colorspace` and `compositing`) imports OpenCV, and the
+  `corruptions` package eagerly imports its Pillow/OpenCV operator submodules.
 - **Bounded Decoding (`decode.py`)**:
   - Bomb guards `[decode.py:MAX_IMAGE_BYTES]` (`256 MiB`), `[decode.py:MAX_IMAGE_DIM]` (`32_768`),
     `[decode.py:MAX_IMAGE_PIXELS]` (`64_000_000`; `max_bytes`/`max_dim`/`max_pixels` arguments may only tighten them),
@@ -88,8 +91,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
 ## Invariants
 
 - **Strict Import Firewall**: No module under `src/justdata/vision/host/` may import `jax`, `jaxlib`, `scipy`,
-  `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. Importing `justdata.vision.host` also avoids
-  eager Pillow/OpenCV imports via PEP 562.
+  `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. The package facades (PEP 562) and
+  `geometry`/`semantic_targets`/`panoptic_targets`, which `../specs.py` imports eagerly, keep Pillow/OpenCV lazy.
 - **Picklable Stateless `HostTransform`s**: Every host transform is a frozen dataclass returning owned, contiguous NumPy
   arrays and using only the passed record-addressed `np.random.Generator` (never global RNG state).
 - **Decompression Bomb & Strict Mask PNG Validation**: `decode.py` inspects encoded byte size and image headers before
@@ -161,10 +164,13 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `[geometry.py:PairedSegmentationEvalTransform]` with `patch_align=True` and no `eval_canvas` stores the resolved
   patch-aligned square back into `eval_canvas`.
 - **Non-Mutating Numerical Primitives**: `poisson.py` solves 2D Dirichlet Poisson systems in pure-NumPy `float64` DST-I
-  (`ERODE_ITERATIONS = 3`) without mutating caller masks; `filters.py` uses reflect-101 padding (`cv2.filter2D` / 2D
-  `rfft`) preserving input dtypes; `compositing.py` (`COMPOSITE_VERSION = "2.1.0"`) runs stateless PCG64
-  object/null-paste compositing; `horizon.py:Horizon` requires finite `left_row`/`right_row` and paired (`None` or
-  finite `> 0`) `camera_height_m`/`focal_length_px`.
+  (`ERODE_ITERATIONS = 3`) without mutating caller masks; `filters.py` `gaussian_blur_hwc` (`cv2.filter2D`) and
+  `correlate_hwc` (2D `rfft`) pre-pad with reflect-101 `reflect_pad_hwc` and keep spatial size, `depthwise_hwc` is an
+  unpadded VALID correlation (callers pre-pad its input), and all three return `float32`, while `gaussian_filter2d` pads
+  with `PadMode` `REFLECT` (default, reflect-101), `SYMMETRIC`, or `CONSTANT`, computes in `float32` or the input's
+  floating dtype, and returns the input shape and dtype (uint8 truncation included); `compositing.py`
+  (`COMPOSITE_VERSION = "2.1.0"`) runs stateless PCG64 object/null-paste compositing; `horizon.py:Horizon` requires
+  finite `left_row`/`right_row` and paired (`None` or finite `> 0`) `camera_height_m`/`focal_length_px`.
 
 ## Side Effects
 

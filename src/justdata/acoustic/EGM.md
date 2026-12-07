@@ -28,10 +28,15 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     fixed-value fields (`AudioPreprocessConfig.cache_after_resample`, which must stay `True`;
     `LabelTransformConfig.num_frames` / `frame_hop_seconds` / `hop_length` / `sample_rate`, which must stay `None`; and
     `AudioPreset.eval_views`, which must stay empty) raise `ValueError` when set otherwise so they cannot silently
-    change `preset_hash()`. `MelConfig.validate` pins each `filterbank_impl` to its `mel_scale` / `mel_norm` (`slaney`
-    requires `slaney`/`slaney`; `htk` requires `htk` and is the only filterbank that reads `mel_norm`;
-    `kaldi_compatible`, `torchaudio`, and `efficientat_kaldi` require `htk`/`none`) and raises `ValueError` for any
-    other combination.
+    change `preset_hash()`; `AudioPreprocessConfig.dtype` / `waveform_range` likewise accept only `"float32"` /
+    `"[-1,1]"`. Unimplemented features raise `ValueError` instead of being ignored: `SegmentStrategyConfig.drop_short` /
+    `min_duration` must stay falsy / `None` (dataset-level filtering is not implemented) and
+    `RIRConvolutionConfig.rir_dataset` must stay `None` (pass an explicit `rir` array). `FrontendConfig.validate`
+    rejects `name="ast_kaldi_fbank"` with `norm.kind != "none"`, since AST fbanks are normalized only by the device
+    `ASTNormalizeFbankOp` with `mean` / `std` from `train_augment["ast"]` over `metadata["ast"]`. `MelConfig.validate`
+    pins each `filterbank_impl` to its `mel_scale` / `mel_norm` (`slaney` requires `slaney`/`slaney`; `htk` requires
+    `htk` and is the only filterbank that reads `mel_norm`; `kaldi_compatible`, `torchaudio`, and `efficientat_kaldi`
+    require `htk`/`none`) and raises `ValueError` for any other combination.
   - Augmentation config dataclasses `[configs.py:RandomGainConfig]`, `[configs.py:RandomTimeShiftConfig]`,
     `[configs.py:AdditiveNoiseConfig]`, `[configs.py:RandomClippingConfig]`,
     `[configs.py:DynamicRangeCompressionConfig]`, `[configs.py:RIRConvolutionConfig]`,
@@ -43,12 +48,13 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
     `device.pipelines.build_acoustic_device_stage` and `AudioPreset._build_schemas` (which takes Patchout specs from
     it). `[configs.py:_normalize_aug_specs]` maps `None` / `False` to no spec, a string to `{"name": s}`, a mapping with
     `"name"` to one spec, a name-keyed mapping to one spec per key (skipping `None` / `False`, `True` meaning defaults,
-    merging a mapping or dataclass value, storing any other value under `"config"`), and a sequence to the
-    concatenation, raising `TypeError` otherwise; `[configs.py:_unwrap_spec_kwargs]` expands a nested `"config"`
-    dataclass or mapping and overlays the non-`None` top-level keys. `[configs.py:_frontend_time_frequency]` computes
-    the `(time, frequency)` extent for both `AudioPreset._build_schemas` and `expected_audio_static_shape`, counting
-    `max(num_samples - 1, 0)` samples with `win_length=n_fft` for `efficientat_logmel` (pre-emphasis consumes one
-    sample).
+    merging a mapping value, and also a dataclass value unless `expand_dataclasses=False` (used by
+    `host/waveform_augment.py:normalize_waveform_augment_specs`, whose consumers expand the nested `"config"` through
+    `_config_data`), storing any other value under `"config"`), and a sequence to the concatenation, raising `TypeError`
+    otherwise; `[configs.py:_unwrap_spec_kwargs]` expands a nested `"config"` dataclass or mapping and overlays the
+    non-`None` top-level keys. `[configs.py:_frontend_time_frequency]` computes the `(time, frequency)` extent for both
+    `AudioPreset._build_schemas` and `expected_audio_static_shape`, counting `max(num_samples - 1, 0)` samples with
+    `win_length=n_fft` for `efficientat_logmel` (pre-emphasis consumes one sample).
   - Config field `Literal` aliases, including `[configs.py:PresetChannelStrategy]`,
     `[configs.py:WaveformNormalization]`, `[configs.py:WindowKind]`, `[configs.py:STFTPadMode]`,
     `[configs.py:MelScale]`, `[configs.py:MelNorm]`, `[configs.py:LogKind]`, and `[configs.py:FrontendName]`, which
@@ -89,7 +95,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   `device_frontend`. `CorruptedSpectrogramSpec.compile` accepts only `mode="eval"` and a `None` / `"host_ready"` start
   cutpoint, declares `supported_cutpoints=("host_ready",)`, and emits a `HostStage` with an empty `preprocess` (no
   leading `SelectInputKeys`): it runs over the spectrogram base cache, whose full eval plan already applied the
-  input-key selector.
+  input-key selector. Its `augment` holds the corruption transform only when `start_cutpoint` is `None`; at
+  `"host_ready"` the `HostStage` is fully empty, because a host-ready tail plan runs over records that already passed
+  through the host stage (mirroring the `CorruptedAudioSpec` skip).
 - **Subdirectories**:
   - `./host/EGM.md`: JAX-free CPU decoding, `soxr` resampling, preprocessing, segmentation, metadata encoding, waveform
     augmentations, corruptions, and record sources.
@@ -114,16 +122,18 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`). Replaces the r
   - `create_audio_corruption_datasets(..., corruption_domain="waveform")` rejects `cache_dir` and validates any `cache`
     via `justdata.core.cache._corruption_base_cache` (`cutpoint` in `{"auto", "host_preprocessed"}`).
   - `create_audio_corruption_datasets(..., corruption_domain="spectrogram")` is restricted to single-host `mode="eval"`,
-    rejects `raw_waveform` frontends, requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir`
-    (mapped to a `<cache_dir>/spectrogram_base` policy with a 32 GiB / 1,000,000-example quota; `cache_dir` must already
-    exist, since nothing creates it), raises `ValueError` when the base eval plan is stochastic, raises
-    `CacheError("unverified_source_provenance")` for sources without a digest, validates per-example spectrogram rank
-    against `corruption_max_input_rank` before materialization, materializes the deterministic eval `DeviceStage` once
-    via `justdata.jax.etl.materialize_device_cache` (reusing a matching store first, and raising
-    `CacheError("invalid_path")` without creating directories when the cache parent is missing), and wraps the resulting
-    `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`. Bundles built over that feature cache carry the raw
-    source's lineage (names, splits, descriptors, `pre_filter`), so `compute_feature_stats` still raises
-    `SplitLeakageError` on DCASE test splits.
+    for an `AudioPreset` rejects `raw_waveform` frontends and corrupts
+    `spec.output_key or default_output_key(spec.frontend)` (for any other `PipelineSpec`, the fixed key `"features"`
+    with no frontend check), requires exactly one of `cache` (with `cache.cutpoint == "auto"`) or `cache_dir` (mapped to
+    a `<cache_dir>/spectrogram_base` policy with a 32 GiB / 1,000,000-example quota; `cache_dir` must already exist,
+    since nothing creates it), raises `ValueError` when the base eval plan is stochastic, raises
+    `CacheError("unverified_source_provenance")` for sources without a digest, requires the eval `device_schema` to
+    define that key with a per-example rank within `corruption_max_input_rank` before materialization, materializes the
+    deterministic eval `DeviceStage` once via `justdata.jax.etl.materialize_device_cache` (reusing a matching store
+    first, and raising `CacheError("invalid_path")` without creating directories when the cache parent is missing), and
+    wraps the resulting `CorruptedSpectrogramSpec` with an empty `DeviceStage(())`. Bundles built over that feature
+    cache carry the raw source's lineage (names, splits, descriptors, `pre_filter`), so `compute_feature_stats` still
+    raises `SplitLeakageError` on DCASE test splits.
   - `[corruptions.py:_require_spectrogram_input_rank]` (run by `create_audio_corruption_datasets` before materialization
     and by `CorruptedSpectrogramSpec.compile`) raises `ValueError` naming the feature key and the schema's field names
     when the compiled eval `device_schema` has no `ArraySpec` for that key; otherwise it compares the per-example rank

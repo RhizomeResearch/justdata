@@ -42,8 +42,12 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   `[decoding.py:DecodeAudioTransform]`. `decoding.__all__` also lists the private `_MAX_DECODED_AUDIO_BYTES` /
   `_MAX_DECODED_AUDIO_SAMPLES` aliases of the public budget constants; the lazy package facade does not export them.
 - **Resampling & Channels (`resampling.py`, `channel.py`)**:
-  - `[resampling.py:ResampleMethod]` (`"soxr"` | `"identity"`), `[resampling.py:VALID_RESAMPLE_METHODS]`,
-    `[resampling.py:resample_waveform]`, `[resampling.py:resample_sample]`, `[resampling.py:ResampleAudioTransform]`.
+  - `[resampling.py:ResampleMethod]` (`justdata.acoustic.configs.ResamplerMode` re-exported: `"soxr"` | `"identity"`),
+    `[resampling.py:VALID_RESAMPLE_METHODS]`, `[resampling.py:resample_waveform]`, `[resampling.py:resample_sample]`,
+    `[resampling.py:ResampleAudioTransform]`. All three take `quality: ResampleQuality = "HQ"` (keyword-only on the
+    functions; soxr `QQ`/`LQ`/`MQ`/`HQ`/`VHQ`, from `justdata.acoustic.configs`), validated by
+    `[resampling.py:_validate_quality]` even for `identity` or equal-rate calls (unknown values raise `ValueError`);
+    `PreprocessWaveformTransform` never passes it, so compiled pipelines use `HQ`.
   - `[channel.py:ChannelStrategy]`, `[channel.py:VALID_CHANNEL_STRATEGIES]`, `[channel.py:mono_mix]`
     (`[channel.py:mono_mean]`), `[channel.py:first]` (`[channel.py:mono_left]`), `[channel.py:mono_right]`,
     `[channel.py:index]`, `[channel.py:keep]`, `[channel.py:apply_channel_strategy]`,
@@ -136,14 +140,21 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   - `AudioEvalViewsTransform` and default `SegmentWaveformTransform(allow_sliding=False)` (as compiled by `AudioPreset`)
     reject `sliding` / `duration_policy="sliding_windows"` in static batched pipelines (direct host-level sliding
     evaluation is exposed via `generate_eval_views`, `segment_waveform`, `make_eval_views(..., allow_sliding=True)`, and
-    `SegmentWaveformTransform(..., allow_sliding=True)`) and reject unsupported `drop_short` / `min_duration`.
+    `SegmentWaveformTransform(..., allow_sliding=True)`). `make_eval_views` validates its config at build time in both
+    modes (`allow_sliding=True` builds a throwaway `SegmentWaveformTransform.from_config(..., allow_sliding=True)`). The
+    `from_config` builders (hence `make_eval_views`) and `segment_waveform` (hence `generate_eval_views`) reject truthy
+    `drop_short` / non-`None` `min_duration` with the same `ValueError` (`[segment.py:_reject_short_clip_filtering]`).
   - `segment.py` pads clips shorter than `n_fft // 2 + 1` via `ensure_min_reflect_length` when center-reflect STFT is
     used, computes static AST buffers via `ast_waveform_buffer_length`, emits `waveform_length`, and keeps
     `sample["metadata"]` scalar-valued for `ArrowRecordWriter` compatibility.
   - `normalize_waveform` explicitly rejects `"lufs"` because built-in deterministic normalization requires no loudness
     target.
-- **Record-Addressed PCG64 Determinism**: Every stochastic `HostTransform` requires an explicit record-addressed
-  `np.random.Generator` (raising `ValueError` if `rng=None`) and produces owned, contiguous `float32` `[T, C]` arrays.
+- **Record-Addressed PCG64 Determinism**: Every stochastic `HostTransform` (waveform augmentations are stochastic only
+  when `prob > 0`) requires an explicit record-addressed `np.random.Generator` (raising `ValueError` if `rng=None`).
+  Waveform augmentations return C-contiguous arrays with the input dtype and rank (`[T]` or `[T, C]`); gain, crop,
+  noise, compression, RIR, speed, and codec ops compute in `float32` and cast back (polarity, clipping, and time shift
+  stay in the input dtype), so compiled pipelines (whose preprocessing emits `float32` `[T, C]`) yield `float32`
+  `[T, C]`. An unapplied draw may return the input array itself rather than a copy.
 
 ## Side Effects
 

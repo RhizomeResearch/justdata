@@ -46,8 +46,11 @@ with host-`float64`-precomputed windows/filterbanks/DCT bases and `jax.lax.Preci
 - **Masked AST Kaldi Parity**: `ast_kaldi_fbank` requires `n_fft == next_pow2(win_length)`, selects channel 0
   (`ensure_waveform_tc(audio)[:, 0]`, always emitting `C=1`), computes waveform DC removal strictly over
   `[0, waveform_length)`, applies per-frame DC removal and `0.97` preemphasis, floors mel energies at `_KALDI_EPSILON`,
-  zero-masks frames `>= valid_frames` to `0.0` instead of leaking `log(eps)`, and ignores `apply_norm` (so
-  `AcousticFrontendOp(..., apply_norm=True)` skips feature normalization for `"ast_kaldi_fbank"`).
+  zero-masks frames `>= valid_frames` to `0.0` instead of leaking `log(eps)`, and never applies `frontend.norm`. It
+  takes the registry-wide `apply_norm` keyword: `apply_norm=True` with `norm.kind != "none"` raises `ValueError` (via
+  `[../../configs.py:_reject_ast_frontend_norm]`, also run by `AcousticFrontendOp.__post_init__` when
+  `apply_norm=True`), while `apply_norm=False` ignores `norm`. AST fbanks are normalized downstream by `../compat/`'s
+  `ASTNormalizeFbankOp` with `train_augment["ast"]` `mean`/`std`.
 - **Recurrent PCEN via `jax.lax.scan`**: `pcen_compression` computes the IIR smoother along time axis 0 via
   `jax.lax.scan` so compilation time stays `O(1)` regardless of clip duration.
 - **Multi-View Support**: `AcousticFrontendOp` dispatches cleanly over both single-view `[B, T]`/`[B, T, C]` and

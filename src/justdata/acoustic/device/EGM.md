@@ -29,11 +29,12 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
     `[layouts.py:pad_to_patch_multiple]`, and `DeviceOp`s `[layouts.py:ConvertAudioLayoutOp]`,
     `[layouts.py:CastAudioDtypeOp]`, `[layouts.py:PadOrCropTimeOp]`.
 - **Labels & Mixing Preparation (`labels.py`)**:
-  - `[labels.py:AudioLabelMode]`, `[../../core/protocols.py:LabelMixMode]`, `[labels.py:label_mode_from_transform]`,
-    `[labels.py:num_classes_from_transform]`, `[labels.py:is_sparse_int_labels]`,
-    `[labels.py:prepare_labels_for_mixing]`, `[labels.py:prepare_batch_labels_for_mixing]`,
-    `[labels.py:broadcast_mix_coefficient]`, `[labels.py:blend_prepared_labels]`, `[labels.py:mix_labels]`,
-    `[labels.py:smooth_labels]`, `[labels.py:transform_audio_labels]`, and `[labels.py:PrepareAudioLabelsOp]`.
+  - Re-exported `[../configs.py:LabelTransformMode]` (as `AudioLabelMode`), `[../../core/protocols.py:LabelMixMode]`,
+    `[../../jax/mixing.py:is_sparse_int_labels]`, `[../../jax/mixing.py:broadcast_mix_coefficient]`,
+    `[../../jax/mixing.py:blend_prepared_labels]`, and `[../../jax/mixing.py:smooth_labels]`, plus
+    `[labels.py:label_mode_from_transform]`, `[labels.py:num_classes_from_transform]`,
+    `[labels.py:prepare_labels_for_mixing]`, `[labels.py:prepare_batch_labels_for_mixing]`, `[labels.py:mix_labels]`,
+    `[labels.py:transform_audio_labels]`, and `[labels.py:PrepareAudioLabelsOp]`.
 - **Subdirectories**:
   - `./frontends/EGM.md`: 9 pure-JAX STFT/Mel/log-mel/Kaldi/MFCC/PCEN/AST frontends and `AcousticFrontendOp`.
   - `./compat/EGM.md`: AST and EfficientAT/DyMN/PaSST compatibility ops (`ast.py`, `efficientat.py`).
@@ -58,13 +59,17 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   `build_acoustic_device_stage` rejects generic spectrogram/batch specs on AST presets, spectrogram/Patchout ops on
   `raw_waveform` presets, and a `layout` other than `"tfc"` or `None` (which infers `"tfc"` from the rank-3 per-sample
   features) or a `feature_key` other than `"features"` on every spectrogram op but `Patchout` (those run on the
-  canonical features before `ConvertAudioLayoutOp`). Unknown spectrogram/batch augmentation names and `AudioCutMix` /
-  `BatchMixStyle` on `raw_waveform` presets are rejected only while building the ops, i.e. when augmentation applies
-  without a view axis. It also rejects `sliding` / `sliding_windows` segmentation, enables training augmentations and
-  label smoothing in `"eval"` mode when `preset.augment_eval=True` (disabling both whenever multi-crop eval views
-  `[B, V, ...]` are active, so `PrepareAudioLabelsOp` is built with `apply_smoothing=False`), and skips emitting
-  `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` so inert mixers do not suppress `PrepareAudioLabelsOp` or
-  consume `label_smoothing`.
+  canonical features before `ConvertAudioLayoutOp`). Unknown spectrogram/batch augmentation names and `AudioCutMix`
+  (unless the label transform mode is `"text"`, which skips `cutmix_spec` before that check) / `BatchMixStyle` on
+  `raw_waveform` presets are rejected only while building the ops, i.e. when augmentation applies without a view axis.
+  It also rejects sliding segmentation that is effective in `mode` (the same rule as `AudioPreset.compile`):
+  `duration_policy="sliding_windows"` always, and a `"sliding"` `eval_mode` (eval) or `train_mode` (train) only when
+  `duration_policy` is `None` / `"none"`, because any other duration policy overrides the segment mode. It enables
+  training augmentations and label smoothing in `"eval"` mode when `preset.augment_eval=True` (disabling both whenever
+  multi-crop eval views `[B, V, ...]` are active, so `PrepareAudioLabelsOp` is built with `apply_smoothing=False`), and
+  skips emitting `WavMix` / `AudioMixup` / `AudioCutMix` when `prob <= 0.0` or when the label transform mode is `"text"`
+  (and skips `ASTMixWaveformsOp` under `"text"`), so inert mixers do not suppress `PrepareAudioLabelsOp` or consume
+  `label_smoothing`; `BatchMixStyle` still applies.
 - **Multi-Crop View-Axis Detection**: Under multi-crop eval views, `[layouts.py:ConvertAudioLayoutOp]`,
   `[normalization.py:FeatureNormalizationOp]`, and `[compat/ast.py:ASTPadOrCropFbankOp]` detect the leading view axis
   from input rank (sample rank + 2), whereas the frontend ops (`AcousticFrontendOp`, `EfficientATLogMelOp`,

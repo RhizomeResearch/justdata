@@ -44,12 +44,20 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
   - `ASTMixWaveformsOp` executes before `ASTKaldiFbankOp` with `is_stochastic=True` (blocking automatic
     `device_frontend` caching when active), supports both explicit partner keys and zero-collective scoped batch mixing
     (`apply_scoped_batch_mix`, `sample_valid_partner_indices`, `sample_beta`), and leaves `padding_mask == False` slots
-    untouched.
+    untouched. The explicit `AST_MIX_WAVEFORM` partner path runs before the `mixup_prob` check and outside
+    `apply_scoped_batch_mix`: it mixes every `padding_mask == True` row with its precomputed partner (blending
+    `AST_MIX_LABEL` when present), using `AST_MIX_LAMBDA` when present and otherwise `[B]` lambdas from
+    `sample_beta(alpha)` on the op key, and ignores `mixup_prob` (including `0.0`), `mixing_scope`, and `data_shards`.
+    AST presets compile the op only when augmentation applies (train mode or `augment_eval`) without a view axis, with
+    `mixup_prob > 0`, and with a non-text label mode.
   - Private helper reuse: `ast_frequency_mask` / `ast_time_mask` apply spans via `../augment/spectrogram.py`'s
     `_apply_span_mask_1d`, `ASTSpecAugmentOp` / `ASTAddNoiseAndRollOp` skip padded rows via its
     `_apply_per_sample_masked`, and `ASTKaldiFbankOp` uses `../frontends/stft.py`'s `_vmap_waveform_frontend` view
     dispatch.
   - `ast_normalize_fbank` computes `(fbank - mean) / (std * 2.0)` without epsilon, matching the upstream AST contract.
+    `ASTKaldiFbankOp.__post_init__` rejects any `frontend.norm.kind != "none"` with a `ValueError` (via
+    `../../configs.py`'s `_reject_ast_frontend_norm`), since AST fbanks are normalized only by `ASTNormalizeFbankOp`
+    with `train_augment['ast']` `mean` / `std`.
   - `ASTPadOrCropFbankOp` marks the `device_frontend` cutpoint after Kaldi fbank extraction and before
     `ASTSpecAugmentOp`, `ASTNormalizeFbankOp`, and `ASTAddNoiseAndRollOp`.
 - **EfficientAT / PaSST Golden Parity**: `efficientat_logmel` applies waveform preemphasis `x[1:] - 0.97 * x[:-1]`

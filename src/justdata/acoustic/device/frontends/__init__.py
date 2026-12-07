@@ -8,7 +8,7 @@ from typing import Any
 
 import jax
 
-from justdata.acoustic.configs import _to_plain_dict
+from justdata.acoustic.configs import _reject_ast_frontend_norm, _to_plain_dict
 from justdata.acoustic.device.compat.efficientat import efficientat_logmel
 from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
 from justdata.acoustic.device.frontends.kaldi import kaldi_fbank
@@ -84,6 +84,8 @@ class AcousticFrontendOp:
                 f"Unknown acoustic frontend name: {name!r}. "
                 f"Expected one of {sorted(DEVICE_FRONTENDS)}."
             )
+        if name == "ast_kaldi_fbank" and self.apply_norm:
+            _reject_ast_frontend_norm(plain)
         object.__setattr__(self, "frontend", plain)
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +121,7 @@ class AcousticFrontendOp:
         del key
         cfg = self.frontend
         name = str(cfg["name"])
+        apply_norm = self.apply_norm
         if name == "ast_kaldi_fbank":
             return _vmap_waveform_frontend(
                 batch,
@@ -127,14 +130,11 @@ class AcousticFrontendOp:
                 output_key=self.output_key,
                 has_view_axis=self.has_view_axis,
                 waveform_length_key=self.waveform_length_key,
-                fn=lambda x, ln=None: (
-                    ast_kaldi_fbank(x, cfg)
-                    if ln is None
-                    else ast_kaldi_fbank(x, cfg, waveform_length=ln)
+                fn=lambda x, ln=None: ast_kaldi_fbank(
+                    x, cfg, apply_norm=apply_norm, waveform_length=ln
                 ),
             )
         fn = DEVICE_FRONTENDS[name]
-        apply_norm = self.apply_norm
         return _vmap_waveform_frontend(
             batch,
             op_name=type(self).__name__,

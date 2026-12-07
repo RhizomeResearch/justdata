@@ -75,7 +75,9 @@ prefetching, host-local JAX ETL for caches and single-host `float64` Welford sta
   `[topology.py:is_single_device_sharding]` — Live JAX device and 1D/2D `Mesh` inspection into JAX-free `TopologySpec`
   descriptors and sharding compatibility assertions. `[topology.py:_resolve_mesh_data_axis]` resolves
   `topology_from_jax`'s `data_axis`: an explicit axis must exist in the mesh, a 1D mesh uses its sole axis, a multi-axis
-  mesh uses `"data"` when present, and anything else raises `ValueError`. `batch_axis_shard_count` returns 1 for
+  mesh uses `"data"` when present, and anything else raises `ValueError`. `topology_from_jax` raises `ValueError` when
+  `data_axis` is set with `mesh=None`, and validates an optional keyword `global_batch_size` via
+  `TopologySpec.validate_global_batch_size` on both the mesh and no-mesh paths. `batch_axis_shard_count` returns 1 for
   single-device shardings or an unsharded axis 0, multiplies mesh axis sizes for a tuple `PartitionSpec` batch entry,
   and probes `shard_shape` for custom `Sharding` subclasses.
 - `[etl.py:iter_valid_device_batches]`, `[etl.py:materialize_device_cache]` — Host-local JAX ETL driver running
@@ -111,20 +113,25 @@ prefetching, host-local JAX ETL for caches and single-host `float64` Welford sta
   prefetch producer thread holds only a weak reference to its `DevicePrefetcher`, so an abandoned, unclosed iterator is
   still finalized. `HostBatchIterator` (core) and `[prefetch.py:ReadyBatchIterator]` register their own
   `weakref.finalize` (never a clean close), while `[prefetch.py:DeviceBatchIterator]` relies on its wrapped
-  `DevicePrefetcher`'s finalizer.
+  `DevicePrefetcher`'s finalizer. `[loader.py:PipelineBundle.iter_host]` accepts a per-call `metadata_mode` override
+  (`None` falls back to `LoaderOptions.metadata_mode`), raises `ValueError` for values outside `MetadataMode`, and runs
+  `validate_sidecar_usage` against the effective mode.
 - **Multi-Host Sharding, Scalar Replication & Cardinality Lockstep**: `[topology.py:topology_from_jax]` rejects meshes
   where hosts hold non-contiguous, uneven, or partially overlapping coordinates along `data_axis`;
   `[prefetch.py:resolve_device_sharding]` requires an explicit `NamedSharding` matching `topology.effective_data_shards`
-  when `topology.process_count > 1` and places single-shard runs on `local_devices[0]` via
-  `[topology.py:make_single_device_sharding]`; `[prefetch.py:build_leaf_shardings]` shards rank >= 1 leaves on axis 0
-  and replicates rank-0 scalars (`PartitionSpec()`); `[prefetch.py:DevicePrefetcher]` checks global batch cardinality
-  via `multihost_utils.assert_equal` over a `jnp.int32` scalar when `jax.distributed.is_initialized()` and transfers via
+  when `topology.process_count > 1`, places single-shard runs on `local_devices[0]` via
+  `[topology.py:make_single_device_sharding]`, and otherwise (single host, `effective_data_shards > 1`, no explicit
+  sharding) builds a 1D `"data"` `Mesh` over the first `effective_data_shards` local devices, raising `ValueError` when
+  too few local devices exist; `[prefetch.py:build_leaf_shardings]` shards rank >= 1 leaves on axis 0 and replicates
+  rank-0 scalars (`PartitionSpec()`); `[prefetch.py:DevicePrefetcher]` checks global batch cardinality via
+  `multihost_utils.assert_equal` over a `jnp.int32` scalar when `jax.distributed.is_initialized()` and transfers via
   `jax.device_put` (single-host) or `jax.make_array_from_process_local_data` (multi-host);
-  `[loader.py:PipelineBundle.iter_device]` forbids `metadata_mode == 'full'`.
-  `[prefetch.py:validate_host_batch_for_device]` always rejects string/bytes/object leaves and, given an
-  `expected_schema`, checks each declared leaf's presence, rank, sized (non-`None`) axes, and dtype; undeclared extra
-  leaves pass, `dtype="string"` schema leaves are skipped, and `metadata.*` leaves are skipped under
-  `metadata_mode="none"`.
+  `[loader.py:PipelineBundle.iter_device]` forbids `metadata_mode == 'full'`. `[prefetch.py:DevicePrefetcher]` runs
+  `[prefetch.py:validate_host_batch_for_device]` on the first host batch only, or on every batch when
+  `validate_every_batch=True` (forwarded by `[loader.py:PipelineBundle.iter_device]` and `iter_ready`); the validator
+  always rejects string/bytes/object leaves and, given an `expected_schema`, checks each declared leaf's presence, rank,
+  sized (non-`None`) axes, and dtype; undeclared extra leaves pass, `dtype="string"` schema leaves are skipped, and
+  `metadata.*` leaves are skipped under `metadata_mode="none"`.
 - **Coordinate-Addressed PRNG & Cutpoint Continuity**: `[prng.py:fold_sample_keys]` (`0x53414D50`) and
   `[prng.py:fold_batch_key]` (`0x42415443`) encode integer coordinates into unsigned `(is_neg, hi, lo)` `uint32` words
   so `-1` sentinels never collide with non-negative indices and folding is independent of `jax_enable_x64`;
@@ -140,7 +147,8 @@ prefetching, host-local JAX ETL for caches and single-host `float64` Welford sta
   `[mixing.py:_invoke_local_with_mask_guard]` ensure padded rows (`padding_mask == False`) are never chosen as mix
   partners and padded rows or shards with `<= 1` valid row remain exact identities: `sample_valid_partner_indices`
   `argsort`s uniform keys in `[0, 1)` for valid rows and `2.0` for padded rows, packing the shuffled valid indices into
-  the prefix `[0:valid_count]`, and padded rows keep identity partners.
+  the prefix `[0:valid_count]`, cyclically shifts every valid row's partner by one valid rank when the draw is the full
+  identity and `valid_count >= 2` (so no shard self-mixes entirely), and padded rows keep identity partners.
 - **Strict Inventory, Replay, Cache & ETL Contracts**: `[loader.py:_prepare_source]` rejects `pre_filter` on
   `AdmittedInventory` with `ValueError` and `[loader.py:load_inventory]` exposes no `pre_filter` parameter;
   `[loader.py:_validate_source_input_keys]` checks `get_record_keys` (through schema-transparent `ConcatRecordSource` /
@@ -159,8 +167,10 @@ prefetching, host-local JAX ETL for caches and single-host `float64` Welford sta
   mutable sidecars, verifies exact `ReplayState` parity, and binds the returned bundle so
   `[loader.py:PipelineBundle._resolve_epoch]` rejects a mismatched iterator `epoch` with
   `ReplayError("invalid_replay_cursor", "epoch_mismatch")`; `[etl.py:materialize_device_cache]` builds the full cache on
-  each host, while `[etl.py:iter_valid_device_batches]` and `[stats.py:compute_feature_stats]` require
-  `topology.process_count == 1` (and `bundle.mode == 'eval'` for stats); `[prefetch.py:ReadyBatchIterator]` JIT-compiles
+  each host, while `[etl.py:iter_valid_device_batches]` always runs host-locally (an internal `process_count == 1`
+  topology and a `jax.local_devices()` sharding, full `0..N-1` pass) and raises `ValueError` only when given an optional
+  `topology` with `process_count != 1`, and `[stats.py:compute_feature_stats]` requires
+  `bundle.topology.process_count == 1` and `bundle.mode == 'eval'`; `[prefetch.py:ReadyBatchIterator]` JIT-compiles
   `device_transform` when `num_workers > 0` and runs eagerly when `num_workers == 0`; when compiling,
   `[prefetch.py:_build_device_runner]` (shared by `ReadyBatchIterator` and `compile_device_runner`) passes the transform
   object itself to `jax.jit` and passes `key` as a traced argument, so successive runners and iterators over the same

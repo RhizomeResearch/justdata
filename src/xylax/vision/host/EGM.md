@@ -11,7 +11,7 @@ and benchmark catalog record sources (Zenodo, WILDS).
 ## Interface
 
 - **Lazy Package Facade (`__init__.py`)**: Exposes host classes, functions, and constants via PEP 562 `__getattr__` (as
-  does `sources/__init__.py`), so importing the package, `decode`, `geometry`, `semantic_targets`, `panoptic_targets`,
+  does `sources/__init__.py`), so importing the package, `decode`, `geometry`, the four target-family modules,
   `poisson`, `heatmaps`, `horizon`, or `sources.*` loads neither Pillow nor OpenCV. `crops`, `auto_augment`, and
   `compositing` import Pillow at module scope, `filters` (and so `colorspace` and `compositing`) imports OpenCV, and the
   `corruptions` package eagerly imports its Pillow/OpenCV operator submodules.
@@ -45,12 +45,14 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `[auto_augment.py:apply_rand_augment]`, `[auto_augment.py:apply_trivial_augment]`, and `HostTransform`s
   `[auto_augment.py:RandAugment]`, `[auto_augment.py:TrivialAugment]`, `[auto_augment.py:TrivialAugmentWide]`.
 - **Dense & Panoptic Recorded Geometry (`geometry.py`)**: `[geometry.py:DenseGeometryConfig]`,
-  `[geometry.py:PanopticGeometryConfig]`, `[geometry.py:train_input_size]`, `[geometry.py:eval_resized_size]`,
-  `[geometry.py:resolve_eval_canvas]`, `[geometry.py:sample_dense_geometry]`, `[geometry.py:sample_panoptic_geometry]`,
-  `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
-  `[geometry.py:replay_panoptic_geometry]`, `[geometry.py:restore_dense_scores]`,
-  `[geometry.py:restore_dense_predictions]`, `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload`
-  with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]` (returning a lazy
+  `[geometry.py:train_input_size]`, `[geometry.py:eval_resized_size]`, `[geometry.py:resolve_eval_canvas]`,
+  `[geometry.py:sample_dense_geometry]`, `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`,
+  `[geometry.py:replay_dense_geometry]`, `[geometry.py:restore_dense_scores]`,
+  `[geometry.py:restore_dense_predictions]`, `[geometry.py:restore_flow]`, `[geometry.py:restore_boxes]`,
+  `[geometry.py:restore_intrinsics]`, `[geometry.py:restore_boxes_3d]`, `[geometry.py:SpatialView]` (field kinds
+  `image`, `categorical`, `float_map`, `vector_map`, `boxes`, `intrinsics`, `boxes_3d`, `extrinsics`; interpolation
+  alias `[geometry.py:MapInterpolation]`), `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload` with
+  `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]` (returning a lazy
   `from_columns` path source, rejecting symlinked files unless `allow_symlinks=True`, forwarding raw per-record `seeds`
   (int or length-2 integer, normalized once by `DenseGeometryTransform`), and a
   `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage` before applying the pure
@@ -61,13 +63,18 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and `[geometry.py:InterpolationMode]` aliases (module-level exports
   re-exported by `[../specs.py]`, not exposed on `vision/host/__init__.py`) and the persisted
   `[geometry.py:_PAD_MODE_CODES]` table.
-- **Semantic & Panoptic Target Packing (`semantic_targets.py`, `panoptic_targets.py`)**:
-  - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
-    `[semantic_targets.py:with_semantic_targets]`, `[semantic_targets.py:SemanticTargetsTransform]`.
+- **Dense Target Families (`semantic_targets.py`, `panoptic_targets.py`, `instance_targets.py`, `field_targets.py`)**:
+  Frozen `_SerializableConfig`s implementing `[geometry.py:TargetFamily]`, each writing one batch key named after it:
+  `[semantic_targets.py:SemanticTargetConfig]` (`semantic`), `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`),
+  `[instance_targets.py:InstanceTargetConfig]` (`instances`; overflow alias
+  `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]` (`depth`),
+  `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
+  - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`; semantic and
+    panoptic share packed leaves through `[semantic_targets.py:_packed_target_schema]` and pixel validity through
+    `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid).
   - `[panoptic_targets.py:OverflowPolicy]`, `[panoptic_targets.py:decode_panoptic_rgb]`,
     `[panoptic_targets.py:validate_panoptic_sample]`, `[panoptic_targets.py:panoptic_map_to_semantic]`,
-    `[panoptic_targets.py:panoptic_map_to_targets]`, `[panoptic_targets.py:with_panoptic_targets]`,
-    `[panoptic_targets.py:PanopticTargetsTransform]`.
+    `[panoptic_targets.py:panoptic_map_to_targets]`.
 - **Signal Processing, Color, Blending & Compositing**:
   - `[filters.py:reflect_indices]`, `[filters.py:reflect_pad_hwc]`, `[filters.py:gaussian_kernel_1d]`,
     `[filters.py:depthwise_hwc]`, `[filters.py:gaussian_blur_hwc]`, `[filters.py:correlate_hwc]`,
@@ -91,8 +98,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
 ## Invariants
 
 - **Strict Import Firewall**: No module under `src/xylax/vision/host/` may import `jax`, `jaxlib`, `scipy`,
-  `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. The package facades (PEP 562) and
-  `geometry`/`semantic_targets`/`panoptic_targets`, which `../specs.py` imports eagerly, keep Pillow/OpenCV lazy.
+  `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. The package facades (PEP 562) and `geometry`
+  and the target-family modules, which `../specs.py` imports eagerly, keep Pillow/OpenCV lazy.
 - **Picklable Stateless `HostTransform`s**: Every host transform is a frozen dataclass returning owned, contiguous NumPy
   arrays and using only the passed record-addressed `np.random.Generator` (never global RNG state).
 - **Decompression Bomb & Strict Mask PNG Validation**: `decode.py` inspects encoded byte size and image headers before
@@ -121,30 +128,50 @@ and benchmark catalog record sources (Zenodo, WILDS).
     (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling
     (`apply_to_mask=True`) only for non-recorded segmentation.
   - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `"geometry"` sample payloads, and
-    `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` (chunked at 512 channels) while enforcing
-    `is_training=False`, unflipped, no pre-pad, and full eval crop. `[geometry.py:_bilinear_window_no_antialias]`
-    (`image_antialias=False`) resizes a full window by converting the `uint8` image to `float32`, applying
-    `cv2.INTER_LINEAR`, and rounding (`np.rint`, clipped to `[0, 255]`) back to `uint8`; partial windows apply the same
-    half-pixel bilinear grid in NumPy.
-  - `[geometry.py:DenseGeometryConfig.validate]` and `[geometry.py:PanopticGeometryConfig.validate]` require positive
-    integer `train_crop_size`, `eval_long_side`, and `patch_size`, exactly one of `train_resize_range` (two ordered
-    positive ints) and `train_scale_range` (two ordered positive finite numbers), `horizontal_flip_probability` in
-    `[0, 1]`, boolean `eval_upscale` and `image_antialias`, an `eval_canvas` (when set) of two positive integers
-    divisible by `patch_size`, an `image_pad_mode` in `PadMode`, and three finite `image_pad_value` entries in
-    `[0, 255]`; `DenseGeometryConfig` with empty `class_values` requires an `int32` `ignore_value`.
+    `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` while enforcing `is_training=False`, unflipped, no
+    pre-pad, and full eval crop. Every OpenCV float resize goes through `[geometry.py:_cv2_bilinear]`, which restores
+    the dropped single-channel axis and chunks at OpenCV 5's 128-channel matrix limit (`CV_CN_MAX`).
+    `[geometry.py:_bilinear_window_no_antialias]` (`image_antialias=False`) resizes a full window by converting the
+    `uint8` image to `float32`, applying `cv2.INTER_LINEAR`, and rounding (`np.rint`, clipped to `[0, 255]`) back to
+    `uint8`; partial windows apply the same half-pixel bilinear grid in NumPy. Both paths live in the `float32` core
+    `[geometry.py:_bilinear_window]`, which `SpatialView.float_map` reuses unrounded, so its output never depends on the
+    record's window for any channel count.
+  - `SpatialView` maps continuous original coordinates as `x' = ax x + bx`, `y' = ay y + by` (`ax < 0` under a flip),
+    from `[geometry.py:_affine_coefficients]`, which forward maps and the `restore_*` inverses share. Float maps never
+    rescale values; their validity is `source_valid_mask` AND the source validity of the nearest pixel or of every
+    positively weighted bilinear tap, with `fill` elsewhere. `vector_map` scales `(dx, dy)` by `(ax, ay)`. `boxes` clip
+    to the bounding rectangle of `source_valid_mask` and report clipped / unclipped mapped area. Under a flip the camera
+    frame is mirrored across `x = 0`: `intrinsics` returns `A K diag(sign(ax), 1, 1)`, `boxes_3d` negates the center x
+    and maps rotation `R` to `M R M_lat` (`M = diag(-1, 1, 1)`, `M_lat = diag(1, 1, -1)`), and `extrinsics`
+    right-multiplies `diag(-1, 1, 1, 1)`. `boxes_3d` and `restore_boxes_3d` return every quaternion with the canonical
+    sign `w >= 0`, flipped or not. `restore_flow` keeps the `restore_dense_scores` evaluation contract; `restore_boxes`,
+    `restore_intrinsics`, and `restore_boxes_3d` accept any record.
+  - `[geometry.py:DenseGeometryConfig.validate]` requires positive integer `train_crop_size`, `eval_long_side`, and
+    `patch_size`, exactly one of `train_resize_range` (two ordered positive ints) and `train_scale_range` (two ordered
+    positive finite numbers), `horizontal_flip_probability` in `[0, 1]`, boolean `eval_upscale` and `image_antialias`,
+    an `eval_canvas` (when set) of two positive integers divisible by `patch_size`, an `image_pad_mode` in `PadMode`,
+    and three finite `image_pad_value` entries in `[0, 255]`.
   - `[geometry.py:_normalize_seed_pair]` masks int64-range seed values to `uint64` words before `SeedSequence` (so equal
-    `int32`/`int64` seeds match), and `[geometry.py:_resolve_rng]` accepts at most one of `seed`/`rng`.
-    `[geometry.py:validate_dense_sample]` also raises when `ignore_value` lies outside the mask dtype range.
+    `int32`/`int64` seeds match), and `[geometry.py:_resolve_rng]` accepts at most one of `seed`/`rng`. The semantic
+    family's validation also raises when `ignore_value` lies outside the mask dtype range.
     `[geometry.py:center_dense_crop]` scales the original-frame point to the resized frame in `float64`, shifts it by
     `pre_padding`, sets the corner to `floor(point - size / 2 + 0.5)` plus the integer `offset`, and clips it to valid
     corners.
-  - `[geometry.py:replay_panoptic_geometry]` raises `ValueError` for a record with non-empty `class_values` or a
-    `mask_fill_value` other than `void_value`, and `TypeError` when `mask_fill_value` is not `int64`; rebuilt `segments`
-    carry `int32` pixel-count `area`.
   - In training, `[geometry.py:DenseGeometryTransform]` with `record_seeds` looks up
     `record_seeds[int(metadata["example_id"])]`, else `record_seeds[global_record_index]`, else raises `ValueError`; its
-    `is_stochastic` is `is_training and record_seeds is None`, while `[geometry.py:PanopticGeometryTransform]` (no
-    `record_seeds`) has `is_stochastic == is_training`.
+    `is_stochastic` is `is_training and record_seeds is None`.
+  - `[geometry.py:validate_dense_sample]` raises `ValueError` naming the family and key when a family's
+    `required_input_keys` entry is absent or `None`; `[geometry.py:replay_dense_geometry]` raises rather than overwrite
+    an existing sample key with a family output. Family `prepare` output must re-prepare unchanged (it runs again during
+    replay, including on cached preprocessed samples).
+  - `[instance_targets.py:InstanceTargetConfig]` accepts only the `instances` fields `boxes`, `class_ids`, `track_ids`,
+    `boxes_3d`, `mask_index_map` (dropping disabled ones in `prepare`), keeps rows in input order, filters by clipped
+    width/height `>= min_box_size`, visible fraction `>= min_visible_fraction`, and (with `masks`) at least one replayed
+    mask pixel, then pads to `max_instances` (`<= 32767`); `"error"` overflow raises with count and capacity (the engine
+    adds the record id), `"keep_largest"` keeps the largest clipped boxes with stable ties and reports `num_overflow`.
+    The replayed `mask_index_map` is renumbered to kept rows (`-1` elsewhere). Depth validity is finite, `> min_depth`,
+    and `<= max_depth` when set; flow validity is finite; neither honors `annotation_valid_mask`, which only semantic
+    and panoptic validity compose.
   - `semantic_targets.py` (sparse `class_values` slot indices `0..len(class_values)-1`) and `panoptic_targets.py`
     (contiguously packed active target indices `0..count-1`) store masks as compact `int16[H, W]` `target_index_map`
     arrays (`-1` for void, cap `32767` targets); `decode_panoptic_rgb` uses exact `R + 256*G + 65536*B` (`int64`).
@@ -187,5 +214,7 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `uv run pytest tests/test_vision_host_auto_augment.py tests/test_transforms.py tests/test_gaussian_filter.py`
 - Dense/panoptic geometry, targets, and replay:
   `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py tests/test_replay.py`
+- Instance, depth, flow, and camera families and the frozen semantic/panoptic oracle:
+  `uv run pytest tests/test_dense_families.py tests/test_dense_numerical_parity.py`
 - Compositing, Poisson parity, and import firewall:
   `uv run pytest tests/test_compositing.py tests/test_golden_poisson.py tests/test_import_firewall.py`

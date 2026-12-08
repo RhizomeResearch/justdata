@@ -50,7 +50,8 @@ def load_dense_from_files(
     Accepts either a ``DenseGeometryConfig``, combined with ``semantic`` and the other
     keyword spec fields into a ``VisionDenseSpec``, or a ``VisionDenseSpec`` (whose
     ``eval_canvas`` an explicit ``eval_canvas`` overrides; the other keyword spec
-    fields then do not apply). ``mask_paths`` requires a semantic family, whose
+    fields then do not apply, and ``semantic`` raises: set it on the spec instead).
+    ``mask_paths`` requires a semantic family, whose
     ``mask_dtype`` selects the mask decoder and is hashed into cache fingerprints.
     Files are decoded once, inside ``HostStage.preprocess``. Explicit per-file
     ``seeds`` replay deterministic training geometry in input order and do not
@@ -78,6 +79,11 @@ def load_dense_from_files(
     from xylax.vision.specs import IMAGENET_NORM, VisionDenseSpec
 
     if isinstance(config, VisionDenseSpec):
+        if semantic is not None:
+            raise ValueError(
+                "semantic= applies only with a DenseGeometryConfig; pass "
+                "config.replace(semantic=...) for a VisionDenseSpec."
+            )
         spec = (
             config.replace(eval_canvas=eval_canvas)
             if eval_canvas is not None

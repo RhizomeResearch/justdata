@@ -25,6 +25,7 @@ from xylax.vision.host.geometry import (
     PadMode,
     PairedSegmentationCropTransform,
     PairedSegmentationEvalTransform,
+    SpatialView,
     ValidateDenseSample,
     center_dense_crop,
     decode_mask_png,
@@ -32,8 +33,12 @@ from xylax.vision.host.geometry import (
     read_original_mask,
     replay_dense_geometry,
     resolve_eval_canvas,
+    restore_boxes,
+    restore_boxes_3d,
     restore_dense_predictions,
     restore_dense_scores,
+    restore_flow,
+    restore_intrinsics,
     sample_dense_geometry,
     train_input_size,
 )
@@ -852,6 +857,287 @@ def test_restoration_rejects_crop_unknown_record_and_wrong_frame():
         restore_dense_scores(np.zeros([2, 2, 1], np.int32), evaluation)
     with pytest.raises(ValueError, match="original sample dimensions"):
         replay_dense_geometry(_sample(6, 9), evaluation)
+
+
+FRAME = (7, 13)
+
+
+def _spatial_records():
+    """Pre-padded, windowed, and flipped training crops plus evaluation canvases."""
+    train = _config(
+        train_crop_size=8,
+        train_resize_range=(5, 14),
+        horizontal_flip_probability=0.5,
+        patch_size=4,
+    )
+    records = [
+        sample_dense_geometry(FRAME, train, is_training=True, seed=(seed, 3))
+        for seed in range(12)
+    ]
+    for long_side, canvas in ((13, None), (10, (12, 16)), (20, (12, 20))):
+        evaluation = _config(eval_long_side=long_side, eval_upscale=True, patch_size=4)
+        records.append(
+            sample_dense_geometry(
+                FRAME, evaluation, is_training=False, eval_canvas=canvas
+            )
+        )
+    assert any(bool(r["horizontal_flip"]) for r in records)
+    assert any(not bool(r["horizontal_flip"]) for r in records)
+    assert any(np.any(r["pre_padding"] > 0) for r in records)
+    assert any(np.all(r["resized_size"] > r["crop_box"][2:]) for r in records)
+    return records
+
+
+def _source_points(view, shape):
+    """Original-frame point that each output pixel center maps from."""
+    rows, cols = np.indices(shape)
+    x = (cols + 0.5 - view.bx) / view.ax
+    y = (rows + 0.5 - view.by) / view.ay
+    return x, y, (x >= 0) & (x < FRAME[1]) & (y >= 0) & (y < FRAME[0])
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_affine_coefficients_map_output_pixel_centers_into_their_sampled_pixels(
+    version,
+):
+    ids = np.arange(FRAME[0] * FRAME[1], dtype=np.int32).reshape(FRAME)
+    source_valid = ids % 3 != 0
+    for sampled in _spatial_records():
+        view = SpatialView(sampled | {"version": np.asarray(version, np.int32)})
+        replayed = view.categorical(ids, -1)
+        x, y, inside = _source_points(view, replayed.shape)
+        np.testing.assert_array_equal(view.source_valid_mask, inside)
+        np.testing.assert_array_equal(replayed >= 0, inside)
+        np.testing.assert_array_equal(
+            replayed[inside] // FRAME[1], np.floor(y[inside] + 1e-9)
+        )
+        np.testing.assert_array_equal(
+            replayed[inside] % FRAME[1], np.floor(x[inside] + 1e-9)
+        )
+
+        values, valid = view.float_map(ids + 0.25, -1.0, "nearest", source_valid)
+        expected_valid = inside & (replayed % 3 != 0)
+        np.testing.assert_array_equal(valid, expected_valid)
+        np.testing.assert_array_equal(
+            values, np.where(expected_valid, replayed + 0.25, -1.0)
+        )
+
+
+def test_bilinear_float_map_matches_the_affine_reference_with_weighted_taps_valid():
+    rng = np.random.default_rng(3)
+    field = rng.normal(size=FRAME).astype(np.float32)
+    source_valid = rng.random(FRAME) > 0.15
+    field[~source_valid] = np.inf
+    for record in _spatial_records():
+        view = SpatialView(record)
+        values, valid = view.float_map(field, -7.0, "bilinear", source_valid)
+        x, y, inside = _source_points(view, values.shape)
+        # Source positions are small-denominator rationals: snap float noise so
+        # exact positions keep a zero weight on their next tap.
+        sx = np.clip(np.round(x - 0.5, 9), 0, FRAME[1] - 1)
+        sy = np.clip(np.round(y - 0.5, 9), 0, FRAME[0] - 1)
+        x0, y0 = np.floor(sx).astype(int), np.floor(sy).astype(int)
+        x1, y1 = np.minimum(x0 + 1, FRAME[1] - 1), np.minimum(y0 + 1, FRAME[0] - 1)
+        taps = [(y0, x0), (y0, x1), (y1, x0), (y1, x1)]
+        fx, fy = sx - x0, sy - y0
+        weights = [(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx]
+        expected_valid = inside & np.logical_and.reduce(
+            [source_valid[tap] | (w == 0) for w, tap in zip(weights, taps, strict=True)]
+        )
+        np.testing.assert_array_equal(valid, expected_valid)
+        with np.errstate(invalid="ignore"):
+            expected = sum(
+                np.where(w > 0, w * field[tap], 0.0)
+                for w, tap in zip(weights, taps, strict=True)
+            )
+        np.testing.assert_allclose(
+            values[expected_valid], expected[expected_valid], atol=1e-4
+        )
+        assert np.all(values[~expected_valid] == -7.0)
+        # One channel and more than OpenCV's per-matrix channel cap.
+        for channels in (1, 129):
+            stacked = view.float_map(
+                np.repeat(field[..., None], channels, axis=-1),
+                -7.0,
+                "bilinear",
+                source_valid,
+            )[0]
+            assert stacked.shape == (*values.shape, channels)
+            np.testing.assert_allclose(
+                stacked[expected_valid],
+                np.repeat(expected[expected_valid][:, None], channels, axis=-1),
+                atol=1e-4,
+            )
+
+
+@pytest.mark.parametrize("interpolation", ["nearest", "bilinear"])
+def test_vector_maps_scale_displacements_and_flip_their_x_sign(interpolation):
+    flow = np.broadcast_to(np.float32([1.5, -2.0]), (*FRAME, 2))
+    for record in _spatial_records():
+        view = SpatialView(record)
+        values, valid = view.vector_map(flow, interpolation)
+        scale = record["resized_size"][::-1] / np.asarray(FRAME[::-1])
+        sign = -1.0 if bool(record["horizontal_flip"]) else 1.0
+        expected = np.float32([1.5, -2.0]) * scale * [sign, 1.0]
+        np.testing.assert_array_equal(valid, view.source_valid_mask)
+        np.testing.assert_allclose(
+            values[valid], np.broadcast_to(expected, (valid.sum(), 2)), rtol=1e-5
+        )
+        assert np.all(values[~valid] == 0.0)
+
+
+def _hand_record():
+    """Original 4x8 resized to 8x16, cropped at (2, 4) to 6x8, flipped, padded below by 2.
+
+    Hence x' = -2 x + 12 and y' = 2 y - 2, with content x' in [0, 8] and y' in [0, 6].
+    """
+    sampled = sample_dense_geometry(
+        (4, 8),
+        _config(train_crop_size=8, train_resize_range=(8, 8), patch_size=2),
+        is_training=True,
+        seed=(0, 0),
+    )
+    return sampled | {
+        "resized_size": np.int32([8, 16]),
+        "crop_box": np.int32([2, 4, 6, 8]),
+        "pre_padding": np.int32([0, 0, 0, 0]),
+        "post_padding": np.int32([0, 2, 0, 0]),
+        "horizontal_flip": np.asarray(True),
+        "model_input_size": np.int32([8, 8]),
+        "grid_size": np.int32([4, 4]),
+    }
+
+
+def test_boxes_and_intrinsics_follow_a_hand_computed_flipped_crop():
+    view = SpatialView(_hand_record())
+    assert (view.ax, view.bx, view.ay, view.by) == (-2.0, 12.0, 2.0, -2.0)
+    boxes, visible = view.boxes(
+        [[1, 2, 3, 3], [5, 0, 6, 2], [0, 0, 0.5, 0.5], [1, 1, 1, 2]]
+    )
+    np.testing.assert_array_equal(
+        boxes, [[6, 2, 8, 4], [0, 0, 2, 2], [8, 0, 8, 0], [8, 0, 8, 2]]
+    )
+    np.testing.assert_array_equal(visible, [0.5, 0.5, 0.0, 0.0])
+    # A prediction reaching into the padding inverts to x in [5, 9], y in [-1, 6].
+    overshoot = [[-6, -4, 2, 10]]
+    np.testing.assert_array_equal(restore_boxes(overshoot, view.record), [[5, 0, 8, 4]])
+    np.testing.assert_array_equal(
+        restore_boxes(overshoot, view.record, clip=False), [[5, -1, 9, 6]]
+    )
+    np.testing.assert_array_equal(
+        view.intrinsics([[10, 1, 4], [0, 12, 2], [0, 0, 1]]),
+        [[20, -2, 4], [0, 24, 2], [0, 0, 1]],
+    )
+
+
+def _rotation(quaternion):
+    w, x, y, z = quaternion
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def _camera_annotations(rng):
+    intrinsics = np.array([[9.0, 0.5, 6.0], [0.0, 8.0, 3.5], [0.0, 0.0, 1.0]])
+    quaternions = rng.normal(size=(5, 4))
+    quaternions /= np.linalg.norm(quaternions, axis=1, keepdims=True)
+    boxes_3d = np.concatenate(
+        [rng.uniform(-3, 3, (5, 3)), rng.uniform(1, 4, (5, 3)), quaternions], axis=1
+    )
+    return intrinsics, boxes_3d
+
+
+def test_camera_annotations_mirror_consistently_with_the_pixel_map():
+    rng = np.random.default_rng(11)
+    intrinsics, boxes_3d = _camera_annotations(rng)
+    points = rng.uniform([-3, -3, 2], [3, 3, 9], size=(20, 3))
+    rotation = _rotation(boxes_3d[0, 6:])
+    extrinsics = np.vstack(
+        [np.hstack([rotation, rng.normal(size=(3, 1))]), [0, 0, 0, 1]]
+    )
+    mirror_x = np.diag([-1.0, 1.0, 1.0])
+    for record in _spatial_records():
+        view = SpatialView(record)
+        flip = bool(record["horizontal_flip"])
+        mirror = mirror_x if flip else np.eye(3)
+
+        projected = points @ intrinsics.T
+        mapped = projected[:, :2] / projected[:, 2:] * [view.ax, view.ay]
+        reprojected = points @ mirror @ view.intrinsics(intrinsics).astype(float).T
+        np.testing.assert_allclose(
+            reprojected[:, :2] / reprojected[:, 2:],
+            mapped + [view.bx, view.by],
+            rtol=1e-5,
+            atol=1e-4,
+        )
+
+        moved = view.boxes_3d(boxes_3d).astype(float)
+        np.testing.assert_allclose(moved[:, :3], boxes_3d[:, :3] @ mirror, atol=1e-6)
+        np.testing.assert_allclose(moved[:, 3:6], boxes_3d[:, 3:6], atol=1e-6)
+        assert np.all(moved[:, 6] >= 0)
+        np.testing.assert_allclose(np.linalg.norm(moved[:, 6:], axis=1), 1, atol=1e-6)
+        lateral = np.diag([1.0, 1.0, -1.0]) if flip else np.eye(3)
+        for before, after in zip(boxes_3d, moved, strict=True):
+            np.testing.assert_allclose(
+                _rotation(after[6:]),
+                mirror @ _rotation(before[6:]) @ lateral,
+                atol=1e-5,
+            )
+
+        world = np.c_[points, np.ones(len(points))] @ extrinsics.T
+        camera = np.c_[points @ mirror, np.ones(len(points))]
+        np.testing.assert_allclose(
+            camera @ view.extrinsics(extrinsics).astype(float).T, world, atol=1e-5
+        )
+
+
+@pytest.mark.parametrize("train", [False, True])
+def test_restoration_inverts_boxes_camera_annotations_and_flow(train):
+    rng = np.random.default_rng(23)
+    if train:
+        # The crop exceeds the resized frame, so every original box stays visible.
+        config = _config(
+            train_crop_size=16,
+            train_resize_range=(5, 8),
+            horizontal_flip_probability=1.0,
+            patch_size=4,
+        )
+        record = sample_dense_geometry(FRAME, config, is_training=True, seed=(4, 1))
+    else:
+        config = _config(eval_long_side=10, patch_size=4)
+        record = sample_dense_geometry(
+            FRAME, config, is_training=False, eval_canvas=(12, 16)
+        )
+    view = SpatialView(record)
+    corners = np.sort(rng.uniform(0, 1, (6, 2, 2)), axis=1) * FRAME[::-1]
+    boxes = corners.reshape(6, 4)
+    intrinsics, boxes_3d = _camera_annotations(rng)
+    np.testing.assert_allclose(
+        restore_boxes(view.boxes(boxes)[0], record), boxes, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        restore_intrinsics(view.intrinsics(intrinsics), record), intrinsics, atol=1e-5
+    )
+    # Quaternions come back with the canonical sign w >= 0.
+    canonical = boxes_3d.copy()
+    canonical[canonical[:, 6] < 0, 6:] *= -1
+    np.testing.assert_allclose(
+        restore_boxes_3d(view.boxes_3d(boxes_3d), record), canonical, atol=1e-6
+    )
+
+    flow = np.broadcast_to(np.float32([1.5, -2.0]), (*FRAME, 2))
+    forward = view.vector_map(flow, "nearest")[0]
+    if train:
+        with pytest.raises(ValueError, match="no defined scoring inverse"):
+            restore_flow(forward, record, from_model_input=True)
+    else:
+        np.testing.assert_allclose(
+            restore_flow(forward, record, from_model_input=True), flow, rtol=1e-6
+        )
 
 
 def test_host_transforms_picklable_and_non_recorded_mask_synced_ra_ta():

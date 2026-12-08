@@ -1,4 +1,4 @@
-"""Pure-JAX late target index-map expansion for dense semantic and panoptic pipelines."""
+"""Pure-JAX late target index-map expansion for dense target families."""
 
 from __future__ import annotations
 
@@ -71,16 +71,19 @@ def expand_target_index_map(
 
 @dataclass(frozen=True)
 class ExpandTargetIndexMapOp:
-    """Final per-sample DeviceOp expanding ``target_index_map`` into 4D ``targets['masks']``.
+    """Final per-sample DeviceOp expanding ``batch[targets_key][index_map_key]`` into 4D
+    ``batch[targets_key][masks_key]``.
 
-    Executes at the end of ``DeviceStage`` so 4D boolean masks never inflate intermediate
-    HBM, while retaining ``target_index_map`` for index-aware losses. Also masks partial-eval
-    sentinel rows (``padding_mask == False``) to ``-1`` / all-``False`` so zero-filled
-    sentinels never fabricate active slot-0 masks.
+    ``targets_key`` names a dense target family's batch key. Executes at the end of
+    ``DeviceStage`` so 4D boolean masks never inflate intermediate HBM, while
+    retaining the index map for index-aware losses. Also masks partial-eval sentinel
+    rows (``padding_mask == False``) to ``-1`` / all-``False`` so zero-filled
+    sentinels never fabricate active slot-0 masks. A top-level ``index_map_key`` is
+    expanded into ``batch[targets_key][masks_key]`` as well.
     """
 
     max_targets: int
-    targets_key: str = "targets"
+    targets_key: str
     index_map_key: str = "target_index_map"
     masks_key: str = "masks"
     cutpoint: str | None = None

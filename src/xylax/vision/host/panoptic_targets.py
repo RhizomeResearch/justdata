@@ -19,6 +19,7 @@ from xylax.vision.host.geometry import (
 )
 from xylax.vision.host.semantic_targets import (
     _MAX_INT16_TARGETS,
+    _packed_target_schema,
     _validate_bool_scalar,
 )
 
@@ -696,14 +697,13 @@ class PanopticTargetConfig(_SerializableConfig):
     def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
         mask = view.categorical(inputs["panoptic_mask"], self.void_value)
         segments = _visible_segments(mask, inputs["segments"], self.max_segments)
-        valid = view.source_valid_mask & (mask != self.void_value)
-        if view.annotation_valid_mask is not None:
-            valid = valid & view.annotation_valid_mask
         _, crowd = _lookup(mask, *_valid_sorted_segments(segments))
         replayed: dict[str, Any] = {
             "mask": mask,
             "segments": segments,
-            "pixel_valid_mask": np.ascontiguousarray(valid & ~crowd, dtype=np.bool_),
+            "pixel_valid_mask": view.label_valid_mask(
+                (mask != self.void_value) & ~crowd
+            ),
         }
         if self.emit_targets:
             replayed |= panoptic_map_to_targets(
@@ -740,18 +740,13 @@ class PanopticTargetConfig(_SerializableConfig):
         if not self.emit_targets:
             return host, {}
         cap = self._target_capacity
-        host |= {
-            "class_ids": ArraySpec((None, cap), "int32"),
-            "class_indices": ArraySpec((None, cap), "int32"),
+        targets, device = _packed_target_schema(cap, height, width)
+        host |= targets | {
             "segment_ids": ArraySpec((None, cap), "int64"),
             "is_thing": ArraySpec((None, cap), "bool"),
-            "target_index_map": ArraySpec((None, height, width), "int16"),
-            "target_valid_mask": ArraySpec((None, cap), "bool"),
-            "num_targets": ArraySpec((None,), "int32"),
             "num_overflow_things": ArraySpec((None,), "int32"),
-            "supervision_valid": ArraySpec((None,), "bool"),
         }
-        return host, {"masks": ArraySpec((None, cap, height, width), "bool")}
+        return host, device
 
 
 __all__ = [

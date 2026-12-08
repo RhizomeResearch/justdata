@@ -78,6 +78,11 @@ if TYPE_CHECKING:
         validate_image_dimensions as validate_image_dimensions,
         validate_image_file as validate_image_file,
     )
+    from xylax.vision.host.field_targets import (
+        CameraTargetConfig as CameraTargetConfig,
+        DepthTargetConfig as DepthTargetConfig,
+        FlowTargetConfig as FlowTargetConfig,
+    )
     from xylax.vision.host.filters import (
         correlate_hwc as correlate_hwc,
         depthwise_hwc as depthwise_hwc,
@@ -101,8 +106,12 @@ if TYPE_CHECKING:
         read_original_mask as read_original_mask,
         replay_dense_geometry as replay_dense_geometry,
         resolve_eval_canvas as resolve_eval_canvas,
+        restore_boxes as restore_boxes,
+        restore_boxes_3d as restore_boxes_3d,
         restore_dense_predictions as restore_dense_predictions,
         restore_dense_scores as restore_dense_scores,
+        restore_flow as restore_flow,
+        restore_intrinsics as restore_intrinsics,
         sample_dense_geometry as sample_dense_geometry,
         train_input_size as train_input_size,
         validate_dense_sample as validate_dense_sample,
@@ -115,6 +124,9 @@ if TYPE_CHECKING:
         Horizon as Horizon,
         horizon_coordinates as horizon_coordinates,
         horizon_pixel_coordinates as horizon_pixel_coordinates,
+    )
+    from xylax.vision.host.instance_targets import (
+        InstanceTargetConfig as InstanceTargetConfig,
     )
     from xylax.vision.host.panoptic_targets import (
         PanopticTargetConfig as PanopticTargetConfig,
@@ -242,8 +254,12 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "read_original_mask",
         "replay_dense_geometry",
         "resolve_eval_canvas",
+        "restore_boxes",
+        "restore_boxes_3d",
         "restore_dense_predictions",
         "restore_dense_scores",
+        "restore_flow",
+        "restore_intrinsics",
         "sample_dense_geometry",
         "train_input_size",
         "validate_dense_sample",
@@ -252,6 +268,12 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "SemanticTargetConfig",
         "expand_target_index_map",
         "semantic_map_to_targets",
+    ),
+    "instance_targets": ("InstanceTargetConfig",),
+    "field_targets": (
+        "CameraTargetConfig",
+        "DepthTargetConfig",
+        "FlowTargetConfig",
     ),
     "panoptic_targets": (
         "PanopticTargetConfig",

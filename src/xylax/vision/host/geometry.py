@@ -54,12 +54,14 @@ CropType = Literal[
 ]
 PadMode = Literal["CONSTANT", "REFLECT", "SYMMETRIC"]
 InterpolationMode = Literal["bilinear", "bicubic"]
+MapInterpolation = Literal["nearest", "bilinear"]
 
 # Integer codes persisted in geometry records (``image_pad_mode``); never renumber.
 _PAD_MODE_CODES: dict[str, int] = {"CONSTANT": 0, "REFLECT": 1, "SYMMETRIC": 2}
 _VALID_PAD_MODES: frozenset[str] = frozenset(get_args(PadMode))
 _VALID_INTERPOLATIONS: frozenset[str] = frozenset(get_args(InterpolationMode))
-_CV2_MAX_CHANNELS = 512
+# OpenCV 5 caps one matrix at 128 channels (``CV_CN_MAX``).
+_CV2_MAX_CHANNELS = 128
 
 
 def _align_to_patch(length: int, patch_size: int) -> int:
@@ -87,6 +89,27 @@ def _validate_annotation_valid_mask(
             f"annotation validity size mismatch: {valid.shape} vs {expected_shape}"
         )
     return np.ascontiguousarray(valid, dtype=np.bool_)
+
+
+def _finite_number(name: str, value: Any) -> float:
+    """Return a finite ``int``/``float`` config value as ``float``, rejecting booleans."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{name} must be a finite number; got {value!r}")
+    return float(value)
+
+
+def _finite_float32(name: str, arr: np.ndarray) -> np.ndarray:
+    """Return a numeric (non-boolean) all-finite array as contiguous ``float32``."""
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.number):
+        raise TypeError(f"{name} must be numeric; got {arr.dtype}")
+    values = np.ascontiguousarray(arr, dtype=np.float32)
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{name} must be finite")
+    return values
 
 
 def _validate_canvas(
@@ -591,6 +614,11 @@ def validate_dense_sample(
     expected_hw = (int(image.shape[0]), int(image.shape[1]))
     result = dict(sample) | {"image": image}
     for family in targets:
+        for key in family.required_input_keys:
+            if sample.get(key) is None:
+                raise ValueError(
+                    f"the {family.name!r} target family requires sample input {key!r}"
+                )
         result |= family.prepare(sample, expected_hw)
     if (
         "annotation_valid_mask" in sample
@@ -717,6 +745,50 @@ def _pad_rgb_uint8(
     return np.ascontiguousarray(result, dtype=np.uint8)
 
 
+def _bilinear_taps(
+    length: int, resized: int, start: int, stop: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Source taps and ``float32`` weights of half-pixel bilinear sampling along one axis."""
+    position = np.clip(
+        (np.arange(start, stop, dtype=np.float64) + 0.5) * length / resized - 0.5,
+        0.0,
+        float(length - 1),
+    )
+    low = np.floor(position).astype(np.int64)
+    return low, np.minimum(low + 1, length - 1), (position - low).astype(np.float32)
+
+
+def _bilinear_window(
+    values: np.ndarray,
+    resized_size: np.ndarray,
+    start: np.ndarray,
+    stop: np.ndarray,
+) -> np.ndarray:
+    """Half-pixel non-antialiased ``float32`` bilinear resampling of an HW or HWC field.
+
+    Covers window ``[start, stop)`` of the field resized to ``resized_size``.
+    """
+    res_h, res_w = int(resized_size[0]), int(resized_size[1])
+    window = (int(start[0]), int(start[1]), int(stop[0]), int(stop[1]))
+    if window == (0, 0, res_h, res_w):
+        return _cv2_bilinear(values, (res_h, res_w))
+
+    (y0, y1, dy), (x0, x1, dx) = (
+        _bilinear_taps(
+            int(values.shape[axis]),
+            int(resized_size[axis]),
+            int(start[axis]),
+            int(stop[axis]),
+        )
+        for axis in (0, 1)
+    )
+    channels = (1,) * (values.ndim - 2)
+    dy = dy.reshape(-1, 1, *channels)
+    dx = dx.reshape(1, -1, *channels)
+    interp_y = values[y0] * (1.0 - dy) + values[y1] * dy
+    return np.ascontiguousarray(interp_y[:, x0] * (1.0 - dx) + interp_y[:, x1] * dx)
+
+
 def _bilinear_window_no_antialias(
     image: np.ndarray,
     resized_size: np.ndarray,
@@ -724,45 +796,9 @@ def _bilinear_window_no_antialias(
     stop: np.ndarray,
 ) -> np.ndarray:
     """Exact half-pixel non-antialiased bilinear resampling over window ``[start, stop)``."""
-    orig_h, orig_w = int(image.shape[0]), int(image.shape[1])
-    res_h, res_w = int(resized_size[0]), int(resized_size[1])
-    start_y, start_x = int(start[0]), int(start[1])
-    stop_y, stop_x = int(stop[0]), int(stop[1])
-
-    if start_y == 0 and start_x == 0 and stop_y == res_h and stop_x == res_w:
-        import cv2
-
-        resized_f32 = cv2.resize(
-            image.astype(np.float32, copy=False),
-            (res_w, res_h),
-            interpolation=cv2.INTER_LINEAR,
-        )
-        return np.ascontiguousarray(
-            np.rint(np.clip(resized_f32, 0.0, 255.0)).astype(np.uint8)
-        )
-
-    sy = np.clip(
-        (np.arange(start_y, stop_y, dtype=np.float64) + 0.5) * orig_h / res_h - 0.5,
-        0.0,
-        float(orig_h - 1),
+    interp = _bilinear_window(
+        image.astype(np.float32, copy=False), resized_size, start, stop
     )
-    sx = np.clip(
-        (np.arange(start_x, stop_x, dtype=np.float64) + 0.5) * orig_w / res_w - 0.5,
-        0.0,
-        float(orig_w - 1),
-    )
-    y0 = np.floor(sy).astype(np.int64)
-    x0 = np.floor(sx).astype(np.int64)
-    y1 = np.minimum(y0 + 1, orig_h - 1)
-    x1 = np.minimum(x0 + 1, orig_w - 1)
-    dy = (sy - y0).astype(np.float32)[:, np.newaxis, np.newaxis]
-    dx = (sx - x0).astype(np.float32)[np.newaxis, :, np.newaxis]
-
-    img_f32 = image.astype(np.float32, copy=False)
-    row_top = img_f32[y0]
-    row_bot = img_f32[y1]
-    interp_y = row_top * (1.0 - dy) + row_bot * dy
-    interp = interp_y[:, x0] * (1.0 - dx) + interp_y[:, x1] * dx
     return np.ascontiguousarray(np.rint(np.clip(interp, 0.0, 255.0)).astype(np.uint8))
 
 
@@ -815,6 +851,67 @@ def _resample_rgb_uint8(
     return _bilinear_window_no_antialias(img_u8, record["resized_size"], start, stop)
 
 
+_Affine = tuple[float, float, float, float]
+
+
+def _affine_coefficients(record: Mapping[str, np.ndarray]) -> _Affine:
+    """``(ax, bx, ay, by)`` mapping a checked record's original frame to model input."""
+    scale = record["resized_size"] / record["original_size"]
+    width = float(record["crop_box"][3])
+    # (top, left) of the resized frame inside the crop, and of the crop inside
+    # the model input.
+    inside = (record["pre_padding"][::2] - record["crop_box"][:2]).astype(np.float64)
+    post = record["post_padding"][::2].astype(np.float64)
+    ay, by = float(scale[0]), float(inside[0] + post[0])
+    if bool(record["horizontal_flip"]):
+        return -float(scale[1]), float(width - inside[1] + post[1]), ay, by
+    return float(scale[1]), float(inside[1] + post[1]), ay, by
+
+
+def _inverse_affine(affine: _Affine) -> _Affine:
+    ax, bx, ay, by = affine
+    return 1.0 / ax, -bx / ax, 1.0 / ay, -by / ay
+
+
+def _map_boxes(boxes: np.ndarray, affine: _Affine) -> np.ndarray:
+    """Map ``float64`` xyxy rows through ``affine``, re-sorting x when it mirrors."""
+    ax, bx, ay, by = affine
+    xs = np.sort(boxes[:, 0::2] * ax + bx, axis=1)
+    ys = boxes[:, 1::2] * ay + by
+    return np.stack([xs[:, 0], ys[:, 0], xs[:, 1], ys[:, 1]], axis=1)
+
+
+def _map_intrinsics(intrinsics: np.ndarray, affine: _Affine) -> np.ndarray:
+    """Return ``A @ K @ M`` for pixel map ``A`` and camera mirror ``M = diag(sign(ax), 1, 1)``.
+
+    Projecting the mirrored camera point through the result lands where ``A``
+    maps the original projection, so focal lengths stay positive under flips.
+    """
+    ax, bx, ay, by = affine
+    pixel_map = np.array([[ax, 0.0, bx], [0.0, ay, by], [0.0, 0.0, 1.0]])
+    mirror = np.diag([math.copysign(1.0, ax), 1.0, 1.0])
+    return pixel_map @ intrinsics @ mirror
+
+
+def _orient_boxes_3d(boxes: np.ndarray, flip: bool) -> np.ndarray:
+    """Mirror ``float64`` 3D box rows across the camera's ``x = 0`` plane when
+    ``flip``, then give every quaternion the canonical sign ``w >= 0``.
+
+    The box→camera rotation becomes ``M R M_lat`` with ``M = diag(-1, 1, 1)`` and
+    ``M_lat = diag(1, 1, -1)``: a proper rotation whose heading (local +x) is the
+    mirrored heading. In quaternions ``M R M`` is ``(w, x, -y, -z)`` and
+    ``M M_lat`` is a half turn about y, so the product is ``(y, z, w, x)``.
+    ``q`` and ``-q`` are the same rotation; one sign for every row keeps the
+    targets of flipped and unflipped samples comparable.
+    """
+    rows = boxes.copy()
+    if flip:
+        rows[:, 0] = -boxes[:, 0]
+        rows[:, 6:] = boxes[:, [8, 9, 6, 7]]
+    rows[rows[:, 6] < 0.0, 6:] *= -1.0
+    return rows.astype(np.float32)
+
+
 @dataclass(frozen=True, eq=False)
 class SpatialView:
     """Replay of one geometry record, built once per (sample, record).
@@ -824,9 +921,12 @@ class SpatialView:
     ``x' = ax * x + bx`` and ``y' = ay * y + by``; a horizontal flip makes ``ax``
     negative. ``source_valid_mask`` marks model-input pixels backed by the source
     frame and ``annotation_valid_mask`` is the replayed original-frame annotation
-    validity (``None`` when none was supplied). ``image`` and ``categorical``
-    resample whole fields; every categorical field of one height and width shares
-    its nearest-neighbor gather indices.
+    validity (``None`` when none was supplied), which ``label_valid_mask``
+    composes for label maps. ``image``, ``categorical``,
+    ``float_map``, and ``vector_map`` resample whole fields (every nearest field of
+    one height and width shares its gather indices); ``boxes``, ``intrinsics``,
+    ``boxes_3d``, and ``extrinsics`` map geometric annotations through the same
+    affine map, mirroring the camera frame across ``x = 0`` under a flip.
     """
 
     record: Mapping[str, Any]
@@ -859,22 +959,12 @@ class SpatialView:
             & (origin + size <= before + resized)
         )
         start = np.where(window, origin - before, 0).astype(np.int32)
-        flip = bool(record["horizontal_flip"])
-        scale = resized.astype(np.float64) / record["original_size"].astype(np.float64)
-        # (top, left) of the resized frame inside the crop, and of the crop inside
-        # the model input.
-        inside = before.astype(np.float64) - origin.astype(np.float64)
-        post = record["post_padding"][::2].astype(np.float64)
-        if flip:
-            ax, bx = -float(scale[1]), float(size[1] - inside[1] + post[1])
-        else:
-            ax, bx = float(scale[1]), float(inside[1] + post[1])
         set_attr = object.__setattr__
         set_attr(self, "record", record)
-        set_attr(self, "ax", ax)
-        set_attr(self, "bx", bx)
-        set_attr(self, "ay", float(scale[0]))
-        set_attr(self, "by", float(inside[0] + post[0]))
+        for name, value in zip(
+            ("ax", "bx", "ay", "by"), _affine_coefficients(record), strict=True
+        ):
+            set_attr(self, name, value)
         set_attr(self, "_start", start)
         set_attr(
             self, "_stop", np.where(window, start + size, resized).astype(np.int32)
@@ -885,7 +975,7 @@ class SpatialView:
             np.where(np.repeat(window, 2), 0, record["pre_padding"]).astype(np.int32),
         )
         set_attr(self, "_offset", np.where(window, 0, origin).astype(np.int32))
-        set_attr(self, "_flip", flip)
+        set_attr(self, "_flip", bool(record["horizontal_flip"]))
         set_attr(self, "_indices_by_hw", {})
         # Nearest resampling of an all-True map is all-True with one row and column
         # per sampled index, so the full-resolution map is never built.
@@ -912,6 +1002,10 @@ class SpatialView:
             )
         return self._indices_by_hw[hw]
 
+    @property
+    def _affine(self) -> _Affine:
+        return self.ax, self.bx, self.ay, self.by
+
     def _crop_flip(self, arr: np.ndarray) -> np.ndarray:
         top, left = int(self._offset[0]), int(self._offset[1])
         size = self.record["crop_box"][2:]
@@ -920,9 +1014,26 @@ class SpatialView:
             cropped = cropped[:, ::-1]
         return np.ascontiguousarray(cropped)
 
-    def _pad_crop_flip(self, sampled: np.ndarray, fill: int | bool) -> np.ndarray:
+    def _pad_crop_flip(self, sampled: np.ndarray, fill: float) -> np.ndarray:
         padded = _constant_pad(sampled, self._pre_padding, fill)
         return _constant_pad(self._crop_flip(padded), self.record["post_padding"], fill)
+
+    def _bilinear_valid(self, valid: np.ndarray, hw: tuple[int, int]) -> np.ndarray:
+        """Window pixels whose positively weighted bilinear taps are all valid."""
+        resized = self.record["resized_size"]
+        (y0, y1, dy), (x0, x1, dx) = (
+            _bilinear_taps(
+                hw[axis],
+                int(resized[axis]),
+                int(self._start[axis]),
+                int(self._stop[axis]),
+            )
+            for axis in (0, 1)
+        )
+        # A zero-weight tap does not contribute, so an exact source position (such
+        # as every pixel of an unscaled axis) depends on its own pixel only.
+        rows = valid[y0] & (valid[y1] | (dy == 0.0)[:, np.newaxis])
+        return rows[:, x0] & (rows[:, x1] | (dx == 0.0)[np.newaxis, :])
 
     def image(self, arr: Any) -> np.ndarray:
         """Resample an HWC RGB image (``uint8`` or float) to ``uint8`` model input."""
@@ -938,6 +1049,112 @@ class SpatialView:
         """Nearest-resample an integer or boolean HW map, padding with ``fill``."""
         rows, cols = self._nearest_indices((int(arr.shape[0]), int(arr.shape[1])))
         return self._pad_crop_flip(np.ascontiguousarray(arr[rows][:, cols]), fill)
+
+    def label_valid_mask(self, labelled: np.ndarray) -> np.ndarray:
+        """Model-input pixels that are ``labelled``, source-backed, and annotation-valid."""
+        valid = self.source_valid_mask & labelled
+        if self.annotation_valid_mask is not None:
+            valid = valid & self.annotation_valid_mask
+        return np.ascontiguousarray(valid, dtype=np.bool_)
+
+    def float_map(
+        self,
+        arr: Any,
+        fill: float,
+        interpolation: MapInterpolation,
+        valid: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Resample an HW or HWC float field to ``float32`` without rescaling values.
+
+        Returns the field and its boolean HW validity: inside ``source_valid_mask``
+        and, given source ``valid``, backed only by valid source pixels (the
+        sampled pixel for ``"nearest"``, every positively weighted tap for
+        ``"bilinear"``). Values outside the returned validity are ``fill``.
+        """
+        values = np.ascontiguousarray(arr, dtype=np.float32)
+        hw = (int(values.shape[0]), int(values.shape[1]))
+        if interpolation == "nearest":
+            rows, cols = self._nearest_indices(hw)
+            sampled = values[rows][:, cols]
+            sampled_valid = None if valid is None else valid[rows][:, cols]
+        elif interpolation == "bilinear":
+            if valid is not None:
+                # Invalid sources may be non-finite; they never reach a valid output.
+                values = np.where(
+                    valid.reshape(valid.shape + (1,) * (values.ndim - 2)),
+                    values,
+                    np.float32(0.0),
+                )
+            sampled = _bilinear_window(
+                values, self.record["resized_size"], self._start, self._stop
+            )
+            sampled_valid = None if valid is None else self._bilinear_valid(valid, hw)
+        else:
+            raise ValueError(f"unsupported map interpolation {interpolation!r}")
+        out_valid = (
+            self.source_valid_mask
+            if sampled_valid is None
+            else self._pad_crop_flip(sampled_valid, False)
+        )
+        out = self._pad_crop_flip(sampled, fill)
+        out[~out_valid] = fill
+        return out, out_valid
+
+    def vector_map(
+        self,
+        arr: Any,
+        interpolation: MapInterpolation,
+        valid: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Resample an HW2 ``(dx, dy)`` pixel-displacement field into model-input pixels.
+
+        Resamples like ``float_map`` (``0`` where invalid), then scales the channels
+        by ``(ax, ay)``, so a flip also negates ``dx``.
+        """
+        values, out_valid = self.float_map(arr, 0.0, interpolation, valid)
+        return values * np.array([self.ax, self.ay], dtype=np.float32), out_valid
+
+    def boxes(self, xyxy: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Map continuous xyxy boxes ``[N, 4]`` and clip them to the visible content.
+
+        The content rectangle bounds ``source_valid_mask``. Returns the clipped
+        ``float32`` boxes and the ``float32`` clipped / unclipped mapped area
+        (``0`` for boxes whose mapped area is zero).
+        """
+        mapped = _map_boxes(np.asarray(xyxy, dtype=np.float64), self._affine)
+        rows = np.flatnonzero(self.source_valid_mask.any(axis=1))
+        cols = np.flatnonzero(self.source_valid_mask.any(axis=0))
+        low = np.array([cols[0], rows[0]], dtype=np.float64)
+        high = np.array([cols[-1] + 1, rows[-1] + 1], dtype=np.float64)
+        clipped = np.clip(mapped, np.tile(low, 2), np.tile(high, 2))
+        area = np.prod(mapped[:, 2:] - mapped[:, :2], axis=1)
+        clipped_area = np.prod(clipped[:, 2:] - clipped[:, :2], axis=1)
+        visible = np.divide(
+            clipped_area, area, out=np.zeros_like(area), where=area > 0.0
+        )
+        return clipped.astype(np.float32), visible.astype(np.float32)
+
+    def intrinsics(self, intrinsics: Any) -> np.ndarray:
+        """Map a ``[3, 3]`` pinhole matrix to model-input pixels.
+
+        ``fx' = |ax| fx``, ``skew' = ax skew``, ``cx' = ax cx + bx``, ``fy' = ay fy``,
+        ``cy' = ay cy + by``: projecting a camera point (x-mirrored under a flip,
+        as ``boxes_3d`` and ``extrinsics`` do) lands on its mapped pixel.
+        """
+        matrix = np.asarray(intrinsics, dtype=np.float64)
+        return _map_intrinsics(matrix, self._affine).astype(np.float32)
+
+    def boxes_3d(self, boxes: Any) -> np.ndarray:
+        """Return ``[N, 10]`` camera-frame 3D boxes, mirrored across ``x = 0`` under a
+        flip, with quaternions ``w >= 0``."""
+        return _orient_boxes_3d(np.asarray(boxes, dtype=np.float64), self._flip)
+
+    def extrinsics(self, extrinsics: Any) -> np.ndarray:
+        """Return a ``[4, 4]`` camera-to-world transform of the (mirrored) camera frame."""
+        matrix = np.asarray(extrinsics, dtype=np.float64)
+        if self._flip:
+            matrix = matrix @ np.diag([-1.0, 1.0, 1.0, 1.0])
+        return matrix.astype(np.float32)
 
 
 def replay_dense_geometry(
@@ -979,6 +1196,11 @@ def replay_dense_geometry(
     if view.annotation_valid_mask is not None:
         result["annotation_valid_mask"] = view.annotation_valid_mask
     for family in families:
+        if family.name in result:
+            raise ValueError(
+                f"sample key {family.name!r} would be overwritten by the "
+                f"{family.name!r} target family output"
+            )
         result[family.name] = family.replay(_family_inputs(validated, family), view)
     return result
 
@@ -996,32 +1218,26 @@ def _validate_scores(scores: Any) -> np.ndarray:
     return np.ascontiguousarray(arr, dtype=np.float32)
 
 
-def _bilinear_scores(scores: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """OpenCV ``INTER_LINEAR`` float32 bilinear resize matching half-pixel centers."""
-    target_h, target_w = int(size[0]), int(size[1])
-    if scores.shape[0] == target_h and scores.shape[1] == target_w:
-        return np.ascontiguousarray(scores, dtype=np.float32)
+def _cv2_bilinear(values: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """OpenCV ``INTER_LINEAR`` resize of an HW or HWC field.
+
+    Half-pixel centers and clamped borders, any channel count.
+    """
     import cv2
 
-    channels = int(scores.shape[2])
-    if channels <= _CV2_MAX_CHANNELS:
-        resized = cv2.resize(
-            scores, (target_w, target_h), interpolation=cv2.INTER_LINEAR
-        )
-        if resized.ndim == 2:
-            resized = resized[..., np.newaxis]
-        return np.ascontiguousarray(resized, dtype=np.float32)
-    chunks = []
-    for start in range(0, channels, _CV2_MAX_CHANNELS):
-        chunk = cv2.resize(
-            scores[..., start : start + _CV2_MAX_CHANNELS],
+    target_h, target_w = int(size[0]), int(size[1])
+    field = values.reshape(*values.shape[:2], -1)
+    # OpenCV drops a trailing single-channel axis, so each chunk is reshaped back.
+    chunks = [
+        cv2.resize(
+            field[..., start : start + _CV2_MAX_CHANNELS],
             (target_w, target_h),
             interpolation=cv2.INTER_LINEAR,
-        )
-        if chunk.ndim == 2:
-            chunk = chunk[..., np.newaxis]
-        chunks.append(chunk)
-    return np.ascontiguousarray(np.concatenate(chunks, axis=-1), dtype=np.float32)
+        ).reshape(target_h, target_w, -1)
+        for start in range(0, field.shape[2], _CV2_MAX_CHANNELS)
+    ]
+    resized = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=-1)
+    return np.ascontiguousarray(resized.reshape(target_h, target_w, *values.shape[2:]))
 
 
 def restore_dense_scores(
@@ -1057,13 +1273,13 @@ def restore_dense_scores(
         if arr.shape[:2] != model_size:
             raise ValueError("scores must match padded model input")
     else:
-        arr = _bilinear_scores(arr, model_size)
+        arr = _cv2_bilinear(arr, model_size)
 
     top, _, left, _ = (int(v) for v in checked["post_padding"])
     height, width = int(checked["resized_size"][0]), int(checked["resized_size"][1])
     arr = arr[top : top + height, left : left + width]
     orig_size = (int(checked["original_size"][0]), int(checked["original_size"][1]))
-    return _bilinear_scores(arr, orig_size)
+    return _cv2_bilinear(arr, orig_size)
 
 
 def restore_dense_predictions(
@@ -1077,6 +1293,70 @@ def restore_dense_predictions(
         restore_dense_scores(logits, record, from_model_input=from_model_input),
         axis=-1,
     ).astype(np.int32)
+
+
+def restore_flow(
+    flow: Any,
+    record: Mapping[str, Any],
+    *,
+    from_model_input: bool = False,
+) -> np.ndarray:
+    """Restore an HW2 ``(dx, dy)`` flow prediction to original-frame pixels.
+
+    Resamples like ``restore_dense_scores`` (same evaluation-view contract), then
+    divides each channel by the forward pixel scale.
+    """
+    arr = np.asarray(flow)
+    if arr.ndim != 3 or arr.shape[-1] != 2:
+        raise ValueError(f"flow must have shape [H, W, 2]; got {arr.shape}")
+    restored = restore_dense_scores(arr, record, from_model_input=from_model_input)
+    ax, _, ay, _ = _affine_coefficients(_check_record(record))
+    return restored / np.array([ax, ay], dtype=np.float32)
+
+
+def _check_rows(value: Any, name: str, width: int) -> np.ndarray:
+    rows = np.asarray(value, dtype=np.float64)
+    if rows.ndim != 2 or rows.shape[1] != width:
+        raise ValueError(f"{name} must have shape [N, {width}]; got {rows.shape}")
+    return rows
+
+
+def restore_boxes(
+    boxes: Any,
+    record: Mapping[str, Any],
+    *,
+    clip: bool = True,
+) -> np.ndarray:
+    """Map model-input xyxy boxes ``[N, 4]`` back to the original frame.
+
+    Inverts the affine map of any record, training crops and flips included;
+    ``clip`` bounds the result to the original image.
+    """
+    checked = _check_record(record)
+    restored = _map_boxes(
+        _check_rows(boxes, "boxes", 4),
+        _inverse_affine(_affine_coefficients(checked)),
+    )
+    if clip:
+        height, width = (float(v) for v in checked["original_size"])
+        restored = np.clip(restored, 0.0, [width, height, width, height])
+    return restored.astype(np.float32)
+
+
+def restore_intrinsics(intrinsics: Any, record: Mapping[str, Any]) -> np.ndarray:
+    """Map a model-input ``[3, 3]`` pinhole matrix back to the original camera."""
+    matrix = np.asarray(intrinsics, dtype=np.float64)
+    if matrix.shape != (3, 3):
+        raise ValueError(f"intrinsics must have shape [3, 3]; got {matrix.shape}")
+    affine = _inverse_affine(_affine_coefficients(_check_record(record)))
+    return _map_intrinsics(matrix, affine).astype(np.float32)
+
+
+def restore_boxes_3d(boxes: Any, record: Mapping[str, Any]) -> np.ndarray:
+    """Map model-input-frame 3D boxes ``[N, 10]`` back to the original camera frame,
+    with quaternions ``w >= 0``."""
+    flip = bool(_check_record(record)["horizontal_flip"])
+    return _orient_boxes_3d(_check_rows(boxes, "boxes", 10), flip)
 
 
 def read_original_mask(
@@ -1582,6 +1862,7 @@ __all__ = [
     "DenseGeometryConfig",
     "DenseGeometryTransform",
     "InterpolationMode",
+    "MapInterpolation",
     "PadMode",
     "PairedSegmentationCropTransform",
     "PairedSegmentationEvalTransform",
@@ -1594,8 +1875,12 @@ __all__ = [
     "read_original_mask",
     "replay_dense_geometry",
     "resolve_eval_canvas",
+    "restore_boxes",
+    "restore_boxes_3d",
     "restore_dense_predictions",
     "restore_dense_scores",
+    "restore_flow",
+    "restore_intrinsics",
     "sample_dense_geometry",
     "train_input_size",
     "validate_dense_sample",

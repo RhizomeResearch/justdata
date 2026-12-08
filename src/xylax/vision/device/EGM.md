@@ -37,14 +37,14 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
   `[mixing.py:MixupCutMixOp]`, `[../../core/protocols.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`,
   deterministic label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
   padding-mask-aware Mixup/CutMix built on `xylax.jax.mixing`.
-- `[targets.py:ExpandTargetIndexMapOp]`, `[targets.py:expand_target_index_map]` — Late expansion of compact
-  `int16[B, H, W]` `target_index_map` (`-1` void) into `bool[B, T, H, W]` `targets["masks"]` with sentinel-row masking.
+- `[targets.py:ExpandTargetIndexMapOp]`, `[targets.py:expand_target_index_map]` — Late expansion of a dense target
+  family's compact `int16[B, H, W]` index map (`-1` void) into `bool[B, T, H, W]` `batch[family]["masks"]` with
+  sentinel-row masking.
 - `[geometry.py:upsample_logits_to_canvas]` — Static-shape bilinear/configurable upsampling of 3D or 4D floating-point
   logits (`[H, W, C]`, `[C, H, W]`, `[B, H, W, C]`, or `[B, C, H, W]`) to a fixed Python-integer `(canvas_h, canvas_w)`.
 - `[pipelines.py:build_classification_device_stage]`, `[pipelines.py:build_dinov2_device_stage]`,
-  `[pipelines.py:build_segmentation_device_stage]`, `[pipelines.py:build_panoptic_device_stage]` — `DeviceStage`
-  compilers accepting duck-typed vision specs or explicit keyword overrides (including `photometric` and `augment_eval`
-  overrides on `build_classification_device_stage`).
+  `[pipelines.py:build_dense_device_stage]` — `DeviceStage` compilers accepting duck-typed vision specs or explicit
+  keyword overrides (including `photometric` and `augment_eval` overrides on `build_classification_device_stage`).
 
 ## Invariants
 
@@ -66,9 +66,8 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
   or `CONSTANT` padding; `[photometric.py:PhotometricDistortionOp]` computes contrast luminance mean strictly over
   `source_valid_mask` (with empty-mask guard) and restores `CONSTANT` border pixels;
   `[pipelines.py:_build_dense_device_stage_common]` forbids setting both `photometric` and `color_jitter`, and
-  `[pipelines.py:build_segmentation_device_stage]` forbids both `photometric` and `color_jitter` when
-  `recorded_geometry=False`; `[pipelines.py:build_classification_device_stage]` raises `ValueError` for a `color_jitter`
-  (keyword or spec) unless `augment_type="color_jitter"`.
+  `[pipelines.py:build_classification_device_stage]` raises `ValueError` for a `color_jitter` (keyword or spec) unless
+  `augment_type="color_jitter"`.
 - **Zero-Collective Scoped Mixing & Padding Safety**: `[mixing.py:MixupCutMixOp]` delegates to
   `xylax.jax.mixing.apply_scoped_batch_mix` with `sample_beta` and `sample_valid_partner_indices` so `per_device` mixing
   emits zero cross-device collectives, zero-fills converted sparse labels on padded rows, and leaves padded rows and
@@ -81,18 +80,19 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
   `jax.vmap` with zero cross-device collectives under `mixing_scope="per_device"`, always zeroes `ibot_masks` and
   `ibot_mask_weights` on `padding_mask == False` rows without letting padded rows steal masked slots, and skips silently
   when `global_crops` is absent.
-- **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_segmentation_device_stage]` and
-  `[pipelines.py:build_panoptic_device_stage]` place `[targets.py:ExpandTargetIndexMapOp]` last in `DeviceStage` so 4D
-  boolean `targets["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks
+- **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_dense_device_stage]` appends one
+  `[targets.py:ExpandTargetIndexMapOp]` per target family whose `index_map` is `(leaf, capacity)` (semantic and panoptic
+  `target_index_map`, instances `mask_index_map` when `masks=True`), last in `DeviceStage`, so 4D boolean
+  `batch[family]["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks
   `padding_mask == False` sentinel rows to `-1` (all-`False`) before expansion;
   `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer `canvas_size` to
   avoid dynamic-shape XLA recompilations.
-  - `[targets.py:ExpandTargetIndexMapOp]` reads `target_index_map` from the `targets_key` (`"targets"`) mapping when it
-    holds `index_map_key` (`"target_index_map"`), else from the top-level batch, returning the batch unchanged when
-    neither holds it; it masks only when `padding_mask` is a `[B]` vector matching the map's batch dimension, writes the
-    `-1`-masked map back to each place that held it, stores masks under `masks_key` (`"masks"`) in a copy of the targets
-    mapping (creating `{masks_key: masks}` when `batch[targets_key]` is not a mapping), and never passes
-    `target_valid_mask` to the kernel because host-built maps hold only active slot indices.
+  - `[targets.py:ExpandTargetIndexMapOp]` reads `index_map_key` from the required `targets_key` mapping when it holds it
+    (default `"target_index_map"`), else from the top-level batch, returning the batch unchanged when neither holds it;
+    it masks only when `padding_mask` is a `[B]` vector matching the map's batch dimension, writes the `-1`-masked map
+    back to each place that held it, stores masks under `masks_key` (`"masks"`) in a copy of the targets mapping
+    (creating `{masks_key: masks}` when `batch[targets_key]` is not a mapping), and never passes `target_valid_mask` to
+    the kernel because host-built maps hold only active slot indices.
   - `[targets.py:expand_target_index_map]` raises `ValueError` for a non-positive or non-`int` `max_targets` or a map of
     rank other than 2 or 3, and `TypeError` for a non-integer dtype. `[geometry.py:upsample_logits_to_canvas]` raises
     `ValueError` unless `canvas_size` is a pair of positive `int`s, `method` is a non-empty string, and logits are 3D/4D

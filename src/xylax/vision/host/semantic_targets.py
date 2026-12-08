@@ -23,25 +23,48 @@ if TYPE_CHECKING:
 _MAX_INT16_TARGETS = 32767
 
 
-def _class_contract(
-    class_values: Sequence[int],
-    ignore_value: int,
-) -> tuple[int, ...]:
-    """Validate declared int32 class IDs and a distinct ignore ID."""
+def _class_values(class_values: Sequence[int]) -> tuple[int, ...]:
+    """Validate a non-empty tuple of unique int32 class IDs."""
     values = tuple(class_values)
     if not values or any(type(value) is not int for value in values):
         raise ValueError("class_values must contain integer class IDs")
     if len(set(values)) != len(values):
         raise ValueError("class_values must be unique")
+    if any(not -(2**31) <= value < 2**31 for value in values):
+        raise ValueError("class_values must fit int32")
+    return values
+
+
+def _class_contract(
+    class_values: Sequence[int],
+    ignore_value: int,
+) -> tuple[int, ...]:
+    """Validate declared int32 class IDs and a distinct ignore ID."""
+    values = _class_values(class_values)
     if len(values) > _MAX_INT16_TARGETS:
         raise ValueError(
             f"class_values length ({len(values)}) exceeds int16 target_index_map capacity ({_MAX_INT16_TARGETS})"
         )
     if type(ignore_value) is not int or ignore_value in values:
         raise ValueError("ignore_value must be an integer distinct from class_values")
-    if any(not -(2**31) <= value < 2**31 for value in (*values, ignore_value)):
-        raise ValueError("class_values and ignore_value must fit int32")
+    if not -(2**31) <= ignore_value < 2**31:
+        raise ValueError("ignore_value must fit int32")
     return values
+
+
+def _packed_target_schema(
+    capacity: int, height: int, width: int
+) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+    """Host leaves shared by packed semantic and panoptic targets, and device ``masks``."""
+    host: dict[str, ArraySpec | BatchSchema] = {
+        "class_ids": ArraySpec((None, capacity), "int32"),
+        "class_indices": ArraySpec((None, capacity), "int32"),
+        "target_index_map": ArraySpec((None, height, width), "int16"),
+        "target_valid_mask": ArraySpec((None, capacity), "bool"),
+        "num_targets": ArraySpec((None,), "int32"),
+        "supervision_valid": ArraySpec((None,), "bool"),
+    }
+    return host, {"masks": ArraySpec((None, capacity, height, width), "bool")}
 
 
 def _categorical_mask(mask: Any) -> np.ndarray:
@@ -274,17 +297,15 @@ class SemanticTargetConfig(_SerializableConfig):
         return {"mask": mask}
 
     def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
-        support = view.source_valid_mask
         replayed: dict[str, Any] = {}
         if "mask" in inputs:
             mask = view.categorical(inputs["mask"], self.ignore_value)
             replayed["mask"] = mask
-            valid = support & (mask != np.asarray(self.ignore_value, dtype=mask.dtype))
+            replayed["pixel_valid_mask"] = view.label_valid_mask(
+                mask != np.asarray(self.ignore_value, dtype=mask.dtype)
+            )
         else:
-            valid = np.zeros_like(support, dtype=np.bool_)
-        if view.annotation_valid_mask is not None:
-            valid = valid & view.annotation_valid_mask
-        replayed["pixel_valid_mask"] = np.ascontiguousarray(valid, dtype=np.bool_)
+            replayed["pixel_valid_mask"] = np.zeros_like(view.source_valid_mask)
         if self.emit_targets:
             replayed |= semantic_map_to_targets(
                 replayed.get("mask"),
@@ -301,18 +322,8 @@ class SemanticTargetConfig(_SerializableConfig):
         host: dict[str, ArraySpec | BatchSchema] = {"pixel_valid_mask": pixels}
         if not self.emit_targets:
             return host, {}
-        num_classes = len(self.class_values)
-        host |= {
-            "class_ids": ArraySpec((None, num_classes), "int32"),
-            "class_indices": ArraySpec((None, num_classes), "int32"),
-            "target_index_map": ArraySpec((None, height, width), "int16"),
-            "target_valid_mask": ArraySpec((None, num_classes), "bool"),
-            "num_targets": ArraySpec((None,), "int32"),
-            "supervision_valid": ArraySpec((None,), "bool"),
-        }
-        return host, {
-            "masks": ArraySpec((None, num_classes, height, width), "bool"),
-        }
+        targets, device = _packed_target_schema(len(self.class_values), height, width)
+        return host | targets, device
 
 
 __all__ = [

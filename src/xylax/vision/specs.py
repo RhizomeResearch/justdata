@@ -27,13 +27,23 @@ from xylax.core.specs import (
     _SerializableConfig,
     coordinate_schema_fields,
 )
+from xylax.vision.host.field_targets import (
+    CameraTargetConfig,
+    DepthTargetConfig,
+    FlowTargetConfig,
+)
 from xylax.vision.host.geometry import (
     _VALID_INTERPOLATIONS,
     _VALID_PAD_MODES,
     CropType,
     DenseGeometryConfig,
     InterpolationMode,
+    MapInterpolation,
     PadMode,
+)
+from xylax.vision.host.instance_targets import (
+    InstanceOverflowPolicy,
+    InstanceTargetConfig,
 )
 from xylax.vision.host.panoptic_targets import OverflowPolicy, PanopticTargetConfig
 from xylax.vision.host.semantic_targets import SemanticTargetConfig
@@ -83,6 +93,16 @@ _DENSE_INPUT_KEYS: tuple[str, ...] = (
     "image",
     "metadata",
     "path",
+)
+# Target family configs of ``VisionDenseSpec``, in field order; each one is the
+# spec field named after the family (its batch key).
+_DENSE_TARGET_FAMILIES = (
+    SemanticTargetConfig,
+    PanopticTargetConfig,
+    InstanceTargetConfig,
+    DepthTargetConfig,
+    FlowTargetConfig,
+    CameraTargetConfig,
 )
 
 
@@ -1627,10 +1647,11 @@ class VisionDenseSpec(_VisionSpecMixin):
     """Declarative v2.0 recorded-geometry dense vision specification.
 
     One ``DenseGeometryConfig`` view replays the image and every configured target
-    family (``semantic``, ``panoptic``), each writing one batch key named after it;
-    a spec without families yields image and geometry only. Families travel as
-    compact host leaves, and the device stage expands each family's
-    ``target_index_map`` into boolean ``masks`` as its last op. Training samples
+    family (``semantic``, ``panoptic``, ``instances``, ``depth``, ``flow``,
+    ``camera``; a mapping is coerced to its config), each writing one batch key
+    named after it; a spec without families yields image and geometry only.
+    Families travel as compact host leaves, and the device stage expands each
+    family's index map into boolean ``masks`` as its last op. Training samples
     the view in ``HostStage.augment``; evaluation replays the fixed
     ``eval_canvas`` (default from ``geometry``) in ``HostStage.preprocess``.
     ``photometric`` or ``color_jitter`` runs on device in training only.
@@ -1641,6 +1662,10 @@ class VisionDenseSpec(_VisionSpecMixin):
     geometry: DenseGeometryConfig
     semantic: SemanticTargetConfig | None = None
     panoptic: PanopticTargetConfig | None = None
+    instances: InstanceTargetConfig | None = None
+    depth: DepthTargetConfig | None = None
+    flow: FlowTargetConfig | None = None
+    camera: CameraTargetConfig | None = None
     eval_canvas: tuple[int, int] | None = None
     photometric: PhotometricDistortionConfig | None = None
     color_jitter: ColorJitterConfig | None = None
@@ -1657,16 +1682,12 @@ class VisionDenseSpec(_VisionSpecMixin):
         )
         assert geometry is not None
         object.__setattr__(self, "geometry", geometry)
-        object.__setattr__(
-            self,
-            "semantic",
-            _coerce_nested_config("semantic", SemanticTargetConfig, self.semantic),
-        )
-        object.__setattr__(
-            self,
-            "panoptic",
-            _coerce_nested_config("panoptic", PanopticTargetConfig, self.panoptic),
-        )
+        for family in _DENSE_TARGET_FAMILIES:
+            object.__setattr__(
+                self,
+                family.name,
+                _coerce_nested_config(family.name, family, getattr(self, family.name)),
+            )
         object.__setattr__(
             self,
             "eval_canvas",
@@ -1697,9 +1718,8 @@ class VisionDenseSpec(_VisionSpecMixin):
     @property
     def target_families(self) -> tuple[TargetFamily, ...]:
         """Configured target families, in field order."""
-        return tuple(
-            family for family in (self.semantic, self.panoptic) if family is not None
-        )
+        configured = (getattr(self, family.name) for family in _DENSE_TARGET_FAMILIES)
+        return tuple(family for family in configured if family is not None)
 
     def _build_schemas(
         self,
@@ -1988,17 +2008,23 @@ class VisionPairedSegmentationSpec(_VisionSpecMixin):
 
 __all__ = [
     "AugmentType",
+    "CameraTargetConfig",
     "ColorJitterConfig",
     "CropType",
     "DenseGeometryConfig",
+    "DepthTargetConfig",
     "EvalViewConfig",
     "EvalViewMode",
+    "FlowTargetConfig",
     "IBOTMaskingConfig",
     "IMAGENET_MEAN",
     "IMAGENET_NORM",
     "IMAGENET_STD",
+    "InstanceOverflowPolicy",
+    "InstanceTargetConfig",
     "InterpolationMode",
     "LabelMode",
+    "MapInterpolation",
     "NormalizationMode",
     "OverflowPolicy",
     "PadMode",

@@ -58,6 +58,7 @@ Recipe catalogs with `--list` and `--dataset NAME`; see [docs/datasets.md](../do
 | [`vision/lars_local_inventory.py`](vision/lars_local_inventory.py)                     | Admitting a LaRS split into an inventory snapshot                                        | local   |
 | [`vision/lars_segmentation_presets_plot.py`](vision/lars_segmentation_presets_plot.py) | LaRS samples under the three segmentation presets                                        | local   |
 | [`vision/maritime_conditions.py`](vision/maritime_conditions.py)                       | A scene condition drifting over an episode of frames (positional arguments, no `--help`) | local   |
+| [`vision/shift_multitask.py`](vision/shift_multitask.py)                               | SHIFT with semantic, instance, depth, flow, and camera targets in one spec               | local   |
 
 ## Figures
 

@@ -26,6 +26,7 @@ vision = [
 ]
 hf = [
     "datasets>=4.5.0",
+    "huggingface-hub>=1.0",
 ]
 tfds = [
     # 4.9.10 is the first release that restores datasets under protobuf 7.
@@ -157,6 +158,8 @@ allowed-unresolved-imports = [
     "array_record.**",
     "datasets",
     "datasets.**",
+    "huggingface_hub",
+    "huggingface_hub.**",
     "tensorflow_datasets",
     "tensorflow_datasets.**",
     "wilds",

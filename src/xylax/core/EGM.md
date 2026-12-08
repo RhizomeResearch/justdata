@@ -49,14 +49,15 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   exact-key registries with explicit aliases and modality-scoped corruption registry lookup.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
-  `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]`, `[sources.py:stream_sha256_entries]`,
-  `[sources.py:root_relative_posix_path]`, `[sources.py:root_relative_stat_entry]` — URI prefix `RecordSource` loader
-  protocol (`exist_ok=True` makes re-registration a no-op), longest-prefix resolver, `~/.cache/xylax` cache directory
-  helper, and shared index/stat/URI/digest utilities (`split_uri_options` splits `<prefix><name>?k=v` and rejects
-  unknown, duplicate, or empty options; `stream_sha256_entries` hashes length-prefixed canonical JSON entries in `O(1)`
-  RAM). The removed pre-2.0 prefixes in `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`, `local_audio:`) are never
-  registered; `get_source_loader` only names them in its lookup `ValueError` hint, pointing callers at `hf:` and the
-  `xylax.sources` builders.
+  `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]`, `[sources.py:parse_uri_bool]`,
+  `[sources.py:stream_sha256_entries]`, `[sources.py:root_relative_posix_path]`, `[sources.py:root_relative_stat_entry]`
+  — URI prefix `RecordSource` loader protocol (`exist_ok=True` makes re-registration a no-op), longest-prefix resolver,
+  `~/.cache/xylax` cache directory helper, and shared index/stat/URI/digest utilities (`split_uri_options` splits
+  `<prefix><name>?k=v` and rejects unknown, duplicate, or empty options; `parse_uri_bool` accepts `1/true/yes/y` and
+  `0/false/no/n` in any case and raises `ValueError` naming the key otherwise; `stream_sha256_entries` hashes
+  length-prefixed canonical JSON entries in `O(1)` RAM). The removed pre-2.0 prefixes in
+  `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`, `local_audio:`) are never registered; `get_source_loader` only names
+  them in its lookup `ValueError` hint, pointing callers at `hf:` and the `xylax.sources` builders.
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
   `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
   `[executed_config.py:normalize_backend_versions]` — Frozen canonical JSON execution snapshot (`from_dict`, which

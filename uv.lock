@@ -164,8 +164,8 @@ name = "array-record"
 version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py" },
-    { name = "etils", extra = ["epath"] },
+    { name = "absl-py", marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "etils", extra = ["epath"], marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cc/be/8ea5328f35a6be2fecc6dc65954cd9691d7cc355216e9fb4d98ae5c9aa47/array_record-0.9.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:8f00ac408aa5b5aef976cf74a1ca7421f2cdc85e3bc1ac724f15c49332a6c612", size = 3544112, upload-time = "2026-11-20T15:21:01.687Z" },
@@ -184,8 +184,8 @@ name = "astunparse"
 version = "1.6.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "six" },
-    { name = "wheel" },
+    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "wheel", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/af/4182184d3c338792894f34a62672919db7ca008c89abee9b564dd34d8029/astunparse-1.6.3.tar.gz", hash = "sha256:5ad93a8456f0d084c3456d059fd9a92cce667963232cbf763eac3bc5b7940872", size = 18290, upload-time = "2019-12-22T18:12:13.129Z" }
 wheels = [
@@ -840,7 +840,7 @@ name = "google-pasta"
 version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "six" },
+    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/35/4a/0bd53b36ff0323d10d5f24ebd67af2de10a1117f5cf4d7add90df92756f1/google-pasta-0.2.0.tar.gz", hash = "sha256:c9f2c8dfc8f96d0d5808299920721be30c9eec37f2389f28904f454565c8a16e", size = 40430, upload-time = "2020-03-13T18:57:50.34Z" }
 wheels = [
@@ -892,7 +892,7 @@ name = "grpcio"
 version = "1.86.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/77/64/2214f0af4d25a57e73a65cc98d6a0148a784aef0c6697030a7ac9f609ac6/grpcio-1.86.0.tar.gz", hash = "sha256:2abff0d9fc4ddf18b9cc5ad9c6464065eadd8166dbf752ca8321f69932173975", size = 14358146, upload-time = "2026-11-30T12:20:46.922Z" }
 wheels = [
@@ -942,7 +942,7 @@ name = "h5py"
 version = "3.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5d/57/dfb3c5c3f1bf5f5ef2e59a22dec4ff1f3d7408b55bfcefcfb0ea69ef21c6/h5py-3.14.0.tar.gz", hash = "sha256:2372116b2e0d5d3e5e705b7f663f7c8d96fa79a4052d250484ef91d24d6a08f4", size = 424323, upload-time = "2025-06-06T14:06:15.01Z" }
 wheels = [
@@ -1214,7 +1214,7 @@ name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "markupsafe", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "markupsafe" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d", size = 245115, upload-time = "2025-03-05T20:05:02.478Z" }
 wheels = [
@@ -1235,14 +1235,14 @@ name = "keras"
 version = "3.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py" },
-    { name = "h5py" },
-    { name = "ml-dtypes" },
-    { name = "namex" },
-    { name = "numpy" },
-    { name = "optree" },
-    { name = "packaging" },
-    { name = "rich" },
+    { name = "absl-py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "h5py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "ml-dtypes", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "namex", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "optree", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "rich", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/92/0e/e594a5e78420737c7b46e9ba18de518652b0247b26e2b41eadedab889560/keras-3.16.0.tar.gz", hash = "sha256:508d8d8ac8a98f5929b7dcca6612337605e04a81e51ded3418ae19e463ab02c0", size = 1345002, upload-time = "2026-12-03T21:45:45.436Z" }
 wheels = [
@@ -2117,7 +2117,7 @@ name = "optree"
 version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/e2/89ef1e5ef78ffd22c1d1e66d884c33850e051a11780209c35503a02855a3/optree-0.20.0.tar.gz", hash = "sha256:c7403eb0f2b2a060a97803a8f52904212df85ed6cff4b0eeed9cc6e38c2cf88d", size = 244699, upload-time = "2026-08-20T11:38:46.956Z" }
 wheels = [
@@ -2648,10 +2648,10 @@ name = "scikit-learn"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "joblib", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
-    { name = "numpy", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
-    { name = "scipy", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
-    { name = "threadpoolctl", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "joblib" },
+    { name = "numpy" },
+    { name = "scipy" },
+    { name = "threadpoolctl" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0e/d4/40988bf3b8e34feec1d0e6a051446b1f66225f8529b9309becaeef62b6c4/scikit_learn-1.8.0.tar.gz", hash = "sha256:9bccbb3b40e3de10351f8f5068e105d0f4083b1a65fa07b6634fbc401a6287fd", size = 7335585, upload-time = "2025-12-10T07:08:53.618Z" }
 wheels = [
@@ -2851,7 +2851,7 @@ name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mpmath", marker = "extra == 'extra-5-xylax-golden' or extra == 'extra-5-xylax-wilds'" },
+    { name = "mpmath" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
@@ -2863,25 +2863,25 @@ name = "tensorflow"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py" },
-    { name = "astunparse" },
-    { name = "flatbuffers" },
-    { name = "gast" },
-    { name = "google-pasta" },
-    { name = "grpcio" },
-    { name = "h5py" },
-    { name = "keras" },
-    { name = "libclang" },
-    { name = "ml-dtypes" },
-    { name = "numpy" },
-    { name = "opt-einsum" },
-    { name = "packaging" },
-    { name = "protobuf" },
-    { name = "requests" },
-    { name = "six" },
-    { name = "termcolor" },
-    { name = "typing-extensions" },
-    { name = "wrapt" },
+    { name = "absl-py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "astunparse", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "flatbuffers", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "gast", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "google-pasta", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "grpcio", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "h5py", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "keras", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "libclang", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "ml-dtypes", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "opt-einsum", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "protobuf", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "requests", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "six", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "termcolor", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "wrapt", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/93/4b/31dfcffaeaf00fda03a61b323a8e3ed1c2097b6e4720938e8be5a74e28ef/tensorflow-2.22.0-cp311-cp311-macosx_12_0_arm64.whl", hash = "sha256:b5b57697490310f8fc178a8c86d6d5522eba5f141ba7ee198a1b3980365be516", size = 245354443, upload-time = "2026-11-30T17:41:50.565Z" },
@@ -2903,25 +2903,25 @@ name = "tensorflow-cpu"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "absl-py" },
-    { name = "astunparse" },
-    { name = "flatbuffers" },
-    { name = "gast" },
-    { name = "google-pasta" },
-    { name = "grpcio" },
-    { name = "h5py" },
-    { name = "keras" },
-    { name = "libclang" },
-    { name = "ml-dtypes" },
-    { name = "numpy" },
-    { name = "opt-einsum" },
-    { name = "packaging" },
-    { name = "protobuf" },
-    { name = "requests" },
-    { name = "six" },
-    { name = "termcolor" },
-    { name = "typing-extensions" },
-    { name = "wrapt" },
+    { name = "absl-py", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "astunparse", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "flatbuffers", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "gast", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "google-pasta", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "grpcio", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "h5py", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "keras", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "libclang", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "ml-dtypes", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "numpy", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "opt-einsum", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "packaging", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "protobuf", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "requests", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "six", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "termcolor", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
+    { name = "wrapt", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'darwin' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'darwin' and extra != 'extra-5-xylax-golden') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/67/49/14426be04eec0383684d84210462cbfdbc658ae442703226c0f0a4c452b6/tensorflow_cpu-2.22.0-cp311-cp311-manylinux_2_27_x86_64.whl", hash = "sha256:8650f30f7d78344c8d0169dd3f3e27dc918970c27f74fe6b73c71dd54fe3d73e", size = 293799616, upload-time = "2026-11-30T17:45:29.545Z" },
@@ -3364,7 +3364,7 @@ name = "wheel"
 version = "0.48.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "packaging" },
+    { name = "packaging", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds') or (sys_platform == 'win32' and extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/20/50ed6bdf27dec98b568a8ae25dc599f35baa3d9709f9e83fd1edb56b9a90/wheel-0.48.0.tar.gz", hash = "sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322", size = 66471, upload-time = "2026-08-11T22:02:27.327Z" }
 wheels = [
@@ -3571,6 +3571,7 @@ golden = [
 ]
 hf = [
     { name = "datasets" },
+    { name = "huggingface-hub" },
 ]
 tfds = [
     { name = "array-record", marker = "sys_platform != 'win32' or (extra == 'extra-5-xylax-golden' and extra == 'extra-5-xylax-wilds')" },
@@ -3623,6 +3624,7 @@ requires-dist = [
     { name = "datasets", marker = "extra == 'hf'", specifier = ">=4.5.0" },
     { name = "filelock", specifier = ">=3.20" },
     { name = "grain", specifier = ">=0.2,<0.3" },
+    { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=1.0" },
     { name = "jax" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.10.8" },

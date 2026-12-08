@@ -38,6 +38,12 @@ BUILTIN_VISION_DATASETS = (
     "wilds:fmow",
     "wilds:iwildcam",
     "wilds:rxrx1",
+    "shift:front",
+    "shift:left_stereo",
+    "shift:left_45",
+    "shift:left_90",
+    "shift:right_45",
+    "shift:right_90",
 )
 
 

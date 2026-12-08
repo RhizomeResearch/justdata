@@ -134,6 +134,18 @@ def encode_rgb_png_bytes(array: np.ndarray, *, mode: str | None = None) -> bytes
     return buf.getvalue()
 
 
+def assert_matches_schema(
+    batch: Any, schema: BatchSchema, dtype: Any = np.dtype
+) -> None:
+    """Every schema leaf has its shape and ``dtype(spec.dtype)`` in ``batch``."""
+    for key, spec in schema.fields.items():
+        if isinstance(spec, BatchSchema):
+            assert_matches_schema(batch[key], spec, dtype)
+        else:
+            value = np.asarray(batch[key])
+            assert (value.shape, value.dtype) == (spec.shape, dtype(spec.dtype)), key
+
+
 def make_synthetic_record_source(
     num_examples: int = 12,
     *,

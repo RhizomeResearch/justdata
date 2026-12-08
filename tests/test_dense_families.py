@@ -9,9 +9,8 @@ from typing import get_args, get_type_hints
 import numpy as np
 import pytest
 
-from loader_harness import InMemoryRecordSource
+from loader_harness import InMemoryRecordSource, assert_matches_schema
 import xylax
-from xylax.core.protocols import BatchSchema
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision as jv
 from xylax.vision.host.geometry import (
@@ -196,7 +195,8 @@ def test_depth_flow_and_camera_follow_a_hand_computed_flipped_padded_crop():
     # min_depth is exclusive (column 3 holds 4.5) and max_depth inclusive.
     invalid_depth[2, 5] = 40.0
     flow = np.tile(np.float32([1.5, -2.0]), (4, 8, 1))
-    flow[2, 4, 0] = np.nan
+    # Either non-finite channel invalidates its pixel.
+    flow[2, 4, 0], flow[1, 6, 1] = np.nan, np.inf
     intrinsics = np.float32([[10, 0.5, 4], [0, 12, 2], [0, 0, 1]])
     extrinsics = np.float32([[0, -1, 0, 3], [1, 0, 0, -1], [0, 0, 1, 2], [0, 0, 0, 1]])
     sample = {
@@ -221,7 +221,7 @@ def test_depth_flow_and_camera_follow_a_hand_computed_flipped_padded_crop():
     np.testing.assert_array_equal(
         out["depth"]["map"], np.where(depth_valid, invalid_depth[rows, cols], 0.0)
     )
-    flow_valid = inside & ~((rows == 2) & (cols == 4))
+    flow_valid = inside & ~((rows == 2) & (cols == 4)) & ~((rows == 1) & (cols == 6))
     np.testing.assert_array_equal(out["flow"]["valid_mask"], flow_valid)
     # Displacements scale by (ax, ay) = (-2, 2).
     np.testing.assert_array_equal(
@@ -366,16 +366,6 @@ def _source(shapes, name):
     return InMemoryRecordSource(records=records, name=name)
 
 
-def _assert_matches_schema(batch, schema, dtype=np.dtype):
-    """Every schema leaf has its shape and ``dtype(spec.dtype)`` in ``batch``."""
-    for key, spec in schema.fields.items():
-        if isinstance(spec, BatchSchema):
-            _assert_matches_schema(batch[key], spec, dtype)
-        else:
-            value = np.asarray(batch[key])
-            assert (value.shape, value.dtype) == (spec.shape, dtype(spec.dtype)), key
-
-
 def _row(tree, index):
     return {key: np.asarray(value)[index] for key, value in tree.items()}
 
@@ -412,8 +402,8 @@ def test_all_families_batch_expand_and_restore_through_iter_ready(mode):
     assert len(host_batches) == len(ready_batches) == 2
 
     for host, ready in zip(host_batches, ready_batches, strict=True):
-        _assert_matches_schema(host, bundle.host_schema)
-        _assert_matches_schema(
+        assert_matches_schema(host, bundle.host_schema)
+        assert_matches_schema(
             ready, bundle.device_schema, jax.dtypes.canonicalize_dtype
         )
         instances = _row(ready["instances"], slice(None))
@@ -497,7 +487,7 @@ def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
     for (height, width), bundle in buckets:
         with bundle.iter_host() as it:
             for batch in it:
-                _assert_matches_schema(batch, bundle.host_schema)
+                assert_matches_schema(batch, bundle.host_schema)
                 assert batch["depth"]["map"].shape == (2, height, width)
                 assert batch["flow"]["map"].shape == (2, height, width, 2)
                 assert batch["instances"]["mask_index_map"].shape == (2, height, width)

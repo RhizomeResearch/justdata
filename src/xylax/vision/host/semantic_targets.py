@@ -104,7 +104,7 @@ def _assert_declared_labels(
         ]
     )
     allowed_set = set(allowed.tolist())
-    unique_labels = np.unique(mask.astype(np.int64, copy=False))
+    unique_labels = np.unique(mask)
     if not all(int(label) in allowed_set for label in unique_labels.tolist()):
         raise ValueError("mask contains undeclared class/ignore values")
 

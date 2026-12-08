@@ -1,18 +1,20 @@
 """Vision dataset metadata and RecordSource URI loader registrations (JAX-free).
 
-Registers the domain ``zenodo:`` and ``wilds:`` catalogs plus the modality-neutral
-``hf:`` and ``tfds:`` catalogs from ``xylax.sources.uris``.
+Registers the domain ``zenodo:``, ``wilds:``, and ``shift:`` catalogs plus the
+modality-neutral ``hf:`` and ``tfds:`` catalogs from ``xylax.sources.uris``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 import os
+from typing import get_args
 
 from xylax.core.protocols import RecordSource
 from xylax.core.registry import DATASET_REGISTRY, DatasetInfo
 from xylax.core.sources import register_source_loader
 from xylax.sources.uris import register_builtin_uri_loaders
+from xylax.vision.host.sources.shift import ShiftView, load_shift_uri
 
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cifar10", "vision", "classification", "cifar"),
@@ -25,6 +27,10 @@ _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("wilds:fmow", "vision", "classification", "wilds:fmow"),
     DatasetInfo("wilds:iwildcam", "vision", "classification", "wilds:iwildcam"),
     DatasetInfo("wilds:rxrx1", "vision", "classification", "wilds:rxrx1"),
+    *(
+        DatasetInfo(f"shift:{view}", "vision", "dense", "segmentation_a2")
+        for view in get_args(ShiftView)
+    ),
 )
 
 for _info in _VISION_DATASETS:
@@ -56,3 +62,7 @@ def _load_wilds_vision_record_sources(
     from xylax.vision.host.sources.wilds import load_wilds_vision_splits
 
     return list(load_wilds_vision_splits(dataset_name, splits, data_dir=data_dir))
+
+
+# The catalog above already imports the adapter, whose optional backends stay lazy.
+register_source_loader("shift:")(load_shift_uri)

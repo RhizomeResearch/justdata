@@ -192,6 +192,16 @@ def split_uri_options(
     return name, options
 
 
+def parse_uri_bool(value: str, *, key: str) -> bool:
+    """Parse a URI option as a boolean (``1/true/yes/y`` or ``0/false/no/n``, any case)."""
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "y"}:
+        return True
+    if normalized in {"0", "false", "no", "n"}:
+        return False
+    raise ValueError(f"{key} must be a boolean value; got {value!r}.")
+
+
 def list_source_prefixes() -> tuple[str, ...]:
     """Return sorted registered ``RecordSource`` URI prefixes."""
     with _SOURCE_LOCK:
@@ -203,6 +213,7 @@ __all__ = [
     "get_source_loader",
     "list_source_prefixes",
     "normalize_record_index",
+    "parse_uri_bool",
     "register_source_loader",
     "root_relative_posix_path",
     "root_relative_stat_entry",

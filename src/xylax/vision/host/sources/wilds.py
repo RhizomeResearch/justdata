@@ -24,6 +24,7 @@ from xylax.core.executed_config import canonical_config_sha256
 from xylax.core.protocols import SourceProvenance
 from xylax.core.sources import (
     normalize_record_index,
+    parse_uri_bool,
     source_cache_dir,
     strip_uri_prefix,
 )
@@ -68,15 +69,6 @@ class _WILDSDatasetSpec:
     download: bool
     unlabeled: bool
     source_metadata: tuple[str, ...]
-
-
-def _parse_bool(value: str, *, key: str) -> bool:
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "y"}:
-        return True
-    if normalized in {"0", "false", "no", "n"}:
-        return False
-    raise ValueError(f"{key} must be a boolean value; got {value!r}.")
 
 
 def _parse_wilds_source_metadata(
@@ -159,8 +151,8 @@ def _parse_wilds_spec(dataset_name: str) -> _WILDSDatasetSpec:
         name=name,
         split_scheme=values.get("split_scheme", "official"),
         version=values.get("version") or None,
-        download=_parse_bool(values.get("download", "false"), key="download"),
-        unlabeled=_parse_bool(values.get("unlabeled", "false"), key="unlabeled"),
+        download=parse_uri_bool(values.get("download", "false"), key="download"),
+        unlabeled=parse_uri_bool(values.get("unlabeled", "false"), key="unlabeled"),
         source_metadata=_parse_wilds_source_metadata(
             values.get("source_metadata"),
             dataset_name=name,

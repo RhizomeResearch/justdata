@@ -41,7 +41,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     without `label` pass through.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
   `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`,
-  `wilds:rxrx1`) in `DATASET_REGISTRY`, registers lazy `zenodo:` and `wilds:` URI source loaders into
+  `wilds:rxrx1`, and `task_type="dense"` `shift:<view>` per `ShiftView`, default preset `segmentation_a2`) in
+  `DATASET_REGISTRY`, registers lazy `zenodo:` and `wilds:` URI source loaders plus `shift:` (`load_shift_uri`, imported
+  eagerly because the catalog reads `ShiftView`; its `pyarrow`/Pillow/`huggingface_hub` imports stay lazy) into
   `xylax.core.sources`, and calls `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:`
   catalog loaders (column renaming uses `xylax.sources.from_hf(..., columns=...)`, not URI query options).
 - **Preset Registration (`presets.py`)**: Registers built-in vision presets in `PRESET_REGISTRY`: `_default` (aliases

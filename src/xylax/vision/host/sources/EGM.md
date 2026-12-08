@@ -3,13 +3,15 @@
 ## Overview
 
 JAX-, TensorFlow-, and SciPy-free random-access `RecordSource` adapters for vision benchmark catalogs: WILDS
-domain-shift benchmarks (`wilds:`) and security-bounded Zenodo ImageFolder archives (`zenodo:`). Generic local files,
-manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `xylax.sources`.
+domain-shift benchmarks (`wilds:`), security-bounded Zenodo ImageFolder archives (`zenodo:`), and the SHIFT driving
+dataset read in place from its Hugging Face archives (`shift:`). Generic local files, manifests, Arrow, Hugging Face
+(`hf:`), and TFDS (`tfds:`) sources live in `xylax.sources`.
 
 ## Interface
 
-- `[__init__.py:__all__]` — Exports 4 catalog symbols lazily via PEP 562 `[__init__.py:__getattr__]` so importing one
-  source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, or `torch`) into `sys.modules`.
+- `[__init__.py:__all__]` — Exports 13 catalog symbols lazily via PEP 562 `[__init__.py:__getattr__]` so importing one
+  source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, `torch`, or `huggingface_hub`) into
+  `sys.modules`.
 - `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
   URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
   `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
@@ -26,6 +28,15 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `xyla
   main process via `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The
   empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported
   as empty.
+- `[shift.py:ShiftRecordSource]`, `[shift.py:load_shift_splits]`, `[shift.py:load_shift_uri]` — SHIFT discrete-release
+  loader (`shift:<view>?annotations=<csv>&download=<bool>&revision=<rev>`, root `source_cache_dir(data_dir, "shift")`
+  laid out like the Hub repo). `det_2d.json` + `img.zip` are always required; `ShiftAnnotation` values add `mask`
+  (`semseg`), `depth` (meters), `flow` (pixels), `instances.boxes_3d` (`det_3d`), and `instances.mask_index_map`
+  (`det_insseg_2d`) to the per-sample dense contract. Each source file is indexed once into an Arrow IPC part
+  (`<root>/.xylax/index/v1/` or `index_dir=`) row-aligned to `det_2d.json`; metadata (frame attributes, `video_index`,
+  `frame_index`) is columnar, so metadata filters read no payloads. Exports the class constants
+  `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView`, `ShiftSplit`,
+  `ShiftAnnotation` aliases.
 
 ## Invariants
 
@@ -54,10 +65,18 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `xyla
   symlinks/hardlinks/special files, `tarfile` `filter="data"` when `tarfile.data_filter` exists, else unfiltered
   extraction behind the preflight), archive-wide sorted class vocabularies, and Pillow header caps (`<= 256 MiB`,
   `<= 32,768` px/side, `<= 64,000,000` pixels).
-- **Deterministic Provenance & Index Normalization**: Both `RecordSource` classes implement `__len__`, `__getitem__`
-  (rejecting `bool` indices), `get_record_metadata`, and canonical SHA-256 `source_digest()`;
+- **Deterministic Provenance & Index Normalization**: The WILDS and Zenodo `RecordSource` classes implement `__len__`,
+  `__getitem__` (rejecting `bool` indices), `get_record_metadata`, and canonical SHA-256 `source_digest()`;
   `ZenodoImageFolderRecordSource.source_digest()` hashes `kind`, dataset, record id, archive, checksum, split, and an
   N-entry `[example_id, label]` list.
+- **SHIFT Archive Reads & Index Consistency**: `[shift.py:_build_archive]` rejects truncated archives (`ValueError`
+  naming the path) and requires stored, unencrypted members named `<video>/<frame:08d>_<group>_<view>.<ext>` with a
+  member for every labeled frame (frame 500 members are counted, never indexed); dependent JSON parts must match
+  `det_2d.json` frames and label ids row by row. `[shift.py:_MemberReader]` holds one descriptor per archive per
+  process, drops them on pickle and in forked children, and checks each member's local header, name, and CRC-32. Parts
+  rebuild when the source size/mtime (or the `det_2d.json` fingerprint) changes. `provenance()` is `"verified"` with a
+  digest over the selection, per-part content fingerprints, and `_DECODE_VERSION`, independent of the root path and of
+  whether this run downloaded.
 
 ## Side Effects
 
@@ -72,8 +91,15 @@ manifests, Arrow, Hugging Face (`hf:`), and TFDS (`tfds:`) sources live in `xyla
   format" `ValueError`) and restores it on exit.
 - **Lazy Disk Decoding**: `__getitem__` on `WILDSVisionRecordSource` and `ZenodoImageFolderRecordSource` reads image
   files on demand during iteration.
+- **SHIFT Downloads & Index Writes**: `[shift.py:_download]` (only with `download=True`) lazily imports
+  `huggingface_hub`, checks free space, stages each missing file under `<root>/.xylax/downloads/` behind a `filelock`,
+  verifies its SHA-256 against the Hub LFS oid, and moves it into place atomically (a mismatch deletes it).
+  `[shift.py:_ensure_part]` writes index parts atomically under a `filelock`. With `download=False` (default), missing
+  files raise one `FileNotFoundError` listing them (with Hub sizes when reachable within 5 s) and the `hf download`
+  command.
 
 ## Verification
 
 - Run:
-  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_import_firewall.py`
+  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_vision_shift_source.py tests/test_import_firewall.py`
+- Live (network, ~51 MB): `uv run pytest -o addopts= -m live_sources tests/sources/test_live_sources.py -k shift`

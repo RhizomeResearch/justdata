@@ -1,5 +1,10 @@
 # justdata
 
+> **Deprecated:** `justdata` has been renamed to [`xylax`](https://pypi.org/project/xylax/) and will receive no further
+> releases. This final release, 1.8.0, ships the 1.7.0 code unchanged and raises a `FutureWarning` on `import justdata`.
+> xylax 2 replaces the TensorFlow runtime with a Grain + NumPy host layer and a pure-JAX device layer; its API and
+> on-disk formats differ from justdata 1.x, so migrating means porting your pipelines, not only renaming imports.
+
 A TensorFlow-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic
 recipes. `justdata.core` owns loading, adapter, preset, metadata, padding, and seeded execution machinery;
 `justdata.vision` owns image schemas, transforms, augmentations, corruptions, tasks, and vision presets.

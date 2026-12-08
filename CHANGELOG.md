@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.0 — 2026-12-08
+
+justdata is now [xylax](https://pypi.org/project/xylax/). This final release keeps the 1.7.0 code and behavior and only
+announces the rename.
+
+### Changed
+
+- `import justdata`, and so every `justdata.<module>` import, raises a `FutureWarning` pointing to xylax. xylax 2
+  replaces the TensorFlow runtime with Grain and JAX and changes the API; pin `justdata==1.7.0` to keep the code without
+  the warning.
+
 ## 1.7.0 — 2026-11-16
 
 This release makes null pastes measure compositing seams alone: their background now comes from checked windows at the

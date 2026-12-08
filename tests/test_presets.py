@@ -8,9 +8,9 @@ from uuid import uuid4
 
 import pytest
 
-from justdata.core.registry import PRESET_REGISTRY, Registry
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import (
+from xylax.core.registry import PRESET_REGISTRY, Registry
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import (
     IMAGENET_NORM,
     VisionClassificationSpec,
     VisionDINOv2Spec,

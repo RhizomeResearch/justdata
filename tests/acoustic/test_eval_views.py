@@ -1,7 +1,9 @@
+import functools
+
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -10,13 +12,13 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.host.eval_views import (
+from xylax.acoustic.host.eval_views import (
     AudioEvalViewsTransform,
     generate_eval_views,
     make_eval_views,
 )
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 
 def _config(**overrides):
@@ -76,6 +78,25 @@ def test_generate_eval_views_supports_sliding_while_static_pipeline_rejects_it()
 
     with pytest.raises(ValueError, match="sliding"):
         AudioEvalViewsTransform.from_config(sliding_cfg)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        AudioEvalViewsTransform.from_config,
+        make_eval_views,
+        functools.partial(make_eval_views, allow_sliding=True),
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides,field",
+    [({"drop_short": True}, "drop_short"), ({"min_duration": 0.5}, "min_duration")],
+)
+def test_eval_view_builders_reject_short_clip_controls_in_mappings(
+    build, overrides, field
+):
+    with pytest.raises(ValueError, match=field):
+        build({"clip_duration": 1.0, "eval_mode": "center_crop", **overrides})
 
 
 def test_make_eval_views_preserves_metadata_and_view_metadata():
@@ -152,7 +173,6 @@ def test_fixed_eval_views_compose_with_frontends(
     )
     bundle = load(
         source,
-        None,
         preset,
         loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
     )

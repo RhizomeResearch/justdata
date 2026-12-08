@@ -9,11 +9,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.engine import build_host_iterator
-from justdata.core.metadata import MetadataSidecar, apply_metadata_mode
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.engine import build_host_iterator
+from xylax.core.metadata import MetadataSidecar, apply_metadata_mode
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
 
 
 def _source(num_examples: int = 3) -> InMemoryRecordSource:
@@ -44,7 +44,7 @@ def test_host_iterator_applies_metadata_modes_and_padding_mask(
         drop_remainder=False,
         metadata_mode=metadata_mode,  # type: ignore[arg-type]
     )
-    bundle = load(_source(3), None, spec, loader_options=opts, topology=TopologySpec())
+    bundle = load(_source(3), spec, loader_options=opts, topology=TopologySpec())
     assert bundle.cardinality == 2
 
     with bundle.iter_host() as it:
@@ -91,7 +91,6 @@ def test_host_iterator_rejects_batches_with_mismatched_metadata_keys(
     )
     bundle = load(
         InMemoryRecordSource(records=records, name="mismatched_metadata"),
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=opts,
         topology=TopologySpec(),
@@ -116,7 +115,6 @@ def test_finalization_stage_order_and_sidecar_buffered_write(tmp_path: Path) -> 
     )
     bundle = load(
         _source(3),
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -147,7 +145,7 @@ def test_drop_remainder_and_device_vs_host_numpy_contract() -> None:
         drop_remainder=True,
         metadata_mode="numeric_only",
     )
-    bundle = load(_source(3), None, spec, loader_options=opts, topology=TopologySpec())
+    bundle = load(_source(3), spec, loader_options=opts, topology=TopologySpec())
     assert bundle.cardinality == 1
 
     with bundle.iter_host() as it:
@@ -171,7 +169,6 @@ def test_sidecar_joins_survive_shuffle_and_reiteration(tmp_path: Path) -> None:
     )
     bundle = load(
         _source(3),
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -214,7 +211,7 @@ def test_sidecar_joins_survive_shuffle_and_reiteration(tmp_path: Path) -> None:
 def test_device_prefetch_rejects_invalid_limits(prefetch: Any) -> None:
     spec = SyntheticV2Spec(feature_shape=(2, 2))
     opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
-    bundle = load(_source(2), None, spec, loader_options=opts, topology=TopologySpec())
+    bundle = load(_source(2), spec, loader_options=opts, topology=TopologySpec())
     with pytest.raises((ValueError, TypeError)):
         bundle.iter_device(prefetch=prefetch)
 

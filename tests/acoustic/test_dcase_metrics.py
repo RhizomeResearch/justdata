@@ -1,6 +1,6 @@
 import numpy as np
 
-from justdata.acoustic.evals import (
+from xylax.acoustic.evals import (
     confusion_matrix,
     macro_classwise_accuracy,
     per_device_accuracy,

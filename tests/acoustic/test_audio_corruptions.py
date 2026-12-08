@@ -1,7 +1,8 @@
 import numpy as np
+import pytest
 
-from justdata.acoustic.corruptions import apply_audio_corruption
-from justdata.acoustic.host.corruptions.dynamics import CLIPPING_THRESHOLD
+from xylax.acoustic.corruptions import apply_audio_corruption
+from xylax.acoustic.host.corruptions.dynamics import CLIPPING_THRESHOLD
 
 SAMPLE_RATE = 32000
 SEED = (11, 29)
@@ -118,3 +119,70 @@ def test_corruption_different_seed_can_change_output():
     second = apply_audio_corruption(audio, "additive_white_noise", 3, (11, 30))
 
     assert not np.allclose(first, second)
+
+
+def _delayed_tones(onset_s: float, freqs_hz: tuple[float, ...]) -> np.ndarray:
+    """One second of silence-then-tone audio, one tone per channel."""
+    t = np.arange(SAMPLE_RATE) / float(SAMPLE_RATE)
+    gate = (t >= onset_s).astype(np.float32)[:, np.newaxis]
+    tones = np.sin(2.0 * np.pi * np.asarray(freqs_hz)[np.newaxis, :] * t[:, None])
+    return (0.5 * gate * tones).astype(np.float32)
+
+
+def _peak_hz(x: np.ndarray, channel: int, start_s: float, stop_s: float) -> float:
+    segment = x[int(start_s * SAMPLE_RATE) : int(stop_s * SAMPLE_RATE), channel]
+    spectrum = np.abs(np.fft.rfft(segment * np.hanning(segment.shape[0])))
+    return float(np.argmax(spectrum) * SAMPLE_RATE / segment.shape[0])
+
+
+def _onset_s(x: np.ndarray, channel: int) -> float:
+    """Time at which the 256-sample RMS envelope first reaches half its peak."""
+    frames = x[: x.shape[0] // 256 * 256, channel].reshape(-1, 256)
+    rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    return float(np.argmax(rms >= 0.5 * rms.max()) * 256 / SAMPLE_RATE)
+
+
+def test_time_stretch_slows_content_without_changing_pitch():
+    audio = _delayed_tones(0.25, (500.0, 1500.0))
+
+    stretched = apply_audio_corruption(
+        audio, "time_stretch", 1, SEED, config={"factor": 1.2}
+    )
+
+    assert stretched.shape == audio.shape
+    assert _onset_s(stretched, 0) == pytest.approx(0.25 * 1.2, abs=0.02)
+    for channel, freq in enumerate((500.0, 1500.0)):
+        assert _peak_hz(stretched, channel, 0.4, 0.9) == pytest.approx(freq, rel=5e-3)
+
+
+def test_pitch_shift_moves_pitch_without_changing_timing():
+    audio = _delayed_tones(0.25, (500.0, 1500.0))
+
+    shifted = apply_audio_corruption(
+        audio,
+        "pitch_shift",
+        1,
+        SEED,
+        config={"semitones": 4.0, "sample_rate": SAMPLE_RATE},
+    )
+
+    assert shifted.shape == audio.shape
+    assert _onset_s(shifted, 0) == pytest.approx(0.25, abs=0.02)
+    ratio = 2.0 ** (4.0 / 12.0)
+    for channel, freq in enumerate((500.0, 1500.0)):
+        assert _peak_hz(shifted, channel, 0.4, 0.9) == pytest.approx(
+            freq * ratio, rel=5e-3
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "config"),
+    [
+        ("time_stretch", {"factor": 0.0}),
+        ("time_stretch", {"factor": float("nan")}),
+        ("pitch_shift", {"semitones": float("inf")}),
+    ],
+)
+def test_time_frequency_corruptions_reject_invalid_amounts(name, config):
+    with pytest.raises(ValueError, match="finite"):
+        apply_audio_corruption(_sine(1000.0), name, 1, SEED, config=config)

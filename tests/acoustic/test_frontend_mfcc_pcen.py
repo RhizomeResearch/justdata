@@ -2,17 +2,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     FrontendConfig,
     LogCompressionConfig,
     MelConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.frontends.mfcc import (
+from xylax.acoustic.device.frontends.mfcc import (
     mfcc,
     mfccs_from_log_mel_spectrograms,
 )
-from justdata.acoustic.device.frontends.pcen import pcen_mel
+from xylax.acoustic.device.frontends.pcen import pcen_mel
 
 
 def _base(name: str) -> FrontendConfig:

@@ -1,6 +1,7 @@
 from dataclasses import asdict, dataclass, replace
 import io
 import math
+import sys
 import wave
 
 import jax
@@ -8,12 +9,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.corruptions import (
+from loader_harness import InMemoryRecordSource
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.corruptions import (
     apply_audio_corruption,
     list_audio_corruptions,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     audio_batch_mixstyle,
     audio_cutmix_spec,
     audio_mixup,
@@ -21,8 +23,9 @@ from justdata.acoustic.device.augment.batch import (
     frequency_mixstyle,
     mixstyle,
 )
-from justdata.acoustic.device.augment.patchout import passt_patchout
-from justdata.acoustic.device.augment.spectrogram import (
+from xylax.acoustic.device.augment.patchout import passt_patchout
+from xylax.acoustic.device.augment.spectrogram import (
+    RandomEQOp,
     frequency_mask,
     mel_bin_shift,
     random_eq,
@@ -31,12 +34,13 @@ from justdata.acoustic.device.augment.spectrogram import (
     time_frequency_erasing,
     time_mask,
 )
-from justdata.acoustic.device.compat.ast import ASTKaldiFbankOp
-from justdata.acoustic.device.compat.efficientat import EfficientATLogMelOp
-from justdata.acoustic.device.frontends import AcousticFrontendOp
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.host.sources.hf import load_huggingface_audio_splits
-from justdata.acoustic.host.waveform_augment import (
+from xylax.acoustic.device.compat.ast import ASTKaldiFbankOp
+from xylax.acoustic.device.compat.efficientat import EfficientATLogMelOp
+from xylax.acoustic.device.frontends import AcousticFrontendOp
+from xylax.acoustic.device.normalization import FeatureNormalizationOp
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.host.decoding import DecodeAudioTransform
+from xylax.acoustic.host.waveform_augment import (
     additive_noise,
     codec_simulation,
     colored_noise,
@@ -49,17 +53,17 @@ from justdata.acoustic.host.waveform_augment import (
     speed_perturb,
     time_shift,
 )
-from justdata.acoustic.presets import (
+from xylax.acoustic.presets import (
     PATCHOUT,
     ast_frontend,
     ced_frontend,
     efficientat_frontend,
 )
-from justdata.core.cache import CachePolicy
-from justdata.core.registry import PRESET_REGISTRY
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
-from loader_harness import InMemoryRecordSource
+from xylax.core.cache import CachePolicy
+from xylax.core.registry import PRESET_REGISTRY
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
+from xylax.sources import from_hf
 
 
 @dataclass(frozen=True)
@@ -149,7 +153,6 @@ def test_acoustic_pipeline_contract_end_to_end(contract, mode):
     source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
     bundle = load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             mode=mode,  # type: ignore[arg-type]
@@ -189,7 +192,6 @@ def test_acoustic_eval_contract_is_deterministic():
         source = _make_synthetic_acoustic_source(sample_rate=contract.sample_rate)
         bundle = load(
             source,
-            None,
             spec,
             loader_options=LoaderOptions(
                 mode="eval",
@@ -218,7 +220,6 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
     source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)
     bundle = load(
         source,
-        None,
         multi_crop_spec,
         loader_options=LoaderOptions(
             mode="eval",
@@ -302,6 +303,108 @@ def test_passt_patchout_device_schema_matches_device_output(
         assert schema_dim is None or schema_dim == dim
 
 
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize(
+    "spec_augment",
+    [
+        {"time_mask": {"max_width": 4, "layout": "cft"}},
+        {"spec_augment": {"freqm": 8, "feature_key": "spectrogram"}},
+    ],
+    ids=["layout", "feature_key"],
+)
+def test_pre_layout_spectrogram_augment_rejects_output_layout_overrides(
+    spec_augment, mode
+):
+    base = PRESET_REGISTRY.get("passt_32k_10s_logmel128")
+    preset = replace(base, train_augment={"spectrogram": spec_augment})
+
+    with pytest.raises(ValueError, match="canonical"):
+        build_acoustic_device_stage(preset, mode=mode)
+
+
+def test_pre_layout_spectrogram_augment_accepts_rank_inferred_layout():
+    # layout=None infers "tfc" from the rank-3 per-sample canonical features.
+    base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
+    batch = {
+        "features": np.random.default_rng(0)
+        .standard_normal((2, 100, 128, 1))
+        .astype(np.float32),
+        "label": np.array([0, 1], dtype=np.int32),
+    }
+    outputs = []
+    for kwargs in ({"max_width": 40}, {"max_width": 40, "layout": None}):
+        preset = replace(base, train_augment={"spectrogram": {"time_mask": kwargs}})
+        stage = build_acoustic_device_stage(
+            preset, mode="train", start_cutpoint="device_frontend"
+        )
+        outputs.append(jax.jit(stage)(batch, jax.random.key(0)))
+
+    jax.tree.map(np.testing.assert_array_equal, outputs[0], outputs[1])
+
+
+def _random_eq_preset(frontend_name, log_kind, power=2.0, **eq_kwargs):
+    base = PRESET_REGISTRY.get("passt_32k_10s_logmel128")
+    frontend = replace(
+        base.frontend,
+        name=frontend_name,
+        stft=replace(base.frontend.stft, power=power),
+        log=None if log_kind is None else replace(base.frontend.log, kind=log_kind),
+    )
+    return replace(
+        base,
+        frontend=frontend,
+        train_augment={"spectrogram": {"random_eq": {"num_bands": 2, **eq_kwargs}}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("frontend_name", "log_kind", "power", "domain", "units_per_db"),
+    [
+        # 10*log10 of power: one feature unit per dB.
+        ("logmel", "db", 2.0, "log", 1.0),
+        # log10 of magnitude: 1/20 decade per dB.
+        ("kaldi_fbank", "log10", 1.0, "log", 0.05),
+        # Natural log of power: 2/20 decade per dB, ln(10) units per decade.
+        ("efficientat_logmel", "log", 2.0, "log", math.log(10.0) / 10.0),
+        # Linear power: features scale by 10 ** (g / 10) = exp(g * ln(10) / 10).
+        ("mel_power", None, 2.0, "linear", math.log(10.0) / 10.0),
+    ],
+)
+def test_random_eq_runs_before_normalization_in_frontend_db_units(
+    frontend_name, log_kind, power, domain, units_per_db
+):
+    preset = _random_eq_preset(frontend_name, log_kind, power)
+
+    ops = build_acoustic_device_stage(preset, mode="train").ops
+
+    eq_index = next(i for i, op in enumerate(ops) if isinstance(op, RandomEQOp))
+    norm_index = next(
+        i for i, op in enumerate(ops) if isinstance(op, FeatureNormalizationOp)
+    )
+    assert eq_index < norm_index
+    assert ops[eq_index].domain == domain
+    assert ops[eq_index].units_per_db == pytest.approx(units_per_db)
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize(
+    ("frontend_name", "log_kind", "eq_kwargs", "match"),
+    [
+        ("logmel", "pcen", {}, "no exact equivalent"),
+        ("pcen_mel", "pcen", {}, "no exact equivalent"),
+        ("mfcc", "log", {}, "no exact equivalent"),
+        ("logmel", "log", {"units_per_db": 1.0}, "derives domain"),
+    ],
+)
+def test_random_eq_rejects_frontends_without_db_scale_and_scale_overrides(
+    frontend_name, log_kind, eq_kwargs, match, mode
+):
+    preset = _random_eq_preset(frontend_name, log_kind, **eq_kwargs)
+
+    with pytest.raises(ValueError, match=match):
+        build_acoustic_device_stage(preset, mode=mode)
+
+
 def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     base = PRESET_REGISTRY.get("dcase2025_task1_efficientat_32k_1s")
     source = _make_synthetic_acoustic_source(sample_rate=32000, num_examples=2)
@@ -309,7 +412,6 @@ def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     # Deterministic prefix -> CachePolicy(cutpoint="auto") selects "device_frontend".
     det_bundle = load(
         source,
-        None,
         base,
         loader_options=LoaderOptions(
             mode="eval",
@@ -338,7 +440,6 @@ def test_acoustic_cache_auto_cutpoint_gating(tmp_path):
     )
     wavmix_bundle = load(
         source,
-        None,
         wavmix_spec,
         loader_options=LoaderOptions(
             mode="train",
@@ -549,9 +650,7 @@ def test_registered_audio_corruption_contract(name):
     np.testing.assert_allclose(first, second)
 
 
-def test_hf_audio_record_source_forces_decode_false_and_adapts_canonical_shape(
-    monkeypatch,
-):
+def test_hf_audio_source_serves_undecoded_bytes_and_decodes_canonical_shape():
     datasets = pytest.importorskip("datasets")
 
     buf = io.BytesIO()
@@ -565,30 +664,16 @@ def test_hf_audio_record_source_forces_decode_false_and_adapts_canonical_shape(
         wav_out.writeframes(stereo.tobytes())
     wav_bytes = buf.getvalue()
 
-    cast_calls: list[tuple[str, bool]] = []
+    ds = datasets.Dataset.from_dict(
+        {"audio": [{"bytes": wav_bytes, "path": "sample.wav"}], "label": [1]}
+    ).cast_column("audio", datasets.Audio(decode=True))
+    source = from_hf(ds, dataset_name="synthetic", split="train")
 
-    class FakeHFDataset:
-        column_names = ["audio", "label"]
-        features = {"audio": datasets.Audio(decode=True)}
-
-        def cast_column(self, col, feature):
-            cast_calls.append((col, bool(getattr(feature, "decode", True))))
-            return self
-
-        def __len__(self):
-            return 1
-
-        def __getitem__(self, idx):
-            assert idx == 0
-            return {"audio": {"bytes": wav_bytes, "path": "sample.wav"}, "label": 1}
-
-    monkeypatch.setattr(
-        datasets, "load_dataset", lambda *args, **kwargs: FakeHFDataset()
-    )
-    source = load_huggingface_audio_splits("hf_audio:synthetic", ["train"])[0]
-    sample = source[0]
-
-    assert cast_calls == [("audio", False)]
+    assert source.dataset.features["audio"].decode is False
+    record = source[0]
+    assert record["audio"]["bytes"] == wav_bytes
+    sample = DecodeAudioTransform()(record)
     assert sample["waveform"].shape == (16, 2)
     assert sample["waveform"].dtype == np.float32
     assert int(sample["sample_rate"]) == 16000
+    assert "torchcodec" not in sys.modules

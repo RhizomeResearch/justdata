@@ -1,7 +1,7 @@
 # CED golden fixture
 
 The Apache-2.0 Hugging Face `CedFeatureExtractor` is the certified authority. Its mel-spectrogram and amplitude-to-dB
-calls are reproduced verbatim in the generator without importing `justdata`.
+calls are reproduced verbatim in the generator without importing `xylax`.
 
 ```bash
 python tests/acoustic/golden/generate_corpus.py

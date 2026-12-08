@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.protocols import ArraySpec, BatchSchema
+from xylax.core.protocols import ArraySpec, BatchSchema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -315,6 +315,28 @@ def test_compare_fails_when_resource_budget_sections_are_missing(section: str) -
         assert any(f"no `{key}`" in msg for msg in failures) == (
             section in (key, "both")
         )
+
+
+@pytest.mark.parametrize(
+    "location", ["v2_cell", "v2_shm_audit", "multihost_run", "resources_shm_audit"]
+)
+def test_compare_fails_when_a_leaked_shm_count_is_missing(location: str) -> None:
+    compare = _benchmark_module("compare_v1_vs_v2")
+    v2 = _v2_report()
+    resources = _resources_report()
+    if location == "v2_cell":
+        del v2["workloads"][0]["leaked_shm_segments"]
+    elif location == "v2_shm_audit":
+        del v2["shm_audit"]
+    elif location == "multihost_run":
+        del resources["multihost_scaling"]["runs"][1]["leaked_shm_segments"]
+    else:
+        del resources["shm_audit"]
+    passed, _table, failures = compare.compare_reports(
+        _v1_report(), v2, resources_data=resources
+    )
+    assert not passed
+    assert ["no recorded leaked /dev/shm" in msg for msg in failures] == [True]
 
 
 @pytest.mark.parametrize("location", ["multihost_run", "dense_profile", "cache_check"])

@@ -1,15 +1,15 @@
 import json
 from uuid import uuid4
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.core.registry import PRESET_REGISTRY
+from xylax.core.registry import PRESET_REGISTRY
 
 
 def make_audio_preset(name: str) -> AudioPreset:

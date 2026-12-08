@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import pickle
+import re
 import sys
 import types
 
@@ -12,22 +13,22 @@ import numpy as np
 from PIL import Image
 import pytest
 
-import justdata
-from justdata.core.engine import build_host_iterator
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
-from justdata.core.registry import DATASET_REGISTRY
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host import decode as _host_decode
-from justdata.vision.host.sources.wilds import (
-    WILDSVisionRecordSource,
-    load_wilds_vision_splits,
-)
-from justdata.vision.specs import VisionClassificationSpec
 from test_vision_host_auto_augment import (
     NoopHostDeviceTransform as _WILDSNoopDeviceTransform,
     WorkerIsolationAuditTransform as _WILDSWorkerIsolationAuditTransform,
 )
+import xylax
+from xylax.core.engine import build_host_iterator
+from xylax.core.protocols import ArraySpec, BatchSchema, RecordSource
+from xylax.core.registry import DATASET_REGISTRY
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host import decode as _host_decode
+from xylax.vision.host.sources.wilds import (
+    WILDSVisionRecordSource,
+    load_wilds_vision_splits,
+)
+from xylax.vision.specs import VisionClassificationSpec
 
 
 class FakeWILDSSubset:
@@ -401,6 +402,23 @@ def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) ->
     assert "label" not in sample
     assert sample["metadata"]["split"] == "test_unlabeled"
 
+    bundle = xylax.load(
+        src,
+        VisionClassificationSpec.from_preset("wilds:camelyon17").replace(labeled=False),
+        loader_options=LoaderOptions(
+            global_batch_size=2,
+            mode="eval",
+            seed=0,
+            num_workers=0,
+            metadata_mode="numeric_only",
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready(prefetch=0) as it:
+        batch = next(it)
+    assert batch["image"].shape == (2, 3, 96, 96)
+    assert "label" not in batch
+
     with pytest.raises(ValueError, match=r"separate load\(\) calls"):
         load_wilds_vision_splits("wilds:camelyon17", ["train", "test_unlabeled"])
     with pytest.raises(ValueError, match="object detection"):
@@ -459,10 +477,9 @@ def test_v2_wilds_path_backed_uses_decode_guards_and_isolates_spawned_workers(
     restored = pickle.loads(pickle.dumps(src))
     np.testing.assert_array_equal(restored[0]["image"], src[0]["image"])
 
-    # End-to-end justdata.load with wilds:camelyon17 preset
-    bundle = justdata.load(
+    # End-to-end xylax.load with wilds:camelyon17 preset
+    bundle = xylax.load(
         src,
-        None,
         VisionClassificationSpec.from_preset("wilds:camelyon17"),
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -650,6 +667,40 @@ def test_wilds_path_backed_split_resolves_upstream_image_layout(
     assert [int(src[i]["image"][0, 0, 0]) for i in range(len(src))] == expected_values
 
 
+def _build_camelyon_limit_source(
+    backing: str,
+    tmp_path: Path,
+    *,
+    max_bytes: int | None = None,
+    max_dim: int | None = None,
+    max_pixels: int | None = None,
+) -> WILDSVisionRecordSource:
+    images = [
+        np.zeros((2, 2, 3), dtype=np.uint8),
+        np.zeros((5, 6, 3), dtype=np.uint8),
+    ]
+    paths: list[str] | None = None
+    if backing == "paths":
+        paths = []
+        for i, arr in enumerate(images):
+            path = tmp_path / f"img_{i}.png"
+            Image.fromarray(arr, mode="RGB").save(path)
+            paths.append(str(path))
+    return WILDSVisionRecordSource(
+        dataset_name="camelyon17",
+        split="train",
+        split_scheme="official",
+        version="1.0",
+        wilds_indices=np.asarray([3, 7], dtype=np.int64),
+        metadata_rows=[{"wilds_index": 3}, {"wilds_index": 7}],
+        image_paths=paths,
+        images=None if backing == "paths" else images,
+        max_bytes=max_bytes,
+        max_dim=max_dim,
+        max_pixels=max_pixels,
+    )
+
+
 @pytest.mark.parametrize(
     ("limits", "pattern"),
     [
@@ -658,27 +709,52 @@ def test_wilds_path_backed_split_resolves_upstream_image_layout(
     ],
 )
 def test_wilds_in_memory_source_enforces_configured_dimension_caps(
-    limits: dict[str, int], pattern: str
+    limits: dict[str, int], pattern: str, tmp_path: Path
 ) -> None:
-    def build(**caps: int) -> WILDSVisionRecordSource:
-        return WILDSVisionRecordSource(
-            dataset_name="camelyon17",
-            split="train",
-            split_scheme="official",
-            version="1.0",
-            wilds_indices=np.asarray([3, 7], dtype=np.int64),
-            metadata_rows=[{"wilds_index": 3}, {"wilds_index": 7}],
-            images=[
-                np.zeros((2, 2, 3), dtype=np.uint8),
-                np.zeros((5, 6, 3), dtype=np.uint8),
-            ],
-            **caps,
-        )
-
     with pytest.raises(ValueError, match=pattern):
-        build(**limits)
+        _build_camelyon_limit_source("images", tmp_path, **limits)
 
-    src = build(max_dim=6, max_pixels=30)
+
+@pytest.mark.parametrize("backing", ["paths", "images"])
+@pytest.mark.parametrize(
+    ("name", "value", "cap"),
+    [
+        (name, value, cap)
+        for name, cap in (
+            ("max_bytes", _host_decode.MAX_IMAGE_BYTES),
+            ("max_dim", _host_decode.MAX_IMAGE_DIM),
+            ("max_pixels", _host_decode.MAX_IMAGE_PIXELS),
+        )
+        for value in (0, -1, cap + 1)
+    ],
+)
+def test_wilds_source_rejects_out_of_range_limit_overrides_at_construction(
+    backing: str, name: str, value: int, cap: int, tmp_path: Path
+) -> None:
+    with pytest.raises(
+        ValueError, match=re.escape(f"{name} must be in [1, {cap}]; got {value}.")
+    ):
+        _build_camelyon_limit_source(backing, tmp_path, **{name: value})
+
+
+@pytest.mark.parametrize("backing", ["paths", "images"])
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"max_bytes": None, "max_dim": None, "max_pixels": None},
+        {"max_bytes": 1024**2, "max_dim": 6, "max_pixels": 30},
+        {
+            "max_bytes": _host_decode.MAX_IMAGE_BYTES,
+            "max_dim": _host_decode.MAX_IMAGE_DIM,
+            "max_pixels": _host_decode.MAX_IMAGE_PIXELS,
+        },
+    ],
+)
+def test_wilds_source_accepts_limit_overrides_within_caps(
+    backing: str, limits: dict[str, int | None], tmp_path: Path
+) -> None:
+    src = _build_camelyon_limit_source(backing, tmp_path, **limits)
+    assert src.is_path_backed is (backing == "paths")
     assert src[1]["image"].shape == (5, 6, 3)
 
 

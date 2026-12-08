@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.minic import create_minic_datasets
-from justdata.vision.specs import VisionClassificationSpec
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.minic import create_minic_datasets
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -19,9 +20,10 @@ def main() -> None:
 
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
     corruption_types = ["noise", "blur"]
+    # The Hub CIFAR-10 stores images under "img"; project it onto the canonical "image" key.
+    cifar10 = from_hf("uoft-cs/cifar10", split="test", columns={"image": "img"})
     corrupted_bundles = create_minic_datasets(
-        "hf:cifar10?image_column=img",
-        "test",
+        cifar10,
         spec,
         corruption_types=corruption_types,
         severity=args.severity,

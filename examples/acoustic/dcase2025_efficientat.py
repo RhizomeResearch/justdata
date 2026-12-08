@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.core.specs import LoaderOptions
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:
@@ -24,10 +24,10 @@ def main() -> None:
     args = parser.parse_args()
 
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
-    bundle = justdata.load(
+    bundle = xylax.load(
         "dcase2025_task1",
-        "dev_train_25",
         spec,
+        split="dev_train_25",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",

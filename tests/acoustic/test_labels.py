@@ -3,8 +3,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import LabelTransformConfig
-from justdata.acoustic.device.labels import (
+from xylax.acoustic.configs import LabelTransformConfig
+from xylax.acoustic.device.labels import (
     PrepareAudioLabelsOp,
     mix_labels,
     prepare_labels_for_mixing,

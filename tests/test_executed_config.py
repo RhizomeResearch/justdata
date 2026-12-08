@@ -8,15 +8,15 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.executed_config import ExecutedConfig, build_executed_config_v2
-from justdata.core.filters import filter_by_metadata
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.registry import PRESET_REGISTRY
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.executed_config import ExecutedConfig, build_executed_config_v2
+from xylax.core.filters import filter_by_metadata
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.registry import PRESET_REGISTRY
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def _vision_source(value: int = 255, count: int = 2) -> InMemoryRecordSource:
@@ -92,9 +92,7 @@ def test_cifar_explicit_size_and_normalization_match_executed_config(
         permute_image=True,
     )
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=17, num_workers=0)
-    bundle = load(
-        _vision_source(), None, spec, loader_options=opts, topology=TopologySpec()
-    )
+    bundle = load(_vision_source(), spec, loader_options=opts, topology=TopologySpec())
     with bundle.iter_ready(prefetch=0) as it:
         batch = next(it)
 
@@ -137,7 +135,6 @@ def test_unnormalized_vision_spec_preserves_pixel_range() -> None:
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=17, num_workers=0)
     bundle = load(
         _vision_source(value=255),
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -169,7 +166,7 @@ def test_semantic_or_loader_change_changes_executed_config_sha256() -> None:
             num_workers=0,
             mixing_scope=mixing_scope,  # type: ignore[arg-type]
         )
-        bundle = load(source, None, spec, loader_options=opts, topology=TopologySpec())
+        bundle = load(source, spec, loader_options=opts, topology=TopologySpec())
         return bundle.config.sha256()
 
     d_base = digest(32)
@@ -243,7 +240,6 @@ def test_invalid_loader_or_spec_config_fails_before_reading_records() -> None:
     with pytest.raises(ValueError, match="numeric_only"):
         load(
             _UnreadSource(),
-            None,
             SyntheticV2Spec(),
             loader_options=LoaderOptions(
                 global_batch_size=2, mode="eval", num_workers=0, metadata_mode="full"

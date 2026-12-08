@@ -4,11 +4,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.frontends.log import logmel
-from justdata.acoustic.presets import ced_frontend, dcase2025_task1_ced_16k_1s
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource
+from xylax.acoustic.device.frontends.log import logmel
+from xylax.acoustic.presets import ced_frontend, dcase2025_task1_ced_16k_1s
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 pytestmark = pytest.mark.golden
 
@@ -47,7 +47,6 @@ def test_ced_eval_pipeline_matches_hugging_face_extractor_fixture():
     )
     bundle = load(
         source,
-        None,
         dcase2025_task1_ced_16k_1s(),
         loader_options=LoaderOptions(
             mode="eval",

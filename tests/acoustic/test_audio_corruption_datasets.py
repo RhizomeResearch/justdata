@@ -6,29 +6,29 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import (
+from loader_harness import InMemoryRecordSource
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import (
     CorruptedAudioSpec,
     CorruptedSpectrogramSpec,
     create_audio_corruption_datasets,
     register_audio_corruption,
 )
-from justdata.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
-from justdata.core.cache import CachePolicy
-from justdata.core.engine import HostWorkerError
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
-from justdata.core.specs import (
+from xylax.acoustic.schema import FEATURES, METADATA, SAMPLE_RATE, WAVEFORM
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.engine import HostWorkerError
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.protocols import ArraySpec, BatchSchema, get_source_provenance
+from xylax.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
+from xylax.core.specs import (
     HostStage,
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
     TopologySpec,
 )
-from justdata.corruptions import create_corruption_datasets
-from justdata.jax.stages import DeviceStage
-from loader_harness import InMemoryRecordSource
+from xylax.corruptions import create_corruption_datasets
+from xylax.jax.stages import DeviceStage
 
 _ECHO_SAMPLE_RATE = "test_echo_sample_rate"
 
@@ -243,7 +243,6 @@ def test_create_audio_corruption_datasets_adds_metadata(tmp_path):
     sidecar = MetadataSidecar(path=sidecar_path)
     bundles = create_audio_corruption_datasets(
         _base_source(),
-        "validation",
         _IdentityAudioSpec(time_dim=32),
         corruption_types=["additive_white_noise"],
         severity=2,
@@ -269,7 +268,6 @@ def test_create_audio_corruption_datasets_adds_metadata(tmp_path):
 def test_create_audio_corruption_datasets_cardinality_matches_base():
     bundles = create_audio_corruption_datasets(
         _base_source(6),
-        "validation",
         _IdentityAudioSpec(time_dim=32),
         corruption_types=["additive_white_noise", "clipping"],
         severity=1,
@@ -295,10 +293,9 @@ def test_waveform_corruptions_share_one_base_cache(tmp_path):
     }
     spec = _IdentityAudioSpec(time_dim=256)
 
-    uncached = create_audio_corruption_datasets(source, None, spec, **kwargs)
+    uncached = create_audio_corruption_datasets(source, spec, **kwargs)
     cached = create_audio_corruption_datasets(
         source,
-        None,
         spec,
         cache=CachePolicy(tmp_path / "c", max_bytes=10**7, max_examples=100),
         **kwargs,
@@ -320,7 +317,6 @@ def test_waveform_corruptions_reject_corruption_dependent_cache_cutpoint(
     with pytest.raises(ValueError, match="corruption-independent base cache"):
         create_audio_corruption_datasets(
             _base_source(2),
-            "validation",
             _CountingFrontendSpec(scale=1.0, time_dim=32),
             corruption_types="clipping",
             severity=1,
@@ -336,7 +332,6 @@ def test_audio_corruption_finalizer_applies_metadata_sidecar_and_padding(tmp_pat
     sidecar = MetadataSidecar(path=sidecar_path)
     bundle = create_audio_corruption_datasets(
         _base_source(3),
-        "validation",
         _IdentityAudioSpec(time_dim=32),
         corruption_types="identity",
         severity=1,
@@ -369,7 +364,6 @@ def test_audio_corruption_sidecar_keeps_distinct_views_of_same_source(tmp_path):
     sidecar = MetadataSidecar(path=sidecar_path)
     bundles = create_audio_corruption_datasets(
         _base_source(2),
-        "validation",
         _IdentityAudioSpec(time_dim=32),
         corruption_types=["identity", "clipping"],
         severity=1,
@@ -394,7 +388,6 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
     spec = _CountingFrontendSpec(scale=2.0, time_dim=32)
     bundles = create_audio_corruption_datasets(
         _base_source(2),
-        "validation",
         spec,
         corruption_types=["identity", "clipping"],
         severity=1,
@@ -405,6 +398,13 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
 
     assert len(bundles) == 2
     assert len(spec.calls) == 1
+    store_provenance = get_source_provenance(bundles[0]._source)
+    for bundle in bundles:
+        recorded = bundle.config.to_dict()["source"]
+        assert recorded["provenance"] == store_provenance.mode == "verified"
+        assert recorded["source_digest"] == store_provenance.digest
+        assert recorded["source_digest"] != _base_source(2).source_digest()
+        assert recorded["descriptors"][0]["kind"] == "InMemoryRecordSource"
     assert len(bundles[0].device_transform.ops) == 0
     assert len(bundles[1].device_transform.ops) == 0
 
@@ -420,7 +420,6 @@ def test_spectrogram_corruption_runs_after_one_frontend_pass(tmp_path):
 def test_spectrogram_corruption_spec_rejects_unsupported_start_cutpoints(tmp_path):
     (bundle,) = create_audio_corruption_datasets(
         _base_source(2),
-        "validation",
         _CountingFrontendSpec(scale=2.0, time_dim=32),
         corruption_types=["clipping"],
         severity=1,
@@ -443,7 +442,6 @@ def test_spectrogram_corruptions_reject_explicit_cache_cutpoint(tmp_path, cutpoi
     with pytest.raises(ValueError, match="cutpoint='auto'"):
         create_audio_corruption_datasets(
             _base_source(2),
-            "validation",
             _CountingFrontendSpec(scale=2.0, time_dim=32),
             corruption_types="clipping",
             severity=1,
@@ -454,6 +452,33 @@ def test_spectrogram_corruptions_reject_explicit_cache_cutpoint(tmp_path, cutpoi
             ),
         )
     assert not cache_path.exists()
+
+
+@pytest.mark.parametrize("cache_arg", ["cache", "cache_dir"])
+def test_spectrogram_corruption_missing_cache_parent_raises_invalid_path(
+    tmp_path, cache_arg
+):
+    missing_parent = tmp_path / "missing"
+    cache_kwargs: dict[str, Any] = (
+        {"cache": CachePolicy(missing_parent / "c", max_bytes=10**7, max_examples=100)}
+        if cache_arg == "cache"
+        else {"cache_dir": missing_parent}
+    )
+    spec = _CountingFrontendSpec(scale=2.0, time_dim=32)
+
+    with pytest.raises(CacheError) as exc_info:
+        create_audio_corruption_datasets(
+            _base_source(2),
+            spec,
+            corruption_types="clipping",
+            severity=1,
+            loader_options=_eval_opts(batch_size=2),
+            corruption_domain="spectrogram",
+            **cache_kwargs,
+        )
+    assert exc_info.value.code == "invalid_path"
+    assert len(spec.calls) == 0
+    assert not missing_parent.exists()
 
 
 @pytest.mark.parametrize("feature_shape", [(None, 1, 4, 32), (None, 32, 4, 1, 1)])
@@ -468,7 +493,6 @@ def test_spectrogram_corruption_rejects_rank_incompatible_operator_before_fronte
     ):
         create_audio_corruption_datasets(
             _base_source(2),
-            "validation",
             spec,
             corruption_types=["clipping", "low_pass"],
             severity=1,
@@ -496,7 +520,6 @@ def test_spectrogram_corruption_requires_output_key_in_device_schema(tmp_path):
     with pytest.raises(ValueError, match="'features'"):
         create_audio_corruption_datasets(
             _base_source(2),
-            "validation",
             _IdentityAudioSpec(time_dim=32),
             corruption_types="clipping",
             severity=1,
@@ -514,7 +537,6 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
     with pytest.raises(ValueError, match="mode == 'eval'"):
         create_audio_corruption_datasets(
             src,
-            "train",
             spec,
             corruption_types="clipping",
             loader_options=LoaderOptions(global_batch_size=2, mode="train"),
@@ -525,7 +547,6 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
     with pytest.raises(ValueError, match="process_count == 1"):
         create_audio_corruption_datasets(
             src,
-            "validation",
             spec,
             corruption_types="clipping",
             loader_options=_eval_opts(batch_size=2),
@@ -539,7 +560,6 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
     with pytest.raises(ValueError, match="exactly one of"):
         create_audio_corruption_datasets(
             src,
-            "validation",
             spec,
             corruption_types="clipping",
             loader_options=_eval_opts(batch_size=2),
@@ -549,7 +569,6 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
     with pytest.raises(ValueError, match="exactly one of"):
         create_audio_corruption_datasets(
             src,
-            "validation",
             spec,
             corruption_types="clipping",
             loader_options=_eval_opts(batch_size=2),
@@ -561,7 +580,6 @@ def test_spectrogram_corruption_validation_guards(tmp_path):
     with pytest.raises(ValueError, match="raw_waveform"):
         create_audio_corruption_datasets(
             src,
-            "validation",
             AudioPreset.from_preset("audio_default_16k_waveform"),
             corruption_types="clipping",
             loader_options=_eval_opts(batch_size=2),
@@ -591,7 +609,6 @@ def test_waveform_corruption_uses_each_samples_rate_without_mutating_config(
 
     corrupted = create_audio_corruption_datasets(
         source,
-        None,
         _IdentityAudioSpec(time_dim=8),
         corruption_types=echo_sample_rate_corruption,
         severity=1,
@@ -615,7 +632,6 @@ def test_waveform_corruption_preserves_explicit_sample_rate_override(
 
     corrupted = create_audio_corruption_datasets(
         source,
-        None,
         _IdentityAudioSpec(time_dim=8),
         corruption_types=echo_sample_rate_corruption,
         severity=1,
@@ -633,7 +649,6 @@ def test_waveform_corruption_requires_sample_rate():
     source = _waveform_source(np.ones((1, 8, 1)), sample_rates=None, tag="missing_sr")
     bundle = create_audio_corruption_datasets(
         source,
-        None,
         _IdentityAudioSpec(time_dim=8),
         corruption_types="identity",
         severity=1,
@@ -658,7 +673,6 @@ def test_dataset_low_pass_uses_physical_frequency_axis(sample_rate):
 
     corrupted = create_audio_corruption_datasets(
         source,
-        None,
         _IdentityAudioSpec(time_dim=sample_count),
         corruption_types="low_pass",
         severity=4,
@@ -677,7 +691,6 @@ def test_dataset_packet_gap_uses_44100_hz_duration():
 
     corrupted = create_audio_corruption_datasets(
         source,
-        None,
         _IdentityAudioSpec(time_dim=4410),
         corruption_types="packet_dropout_gaps",
         severity=1,
@@ -700,7 +713,6 @@ def test_spectrogram_corruption_does_not_receive_waveform_sample_rate(
     )
     corrupted = create_audio_corruption_datasets(
         source,
-        None,
         _CountingFrontendSpec(scale=1.0, time_dim=8),
         corruption_types=echo_sample_rate_corruption,
         severity=1,
@@ -735,7 +747,6 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         sidecar = MetadataSidecar(path=sidecar_path)
         default_bundle = create_audio_corruption_datasets(
             source,
-            "validation",
             spec,
             corruption_types=name,
             severity=1,
@@ -745,7 +756,6 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         v1_bundle = create_corruption_datasets(
             "acoustic",
             source,
-            "validation",
             spec,
             corruption_types=name,
             severity=1,
@@ -773,9 +783,9 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         assert reloaded.view_records[(0, view_v1)]["version"] == "1.0.0"
 
         # Spectrogram domain honors corruption_versions too.
+        (tmp_path / "spec_cache").mkdir()
         spec_v1 = create_audio_corruption_datasets(
             source,
-            "validation",
             _CountingFrontendSpec(scale=3.0, time_dim=32),
             corruption_types=name,
             severity=1,
@@ -791,7 +801,6 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         with pytest.raises(ValueError, match=f"{name}@9.9.9"):
             create_audio_corruption_datasets(
                 source,
-                "validation",
                 spec,
                 corruption_types=name,
                 severity=1,
@@ -802,7 +811,6 @@ def test_create_audio_corruption_datasets_versions_and_cross_modal_dispatch(tmp_
         with pytest.raises(TypeError, match="corruption_versions"):
             create_audio_corruption_datasets(
                 source,
-                "validation",
                 spec,
                 corruption_types=name,
                 severity=1,

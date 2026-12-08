@@ -3,10 +3,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
-from justdata.acoustic.device.frontends.log import logmel
-from justdata.acoustic.device.frontends.stft import raw_waveform
-from justdata.acoustic.device.layouts import (
+from xylax.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
+from xylax.acoustic.device.frontends.log import logmel
+from xylax.acoustic.device.frontends.stft import raw_waveform
+from xylax.acoustic.device.layouts import (
     CastAudioDtypeOp,
     ConvertAudioLayoutOp,
     PadOrCropTimeOp,

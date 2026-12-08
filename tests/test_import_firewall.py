@@ -14,21 +14,21 @@ from typing import Any
 import numpy as np
 import pytest
 
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
 from loader_harness import make_synthetic_record_source
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SRC_JUSTDATA_DIR = REPO_ROOT / "src" / "justdata"
-CORE_DIR = SRC_JUSTDATA_DIR / "core"
+SRC_XYLAX_DIR = REPO_ROOT / "src" / "xylax"
+CORE_DIR = SRC_XYLAX_DIR / "core"
 
 BANNED_REPO_IMPORTS = {"tensorflow", "torch", "torchcodec"}
-OPTIONAL_LAZY_TFDS_MODULE = "src/justdata/vision/host/sources/tfds.py"
+OPTIONAL_LAZY_TFDS_MODULES = frozenset({"src/xylax/sources/tfds.py"})
 BANNED_HOST_IMPORTS = {"jax", "jaxlib", "scipy"}
 FORBIDDEN_WORKER_MODULES = (
-    "justdata.jax",
-    "justdata.vision.device",
-    "justdata.acoustic.device",
+    "xylax.jax",
+    "xylax.vision.device",
+    "xylax.acoustic.device",
 )
 
 
@@ -75,10 +75,10 @@ def _iter_imported_modules(tree: ast.AST) -> set[str]:
     return modules
 
 
-def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> None:
+def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_xylax() -> None:
     """Zero tensorflow/torch/torchcodec imports anywhere; tensorflow_datasets only lazily in sources/tfds.py."""
-    py_files = sorted(SRC_JUSTDATA_DIR.rglob("*.py"))
-    assert py_files, "Expected Python modules under src/justdata/"
+    py_files = sorted(SRC_XYLAX_DIR.rglob("*.py"))
+    assert py_files, "Expected Python modules under src/xylax/"
     violations: list[str] = []
     for path in py_files:
         rel = path.relative_to(REPO_ROOT).as_posix()
@@ -90,12 +90,15 @@ def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> No
             violations.append(f"{rel}: {bad}")
         if "tensorflow_datasets" in top_roots:
             violations.append(f"{rel}: top-level tensorflow_datasets import")
-        elif "tensorflow_datasets" in all_roots and rel != OPTIONAL_LAZY_TFDS_MODULE:
+        elif (
+            "tensorflow_datasets" in all_roots and rel not in OPTIONAL_LAZY_TFDS_MODULES
+        ):
             violations.append(
-                f"{rel}: tensorflow_datasets only allowed lazily in {OPTIONAL_LAZY_TFDS_MODULE}"
+                f"{rel}: tensorflow_datasets only allowed lazily in "
+                f"{sorted(OPTIONAL_LAZY_TFDS_MODULES)}"
             )
     assert not violations, (
-        "Forbidden legacy ML framework imports found under src/justdata/:\n"
+        "Forbidden legacy ML framework imports found under src/xylax/:\n"
         + "\n".join(violations)
     )
 
@@ -103,7 +106,7 @@ def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_justdata() -> No
 def test_literal_type_aliases_have_a_single_definition() -> None:
     """Shared ``Literal`` aliases are defined once and imported, so allowed values cannot diverge."""
     definitions: dict[str, list[str]] = {}
-    for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py")):
+    for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in tree.body:
             if not (
@@ -127,7 +130,7 @@ def test_literal_type_aliases_have_a_single_definition() -> None:
 
 def test_ast_recipe_constants_are_declared_once() -> None:
     """AST normalization statistics and preset helpers have one source, so device and spec cannot disagree."""
-    from justdata.acoustic.presets import AST_RECIPE_CONFIGS
+    from xylax.acoustic.presets import AST_RECIPE_CONFIGS
 
     # Negative literals parse as ``-Constant``, so compare magnitudes.
     stats = {
@@ -138,8 +141,8 @@ def test_ast_recipe_constants_are_declared_once() -> None:
     helper_names = {"_AST_TIME_AXIS", "_ast_config_dict", "_resolve_ast_target_length"}
     stat_locations: list[str] = []
     helper_locations: list[str] = []
-    for path in sorted(SRC_JUSTDATA_DIR.rglob("*.py")):
-        rel = path.relative_to(SRC_JUSTDATA_DIR).as_posix()
+    for path in sorted(SRC_XYLAX_DIR.rglob("*.py")):
+        rel = path.relative_to(SRC_XYLAX_DIR).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (
@@ -219,7 +222,7 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
     code uses the alias or ``get_args``."""
     trees = {
         path: ast.parse(path.read_text(encoding="utf-8"))
-        for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py"))
+        for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py"))
     }
     aliases: dict[frozenset[object], list[str]] = {}
     for path, tree in trees.items():
@@ -286,13 +289,13 @@ def test_host_cutpoints_are_declared_once() -> None:
     """The host-only cutpoints are declared once, in ``ResolvedCutpoint`` order
     so ``"host_preprocessed"`` stays the first supported cutpoint; code uses
     ``HOST_CUTPOINTS`` instead of spelling the pair out."""
-    from justdata.core.protocols import HOST_CUTPOINTS
+    from xylax.core.protocols import HOST_CUTPOINTS
 
     assert HOST_CUTPOINTS == ("host_preprocessed", "host_ready")
     expected = frozenset(HOST_CUTPOINTS)
     repeats = [
         f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
-        for path in sorted((REPO_ROOT / "src" / "justdata").rglob("*.py"))
+        for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py"))
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, (ast.Set, ast.Tuple, ast.List))
         and _string_collection_members(node) == expected
@@ -304,147 +307,147 @@ def test_host_cutpoints_are_declared_once() -> None:
     ("module_name", "attr", "source_module", "source_attr"),
     [
         (
-            "justdata.acoustic.device.layouts",
+            "xylax.acoustic.device.layouts",
             "unbatched_shape_for_layout",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "unbatched_shape_for_layout",
         ),
         (
-            "justdata.acoustic.host.adapters",
+            "xylax.acoustic.host.adapters",
             "WAVEFORM",
-            "justdata.acoustic.schema",
+            "xylax.acoustic.schema",
             "WAVEFORM",
         ),
         (
-            "justdata.acoustic.host.adapters",
+            "xylax.acoustic.host.adapters",
             "END_TIME",
-            "justdata.acoustic.schema",
+            "xylax.acoustic.schema",
             "END_TIME",
         ),
         (
-            "justdata.acoustic.host.metadata",
+            "xylax.acoustic.host.metadata",
             "python_value",
-            "justdata.core.metadata",
+            "xylax.core.metadata",
             "python_value",
         ),
         (
-            "justdata.acoustic.host.metadata",
+            "xylax.acoustic.host.metadata",
             "stable_int64_hash",
-            "justdata.core.metadata",
+            "xylax.core.metadata",
             "stable_int64_hash",
         ),
         (
-            "justdata.acoustic.host.metadata",
+            "xylax.acoustic.host.metadata",
             "numeric_metadata",
-            "justdata.core.metadata",
+            "xylax.core.metadata",
             "numeric_metadata",
         ),
         (
-            "justdata.acoustic.host.metadata",
+            "xylax.acoustic.host.metadata",
             "VALID_METADATA_MODES",
-            "justdata.core.metadata",
+            "xylax.core.metadata",
             "VALID_METADATA_MODES",
         ),
         (
-            "justdata.acoustic.host.resampling",
+            "xylax.acoustic.host.resampling",
             "ResampleMethod",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "ResamplerMode",
         ),
         (
-            "justdata.acoustic.device.labels",
+            "xylax.acoustic.device.labels",
             "AudioLabelMode",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "LabelTransformMode",
         ),
         (
-            "justdata.acoustic.host.segment",
+            "xylax.acoustic.host.segment",
             "PadPosition",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "PadPosition",
         ),
         (
-            "justdata.acoustic.host.waveform_augment",
+            "xylax.acoustic.host.waveform_augment",
             "NoiseKind",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "NoiseKind",
         ),
         (
-            "justdata.acoustic.device.normalization",
+            "xylax.acoustic.device.normalization",
             "FeatureNormKind",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "FeatureNormKind",
         ),
         (
-            "justdata.acoustic.device.augment.batch",
+            "xylax.acoustic.device.augment.batch",
             "CutMixAxes",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "CutMixAxes",
         ),
         (
-            "justdata.vision.device.normalize",
+            "xylax.vision.device.normalize",
             "IMAGENET_NORM",
-            "justdata.vision.specs",
+            "xylax.vision.specs",
             "IMAGENET_NORM",
         ),
         (
-            "justdata.vision.specs",
+            "xylax.vision.specs",
             "_MAX_INT16_TARGETS",
-            "justdata.vision.host.semantic_targets",
+            "xylax.vision.host.semantic_targets",
             "_MAX_INT16_TARGETS",
         ),
         (
-            "justdata.jax.mixing",
+            "xylax.jax.mixing",
             "MixingScope",
-            "justdata.core.protocols",
+            "xylax.core.protocols",
             "MixingScope",
         ),
         (
-            "justdata.jax.mixing",
+            "xylax.jax.mixing",
             "LabelMixMode",
-            "justdata.core.protocols",
+            "xylax.core.protocols",
             "LabelMixMode",
         ),
         (
-            "justdata.vision.specs",
+            "xylax.vision.specs",
             "LabelMode",
-            "justdata.core.protocols",
+            "xylax.core.protocols",
             "LabelMixMode",
         ),
         (
-            "justdata.core.cache",
+            "xylax.core.cache",
             "ResolvedCutpoint",
-            "justdata.core.protocols",
+            "xylax.core.protocols",
             "ResolvedCutpoint",
         ),
         (
-            "justdata.core.specs",
+            "xylax.core.specs",
             "MixingScope",
-            "justdata.core.protocols",
+            "xylax.core.protocols",
             "MixingScope",
         ),
         (
-            "justdata.vision.specs",
+            "xylax.vision.specs",
             "PadMode",
-            "justdata.vision.host.geometry",
+            "xylax.vision.host.geometry",
             "PadMode",
         ),
         (
-            "justdata.vision.specs",
+            "xylax.vision.specs",
             "CropType",
-            "justdata.vision.host.geometry",
+            "xylax.vision.host.geometry",
             "CropType",
         ),
         (
-            "justdata.acoustic.host.corruptions.registry",
+            "xylax.acoustic.host.corruptions.registry",
             "CorruptionDomain",
-            "justdata.acoustic.configs",
+            "xylax.acoustic.configs",
             "AudioDomain",
         ),
         (
-            "justdata.vision.minic",
+            "xylax.vision.minic",
             "_LEGACY_MINIC_VERSIONS",
-            "justdata.vision.host.corruptions.registry",
+            "xylax.vision.host.corruptions.registry",
             "_MINIC_VERSIONS",
         ),
     ],
@@ -463,15 +466,21 @@ def test_geometry_pad_mode_codes_cover_pad_mode() -> None:
     """Persisted ``image_pad_mode`` integer codes must cover exactly the ``PadMode`` values."""
     from typing import get_args
 
-    from justdata.vision.host import geometry
+    from xylax.vision.host import geometry
 
     assert set(geometry._PAD_MODE_CODES) == set(get_args(geometry.PadMode))
     assert geometry._PAD_MODE_CODES == {"CONSTANT": 0, "REFLECT": 1, "SYMMETRIC": 2}
 
 
 def test_core_acyclic_from_jax_and_modalities() -> None:
-    """Dependency DAG is strictly acyclic: core never imports jax/modalities; jax never imports modalities."""
-    forbidden_core_prefixes = ("justdata.jax", "justdata.vision", "justdata.acoustic")
+    """Dependency DAG is strictly acyclic: core never imports sources/jax/modalities;
+    sources never import jax/modalities; jax never imports modalities."""
+    forbidden_core_prefixes = (
+        "xylax.jax",
+        "xylax.sources",
+        "xylax.vision",
+        "xylax.acoustic",
+    )
     for path in sorted(CORE_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
         mods = _iter_imported_modules(tree)
@@ -484,13 +493,35 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
             f"{path.relative_to(REPO_ROOT)} violates core acyclicity: {leaked}"
         )
 
-    jax_dir = SRC_JUSTDATA_DIR / "jax"
-    forbidden_jax_prefixes = ("justdata.vision", "justdata.acoustic")
+    sources_dir = SRC_XYLAX_DIR / "sources"
+    forbidden_sources_prefixes = (
+        "xylax.jax",
+        "xylax.vision",
+        "xylax.acoustic",
+    )
+    sources_imports_core = False
+    for path in sorted(sources_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        mods = _iter_imported_modules(tree)
+        if any(m.startswith("xylax.core.") for m in mods):
+            sources_imports_core = True
+        leaked = sorted(
+            m
+            for m in mods
+            if any(m == p or m.startswith(f"{p}.") for p in forbidden_sources_prefixes)
+        )
+        assert not leaked, (
+            f"{path.relative_to(REPO_ROOT)} violates sources acyclicity: {leaked}"
+        )
+    assert sources_imports_core
+
+    jax_dir = SRC_XYLAX_DIR / "jax"
+    forbidden_jax_prefixes = ("xylax.vision", "xylax.acoustic")
     jax_imports_core = False
     for path in sorted(jax_dir.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
         mods = _iter_imported_modules(tree)
-        if any(m == "justdata.core" or m.startswith("justdata.core.") for m in mods):
+        if any(m == "xylax.core" or m.startswith("xylax.core.") for m in mods):
             jax_imports_core = True
         leaked = sorted(
             m
@@ -507,18 +538,19 @@ def test_static_ast_host_firewall() -> None:
     """Host and eager modality modules never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
     host_dirs = [
         CORE_DIR,
-        SRC_JUSTDATA_DIR / "vision" / "host",
-        SRC_JUSTDATA_DIR / "acoustic" / "host",
+        SRC_XYLAX_DIR / "sources",
+        SRC_XYLAX_DIR / "vision" / "host",
+        SRC_XYLAX_DIR / "acoustic" / "host",
     ]
     eager_modality_files = [
-        SRC_JUSTDATA_DIR / "vision" / "specs.py",
-        SRC_JUSTDATA_DIR / "vision" / "presets.py",
-        SRC_JUSTDATA_DIR / "vision" / "datasets.py",
-        SRC_JUSTDATA_DIR / "acoustic" / "configs.py",
-        SRC_JUSTDATA_DIR / "acoustic" / "presets.py",
-        SRC_JUSTDATA_DIR / "acoustic" / "datasets.py",
-        SRC_JUSTDATA_DIR / "acoustic" / "schema.py",
-        SRC_JUSTDATA_DIR / "acoustic" / "evals.py",
+        SRC_XYLAX_DIR / "vision" / "specs.py",
+        SRC_XYLAX_DIR / "vision" / "presets.py",
+        SRC_XYLAX_DIR / "vision" / "datasets.py",
+        SRC_XYLAX_DIR / "acoustic" / "configs.py",
+        SRC_XYLAX_DIR / "acoustic" / "presets.py",
+        SRC_XYLAX_DIR / "acoustic" / "datasets.py",
+        SRC_XYLAX_DIR / "acoustic" / "schema.py",
+        SRC_XYLAX_DIR / "acoustic" / "evals.py",
     ]
 
     paths_to_check: list[Path] = []
@@ -537,31 +569,35 @@ def test_static_ast_host_firewall() -> None:
         if path == CORE_DIR / "engine.py":
             top_roots = _iter_imported_roots(tree, top_level_only=True)
             assert "grain" not in top_roots, (
-                "src/justdata/core/engine.py must keep `import grain` lazy inside functions."
+                "src/xylax/core/engine.py must keep `import grain` lazy inside functions."
             )
         else:
             assert "grain" not in all_roots, (
-                f"{path} must not import grain; only justdata.core.engine may import grain."
+                f"{path} must not import grain; only xylax.core.engine may import grain."
             )
 
 
 @pytest.mark.parametrize(
     "import_stmt",
     [
-        "import justdata; assert justdata.__version__ == '2.0.0'",
-        "from justdata import admit_inventory, open_inventory; assert callable(admit_inventory) and callable(open_inventory)",
+        "import xylax; assert xylax.__version__ == '2.0.0'",
+        "from xylax import admit_inventory, open_inventory; assert callable(admit_inventory) and callable(open_inventory)",
         (
-            "import justdata.core, justdata.core.protocols, justdata.core.specs, "
-            "justdata.core._storage, justdata.core.inventory, justdata.core.cache, "
-            "justdata.core.replay, justdata.core.engine"
+            "import xylax.core, xylax.core.protocols, xylax.core.specs, "
+            "xylax.core._storage, xylax.core.inventory, xylax.core.cache, "
+            "xylax.core.replay, xylax.core.engine"
         ),
-        "import justdata.vision",
-        "import justdata.vision.pipelines",
-        "import justdata.vision.host",
-        "import justdata.vision.host.sources.hf",
-        "import justdata.acoustic",
-        "import justdata.acoustic.host",
-        "import justdata.acoustic.host.sources.hf",
+        "import xylax.sources",
+        (
+            "import xylax.sources.arrow, xylax.sources.hf, xylax.sources.mapping, "
+            "xylax.sources.tabular, xylax.sources.tfds, xylax.sources.uris, "
+            "xylax.sources.wrapping"
+        ),
+        "import xylax.vision",
+        "import xylax.vision.pipelines",
+        "import xylax.vision.host",
+        "import xylax.acoustic",
+        "import xylax.acoustic.host",
     ],
 )
 def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
@@ -573,7 +609,7 @@ def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
         f"{import_stmt}\n"
         "leaked = [\n"
         "    m for m in (\n"
-        "        'jax', 'jaxlib', 'scipy', 'grain', 'justdata.jax',\n"
+        "        'jax', 'jaxlib', 'scipy', 'grain', 'xylax.jax',\n"
         "        'tensorflow', 'torch', 'torchcodec',\n"
         "    ) if m in sys.modules\n"
         "]\n"
@@ -583,19 +619,38 @@ def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_acoustic_import_keeps_host_submodule_lazy() -> None:
-    """Importing justdata.acoustic keeps justdata.acoustic.host lazy until accessed."""
+def test_sources_import_loads_no_backend_and_registers_catalog_uris() -> None:
+    """``xylax.sources`` imports no backend; catalog URI registration is idempotent."""
     code = (
         "import sys\n"
-        "import justdata.acoustic\n"
-        "assert 'justdata.acoustic.host' not in sys.modules\n"
-        "assert 'justdata.acoustic.host.sources' not in sys.modules\n"
-        "assert 'justdata.acoustic.device' not in sys.modules\n"
-        "assert len(justdata.acoustic.DCASE_CLASSES) == 10\n"
-        "host_mod = justdata.acoustic.host\n"
-        "assert 'justdata.acoustic.host' in sys.modules\n"
-        "from justdata.acoustic.host.sources._dcase import DCASE_CLASSES\n"
-        "assert host_mod is not None and DCASE_CLASSES is justdata.acoustic.DCASE_CLASSES\n"
+        "import xylax.sources\n"
+        "from xylax.sources.uris import register_builtin_uri_loaders\n"
+        "from xylax.core.sources import list_source_prefixes\n"
+        "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
+        "register_builtin_uri_loaders()\n"
+        "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
+        "leaked = [m for m in ('pyarrow', 'datasets', 'tensorflow_datasets', 'grain', "
+        "'jax', 'scipy', 'PIL', 'cv2', 'soundfile', 'soxr', 'av', 'torch', 'tensorflow', "
+        "'xylax.vision', 'xylax.acoustic', 'xylax.jax') if m in sys.modules]\n"
+        "assert not leaked, f'Leaked modules: {leaked}'\n"
+    )
+    proc = _run_python_subprocess(code)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_acoustic_import_keeps_host_submodule_lazy() -> None:
+    """Importing xylax.acoustic keeps xylax.acoustic.host lazy until accessed."""
+    code = (
+        "import sys\n"
+        "import xylax.acoustic\n"
+        "assert 'xylax.acoustic.host' not in sys.modules\n"
+        "assert 'xylax.acoustic.host.sources' not in sys.modules\n"
+        "assert 'xylax.acoustic.device' not in sys.modules\n"
+        "assert len(xylax.acoustic.DCASE_CLASSES) == 10\n"
+        "host_mod = xylax.acoustic.host\n"
+        "assert 'xylax.acoustic.host' in sys.modules\n"
+        "from xylax.acoustic.host.sources._dcase import DCASE_CLASSES\n"
+        "assert host_mod is not None and DCASE_CLASSES is xylax.acoustic.DCASE_CLASSES\n"
         "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'grain') if m in sys.modules]\n"
         "assert not leaked, f'Leaked modules: {leaked}'\n"
     )
@@ -606,11 +661,12 @@ def test_acoustic_import_keeps_host_submodule_lazy() -> None:
 def test_top_level_lazy_exports_resolve_cleanly() -> None:
     """Top-level PEP 562 lazy exports expose all v2 entrypoints."""
     code = (
-        "import justdata\n"
+        "import xylax\n"
         "for name in ('admit_inventory', 'open_inventory', 'load', 'load_inventory', "
         "'load_replay_epoch', 'compute_feature_stats', 'PipelineBundle', 'ReplayEpoch', "
-        "'create_corruption_datasets'):\n"
-        "    assert getattr(justdata, name) is not None, name\n"
+        "'create_corruption_datasets', 'sources'):\n"
+        "    assert getattr(xylax, name) is not None, name\n"
+        "assert callable(xylax.sources.from_folder)\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -674,7 +730,7 @@ def test_worker_isolation_check_observes_without_initializing_jax_backends() -> 
     result = _run_python_subprocess(
         "import jax.extend.backend\n"
         "from jax._src import xla_bridge\n"
-        "from justdata.core.engine import assert_worker_isolation\n"
+        "from xylax.core.engine import assert_worker_isolation\n"
         "assert_worker_isolation()\n"
         "assert not xla_bridge.backends_are_initialized(), 'check initialized backends'\n"
     )
@@ -712,7 +768,7 @@ def test_worker_firewall_audit_reads_backend_cache_after_grain_import() -> None:
 
 def test_spawned_grain_workers_isolate_device_packages_and_gpu_backends() -> None:
     """Spawned Grain workers forbid device packages and never initialize GPU/TPU backends."""
-    from justdata.core.engine import build_host_iterator
+    from xylax.core.engine import build_host_iterator
 
     source = make_synthetic_record_source(num_examples=8, feature_shape=(4, 4))
     schema = BatchSchema(

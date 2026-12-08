@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata
-from justdata.core.cache import CachePolicy
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.cache import CachePolicy
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -17,7 +18,7 @@ def main() -> None:
     parser.add_argument(
         "--cache-dir",
         type=Path,
-        default=Path("/tmp/justdata-cache/cifar10-train"),
+        default=Path("/tmp/xylax-cache/cifar10-train"),
         help="Directory for the stage-typed Arrow IPC host cache.",
     )
     parser.add_argument("--batch-size", type=int, default=128)
@@ -34,9 +35,10 @@ def main() -> None:
         max_bytes=512 * 1024**2,
         max_examples=60_000,
     )
-    bundle = justdata.load(
-        "hf:cifar10?image_column=img",
-        "train",
+    # The Hub CIFAR-10 stores images under "img"; project it onto the canonical "image" key.
+    cifar10 = from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"})
+    bundle = xylax.load(
+        cifar10,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,

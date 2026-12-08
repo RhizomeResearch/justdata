@@ -1,4 +1,4 @@
-"""Tests for justdata.core.engine resource isolation, SHM caps, RNG parity, and sidecars."""
+"""Tests for xylax.core.engine resource isolation, SHM caps, RNG parity, and sidecars."""
 
 from __future__ import annotations
 
@@ -10,20 +10,21 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore, write_arrow_store
-from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache
-from justdata.core.engine import (
+from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore, write_arrow_store
+from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache
+from xylax.core.engine import (
     SHM_MIN_NBYTES,
     ConcatRecordSource,
     HostWorkerError,
     IndexedRecordSource,
+    assert_worker_isolation,
     build_host_iterator,
     check_dev_shm_preflight,
     compute_epoch_cardinality,
@@ -31,9 +32,20 @@ from justdata.core.engine import (
     estimate_shm_batch_bytes,
     iter_canonical_records,
     make_host_rng,
+    preflight_worker_source,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+from xylax.core.executed_config import canonical_config_sha256
+from xylax.core.protocols import (
+    ArraySpec,
+    BatchSchema,
+    RecordSource,
+    SourceProvenance,
+    describe_source_tree,
+    get_source_provenance,
+    release_source_handles,
+    walk_record_sources,
+)
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
 
 
 class _DummyDeviceTransform:
@@ -153,9 +165,9 @@ class _WorkerProbeTransform:
         leaked_device = any(
             mod in sys.modules
             for mod in (
-                "justdata.jax",
-                "justdata.vision.device",
-                "justdata.acoustic.device",
+                "xylax.jax",
+                "xylax.vision.device",
+                "xylax.acoustic.device",
             )
         )
 
@@ -257,10 +269,10 @@ def _list_psm_entries_of_size(nbytes: int) -> set[str]:
 
 
 def test_engine_lazy_grain_import_firewall() -> None:
-    """Importing justdata.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
+    """Importing xylax.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
     code = (
         "import sys; "
-        "import justdata.core.engine as eng; "
+        "import xylax.core.engine as eng; "
         "banned = [m for m in ('grain', 'jax', 'jaxlib', 'scipy', 'tensorflow') if m in sys.modules]; "
         "assert not banned, f'Banned modules imported on engine import: {banned}'; "
         "assert eng.compute_epoch_cardinality(10, global_batch_size=4, drop_remainder=False) == 3; "
@@ -358,9 +370,9 @@ def test_linux_dev_shm_preflight_fails_fast() -> None:
     assert est == 8 * 64 * 64 * 4 * 4  # Small leaves excluded from SHM estimate!
 
     tiny_stat = SimpleNamespace(f_bavail=1, f_frsize=4096)  # 4 KiB available
-    with patch("justdata.core.engine.sys.platform", "linux"):
-        with patch("justdata.core.engine.os.path.exists", return_value=True):
-            with patch("justdata.core.engine.os.statvfs", return_value=tiny_stat):
+    with patch("xylax.core.engine.sys.platform", "linux"):
+        with patch("xylax.core.engine.os.path.exists", return_value=True):
+            with patch("xylax.core.engine.os.statvfs", return_value=tiny_stat):
                 with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
                     check_dev_shm_preflight(
                         num_workers=4,
@@ -567,16 +579,16 @@ def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
             }
             for i in range(32)
         ],
-        schema=CACHE_SCHEMA_V2,
+        schema=CACHE_SCHEMA,
         fingerprint="fp_sub_src",
     )
     sub_cache_dir = tmp_path / "sub_quota_cache"
     code = (
         "from pathlib import Path\n"
-        "from justdata.core._storage import CACHE_SCHEMA_V2, ArrowRecordStore\n"
-        "from justdata.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
-        "from justdata.core.protocols import ArraySpec, BatchSchema\n"
-        "from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
+        "from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore\n"
+        "from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
+        "from xylax.core.protocols import ArraySpec, BatchSchema\n"
+        "from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
         "class _Dev:\n"
         "    is_stochastic = False\n"
         "    def __call__(self, b, k=None):\n"
@@ -588,7 +600,7 @@ def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
         "plan = PipelinePlan(host=HostStage(), device=_Dev(), host_schema=schema, device_schema=schema)\n"
         f"policy = CachePolicy(Path({os.fspath(sub_cache_dir)!r}), cutpoint='host_preprocessed', max_bytes=1, max_examples=32)\n"
         "opts = LoaderOptions(global_batch_size=2, mode='eval', num_workers=2, per_worker_buffer_size=2, intra_op_threads=1)\n"
-        f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA_V2, mmap=True) as src:\n"
+        f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA, mmap=True) as src:\n"
         "    try:\n"
         "        materialize_host_cache(src, plan, policy, resolved_cutpoint='host_preprocessed', fingerprint='fp_sub_quota', loader_options=opts, topology=TopologySpec())\n"
         "    except CacheError as exc:\n"
@@ -820,7 +832,7 @@ def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) 
         for i in range(12)
     ]
     write_arrow_store(
-        store_dir, samples, schema=CACHE_SCHEMA_V2, fingerprint="fp_engine_mmap"
+        store_dir, samples, schema=CACHE_SCHEMA, fingerprint="fp_engine_mmap"
     )
     with ArrowRecordStore.open(store_dir, mmap=True, verify_sha256=True) as store:
         # Touch row 0 in main process so parent has live open mmap handles before spawning workers!
@@ -856,7 +868,7 @@ def test_sidecar_buffered_flush_exception_non_flush_and_multihost_rejection(
     tmp_path: Path,
 ) -> None:
     """Verify buffered main-process sidecar flush, exception non-flush, and process_count>1 error."""
-    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+    from xylax.core.metadata import MetadataSidecar, stable_int64_hash
 
     source = _InMemorySource(6)
     plan = _make_plan(
@@ -1009,7 +1021,7 @@ def test_concat_indexed_canonical_trace_and_error_attribution() -> None:
         none_batches = list(it_none)
     assert len(none_batches) == 2
     assert all("metadata" not in b for b in none_batches)
-    assert spans == ["justdata.host.next", "justdata.host.next", "justdata.host.next"]
+    assert spans == ["xylax.host.next", "xylax.host.next", "xylax.host.next"]
 
     # Structured HostWorkerError attribution across spawned worker
     bad_source = ConcatRecordSource(
@@ -1128,9 +1140,9 @@ def test_iter_canonical_records_and_host_cache_enforce_dev_shm_preflight(
         )
 
     with (
-        patch("justdata.core.engine.sys.platform", "linux"),
-        patch("justdata.core.engine.os.path.exists", return_value=True),
-        patch("justdata.core.engine.os.statvfs", return_value=tiny_stat),
+        patch("xylax.core.engine.sys.platform", "linux"),
+        patch("xylax.core.engine.os.path.exists", return_value=True),
+        patch("xylax.core.engine.os.statvfs", return_value=tiny_stat),
     ):
         # 1. Auto-estimated from sample 0 raw large leaf (fails before spawning workers).
         with pytest.raises(RuntimeError, match=r"/dev/shm.*--shm-size"):
@@ -1192,7 +1204,7 @@ def test_iter_canonical_records_and_host_cache_enforce_dev_shm_preflight(
 
 def test_numeric_only_and_empty_view_descriptors_align_with_sidecar() -> None:
     """build_host_iterator and MetadataSidecar compute identical view_id for numeric-only/empty views."""
-    from justdata.core.metadata import MetadataSidecar, stable_int64_hash
+    from xylax.core.metadata import MetadataSidecar, stable_int64_hash
 
     source = _InMemorySource(4)
     opts = LoaderOptions(
@@ -1287,7 +1299,7 @@ def test_record_metadata_view_id_is_rejected(
     view_id_from: int, num_workers: int, with_sidecar: bool
 ) -> None:
     """view_id is derived from the plan only; a record-level view_id raises ValueError."""
-    from justdata.core.metadata import MetadataSidecar
+    from xylax.core.metadata import MetadataSidecar
 
     opts = LoaderOptions(
         global_batch_size=4,
@@ -1333,3 +1345,271 @@ def test_record_metadata_lookup_failure_propagates_from_build_host_iterator() ->
             loader_options=opts,
             topology=TopologySpec(),
         )
+
+
+class _ForeignFrameworkDataset:
+    """Stands in for a third-party framework object that workers must never import."""
+
+
+_ForeignFrameworkDataset.__module__ = "torch.utils.data"
+
+
+class _HoldingSource(_InMemorySource):
+    """In-memory source holding an arbitrary attribute and counting record reads."""
+
+    def __init__(self, n: int, held: Any) -> None:
+        super().__init__(n)
+        self.held = held
+        self.reads = 0
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        self.reads += 1
+        return super().__getitem__(index)
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        self.reads += 1
+        return super().get_record_metadata(index)
+
+
+class _LeakyImportSource(_InMemorySource):
+    """Registers a banned module while reading a record, like a lazy framework import."""
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        sys.modules.setdefault("tensorflow", ModuleType("tensorflow"))
+        return super().__getitem__(index)
+
+
+class _ProvenanceLeaf(_InMemorySource):
+    def __init__(
+        self,
+        n: int,
+        provenance: SourceProvenance,
+        *,
+        keys: frozenset[str] | None = None,
+    ) -> None:
+        super().__init__(n)
+        self._provenance = provenance
+        self._keys = keys
+        self.released = 0
+
+    def provenance(self) -> SourceProvenance:
+        return self._provenance
+
+    def source_digest(self) -> str | None:  # type: ignore[override]
+        return self._provenance.digest
+
+    def record_keys(self) -> frozenset[str] | None:
+        return self._keys
+
+    def release_handles(self) -> None:
+        self.released += 1
+
+
+def test_worker_preflight_rejects_banned_modules_and_unpicklable_sources() -> None:
+    """Banned framework references fail with RuntimeError, closures with TypeError."""
+    banned = _HoldingSource(4, _ForeignFrameworkDataset())
+    with pytest.raises(RuntimeError, match="torch.utils.data"):
+        preflight_worker_source(banned, 2)
+    with pytest.raises(RuntimeError, match="torch.utils.data"):
+        preflight_worker_source(ConcatRecordSource([_InMemorySource(2), banned]), 2)
+
+    closure = _HoldingSource(4, lambda value: value)
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        preflight_worker_source(closure, 2)
+
+    preflight_worker_source(closure, 0)
+    preflight_worker_source(_InMemorySource(4), 2)
+    assert banned.reads == closure.reads == 0
+
+
+def test_worker_preflight_warns_on_spawn_copies_counting_shared_buffers_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Out-of-band buffers are sized once per object and scaled by num_workers."""
+    from loguru import logger
+
+    import xylax.core.engine as engine
+
+    payload = np.zeros(1 << 20, dtype=np.uint8)
+    source = _HoldingSource(2, (payload, payload))
+    monkeypatch.setattr(engine, "_WORKER_SPAWN_RAM_WARN_BYTES", 3 << 20)
+    monkeypatch.setattr(engine, "_available_ram_bytes", lambda: None)
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        preflight_worker_source(source, 2)
+        assert messages == []
+        preflight_worker_source(source, 4)
+        assert len(messages) == 1 and "num_workers=4" in messages[0]
+
+        monkeypatch.setattr(engine, "_available_ram_bytes", lambda: 4 << 20)
+        preflight_worker_source(source, 2)
+        assert len(messages) == 2
+    finally:
+        logger.remove(handler)
+
+
+def test_build_host_iterator_preflights_worker_sources_before_reading_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker preflight runs before any main-process read and can be skipped."""
+    import xylax.core.engine as engine
+
+    opts = LoaderOptions(global_batch_size=2, num_workers=2, mode="eval")
+    banned = _HoldingSource(4, _ForeignFrameworkDataset())
+    with pytest.raises(RuntimeError, match="torch.utils.data"):
+        build_host_iterator(
+            banned, _make_plan(2), loader_options=opts, topology=TopologySpec()
+        )
+    assert banned.reads == 0
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        engine,
+        "preflight_worker_source",
+        lambda source, num_workers: calls.append(num_workers),
+    )
+    for skip in (False, True):
+        build_host_iterator(
+            _InMemorySource(4),
+            _make_plan(2),
+            loader_options=opts,
+            topology=TopologySpec(),
+            skip_worker_preflight=skip,
+        ).close()
+    assert calls == [2]
+
+
+@pytest.mark.parametrize("module_name", ["torch", "tensorflow", "torchcodec"])
+def test_assert_worker_isolation_rejects_framework_modules(
+    module_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, module_name, ModuleType(module_name))
+    with pytest.raises(RuntimeError, match=module_name):
+        assert_worker_isolation()
+
+
+def test_worker_record_reads_fail_closed_when_a_banned_module_appears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A banned import during a worker read aborts outside HostWorkerError wrapping."""
+    import xylax.core.engine as engine
+
+    monkeypatch.setattr(engine, "_IN_GRAIN_WORKER", True)
+    assert "tensorflow" not in sys.modules
+    try:
+        with pytest.raises(RuntimeError, match="tensorflow") as err:
+            next(iter_canonical_records(_LeakyImportSource(2), ()))
+        assert not isinstance(err.value, HostWorkerError)
+    finally:
+        sys.modules.pop("tensorflow", None)
+
+
+def test_worker_record_reads_fail_closed_on_non_cpu_jax_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-record worker checks also catch a GPU backend initialized by a read."""
+    import types
+
+    import xylax.core.engine as engine
+
+    monkeypatch.setattr(engine, "_IN_GRAIN_WORKER", True)
+    # Earlier tests may have imported banned packages in this process; check backends only.
+    monkeypatch.setattr(engine, "_BANNED_WORKER_MODULES", ())
+    monkeypatch.setitem(
+        sys.modules,
+        "jax._src.xla_bridge",
+        types.SimpleNamespace(_backends={"cpu": object(), "gpu": object()}),
+    )
+    with pytest.raises(RuntimeError, match="Non-CPU JAX XLA backends") as err:
+        next(iter_canonical_records(_InMemorySource(2), ()))
+    assert not isinstance(err.value, HostWorkerError)
+
+
+def test_combinator_provenance_traversal_description_and_handle_release() -> None:
+    """Combinators compose provenance monotonically and expose one canonical graph."""
+    verified = _InMemorySource(2, prefix="a")
+    other = _InMemorySource(3, prefix="b")
+    fingerprinted = _ProvenanceLeaf(
+        2, SourceProvenance("user_fingerprint", "fp"), keys=frozenset({"x"})
+    )
+    unverified = _ProvenanceLeaf(
+        3, SourceProvenance("unverified", None), keys=frozenset({"x"})
+    )
+
+    concat = ConcatRecordSource([verified, other], split_names=["s1", "s2"])
+    expected_digest = canonical_config_sha256(
+        {
+            "kind": "concat",
+            "sources": [
+                {"digest": verified.source_digest(), "length": 2, "split": "s1"},
+                {"digest": other.source_digest(), "length": 3, "split": "s2"},
+            ],
+        }
+    )
+    assert get_source_provenance(concat) == SourceProvenance(
+        "verified", expected_digest
+    )
+    assert get_source_provenance(ConcatRecordSource([])) == SourceProvenance(
+        "verified", canonical_config_sha256({"kind": "concat", "sources": []})
+    )
+
+    mixed = ConcatRecordSource([verified, fingerprinted])
+    assert get_source_provenance(mixed).mode == "user_fingerprint"
+    assert isinstance(mixed.source_digest(), str)
+    worst = ConcatRecordSource([mixed, unverified])
+    assert get_source_provenance(worst) == SourceProvenance("unverified", None)
+    assert worst.source_digest() is None
+
+    picked = IndexedRecordSource(fingerprinted, np.array([1]), pre_filter_digest="f")
+    assert get_source_provenance(picked).mode == "user_fingerprint"
+    assert IndexedRecordSource(
+        unverified, np.array([0]), pre_filter_digest="f"
+    ).provenance() == SourceProvenance("unverified", None)
+
+    assert ConcatRecordSource([fingerprinted, unverified]).record_keys() == {"x"}
+    assert ConcatRecordSource([fingerprinted, verified]).record_keys() is None
+    assert picked.record_keys() == {"x"}
+
+    indexed = IndexedRecordSource(worst, np.array([0, 4]), pre_filter_digest="f")
+    root = ConcatRecordSource([indexed, fingerprinted])
+    assert list(walk_record_sources(root)) == [
+        root,
+        indexed,
+        worst,
+        mixed,
+        verified,
+        fingerprinted,
+        unverified,
+    ]
+    release_source_handles(root)
+    assert (fingerprinted.released, unverified.released) == (1, 1)
+
+    tree = describe_source_tree(indexed)
+    assert tree["kind"] == "indexed" and tree["provenance"] == "unverified"
+    assert [child["kind"] for child in tree["children"][0]["children"]] == [
+        "concat",
+        "_ProvenanceLeaf",
+    ]
+    assert tree["children"][0]["children"][0]["children"][0] == {
+        "kind": "_InMemorySource",
+        "num_examples": 2,
+        "provenance": "verified",
+    }
+
+
+def test_source_provenance_rejects_inconsistent_digests() -> None:
+    class _EmptyDigestSource(_InMemorySource):
+        def source_digest(self) -> str:
+            return ""
+
+    with pytest.raises(ValueError, match="non-empty string or None"):
+        get_source_provenance(_EmptyDigestSource(1))
+    for mode, digest in (
+        ("verified", None),
+        ("user_fingerprint", ""),
+        ("unverified", "abc"),
+        ("trusted", "abc"),
+    ):
+        with pytest.raises(ValueError):
+            SourceProvenance(mode, digest)  # type: ignore[arg-type]

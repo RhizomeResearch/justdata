@@ -15,8 +15,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata import open_inventory
-from justdata.core.metadata import MetadataSidecar
+from xylax import open_inventory
+from xylax.core.metadata import MetadataSidecar
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "vision"
 INVENTORY_EXAMPLE = EXAMPLES / "lars_local_inventory.py"
@@ -299,7 +299,15 @@ def test_plot_shows_five_paired_views_for_each_preset(tmp_path):
     image = matplotlib.image.imread(output)
     assert image.shape[0] > 1000
     assert image.shape[1] > 1000
-    assert len(np.unique(image.reshape(-1, image.shape[-1]), axis=0)) > 10
+    # Count distinct RGBA colors via packed 8-bit channels; row-wise unique is very slow.
+    channels = np.rint(image * 255.0).astype(np.uint32)
+    packed = (
+        (channels[..., 0] << 24)
+        | (channels[..., 1] << 16)
+        | (channels[..., 2] << 8)
+        | channels[..., 3]
+    )
+    assert len(np.unique(packed)) > 10
 
 
 def test_panoptic_plot_distinguishes_same_class_instances_without_black_edges():
@@ -402,9 +410,9 @@ def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
 
 
 def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
-    from justdata.core.specs import LoaderOptions, TopologySpec
-    import justdata.vision as jv
-    from justdata.vision.specs import VisionSegmentationSpec
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    import xylax.vision as jv
+    from xylax.vision.specs import VisionSegmentationSpec
 
     images, annotations = _archives(tmp_path / "bucket-archives")
     output = tmp_path / "bucket-admitted"
@@ -421,7 +429,6 @@ def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
     )
     bundles = jv.load_bucketed_eval(
         admitted,
-        None,
         spec,
         loader_options=LoaderOptions(global_batch_size=1, mode="eval", num_workers=0),
         buckets=[(16, 32), (32, 16)],

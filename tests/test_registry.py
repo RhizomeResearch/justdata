@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from justdata.core.registry import (
+from xylax.core.registry import (
     DATASET_REGISTRY,
     PRESET_REGISTRY,
     VISION_CORRUPTION_REGISTRY,
@@ -20,8 +20,8 @@ from justdata.core.registry import (
     get_corruption_registry,
     qualified_name,
 )
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import (
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import (
     VisionClassificationSpec,
     VisionSegmentationSpec,
 )
@@ -33,7 +33,6 @@ BUILTIN_VISION_DATASETS = (
     "imagenette",
     "stanford_dogs",
     "kitti_road",
-    "zenodo:",
     "wilds:camelyon17",
     "wilds:fmow",
     "wilds:iwildcam",
@@ -141,7 +140,7 @@ class TestV2VisionRegistriesAndLazyExports:
             VisionClassificationSpec.from_preset("segmentation_a2")
 
     def test_corruption_registry_lookup(self) -> None:
-        import justdata.vision.host.corruptions  # noqa: F401
+        import xylax.vision.host.corruptions  # noqa: F401
 
         assert get_corruption_registry("vision") is VISION_CORRUPTION_REGISTRY
         assert VISION_CORRUPTION_REGISTRY.has("gaussian_noise@2.0.0")
@@ -156,14 +155,14 @@ class TestV2VisionRegistriesAndLazyExports:
                 "-c",
                 (
                     "import sys\n"
-                    "import justdata.vision as jv\n"
+                    "import xylax.vision as jv\n"
                     "assert 'VisionSegmentationSpec' in jv.__all__\n"
                     "assert 'VisionPanopticSpec' in jv.__all__\n"
                     "assert 'load_bucketed_eval' in jv.__all__\n"
                     "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'tensorflow', 'grain', "
-                    "'justdata.jax', 'justdata.vision.device', 'justdata.vision.eval_buckets') "
+                    "'xylax.jax', 'xylax.vision.device', 'xylax.vision.eval_buckets') "
                     "if m in sys.modules]\n"
-                    "assert not leaked, f'Leaked modules on import justdata.vision: {leaked}'\n"
+                    "assert not leaked, f'Leaked modules on import xylax.vision: {leaked}'\n"
                     "assert callable(jv.load_bucketed_eval)\n"
                 ),
             ],

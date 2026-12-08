@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 import matplotlib.pyplot as plt
 import numpy as np
 
-import justdata
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 if TYPE_CHECKING:
-    from justdata import PipelineBundle
+    from xylax import PipelineBundle
 
 DATASET = "zenodo:8027520?file=imagenet16.zip"
 NUM_CLASSES = 16
@@ -85,10 +85,10 @@ def main() -> None:
     spec = VisionClassificationSpec.from_preset("zenodo").replace(
         num_classes=NUM_CLASSES
     )
-    train_bundle = justdata.load(
+    train_bundle = xylax.load(
         DATASET,
-        "train",
         spec,
+        split="train",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",
@@ -97,10 +97,10 @@ def main() -> None:
             metadata_mode="numeric_only",
         ),
     )
-    val_bundle = justdata.load(
+    val_bundle = xylax.load(
         DATASET,
-        "val",
         spec,
+        split="val",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="eval",

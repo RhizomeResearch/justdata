@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gc
 import json
 import os
@@ -21,13 +21,20 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from justdata.core.cache import CacheError, CachePolicy
-from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import admit_inventory
-from justdata.core.metadata import MetadataSidecar
-from justdata.core.replay import ReplayError, count_real_examples
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax import (
+from loader_harness import (
+    CountingRecordSource,
+    SyntheticV2Spec,
+    make_synthetic_inventory_source,
+    make_synthetic_record_source,
+)
+from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.core.cache import CacheError, CachePolicy
+from xylax.core.filters import filter_by_metadata
+from xylax.core.inventory import admit_inventory
+from xylax.core.metadata import MetadataSidecar
+from xylax.core.replay import ReplayError, count_real_examples
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax import (
     DeviceBatchIterator,
     DevicePrefetcher,
     DeviceStage,
@@ -46,15 +53,8 @@ from justdata.jax import (
     smooth_labels,
     topology_from_jax,
 )
-from justdata.jax.etl import materialize_device_cache
-from justdata.jax.topology import make_single_device_sharding
-from loader_harness import (
-    CountingRecordSource,
-    SyntheticV2Spec,
-    make_synthetic_inventory_source,
-    make_synthetic_record_source,
-)
-from sharding_harness import assert_zero_collectives, require_4_devices
+from xylax.jax.etl import materialize_device_cache
+from xylax.jax.topology import make_single_device_sharding
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,7 +134,7 @@ def test_topology_from_jax_rejects_non_contiguous_and_uneven_hosts(
     monkeypatch.setattr(jax, "process_index", lambda: 0)
     monkeypatch.setattr(jax, "process_count", lambda: 2)
     monkeypatch.setattr(jax, "local_device_count", lambda: 2)
-    monkeypatch.setattr("justdata.jax.topology.Mesh", _FakeMesh)
+    monkeypatch.setattr("xylax.jax.topology.Mesh", _FakeMesh)
 
     # Non-contiguous host coordinates: process 0 owns [0, 2], process 1 owns [1, 3]
     non_contig = _FakeMesh(
@@ -173,7 +173,7 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
     options = LoaderOptions(
         global_batch_size=8, mode="train", num_workers=0, drop_remainder=False
     )
-    bundle = load(source, None, spec, loader_options=options, topology=topo_1d)
+    bundle = load(source, spec, loader_options=options, topology=topo_1d)
     with bundle.iter_device(prefetch=1) as dev_iter:
         batch = next(dev_iter)
         assert isinstance(batch["features"].sharding, NamedSharding)
@@ -201,7 +201,7 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
     assert topo_2d.local_batch_size(8) == 4
 
     sharding_2d = NamedSharding(mesh_2d, P("dp"))
-    bundle_2d = load(source, None, spec, loader_options=options, topology=topo_2d)
+    bundle_2d = load(source, spec, loader_options=options, topology=topo_2d)
     with bundle_2d.iter_ready(sharding=sharding_2d, prefetch=1) as ready_iter:
         batch_2d = next(ready_iter)
         assert batch_2d["features"].shape == (8, 4, 4)
@@ -371,7 +371,7 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
 
 def test_r1_invariance_and_r3_transposed_placement_and_tail_padding_across_d() -> None:
     """Verify R==1 exact row order, R==3 distinct-shard repeat placement, and sentinel tail padding across D=1,2,4,8."""
-    from justdata.core.engine import build_host_iterator
+    from xylax.core.engine import build_host_iterator
 
     source = make_synthetic_record_source(num_examples=19, feature_shape=(2, 2))
     gbs = 8
@@ -585,7 +585,7 @@ def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
     prefetch: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``prefetch=N`` bounds H2D-staged batches awaiting the consumer to N."""
-    import justdata.jax.prefetch as prefetch_mod
+    import xylax.jax.prefetch as prefetch_mod
 
     transfers = 0
     lock = threading.Lock()
@@ -671,7 +671,7 @@ def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
         global_batch_size=4, mode="train", num_workers=0, drop_remainder=False
     )
     train_bundle = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
+        source, spec, loader_options=train_opts, topology=TopologySpec()
     )
     assert train_bundle.device_transform.is_stochastic
     with train_bundle.iter_device(prefetch=0) as dev_it:
@@ -689,9 +689,7 @@ def test_device_stage_prng_keys_and_compute_feature_stats() -> None:
         compute_feature_stats(train_bundle, feature_key="features", axes=("time",))
 
     eval_opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-    eval_bundle = load(
-        source, None, spec, loader_options=eval_opts, topology=TopologySpec()
-    )
+    eval_bundle = load(source, spec, loader_options=eval_opts, topology=TopologySpec())
 
     stats_all = compute_feature_stats(
         eval_bundle,
@@ -802,11 +800,11 @@ sys.path.insert(0, {os.fspath(REPO_ROOT / "tests")!r})
 import jax
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
-from justdata.core.specs import LoaderOptions
-from justdata.jax import load, topology_from_jax
+from xylax.core.specs import LoaderOptions
+from xylax.jax import load, topology_from_jax
 from loader_harness import SyntheticV2Spec, make_synthetic_record_source
 
-pid = int(os.environ["JUSTDATA_TEST_PID"])
+pid = int(os.environ["XYLAX_TEST_PID"])
 jax.distributed.initialize(
     coordinator_address="127.0.0.1:{port}",
     num_processes=2,
@@ -831,7 +829,7 @@ try:
         num_workers=0,
         drop_remainder=False,
     )
-    bundle = load(source, None, spec, loader_options=options, topology=topo)
+    bundle = load(source, spec, loader_options=options, topology=topo)
     assert bundle.cardinality == 2
 
     # Multi-host sharding=None must raise ValueError
@@ -866,8 +864,16 @@ finally:
     for pid in (0, 1):
         env = dict(os.environ)
         env["JAX_PLATFORMS"] = "cpu"
-        env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=2"
-        env["JUSTDATA_TEST_PID"] = str(pid)
+        # Keep inherited compile flags (tests/conftest.py); override the device count.
+        inherited = [
+            flag
+            for flag in os.environ.get("XLA_FLAGS", "").split()
+            if not flag.startswith("--xla_force_host_platform_device_count")
+        ]
+        env["XLA_FLAGS"] = " ".join(
+            [*inherited, "--xla_force_host_platform_device_count=2"]
+        )
+        env["XYLAX_TEST_PID"] = str(pid)
         procs.append(
             subprocess.Popen(
                 [sys.executable, "-c", worker_code],
@@ -915,7 +921,7 @@ finally:
 def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
     tmp_path: Path,
 ) -> None:
-    """device_frontend CachePolicy builds an Arrow IPC v2 cache and survives downstream spec changes."""
+    """device_frontend CachePolicy builds an Arrow IPC cache and survives downstream spec changes."""
     source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
     spec = SyntheticV2Spec(
         feature_shape=(3, 4),
@@ -931,10 +937,9 @@ def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
         max_examples=100,
     )
     opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-    b1 = load(source, None, spec, loader_options=opts, topology=topo, cache=policy)
+    b1 = load(source, spec, loader_options=opts, topology=topo, cache=policy)
     b2 = load(
         source,
-        None,
         spec.replace(enable_mix=True),
         loader_options=opts,
         topology=topo,
@@ -963,9 +968,7 @@ def test_load_metadata_mode_full_rejected_on_device_and_ready_iterators() -> Non
     full_opts = LoaderOptions(
         global_batch_size=4, mode="eval", num_workers=0, metadata_mode="full"
     )
-    full_bundle = load(
-        source, None, spec, loader_options=full_opts, topology=TopologySpec()
-    )
+    full_bundle = load(source, spec, loader_options=full_opts, topology=TopologySpec())
     with full_bundle.iter_host() as host_it:
         host_batch = next(host_it)
         assert "metadata" in host_batch
@@ -991,7 +994,6 @@ def test_load_stochastic_freeze_cache_binds_to_epoch_zero(tmp_path: Path) -> Non
     )
     frozen_bundle = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=TopologySpec(),
@@ -1028,7 +1030,6 @@ def test_load_rejects_prefilter_on_admitted_inventory_and_load_inventory_succeed
         with pytest.raises(ValueError, match="pre_filter"):
             load(
                 admitted,
-                None,
                 spec,
                 loader_options=opts,
                 topology=topo,
@@ -1053,7 +1054,6 @@ def test_load_mutable_sidecar_updates_on_iter_device(tmp_path: Path) -> None:
     sidecar = MetadataSidecar(path=sidecar_path, policy="create")
     sc_bundle = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -1089,7 +1089,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     with pytest.raises(ReplayError) as exc_freeze:
         load_replay_epoch(
             source,
-            None,
             stoch_spec,
             loader_options=train_opts,
             epoch=0,
@@ -1103,7 +1102,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     with pytest.raises(ReplayError) as exc_sc:
         load_replay_epoch(
             source,
-            None,
             spec,
             loader_options=train_opts,
             epoch=0,
@@ -1118,7 +1116,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     )
     ep = load_replay_epoch(
         source,
-        None,
         replay_spec,
         loader_options=train_opts,
         epoch=2,
@@ -1136,7 +1133,6 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     saved_state = ep.state.with_next_batch(1)
     resumed = load_replay_epoch(
         source,
-        None,
         replay_spec,
         loader_options=train_opts,
         epoch=2,
@@ -1180,7 +1176,7 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     sc_path = tmp_path / f"{iter_name}_views.jsonl"
     sidecar = MetadataSidecar(path=sc_path, policy="create")
     bundle = load(
-        source, None, view_spec, loader_options=opts, topology=topo, sidecar=sidecar
+        source, view_spec, loader_options=opts, topology=topo, sidecar=sidecar
     )
     with getattr(bundle, iter_name)(prefetch=1) as it:
         _ = list(it)
@@ -1200,7 +1196,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
 
     valid_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1211,7 +1206,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
 
     missing_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1225,7 +1219,6 @@ def test_sidecar_view_records_and_immutable_validation_on_iter_device_and_ready(
     conflicting_meta[0]["device"] = "wrong-device"
     conflicting_bundle = load(
         source,
-        None,
         plain_spec,
         loader_options=opts,
         topology=topo,
@@ -1254,7 +1247,7 @@ def test_resolve_device_sharding_requires_named_sharding_on_multihost() -> None:
     source = make_synthetic_record_source(num_examples=4, feature_shape=(2, 2))
     spec = SyntheticV2Spec(feature_shape=(2, 2))
     opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
-    bundle = load(source, None, spec, loader_options=opts, topology=multihost_topo)
+    bundle = load(source, spec, loader_options=opts, topology=multihost_topo)
     with pytest.raises(ValueError, match="NamedSharding"):
         bundle.iter_device(sharding=single_sharding, prefetch=0)
 
@@ -1264,7 +1257,7 @@ def test_materialize_device_cache_cutpoint_none_topology_invalid_path_and_post_l
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify materialize_device_cache supports cutpoint=None, builds per-host multi-host caches, maps invalid_path, and re-checks post-lock."""
-    import justdata.jax.etl as etl_mod
+    import xylax.jax.etl as etl_mod
 
     source = make_synthetic_record_source(num_examples=5, feature_shape=(3, 4))
     spec = SyntheticV2Spec(
@@ -1395,7 +1388,7 @@ def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappe
     tmp_path: Path,
 ) -> None:
     """pre_filter must be rejected when an AdmittedInventory is wrapped in Concat/IndexedRecordSource."""
-    from justdata.core.engine import ConcatRecordSource, IndexedRecordSource
+    from xylax.core.engine import ConcatRecordSource, IndexedRecordSource
 
     inv_source, output_signature = make_synthetic_inventory_source(
         num_records=4, prefix="wrap", feature_shape=(3, 4)
@@ -1426,7 +1419,6 @@ def test_admitted_inventory_prefilter_rejected_through_concat_and_indexed_wrappe
             with pytest.raises(ValueError, match="pre_filter"):
                 load(
                     wrapped,
-                    None,
                     spec,
                     loader_options=opts,
                     topology=topo,
@@ -1450,7 +1442,7 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Host-only caches exclude 'jax' from upstream_backend_versions; device_frontend includes it."""
-    import justdata.jax.loader as loader_mod
+    import xylax.jax.loader as loader_mod
 
     real_collect = loader_mod.collect_backend_versions
     jax_ver = {"value": "0.12.1"}
@@ -1479,13 +1471,9 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
             max_bytes=16 * 1024 * 1024,
             max_examples=100,
         )
-        b_old = load(
-            source, None, spec, loader_options=opts, topology=topo, cache=policy
-        )
+        b_old = load(source, spec, loader_options=opts, topology=topo, cache=policy)
         jax_ver["value"] = "99.0.0"
-        b_new = load(
-            source, None, spec, loader_options=opts, topology=topo, cache=policy
-        )
+        b_new = load(source, spec, loader_options=opts, topology=topo, cache=policy)
         assert (
             b_old.config.to_dict()["cache"]["fingerprint"]
             == b_new.config.to_dict()["cache"]["fingerprint"]
@@ -1498,10 +1486,10 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
         max_bytes=16 * 1024 * 1024,
         max_examples=100,
     )
-    load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+    load(source, spec, loader_options=opts, topology=topo, cache=fe_policy)
     jax_ver["value"] = "99.0.0"
     with pytest.raises(CacheError) as err:
-        load(source, None, spec, loader_options=opts, topology=topo, cache=fe_policy)
+        load(source, spec, loader_options=opts, topology=topo, cache=fe_policy)
     assert err.value.code == "incompatible"
 
 
@@ -1528,9 +1516,7 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         num_workers=1,
         drop_remainder=False,
     )
-    stoch_bundle = load(
-        source, None, stoch_spec, loader_options=train_opts, topology=topo
-    )
+    stoch_bundle = load(source, stoch_spec, loader_options=train_opts, topology=topo)
     assert stoch_bundle.cardinality == 3
 
     # (a) Explicit jax.jit(bundle.device_transform) compiles once across 2 epochs (6 batches incl. 2 sentinel tails).
@@ -1581,7 +1567,7 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         num_workers=1,
         drop_remainder=False,
     )
-    det_bundle = load(source, None, det_spec, loader_options=eval_opts, topology=topo)
+    det_bundle = load(source, det_spec, loader_options=eval_opts, topology=topo)
     with det_bundle.iter_ready(prefetch=1, epoch=0) as det_ready_it:
         assert det_ready_it.is_jitted is True
         det_batches = list(det_ready_it)
@@ -1589,3 +1575,28 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         det_tail_mask = np.asarray(det_batches[-1]["padding_mask"])
         assert np.any(det_tail_mask) and np.any(~det_tail_mask)
         assert det_ready_it._compiled._cache_size() == 1
+
+    # (d) Successive deterministic iterators reuse one trace instead of recompiling per iterator.
+    det_trace_calls = {"count": 0}
+
+    class _TraceCountingTransform:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        @property
+        def is_stochastic(self) -> bool:
+            return self._inner.is_stochastic
+
+        def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
+            det_trace_calls["count"] += 1
+            return self._inner(batch, key)
+
+    counted_bundle = replace(
+        det_bundle,
+        device_transform=_TraceCountingTransform(det_bundle.device_transform),
+    )
+    for ep in (0, 1):
+        with counted_bundle.iter_ready(prefetch=1, epoch=ep) as counted_it:
+            assert counted_it.is_jitted is True
+            assert len(list(counted_it)) == 3
+    assert det_trace_calls["count"] == 1

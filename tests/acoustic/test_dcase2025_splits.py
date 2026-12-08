@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from justdata.acoustic.dcase2025 import (
+from xylax.acoustic.dcase2025 import (
     SplitLeakageError,
     assert_stats_allowed,
     load_dcase2025_task1_splits,

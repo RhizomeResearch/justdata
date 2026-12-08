@@ -18,18 +18,18 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.core.engine import build_host_iterator
-from justdata.core.protocols import ArraySpec, BatchSchema, RecordSource
-from justdata.core.registry import DATASET_REGISTRY
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host import decode as _host_decode
-from justdata.vision.host.sources import zenodo as host_zenodo
-from justdata.vision.specs import VisionClassificationSpec
 from test_vision_host_auto_augment import (
     NoopHostDeviceTransform as _ZenodoNoopDeviceTransform,
     WorkerIsolationAuditTransform as _ZenodoWorkerAuditTransform,
 )
+from xylax.core.engine import build_host_iterator
+from xylax.core.protocols import ArraySpec, BatchSchema, RecordSource
+from xylax.core.registry import DATASET_REGISTRY
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host import decode as _host_decode
+from xylax.vision.host.sources import zenodo as host_zenodo
+from xylax.vision.specs import VisionClassificationSpec
 
 DATASET = "zenodo:123?file=tiny.zip"
 
@@ -58,6 +58,10 @@ def _write_tiny_imagefolder_zip(tmp_path: Path) -> tuple[Path, str]:
             "tiny-root/train/.hidden/ignored.png",
             _pil_png_bytes(0),
         )
+        # Loose files directly under a split belong to no class and are ignored, so
+        # this undecodable one is never header-validated.
+        archive.writestr("tiny-root/train/preview.png", b"not a png")
+        archive.writestr("tiny-root/train/README.txt", b"not an image")
         archive.writestr(
             "tiny-root/.hidden_split/class_0/ignored.png",
             _pil_png_bytes(0),
@@ -506,9 +510,7 @@ def test_zenodo_cache_preparation_is_serialized(
 def test_zenodo_registry_and_missing_file_or_empty_split_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    info = DATASET_REGISTRY.get("zenodo:")
-    assert info.modality == "vision"
-    assert info.task_type == "classification"
+    assert "zenodo:" not in DATASET_REGISTRY
 
     monkeypatch.setattr(
         host_zenodo,
@@ -525,6 +527,35 @@ def test_zenodo_registry_and_missing_file_or_empty_split_errors(
     with pytest.raises(ValueError, match="split 'empty' has no images"):
         host_zenodo.load_zenodo_imagefolder_splits(
             DATASET, ["empty"], data_dir=tmp_path / "cache-empty"
+        )
+
+
+@pytest.mark.parametrize(
+    ("split", "members"),
+    [
+        # Dotfiles and dot-directories are not data, as in ``from_folder``.
+        ("dotonly", ("class_a/.hidden.png", "class_a/.cache/b.png")),
+        # Files directly under a split belong to no class.
+        ("looseonly", ("preview.png", "class_a/.hidden.png")),
+    ],
+)
+def test_zenodo_split_without_class_images_has_no_images(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    split: str,
+    members: tuple[str, ...],
+) -> None:
+    archive_path = tmp_path / "tiny.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("tiny-root/train/class_a/a.png", _pil_png_bytes(1))
+        for index, member in enumerate(members, start=2):
+            archive.writestr(f"tiny-root/{split}/{member}", _pil_png_bytes(index))
+    checksum = hashlib.md5(archive_path.read_bytes()).hexdigest()
+    _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
+
+    with pytest.raises(ValueError, match=f"split '{split}' has no images"):
+        host_zenodo.load_zenodo_imagefolder_splits(
+            DATASET, [split], data_dir=tmp_path / "cache"
         )
 
 
@@ -547,7 +578,7 @@ def test_v2_zenodo_image_validation_shares_decode_header_guards(
 def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import justdata
+    import xylax
 
     archive_path, checksum = _write_tiny_imagefolder_zip(tmp_path)
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
@@ -581,7 +612,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     assert meta0["class_index"] == np.int64(0)
     assert meta0["example_id"] == "train/class_a/train_class_a.png"
 
-    # End-to-end load through justdata.load
+    # End-to-end load through xylax.load
     spec = VisionClassificationSpec(
         image_size=8,
         val_resize_size=None,
@@ -589,9 +620,8 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
         normalize_image=False,
         permute_image=True,
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         val_src,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,

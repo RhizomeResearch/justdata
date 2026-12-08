@@ -30,9 +30,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.core.stats import WelfordAccumulator, accumulate_batch_stats
-from justdata.vision.device.geometry import upsample_logits_to_canvas
-from justdata.vision.device.normalize import (
+from xylax.core.stats import WelfordAccumulator, accumulate_batch_stats
+from xylax.vision.device.geometry import upsample_logits_to_canvas
+from xylax.vision.device.normalize import (
     IMAGENET_MEAN,
     IMAGENET_STD,
     NormalizeImage,
@@ -43,19 +43,19 @@ from justdata.vision.device.normalize import (
     permute_nhwc_to_nchw,
     scale_uint8_to_float32,
 )
-from justdata.vision.host.corruptions import (
+from xylax.vision.host.corruptions import (
     apply_corruption,
     apply_corruption_at,
     get_corruption_descriptor,
 )
-from justdata.vision.host.crops import (
+from xylax.vision.host.crops import (
     EvalCropTransform,
     EvalViewTransform,
     center_crop_uint8,
     resize_rgb_uint8,
     resize_short_side_uint8,
 )
-from justdata.vision.host.geometry import (
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     center_dense_crop,
     replay_dense_geometry,
@@ -185,9 +185,9 @@ def test_parity_suite_has_zero_tensorflow_imports() -> None:
     # Host vision modules tested here never load TensorFlow in a fresh process.
     probe = (
         "import sys\n"
-        "import justdata.vision.host.crops\n"
-        "import justdata.vision.host.geometry\n"
-        "import justdata.vision.host.corruptions\n"
+        "import xylax.vision.host.crops\n"
+        "import xylax.vision.host.geometry\n"
+        "import xylax.vision.host.corruptions\n"
         "assert 'tensorflow' not in sys.modules, 'tensorflow leaked into host vision import'\n"
     )
     proc = subprocess.run(

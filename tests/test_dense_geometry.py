@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import pickle
 from typing import get_type_hints
 
@@ -10,11 +11,15 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from justdata.vision.host.auto_augment import (
+from loader_harness import (
+    InMemoryRecordSource,
+    encode_rgb_png_bytes as _encode_png,
+)
+from xylax.vision.host.auto_augment import (
     RandAugment,
     TrivialAugment,
 )
-from justdata.vision.host.geometry import (
+from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     DenseGeometryTransform,
     PadMode,
@@ -32,10 +37,6 @@ from justdata.vision.host.geometry import (
     restore_dense_scores,
     sample_dense_geometry,
     train_input_size,
-)
-from loader_harness import (
-    InMemoryRecordSource,
-    encode_rgb_png_bytes as _encode_png,
 )
 
 
@@ -543,8 +544,17 @@ def test_equal_seed_values_select_the_same_view_for_int32_and_int64():
 
 
 @pytest.mark.parametrize("mask_dtype", [np.uint8, np.uint16])
-@pytest.mark.parametrize("training", [False, True])
-def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_dtype):
+@pytest.mark.parametrize(
+    "seeds",
+    [
+        None,
+        np.array([[1, 2], [3, 4], [5, 6]]),
+        [7, -3, np.int32(2**31 - 1)],
+        [[-1, 5], np.array([3, -(2**63)]), np.array([2**31 - 1, -5], np.int32)],
+    ],
+    ids=["eval", "pairs", "ints", "negative-pairs"],
+)
+def test_file_views_match_eager_replay_in_input_order(tmp_path, seeds, mask_dtype):
     rng = np.random.default_rng(11)
     samples, image_paths, mask_paths = [], [], []
     for index, shape in enumerate([(5, 9), (12, 7), (9, 9)]):
@@ -558,7 +568,7 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_d
         mask_paths.append(msk_path)
         samples.append(sample)
     config = _config(train_crop_size=8, train_resize_range=(5, 12), patch_size=4)
-    seeds = np.array([[1, 2], [3, 4], [5, 6]]) if training else None
+    training = seeds is not None
     source, transform = dense_views_from_files(
         image_paths,
         config,
@@ -587,8 +597,7 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, training, mask_d
             )
 
 
-@pytest.mark.parametrize("encoding", ["uint16", "rgb", "jpeg"])
-def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encoding):
+def _write_mask_pair(tmp_path, encoding):
     image_path = tmp_path / "image.png"
     image_path.write_bytes(_encode_png(_sample()["image"]))
     mask_bytes = {
@@ -598,11 +607,49 @@ def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encod
     }[encoding]
     mask_path = tmp_path / "mask.png"
     mask_path.write_bytes(mask_bytes)
+    return image_path, mask_path
+
+
+@pytest.mark.parametrize("encoding", ["uint16", "rgb", "jpeg"])
+def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encoding):
+    image_path, mask_path = _write_mask_pair(tmp_path, encoding)
     source, transform = dense_views_from_files(
-        [image_path], _config(), mask_paths=[mask_path]
+        [image_path], _config(), mask_paths=[mask_path], mask_dtype="uint8"
     )
     with pytest.raises(ValueError, match="8-bit grayscale PNG"):
         transform(source[0], None)
+
+
+def test_file_views_reject_symlinked_files_unless_allowed(tmp_path):
+    image_path, mask_path = _write_mask_pair(tmp_path, "uint16")
+    link = tmp_path / "linked.png"
+    os.symlink(image_path, link)
+    with pytest.raises(ValueError, match="allow_symlinks=True"):
+        dense_views_from_files([link], _config(), mask_paths=[mask_path])
+    source, _ = dense_views_from_files(
+        [link], _config(), mask_paths=[mask_path], allow_symlinks=True
+    )
+    assert len(source) == 1
+
+
+@pytest.mark.parametrize("encoding", ["rgb", "jpeg"])
+def test_file_views_auto_mask_mode_rejects_non_grayscale_png(tmp_path, encoding):
+    image_path, mask_path = _write_mask_pair(tmp_path, encoding)
+    source, transform = dense_views_from_files(
+        [image_path], _config(), mask_paths=[mask_path]
+    )
+    with pytest.raises(ValueError, match="8-bit or 16-bit grayscale PNG"):
+        transform(source[0], None)
+
+
+def test_file_views_auto_mask_mode_accepts_16_bit_png(tmp_path):
+    image_path, mask_path = _write_mask_pair(tmp_path, "uint16")
+    source, transform = dense_views_from_files(
+        [image_path], _config(), mask_paths=[mask_path]
+    )
+    view = transform(source[0], None)
+    assert view["mask"].dtype == np.uint16
+    assert view["mask"].ndim == 2
 
 
 @pytest.mark.parametrize(
@@ -613,13 +660,13 @@ def test_mask_png_decoding_keeps_ids_and_refuses_other_bit_depths(dtype, ids):
     contents = _encode_png(stored)
     decoded = decode_mask_png(contents, dtype=dtype)
     assert decoded.dtype == dtype
-    np.testing.assert_array_equal(decoded, stored[..., None])
+    np.testing.assert_array_equal(decoded, stored)
     other = np.uint16 if dtype == np.uint8 else np.uint8
     with pytest.raises(
         ValueError, match=f"{np.dtype(other).itemsize * 8}-bit grayscale PNG"
     ):
         decode_mask_png(contents, dtype=other)
-    with pytest.raises(ValueError, match="uint8 or uint16"):
+    with pytest.raises(ValueError, match="mask dtype must be one of"):
         decode_mask_png(contents, dtype=np.int32)  # type: ignore[arg-type]
 
 

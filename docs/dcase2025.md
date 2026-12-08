@@ -1,25 +1,31 @@
 # DCASE 2025 Task 1
 
-`justdata.acoustic.dcase2025` provides split-safe dataset builders (`make_source_dataset`, `make_target_dataset`),
+`xylax.acoustic.dcase2025` provides split-safe dataset builders (`make_source_dataset`, `make_target_dataset`),
 manifest/row parsers, and split-leakage guards (`SplitLeakageError`, `assert_stats_allowed`) for DCASE 2025 Task 1
 acoustic scene classification. All manifest parsing, `DCASE2025RecordSource`, and split-safety symbols are implemented
-JAX-free in `justdata.acoustic.host.sources.dcase2025` and re-exported from `justdata.acoustic.dcase2025` and
-`justdata.acoustic`.
+JAX-free in `xylax.acoustic.host.sources.dcase2025` and re-exported from `xylax.acoustic.dcase2025` and
+`xylax.acoustic`.
+
+General acoustic loading is in [acoustic.md](acoustic.md), and statistics outside DCASE in
+[extending.md](extending.md#dataset-statistics). Runnable scripts:
+[`dcase2025_efficientat.py`](../examples/acoustic/dcase2025_efficientat.py),
+[`compute_dcase_source_stats.py`](../examples/acoustic/compute_dcase_source_stats.py), and
+[`create_audio_corruptions.py`](../examples/acoustic/create_audio_corruptions.py).
 
 ## Direct EfficientAT 1-second view
 
 ```python
-import justdata
-import justdata.acoustic  # registers acoustic presets and URI source loaders
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions
+import xylax
+import xylax.acoustic  # registers acoustic presets and URI source loaders
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
-bundle = justdata.load(
+bundle = xylax.load(
     "dcase2025_task1",
-    "dev_train_25",
     spec,
+    split="dev_train_25",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="train",
@@ -42,7 +48,7 @@ Statistics are allowed on `dev_train_25` and blocked on `dev_test` and `eval` by
 raising `SplitLeakageError` to prevent accidental target leakage:
 
 ```python
-from justdata.acoustic.dcase2025 import assert_stats_allowed
+from xylax.acoustic.dcase2025 import assert_stats_allowed
 
 assert_stats_allowed("dev_train_25")
 ```
@@ -50,7 +56,7 @@ assert_stats_allowed("dev_train_25")
 Use `allow_override=True` only when an experimental protocol explicitly permits it. Device group tables
 (`known_train_devices`, `real_devices`, `simulated_devices`) and manifest parsers (`parse_scene_from_row`,
 `parse_device_from_row`, `parse_city_from_row`, `parse_source_recording_id`) are exported from
-`justdata.acoustic.dcase2025`.
+`xylax.acoustic.dcase2025`.
 
 `assert_stats_allowed` knows only `dev_train_25`, `dev_test`, and `eval`; any other split name raises plain `ValueError`
 (`Unknown DCASE 2025 split`). `SplitLeakageError` subclasses `ValueError`, and `allow_override=True` downgrades it to a
@@ -67,7 +73,8 @@ without `data_dir` raise `ValueError`.
 - A `data_dir` (or `dcase2025:` path) that is a directory resolves to the first existing file among `manifest.csv`,
   `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`.
   Otherwise loading raises `ValueError`. Any other file must be named explicitly with `dcase2025:<path>`.
-- `.csv` files are always read as comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files.
+- Manifests are parsed strictly by `xylax.sources.from_manifest`, so ragged rows raise. `.csv` files are always read as
+  comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files, or `.jsonl`.
 
 **Columns:**
 
@@ -76,15 +83,17 @@ without `data_dir` raise `ValueError`.
 - **Split:** `split`, `subset`, or `partition`. Values must be the requested split names (`dev_train_25`, `dev_test`,
   `eval`).
 - **Scene:** `scene_label`, `scene`, `scene_name`, `class_name`, or a `label` / `target` holding a class name or index,
-  falling back to the filename. The integer `label` (index into `DCASE_CLASSES`) is set only when a scene parses.
+  falling back to the filename. Records carry an integer `label` (index into `DCASE_CLASSES`) when any row of the split
+  parses a scene; rows without a parsable scene then get `-1`.
 - **Device:** `device`, `device_id`, `recording_device`, `source_device`, or `domain`, falling back to the last `a`–`d`
   / `s1`–`s10` filename token. A row whose device cannot be parsed raises `ValueError`, unless its split is `eval`, in
   which case the device becomes `"unknown"`.
 - **City, location, segment, and source recording:** `city`, `location_id`, `segment_id`, and `source_recording_id` are
   read from same-named columns, or parsed from DCASE-style filenames such as `airport-lisbon-1000-40000-0-a.wav` (scene,
   city, location, segment, device).
-- **Optional:** `example_id`, `clip_id`, `source_id`, `start_time` / `end_time` (seconds; slice the file when
-  `end_time > start_time`), and `fold`.
+- **Optional:** `example_id`, `clip_id`, `source_id`, `start_time` / `end_time` (or `start` / `end`), and `fold`. Window
+  bounds are seconds: `AudioDecoder.decode_window` seeks and decodes only that window, an empty or `0` bound means the
+  clip start or end, and `end_time <= start_time` otherwise raises `ValueError` at decode time.
 
 ```text
 filename,scene_label,split
@@ -98,23 +107,24 @@ Each record's manifest metadata includes `dataset`, `split`, `example_id`, `clip
 `is_known_device`, `city`, `location_id`, `segment_id`, `source_recording_id`, and `fold`. `pre_filter` and `groupby`
 read these fields without decoding audio.
 
-A manifest (`dcase2025:`, `dcase2025_task1`, or `local_audio:`) in which some rows carry a `split` / `subset` /
-`partition` value and others do not raises `ValueError` naming the first split-less row, because that row would be
-served to every requested split, including both a stats split and a test split. A manifest in which no row has a split
-value serves every row to each requested split.
+A DCASE manifest (`dcase2025:` or `dcase2025_task1`) in which some rows carry a `split` / `subset` / `partition` value
+and others do not raises `ValueError` naming the first split-less row, because that row would be served to every
+requested split, including both a stats split and a test split. A manifest in which no row has a split value serves
+every row to each requested split. `xylax.sources.from_manifest` likewise rejects manifests that mix rows with and
+without a `split_column` value.
 
 ## Source stats for DCASE device A
 
-`justdata.acoustic.stats.compute_feature_stats` requires a single-host (`topology.process_count == 1`) evaluation-mode
+`xylax.acoustic.stats.compute_feature_stats` requires a single-host (`topology.process_count == 1`) evaluation-mode
 (`bundle.mode == "eval"`) `PipelineBundle` so preprocessing and frontends are deterministic and `drop_remainder=False`
 retains every real example. Because `make_source_dataset` defaults to `mode="train"` on `"dev_train_25"` when
 `loader_options=None`, pass an explicit eval-mode `LoaderOptions` when building a `stats_bundle`:
 
 ```python
-import justdata.acoustic
-from justdata.acoustic.dcase2025 import make_source_dataset
-from justdata.acoustic.stats import compute_feature_stats
-from justdata.core import LoaderOptions
+import xylax.acoustic
+from xylax.acoustic.dcase2025 import make_source_dataset
+from xylax.acoustic.stats import compute_feature_stats
+from xylax.core import LoaderOptions
 
 stats_bundle = make_source_dataset(
     split="dev_train_25",
@@ -135,8 +145,9 @@ stats = compute_feature_stats(
 Why `feature_key="features"` is the default: at `cutpoint="device_frontend"`, every acoustic frontend emits canonical
 `"features"` prior to final `output_key` layout remapping (even for presets whose final model input key is `"inputs"`,
 such as `dcase2025_task1_native_44k_1s`). `compute_feature_stats` validates every split recorded in `bundle.config` via
-`assert_stats_allowed(split, allow_override=allow_override)`, streams valid (`padding_mask == True`) rows through
-`justdata.jax.etl`, joins string `groupby` keys in the main process via `source.get_record_metadata(idx)` (zero strings
+`assert_stats_allowed(split, allow_override=allow_override)` (including the `dcase2025_task1` source descriptors, so
+bundles served from a `CachePolicy` cache keep the guard), streams valid (`padding_mask == True`) rows through
+`xylax.jax.etl`, joins string `groupby` keys in the main process via `source.get_record_metadata(idx)` (zero strings
 over worker IPC), and accumulates exact `np.float64` Welford/Chan statistics (returning `np.float32` `mean`/`std`
 arrays). Pass `cutpoint=None` and `feature_key=spec.output_key or "features"` if you instead want statistics after full
 post-frontend normalization and layout conversion.
@@ -155,8 +166,8 @@ post-frontend normalization and layout conversion.
 `make_source_dataset` and `make_target_dataset` both return a `PipelineBundle`:
 
 ```python
-from justdata.acoustic.dcase2025 import make_source_dataset, make_target_dataset
-from justdata.core import LoaderOptions, filter_by_metadata
+from xylax.acoustic.dcase2025 import make_source_dataset, make_target_dataset
+from xylax.core import LoaderOptions, filter_by_metadata
 
 train_bundle = make_source_dataset(
     split="dev_train_25",
@@ -182,7 +193,7 @@ Key filtering rules:
   When `pre_filter` is also supplied, they compose via `filter_by_metadata(**domain) & pre_filter`.
 - All filtering runs upfront over manifest metadata (`source.get_record_metadata(i)`) before waveform decoding, building
   an exact `IndexedRecordSource` whose filter definition and selected-index SHA-256 hash into `ExecutedConfig`,
-  `CachePolicy`, and `ReplayState` v2.
+  `CachePolicy`, and `ReplayState`.
 - Raw anonymous callables and post-index dynamic `filter_fn` are rejected. Use
   `MetadataFilter(name, version, predicate)` for custom named manifest predicates, or
   `groupby_metadata(source, "device")` to build per-group `MetadataFilter`s.
@@ -192,8 +203,8 @@ Key filtering rules:
   verbatim.
 - `allow_stats=True` runs `assert_stats_allowed(split, allow_override=allow_override)` before loading. With it,
   `make_source_dataset(split="dev_test")` raises `SplitLeakageError`, and a split name outside `dev_train_25` /
-  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g.
-  `local_audio:` `"train"`).
+  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g. an
+  `hf:` `"train"` split).
 
 ## Metadata modes and sidecars
 
@@ -203,17 +214,17 @@ a `MetadataSidecar` (flushed atomically in the main process on iterator `.close(
 immutably via `MetadataSidecar.from_metadata` for multi-host runs):
 
 ```python
-import justdata
-from justdata.acoustic import AudioPreset
-from justdata.core import LoaderOptions, MetadataSidecar
+import xylax
+from xylax.acoustic import AudioPreset
+from xylax.core import LoaderOptions, MetadataSidecar
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 sidecar = MetadataSidecar(path="dcase_metadata.jsonl", policy="resume")
 
-bundle = justdata.load(
+bundle = xylax.load(
     "dcase2025_task1",
-    "dev_test",
     spec,
+    split="dev_test",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="eval",
@@ -226,4 +237,4 @@ bundle = justdata.load(
 
 For interactive inspection of original strings on host without device transfer, call
 `bundle.iter_host(metadata_mode="full")`. DCASE evaluation metrics (`macro_classwise_accuracy`, `per_device_accuracy`,
-`per_scene_accuracy`, `confusion_matrix`) live in `justdata.acoustic.evals`.
+`per_scene_accuracy`, `confusion_matrix`) live in `xylax.acoustic.evals`.

@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.dcase2025 import make_source_dataset
-from justdata.acoustic.stats import compute_feature_stats
-from justdata.core.specs import LoaderOptions
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.dcase2025 import make_source_dataset
+from xylax.acoustic.stats import compute_feature_stats
+from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:

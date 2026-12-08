@@ -1,5 +1,5 @@
 [project]
-name = "justdata"
+name = "xylax"
 version = "2.0.0"
 description = "A JAX- and Grain-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic recipes"
 readme = "README.md"
@@ -15,7 +15,7 @@ dependencies = [
     "jax",
     "loguru>=0.7.3",
     "numpy",
-    "pyarrow",
+    "pyarrow>=18.0.0",
     "threadpoolctl",
 ]
 
@@ -28,8 +28,17 @@ hf = [
     "datasets>=4.5.0",
 ]
 tfds = [
-    "tensorflow-datasets>=4.9.9",
-    "array-record>=0.8.1; sys_platform != 'win32'",
+    # 4.9.10 is the first release that restores datasets under protobuf 7.
+    "tensorflow-datasets>=4.9.10",
+    "array-record>=0.9.0; sys_platform != 'win32'",
+]
+# TFDS restores Audio features only with TensorFlow. xylax loads it in the main
+# process alone, runs no TF op, and hides GPUs/TPUs from it; tensorflow-cpu (x86_64
+# Linux wheels only) has no accelerator support at all.
+tfds-audio = [
+    "xylax[tfds]",
+    "tensorflow-cpu>=2.20; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorflow>=2.20; (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64')",
 ]
 wilds = [
     "wilds>=2.0.0",
@@ -96,10 +105,13 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.pytest.ini_options]
-addopts = ["-m", "not golden"]
+addopts = ["-m", "not golden and not live_sources and not tfds_audio"]
 markers = [
     "acoustic: acoustic pipeline tests",
     "golden: optional tests requiring external reference packages/checkpoints",
+    "optional_sources: offline tests requiring the optional hf/tfds source backends",
+    "live_sources: opt-in network smoke tests against upstream dataset catalogs",
+    "tfds_audio: offline TFDS Audio tests needing TensorFlow (the tfds-audio extra)",
 ]
 
 [tool.ruff]
@@ -115,24 +127,24 @@ force-sort-within-sections = true
 combine-as-imports = true
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"jax".msg = "Host modules must not import JAX; place JAX code under justdata.jax or *.device."
-"jaxlib".msg = "Host modules must not import jaxlib; place JAX code under justdata.jax or *.device."
+"jax".msg = "Host modules must not import JAX; place JAX code under xylax.jax or *.device."
+"jaxlib".msg = "Host modules must not import jaxlib; place JAX code under xylax.jax or *.device."
 "scipy".msg = "Host modules must not import SciPy; use NumPy or modality-specific host backends."
 
 [tool.ruff.lint.per-file-ignores]
-"src/justdata/jax/**" = ["TID251"]
-"src/justdata/vision/device/**" = ["TID251"]
-"src/justdata/acoustic/device/**" = ["TID251"]
-"src/justdata/__init__.py" = ["TID251"]
-"src/justdata/corruptions.py" = ["TID251"]
-"src/justdata/vision/__init__.py" = ["TID251"]
-"src/justdata/vision/minic.py" = ["TID251"]
-"src/justdata/vision/eval_buckets.py" = ["TID251"]
-"src/justdata/vision/pipelines.py" = ["TID251"]
-"src/justdata/acoustic/__init__.py" = ["TID251"]
-"src/justdata/acoustic/corruptions.py" = ["TID251"]
-"src/justdata/acoustic/dcase2025.py" = ["TID251"]
-"src/justdata/acoustic/stats.py" = ["TID251"]
+"src/xylax/jax/**" = ["TID251"]
+"src/xylax/vision/device/**" = ["TID251"]
+"src/xylax/acoustic/device/**" = ["TID251"]
+"src/xylax/__init__.py" = ["TID251"]
+"src/xylax/corruptions.py" = ["TID251"]
+"src/xylax/vision/__init__.py" = ["TID251"]
+"src/xylax/vision/minic.py" = ["TID251"]
+"src/xylax/vision/eval_buckets.py" = ["TID251"]
+"src/xylax/vision/pipelines.py" = ["TID251"]
+"src/xylax/acoustic/__init__.py" = ["TID251"]
+"src/xylax/acoustic/corruptions.py" = ["TID251"]
+"src/xylax/acoustic/dcase2025.py" = ["TID251"]
+"src/xylax/acoustic/stats.py" = ["TID251"]
 "tests/**" = ["TID251"]
 "benchmarks/**" = ["TID251"]
 "examples/**" = ["TID251"]
@@ -144,6 +156,8 @@ allowed-unresolved-imports = [
     "array_record",
     "array_record.**",
     "datasets",
+    "datasets.**",
     "tensorflow_datasets",
+    "tensorflow_datasets.**",
     "wilds",
 ]

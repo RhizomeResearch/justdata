@@ -9,11 +9,12 @@ ruff_firewall_probe() {
 
 # The source scan checks actual imports; these probes check where TID251 applies.
 for path in \
-    src/justdata/core/_firewall_probe.py \
-    src/justdata/vision/host/_firewall_probe.py \
-    src/justdata/acoustic/host/_firewall_probe.py \
-    src/justdata/vision/specs.py \
-    src/justdata/acoustic/configs.py
+    src/xylax/core/_firewall_probe.py \
+    src/xylax/vision/host/_firewall_probe.py \
+    src/xylax/acoustic/host/_firewall_probe.py \
+    src/xylax/sources/_firewall_probe.py \
+    src/xylax/vision/specs.py \
+    src/xylax/acoustic/configs.py
 do
     status=0
     output=$(printf 'import jax\nimport jaxlib\nimport scipy\n' | ruff_firewall_probe "$path" 2>&1) || status=$?
@@ -24,9 +25,9 @@ do
 done
 
 for path in \
-    src/justdata/jax/_firewall_probe.py \
-    src/justdata/vision/device/_firewall_probe.py \
-    src/justdata/acoustic/device/_firewall_probe.py
+    src/xylax/jax/_firewall_probe.py \
+    src/xylax/vision/device/_firewall_probe.py \
+    src/xylax/acoustic/device/_firewall_probe.py
 do
     printf 'import jax\n' | ruff_firewall_probe "$path"
 done

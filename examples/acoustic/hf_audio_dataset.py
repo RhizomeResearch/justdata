@@ -1,13 +1,20 @@
-"""Load a Hugging Face audio dataset using the hf_audio: URI source."""
+"""Load a Hugging Face audio dataset using the hf: catalog URI.
+
+A URI passes Hub columns through unchanged, so it suits repositories that already have an
+``audio`` column and an integer ``label`` (a ``ClassLabel``), such as the 36-class
+``mteb/speech-commands-mini`` keyword-spotting subset used here (496 MB). Use
+``xylax.sources.from_hf`` instead to rename columns or map string labels with
+``class_to_index`` (see popular_datasets.py).
+"""
 
 from __future__ import annotations
 
 import argparse
 
-import justdata
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.core.specs import LoaderOptions
+import xylax
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:
@@ -18,12 +25,12 @@ def main() -> None:
 
     spec = AudioPreset.from_preset("audio_default_16k_waveform")
     spec = spec.replace(
-        label_transform=spec.label_transform.replace(num_classes=35),
+        label_transform=spec.label_transform.replace(num_classes=36),
     )
-    bundle = justdata.load(
-        "hf_audio:speech_commands",
-        "train",
+    bundle = xylax.load(
+        "hf:mteb/speech-commands-mini",
         spec,
+        split="train",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",

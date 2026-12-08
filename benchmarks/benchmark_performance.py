@@ -5,10 +5,10 @@ Run from the repository root:
     uv run python benchmarks/benchmark_performance.py --json-out v2_perf.json
 
 Keep top-level imports strictly host-safe so spawned Grain workers unpickling
-``__mp_main__`` never load ``jax``, ``justdata.jax``, or device modules.
+``__mp_main__`` never load ``jax``, ``xylax.jax``, or device modules.
 
 Benchmarks the core v2.0 modality matrix across both ``cold_disk`` (OS page-cache
-evicted reads via ``posix_fadvise``) and ``warm_cache`` (materialized v2 Arrow IPC
+evicted reads via ``posix_fadvise``) and ``warm_cache`` (materialized Arrow IPC
 ``CachePolicy`` mmap reads):
 - ``imagenet_classification``: ImageNet-224 classification (no-RA baseline)
 - ``imagenet_rsb_a2``: ImageNet-224 RSB A2 with locked host CPU Pillow RA/TA +
@@ -43,9 +43,9 @@ import wave
 
 import numpy as np
 
-from justdata.core.cache import CachePolicy, inspect_cache
-from justdata.core.protocols import RecordSource
-from justdata.core.specs import LoaderOptions, PipelineSpec
+from xylax.core.cache import CachePolicy, inspect_cache
+from xylax.core.protocols import RecordSource
+from xylax.core.specs import LoaderOptions, PipelineSpec
 
 WORKLOAD_CHOICES: tuple[str, ...] = (
     "imagenet_classification",
@@ -135,7 +135,7 @@ def collect_hardware_info() -> dict[str, Any]:
 
     packages: dict[str, str] = {"python": platform.python_version()}
     for pkg in (
-        "justdata",
+        "xylax",
         "jax",
         "jaxlib",
         "grain",
@@ -292,7 +292,7 @@ def generate_wav_fixtures(
 
 
 class CyclicImageFileSource:
-    """Picklable cyclic RecordSource decoding RGB JPEGs via ``justdata.vision.host``."""
+    """Picklable cyclic RecordSource decoding RGB JPEGs via ``xylax.vision.host``."""
 
     def __init__(
         self,
@@ -318,7 +318,7 @@ class CyclicImageFileSource:
         }
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        from justdata.vision.host.decode import decode_rgb_file
+        from xylax.vision.host.decode import decode_rgb_file
 
         real_idx = int(index) % len(self._paths)
         image = decode_rgb_file(self._paths[real_idx])
@@ -336,7 +336,7 @@ class CyclicImageFileSource:
 
 
 class CyclicAudioFileSource:
-    """Picklable cyclic RecordSource decoding WAV clips via ``justdata.acoustic.host``."""
+    """Picklable cyclic RecordSource decoding WAV clips via ``xylax.acoustic.host``."""
 
     def __init__(
         self,
@@ -363,8 +363,8 @@ class CyclicAudioFileSource:
         }
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        from justdata.acoustic.host.adapters import infer_duration
-        from justdata.acoustic.host.decoding import AudioDecoder
+        from xylax.acoustic.host.adapters import infer_duration
+        from xylax.acoustic.host.decoding import AudioDecoder
 
         real_idx = int(index) % len(self._paths)
         decoder = AudioDecoder(allow_ffmpeg=False)
@@ -389,7 +389,7 @@ class CyclicAudioFileSource:
 
 
 class CyclicCachedRecordSource:
-    """Picklable cyclic view over a materialized v2 Arrow IPC ``RecordSource``."""
+    """Picklable cyclic view over a materialized Arrow IPC ``RecordSource``."""
 
     def __init__(self, inner: RecordSource, total_items: int) -> None:
         self._inner = inner
@@ -421,14 +421,14 @@ def build_workload_spec(
     audio_duration_s: float = 10.0,
 ) -> PipelineSpec:
     """Build the canonical v2.0 ``PipelineSpec`` for ``workload``."""
-    from justdata.acoustic.configs import (
+    from xylax.acoustic.configs import (
         AudioPreset,
         LabelTransformConfig,
         SegmentStrategyConfig,
     )
-    import justdata.acoustic.presets  # noqa: F401
-    import justdata.vision.presets  # noqa: F401
-    from justdata.vision.specs import (
+    import xylax.acoustic.presets  # noqa: F401
+    import xylax.vision.presets  # noqa: F401
+    from xylax.vision.specs import (
         IMAGENET_NORM,
         VisionClassificationSpec,
         VisionDINOv2Spec,
@@ -542,7 +542,7 @@ def open_timed_prefetcher(
     prefetch: int = 2,
     epoch: int = 0,
 ) -> Any:
-    """Open an instrumented subclass of ``justdata.jax.prefetch.DevicePrefetcher``.
+    """Open an instrumented subclass of ``xylax.jax.prefetch.DevicePrefetcher``.
 
     Measures per-batch:
     - ``producer_host_wait_ms``: time spent inside ``next(host_iter)`` on producer thread.
@@ -553,7 +553,7 @@ def open_timed_prefetcher(
     """
     import jax
 
-    from justdata.jax.prefetch import DevicePrefetcher, resolve_device_sharding
+    from xylax.jax.prefetch import DevicePrefetcher, resolve_device_sharding
 
     host_iter = _TimedHostIterator(bundle.iter_host(epoch=epoch))
     resolved_sharding = resolve_device_sharding(sharding, bundle.topology)
@@ -642,7 +642,7 @@ def build_v2_bundle(
     seed: int = 42,
 ) -> tuple[Any, dict[str, Any]]:
     """Build a real v2.0 ``PipelineBundle`` for ``cold_disk`` or ``warm_cache``."""
-    from justdata.jax.loader import load
+    from xylax.jax.loader import load
 
     spec = build_workload_spec(workload, audio_duration_s=audio_duration_s)
     total_items = total_batches * batch_size
@@ -671,7 +671,7 @@ def build_v2_bundle(
             if is_audio
             else CyclicImageFileSource(paths, num_classes=1000, total_items=total_items)
         )
-        bundle = load(source, None, spec, loader_options=options)
+        bundle = load(source, spec, loader_options=options)
         return bundle, {"read_mode": "cold_disk", "page_cache_evicted": evicted}
 
     if read_mode == "warm_cache":
@@ -698,13 +698,11 @@ def build_v2_bundle(
             metadata_mode="none",
         )
         t_mat0 = time.perf_counter()
-        cached_bundle = load(
-            base_source, None, spec, loader_options=base_opts, cache=policy
-        )
+        cached_bundle = load(base_source, spec, loader_options=base_opts, cache=policy)
         mat_s = time.perf_counter() - t_mat0
         cache_status = inspect_cache(cache_dir)
         if cache_status.get("state") != "complete":
-            raise RuntimeError(f"Expected complete v2 cache, got {cache_status}")
+            raise RuntimeError(f"Expected complete cache, got {cache_status}")
 
         # Reuse the real mmap ArrowRecordStore and compiled host_preprocessed plan.
         cyclic_cached = CyclicCachedRecordSource(cached_bundle._source, total_items)
@@ -858,7 +856,7 @@ def main() -> None:
     )
 
     tmp_ctx = (
-        tempfile.TemporaryDirectory(prefix="justdata-perf-")
+        tempfile.TemporaryDirectory(prefix="xylax-perf-")
         if args.fixture_dir is None
         else None
     )
@@ -918,7 +916,7 @@ def main() -> None:
         report = {
             "schema_version": 2,
             "benchmark": "performance",
-            "justdata_version": hw["packages"].get("justdata", "unknown"),
+            "xylax_version": hw["packages"].get("xylax", "unknown"),
             "tensorflow_installed": hw["tensorflow_installed"],
             "hardware": hw,
             "config": {

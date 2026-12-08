@@ -2,7 +2,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.configs import (
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
+)
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -11,18 +16,13 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     AudioMixup,
     BatchMixStyle,
     audio_batch_mixstyle,
 )
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.acoustic.schema import FEATURES, LABEL
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.schema import FEATURES, LABEL
 
 
 def test_batch_mixstyle_preserves_labels():

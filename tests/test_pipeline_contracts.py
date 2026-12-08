@@ -5,17 +5,17 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.host.geometry import PanopticGeometryConfig
-from justdata.vision.specs import (
+from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.host.geometry import PanopticGeometryConfig
+from xylax.vision.specs import (
     PhotometricDistortionConfig,
     VisionClassificationSpec,
     VisionPanopticSpec,
     VisionSegmentationSpec,
 )
-from loader_harness import InMemoryRecordSource
 
 
 def _make_v2_classification_source(num_examples: int = 3) -> InMemoryRecordSource:
@@ -112,9 +112,7 @@ def test_v2_classification_pipeline_contract_seeded_and_deterministic(
     )
 
     def _run():
-        bundle = justdata.load(
-            source, None, spec, loader_options=opts, topology=TopologySpec()
-        )
+        bundle = xylax.load(source, spec, loader_options=opts, topology=TopologySpec())
         assert bundle.cardinality == 2
         with bundle.iter_ready(prefetch=0) as it:
             return list(it)
@@ -140,9 +138,8 @@ def test_v2_classification_pipeline_contract_seeded_and_deterministic(
 def test_v2_non_recorded_kitti_road_pipeline_contract_end_to_end(mode: str) -> None:
     source = _make_v2_dense_semantic_source(num_examples=3)
     spec = VisionSegmentationSpec.from_preset("kitti_road").replace(image_size=32)
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -183,9 +180,8 @@ def test_v2_recorded_segmentation_pipeline_contract_end_to_end(mode: str) -> Non
         ),
         eval_canvas=(32, 32),
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -234,9 +230,8 @@ def test_v2_panoptic_pipeline_contract_end_to_end(mode: str) -> None:
         eval_canvas=(32, 32),
         photometric=PhotometricDistortionConfig(),
     )
-    bundle = justdata.load(
+    bundle = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=2,

@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.configs import AudioPreset
-from justdata.acoustic.corruptions import create_audio_corruption_datasets
-from justdata.core.specs import LoaderOptions
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.corruptions import create_audio_corruption_datasets
+from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:
@@ -34,13 +34,17 @@ def main() -> None:
         help="Required cache directory when --domain=spectrogram.",
     )
     args = parser.parse_args()
+    if args.cache_dir is not None:
+        # The library never creates cache parents (a typo must not silently
+        # build a cache in a new tree); this CLI owns its --cache-dir.
+        args.cache_dir.mkdir(parents=True, exist_ok=True)
 
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
     corruption_types = ["additive_white_noise", "clipping"]
     corrupted_bundles = create_audio_corruption_datasets(
         "dcase2025_task1",
-        "dev_test",
         spec,
+        split="dev_test",
         corruption_types=corruption_types,
         severity=args.severity,
         loader_options=LoaderOptions(

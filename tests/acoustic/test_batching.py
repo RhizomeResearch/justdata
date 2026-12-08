@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
 
-from justdata.core.metadata import apply_metadata_mode
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.metadata import apply_metadata_mode
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 
 def _nested_metadata_source() -> InMemoryRecordSource:
@@ -38,7 +38,6 @@ def _nested_metadata_source() -> InMemoryRecordSource:
 def test_recursive_sentinel_padding_nested_numeric_metadata():
     bundle = load(
         _nested_metadata_source(),
-        None,
         SyntheticV2Spec(feature_shape=(4, 4)),
         loader_options=LoaderOptions(
             mode="eval",
@@ -72,7 +71,6 @@ def test_recursive_sentinel_padding_nested_numeric_metadata():
 def test_host_padding_respects_metadata_mode_and_filters_strings(mode):
     bundle = load(
         _nested_metadata_source(),
-        None,
         SyntheticV2Spec(feature_shape=(4, 4)),
         loader_options=LoaderOptions(
             mode="eval",

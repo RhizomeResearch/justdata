@@ -9,12 +9,16 @@ import sys
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.registry import PRESET_REGISTRY
-from justdata.core.specs import LoaderOptions, TopologySpec
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec, VisionDINOv2Spec
 from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.registry import PRESET_REGISTRY
+from xylax.core.specs import LoaderOptions, TopologySpec
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import (
+    IBOTMaskingConfig,
+    VisionClassificationSpec,
+    VisionDINOv2Spec,
+)
 
 EXPECTED_CONTRACTS = {
     "cifar10": {
@@ -191,27 +195,27 @@ V2_EXPECTED_ALIASES = {
 }
 
 # Frozen `preset_hash()` values: any change here is a preset contract change.
-V2_PINNED_PRESET_HASHES = {
-    "_default": "ad7d3233f99bdf973aa224821ce19c9d993ba0170f3b08b033f79ca8f220dce9",
-    "cifar": "26269997b6c57a449d919f927603236e3963d950ba1fae470633da739028798a",
-    "cifar100": "0702e3520b8bc0c16577bc3040ba13388de1fb8f309f0324ae3ba0c0e35c6d12",
-    "dinov2": "e64beb3835e6db5072c455ece6e9e3c2f6f21958f26d45d7861d390119d95cb1",
-    "imagenet_a1": "4ce7f6a6e34dc922518cbb00d2e1ee28a434ba24cc7ac28757e60c0742d09fc2",
-    "imagenet_a2": "efb206e33b9b93d36c363e2ec4c7c6346c1680a52dbb70de68c2f353da2fe790",
-    "imagenet_a3": "c53742dbec1654b4828dca0c269307a62fcea32afbc2027bcfe258051a02d808",
-    "imagenet_resnet": "57891e032c6a42af5428daa8329f98ba7a642d8bcdc29cbee3d8a5952ebbef9e",
-    "kitti_road": "ea93900561bbbcf04c4e2a555fa8e2e4cf021751193d9ea45cd3536f97618477",
-    "segmentation_a1": "c173bed7f1c70929fedea0f28cac47823e54e7552cd9e81f2e2f71c8ef129056",
-    "segmentation_a2": "ee568f506c96ff2b7a3703a95123a5b6914cca4aee0784f939c8cf6cd2978011",
-    "segmentation_a3": "8deccd2ec21b19ef1790cc6e8b3f4e9777485fecd6851a375b74ad25e5c8c4eb",
-    "wilds:camelyon17": "21b02e5cebf1d8abd4572c212ef147572a6428c85f789c7b495ab6bd9d8918dd",
-    "wilds:camelyon17_strong": "7d642d147d4532820ebaa8ffb5d81dcffce3452a4291f21e2b8e2df5680a5a85",
-    "wilds:fmow": "20f5936fd9f2a890f748e5e3aa18921cd81f07c731039b80fad2636e8e8b1cf9",
-    "wilds:fmow_strong": "b6078c6cc2b32223f1d82ff2478752493a22334cdd11f2fba91c8d8f070c3192",
-    "wilds:iwildcam": "304184c4983a16c6d51de53bfcf3d68043cd848fa776354bb21b85b8237a4e13",
-    "wilds:iwildcam_strong": "bc90f73fdc6454cb45c0b650084e20957fe9cdaa65652576fdbb7ed232bc583b",
-    "wilds:rxrx1": "def7c88bcaecb51583abc9e5afdb2ec8321a9b28d254956988697abcb824ddbc",
-    "wilds:rxrx1_strong": "d7b3cc477221d874fe0826ed0d038a4d3704034923c46c0dd4cce10c2951fe87",
+PINNED_PRESET_HASHES = {
+    "_default": "199c1185031af90bd195b56a3bb74dee799cefaec306c3537b5b1cb2484fc5d8",
+    "cifar": "d634956c07a1724858a18789d1bd3ecc6428aeae6488e091aeabc80063b07732",
+    "cifar100": "dc1f4d195c627952181bd5d6b1e1351fde791cc29191194709116633440a78d8",
+    "dinov2": "64f0cd2668ea4e70d84a1bfd627ecce747092dd89026106320f243accc44576f",
+    "imagenet_a1": "e8edb363e109fdf313543e7cd753c4ecab53da8e8eec0debabf48aaf117f8117",
+    "imagenet_a2": "d67ad4d10363a00f445b59323d6af20d10444190f0ec7a1409d88f2b50b62fe9",
+    "imagenet_a3": "f14a31acb707c055d27e1a4b89f4efe3134d7735b5f4391c07a18cac1d7dc012",
+    "imagenet_resnet": "153311bbd5e0fb2b974de1ee942bc4d359a17b2f090a97a89d5bd564452e7826",
+    "kitti_road": "3b71d1b8f10a19b36916cdcb8d6cf69e5ec04703209d47448358de16a0bfb2a5",
+    "segmentation_a1": "9beb739229702e39fc041635287f63529ffbaa85ad33753c97a1a568e4b8bbdb",
+    "segmentation_a2": "21fc8ae5dd466ab9b56340dc9763d5e4b764ed1c6ee873567055df05d14ad0bb",
+    "segmentation_a3": "094208903b36c7562c86bc4143111efd5815f9866a805e2013a1d38f4aedbf84",
+    "wilds:camelyon17": "adf8333e9ea61679e01087f74289342e23769a35544c7d0c911a1a2d41694932",
+    "wilds:camelyon17_strong": "0c02217f20674b993c20f9d0bf9025bfdfd64cfb27c5771548a022b762e4a53a",
+    "wilds:fmow": "6358961362ed08c917adf875a028520c105eacdd1d1c10817b08cb3549afc701",
+    "wilds:fmow_strong": "2142dc058f1543094b35168f47773709b0872c0be96b390aefa3c5b03fcf9b23",
+    "wilds:iwildcam": "0953c628aa9540a8db5d0d0689145ac67376d006f40190f039ac19f8cd2eb5ea",
+    "wilds:iwildcam_strong": "7baf5bdf06f37e6eba8d39929253feaf064d9808f637ff2c131cb8f622a913ad",
+    "wilds:rxrx1": "975ff38a7287c96c69249a3ec4220592e7abfcb078ad8b086e12b9d181b2f0a8",
+    "wilds:rxrx1_strong": "c509e1449c906538b940226964e53d43585da96d870f9d4c4838780242a7a6df",
 }
 
 
@@ -219,7 +223,7 @@ def _builtin_preset_names(modality_module: str) -> set[str]:
     """List built-in presets from a fresh interpreter, free of test-registered presets."""
     code = (
         f"import json, {modality_module}\n"
-        "from justdata.core.registry import PRESET_REGISTRY\n"
+        "from xylax.core.registry import PRESET_REGISTRY\n"
         "print(json.dumps(PRESET_REGISTRY.list()))"
     )
     result = subprocess.run(
@@ -253,12 +257,12 @@ def test_v2_preset_registry_contains_all_16_presets_and_5_aliases() -> None:
 
 
 def test_every_builtin_vision_preset_hash_is_pinned() -> None:
-    assert _builtin_preset_names("justdata.vision") == set(V2_PINNED_PRESET_HASHES)
+    assert _builtin_preset_names("xylax.vision") == set(PINNED_PRESET_HASHES)
 
 
-@pytest.mark.parametrize("name", sorted(V2_PINNED_PRESET_HASHES))
+@pytest.mark.parametrize("name", sorted(PINNED_PRESET_HASHES))
 def test_vision_preset_hash_matches_pinned_value(name: str) -> None:
-    assert PRESET_REGISTRY.get(name).preset_hash() == V2_PINNED_PRESET_HASHES[name]
+    assert PRESET_REGISTRY.get(name).preset_hash() == PINNED_PRESET_HASHES[name]
 
 
 @pytest.mark.parametrize("name", V2_EXPECTED_CANONICAL_PRESETS)
@@ -276,7 +280,7 @@ def test_v2_preset_roundtrip_hash_and_contract_parity(name: str) -> None:
     if name == "dinov2":
         assert isinstance(spec, VisionDINOv2Spec)
         assert spec.global_crop_size == 224
-        assert spec.local_crop_size == 96
+        assert spec.local_crop_size == 98
         assert spec.n_global_crops == 2
         assert spec.n_local_crops == 8
         assert spec.global_crop_scale == (0.32, 1.0)
@@ -291,6 +295,15 @@ def test_v2_preset_roundtrip_hash_and_contract_parity(name: str) -> None:
         assert spec.local_blur_prob == 0.5
         assert spec.global_solarize_probs == (0.0, 0.2)
         assert spec.local_solarize_prob == 0.0
+        assert spec.ibot_masking == IBOTMaskingConfig(
+            patch_size=14,
+            mask_probability=0.5,
+            mask_ratio_min_max=(0.1, 0.5),
+            min_num_patches=4,
+            max_num_patches=None,
+            min_aspect=0.3,
+            max_aspect=None,
+        )
         assert spec.normalization_params == expected["normalization"]
         assert spec.permute_image is True
         return
@@ -381,8 +394,8 @@ def test_v2_preset_deterministic_eval_end_to_end(name: str) -> None:
         )
         expected_size = min(spec.image_size, 64)
     else:
-        run_spec = spec.replace(global_crop_size=64, local_crop_size=32)
-        expected_size = 64
+        run_spec = spec.replace(global_crop_size=56, local_crop_size=28)
+        expected_size = 56
 
     image = (
         (np.arange(80 * 96 * 3, dtype=np.uint32) % 256)
@@ -397,12 +410,8 @@ def test_v2_preset_deterministic_eval_end_to_end(name: str) -> None:
         name=f"preset-eval-{name}",
     )
     opts = LoaderOptions(global_batch_size=2, mode="eval", seed=0, num_workers=0)
-    b1 = justdata.load(
-        source, None, run_spec, loader_options=opts, topology=TopologySpec()
-    )
-    b2 = justdata.load(
-        source, None, run_spec, loader_options=opts, topology=TopologySpec()
-    )
+    b1 = xylax.load(source, run_spec, loader_options=opts, topology=TopologySpec())
+    b2 = xylax.load(source, run_spec, loader_options=opts, topology=TopologySpec())
     assert b1.device_transform.is_stochastic is False
 
     with b1.iter_ready() as it1, b2.iter_ready() as it2:

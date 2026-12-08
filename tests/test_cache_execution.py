@@ -1,7 +1,9 @@
-"""Protected v2 Arrow IPC cache identity, cutpoint auto-gating, quotas, and contention."""
+"""Protected Arrow IPC cache identity, cutpoint auto-gating, quotas, and contention."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 from pathlib import Path
 from typing import Any
 
@@ -9,24 +11,22 @@ from filelock import FileLock
 import numpy as np
 import pytest
 
-from justdata.core._storage import ArrowRecordStore
-from justdata.core.cache import (
-    CacheError,
-    CachePolicy,
-    compute_cache_fingerprint,
-    describe_upstream_host_plan,
-    inspect_cache,
-    open_cached_store,
-    resolve_cache_cutpoint,
-)
-from justdata.core.replay import collect_backend_versions
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
 from loader_harness import (
     InMemoryRecordSource,
     SyntheticV2Spec,
     make_synthetic_record_source,
 )
+from xylax.core._storage import ArrowRecordStore
+from xylax.core.cache import (
+    CacheError,
+    CachePolicy,
+    compute_cache_fingerprint,
+    describe_upstream_host_plan,
+    inspect_cache,
+)
+from xylax.core.replay import collect_backend_versions
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import _load_bundles_for_specs, load
 
 
 def _source(values: list[int], *, name: str = "cache-src") -> InMemoryRecordSource:
@@ -63,7 +63,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
 
     bundle = load(
         src_a,
-        None,
         spec_a,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -100,7 +99,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     )
     reused = load(
         same_digest_src,
-        None,
         spec_a,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -114,7 +112,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     with pytest.raises(CacheError) as changed_input:
         load(
             _source([1, 2, 3], name="src-b"),
-            None,
             spec_a,
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -126,7 +123,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     with pytest.raises(CacheError) as changed_preproc:
         load(
             src_a,
-            None,
             SyntheticV2Spec(feature_shape=(2, 2), host_scale=4.0),
             loader_options=_eval_opts(),
             topology=TopologySpec(),
@@ -137,7 +133,6 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     # Downstream-only change (batch size / seed / view / device mix) reuses deterministic cache!
     reused_diff_batch = load(
         src_a,
-        None,
         SyntheticV2Spec(feature_shape=(2, 2), host_scale=3.0, enable_mix=True),
         loader_options=_eval_opts(batch_size=1),
         topology=TopologySpec(),
@@ -154,6 +149,86 @@ def test_cache_reuse_incompatibility_and_corruption_detection(tmp_path: Path) ->
     raw[len(raw) // 2] ^= 0xFF
     rec_path.write_bytes(bytes(raw))
     assert inspect_cache(cache_path)["state"] == "corrupt"
+
+
+class _UnverifiedSource(InMemoryRecordSource):
+    def source_digest(self) -> None:  # type: ignore[override]
+        return None
+
+
+def test_unverified_sources_load_uncached_but_fail_closed_with_cache(
+    tmp_path: Path,
+) -> None:
+    """Uncached loads warn and record a null digest; caching raises before writing."""
+    from loguru import logger
+
+    source = _UnverifiedSource(records=_source([1, 2, 3]).records, name="unverified")
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        bundle = load(
+            source,
+            SyntheticV2Spec(),
+            loader_options=_eval_opts(),
+            topology=TopologySpec(),
+        )
+    finally:
+        logger.remove(handler)
+    assert bundle.config.to_dict()["source"]["source_digest"] is None
+    assert any("unverified provenance" in message for message in messages)
+    assert sum(1 for _ in bundle.iter_host()) == 2
+
+    cache_path = tmp_path / "never_written"
+    with pytest.raises(CacheError) as err:
+        load(
+            source,
+            SyntheticV2Spec(),
+            loader_options=_eval_opts(),
+            topology=TopologySpec(),
+            cache=CachePolicy(
+                cache_path, cutpoint="host_ready", max_bytes=1 << 20, max_examples=8
+            ),
+        )
+    assert err.value.code == "unverified_source_provenance"
+    assert err.value.path == str(cache_path)
+    assert not cache_path.exists()
+
+
+def test_select_input_keys_contract_and_plan_description() -> None:
+    """SelectInputKeys validates sorted keys, strips extras, and serializes as a list."""
+    from xylax.core.specs import HostStage, SelectInputKeys
+
+    select = SelectInputKeys(("image", "label", "metadata"))
+    sample = {"image": 1, "label": 2, "metadata": {}}
+    assert select(sample, None) is sample
+    assert select({**sample, "caption": "x", "path": "p"}, None) == sample
+    assert select.is_stochastic is False
+    assert select.to_dict() == {"accepted_keys": ["image", "label", "metadata"]}
+    for bad, error in (
+        (("label", "image", "metadata"), ValueError),
+        (("image", "image", "metadata"), ValueError),
+        (("image", "label"), ValueError),
+        ((), ValueError),
+        (("image", 3, "metadata"), TypeError),
+    ):
+        with pytest.raises(error):
+            SelectInputKeys(bad)  # type: ignore[arg-type]
+
+    stage = HostStage(
+        preprocess=(select,), required_input_keys=[["image", "path"], ("label",)]
+    )
+    assert stage.accepted_input_keys == frozenset({"image", "label", "metadata"})
+    assert stage.required_input_keys == (("image", "path"), ("label",))
+    assert HostStage().accepted_input_keys is None
+    with pytest.raises(ValueError):
+        HostStage(required_input_keys=((),))
+
+    plan = SyntheticV2Spec().compile("eval")
+    plan = replace(plan, host=replace(plan.host, preprocess=(select,)))
+    described = json.loads(describe_upstream_host_plan(plan, "host_preprocessed"))
+    assert described["host_ops"][0]["config"] == {
+        "accepted_keys": ["image", "label", "metadata"]
+    }
 
 
 def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
@@ -179,7 +254,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     )
     b_auto = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=topo,
@@ -198,7 +272,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     with pytest.raises(CacheError) as err:
         load(
             source,
-            None,
             stoch_spec,
             loader_options=train_opts,
             topology=topo,
@@ -216,7 +289,6 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
     )
     b_freeze = load(
         source,
-        None,
         stoch_spec,
         loader_options=train_opts,
         topology=topo,
@@ -243,7 +315,7 @@ def test_auto_cutpoint_gating_and_stochastic_freeze(tmp_path: Path) -> None:
         max_examples=100,
     )
     b_fe = load(
-        source, None, fe_spec, loader_options=train_opts, topology=topo, cache=fe_policy
+        source, fe_spec, loader_options=train_opts, topology=topo, cache=fe_policy
     )
     assert b_fe.config.to_dict()["cache"]["cutpoint"] == "device_frontend"
     with b_fe.iter_ready(prefetch=0) as it_fe:
@@ -267,7 +339,6 @@ def test_public_plan_description_reproduces_device_frontend_fingerprint(
     )
     bundle = load(
         source,
-        None,
         spec,
         loader_options=_eval_opts(),
         topology=TopologySpec(),
@@ -321,7 +392,6 @@ def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
 
     cached = load(
         source,
-        None,
         spec,
         loader_options=train_opts,
         topology=TopologySpec(),
@@ -331,9 +401,7 @@ def test_frozen_preprocess_cache_keeps_augment_op_index(tmp_path: Path) -> None:
     assert cache_info["cutpoint"] == "host_preprocessed"
     assert cache_info["froze_stochastic"] is True
 
-    uncached = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
-    )
+    uncached = load(source, spec, loader_options=train_opts, topology=TopologySpec())
     with cached.iter_ready(epoch=0, prefetch=0) as it:
         cached_features = [np.asarray(b["features"]) for b in it]
     with uncached.iter_ready(epoch=0, prefetch=0) as it:
@@ -350,7 +418,7 @@ def test_canonical_etl_over_frozen_preprocess_cache_keeps_augment_op_index(
     # The canonical-order ETL stream over a "host_preprocessed" tail plan must
     # draw host_augment noise at the same full-pipeline op_index as the uncached
     # plan, so both yield identical features per global_record_index.
-    from justdata.jax.etl import iter_valid_device_batches
+    from xylax.jax.etl import iter_valid_device_batches
 
     source = _source([1, 2, 3, 4, 5, 6])
     spec = SyntheticV2Spec(
@@ -368,16 +436,13 @@ def test_canonical_etl_over_frozen_preprocess_cache_keeps_augment_op_index(
     )
     cached = load(
         source,
-        None,
         spec,
         loader_options=train_opts,
         topology=TopologySpec(),
         cache=policy,
     )
     assert cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
-    uncached = load(
-        source, None, spec, loader_options=train_opts, topology=TopologySpec()
-    )
+    uncached = load(source, spec, loader_options=train_opts, topology=TopologySpec())
 
     def _features_by_index(bundle: Any) -> dict[int, np.ndarray]:
         out: dict[int, np.ndarray] = {}
@@ -409,7 +474,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
     with pytest.raises(CacheError) as ex_err:
         load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=topo,
@@ -422,7 +486,6 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
     with pytest.raises(CacheError) as bytes_err:
         load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=topo,
@@ -437,36 +500,12 @@ def test_cache_quotas_multihost_contention_and_v1_rejection(tmp_path: Path) -> N
         with pytest.raises(CacheError) as cont_err:
             load(
                 source,
-                None,
                 spec,
                 loader_options=_eval_opts(),
                 topology=TopologySpec(process_index=0, process_count=2),
                 cache=CachePolicy(contended, max_bytes=1_000_000, max_examples=16),
             )
     assert cont_err.value.code == "concurrent_multihost_build"
-
-    # Legacy v1 TFRecord cache is reported cleanly and rejected on open
-    v1_dir = tmp_path / "legacy_v1_cache"
-    v1_dir.mkdir()
-    (v1_dir / "records.tfrecord").write_bytes(b"v1-data")
-    assert inspect_cache(v1_dir)["state"] == "unsupported_v1_format"
-    plan = spec.compile("eval")
-    cp, _ = resolve_cache_cutpoint(
-        plan, CachePolicy(v1_dir, max_bytes=1024, max_examples=10)
-    )
-    fp = compute_cache_fingerprint(
-        source_digest=source.source_digest(),
-        pre_filter_digest=None,
-        upstream_stage_plan_json=describe_upstream_host_plan(plan, cp),
-        upstream_backend_versions={"numpy": np.__version__},
-        cutpoint=cp,
-    )
-    with pytest.raises(CacheError) as v1_err:
-        open_cached_store(
-            CachePolicy(v1_dir, max_bytes=1024, max_examples=10),
-            expected_fingerprint=fp,
-        )
-    assert v1_err.value.code == "unsupported_v1_format"
 
 
 def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_contention(
@@ -490,7 +529,6 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
         )
         bundle = load(
             source,
-            None,
             spec,
             loader_options=_eval_opts(),
             topology=TopologySpec(process_index=process_index, process_count=2),
@@ -513,7 +551,6 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
         ) as cont_err:
             load(
                 source,
-                None,
                 spec,
                 loader_options=_eval_opts(),
                 topology=TopologySpec(process_index=0, process_count=2),
@@ -525,3 +562,20 @@ def test_multihost_device_frontend_cache_builds_node_local_and_rejects_shared_co
                 ),
             )
     assert cont_err.value.code == "concurrent_multihost_build"
+
+
+def test_specs_loaded_together_must_share_one_cache_prefix(tmp_path: Path) -> None:
+    opts = LoaderOptions(global_batch_size=2, mode="eval", num_workers=0)
+    with pytest.raises(ValueError, match="share one cache prefix"):
+        _load_bundles_for_specs(
+            make_synthetic_record_source(num_examples=4),
+            [SyntheticV2Spec(host_scale=1.0), SyntheticV2Spec(host_scale=2.0)],
+            loader_options=opts,
+            topology=TopologySpec(),
+            cache=CachePolicy(
+                tmp_path / "cache",
+                cutpoint="host_ready",
+                max_bytes=1 << 20,
+                max_examples=8,
+            ),
+        )

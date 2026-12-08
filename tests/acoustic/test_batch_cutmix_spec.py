@@ -2,12 +2,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.device.augment.batch import AudioCutMix, audio_cutmix_spec
 from sharding_harness import (
     assert_zero_collectives,
     data_parallel_shardings,
     require_4_devices,
 )
+from xylax.acoustic.device.augment.batch import AudioCutMix, audio_cutmix_spec
 
 
 def _paired_spectrogram(time: int = 6, frequency: int = 5) -> jax.Array:

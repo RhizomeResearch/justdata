@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/justdata-package-support.XXXXXX")"
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/xylax-package-support.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
 dist_dir="$work_dir/dist"
@@ -43,7 +43,7 @@ with tarfile.open(sdist) as archive:
         raise SystemExit("Source distribution does not contain LICENSE")
 PY
 
-for extra in base vision acoustic hf; do
+for extra in base vision acoustic hf tfds; do
     venv="$work_dir/$extra"
     uv venv --python "$(command -v python)" "$venv"
 
@@ -69,25 +69,82 @@ for banned_pkg in ("tensorflow", "torch", "torchcodec"):
         )
 
 if extra == "base":
-    import justdata
-    import justdata.core
+    import xylax
+    import xylax.core
+    import xylax.sources
 elif extra == "vision":
-    import justdata.vision
-    import justdata.vision.host
+    import xylax.vision
+    import xylax.vision.host
 elif extra == "acoustic":
-    import justdata.acoustic
-    import justdata.acoustic.host
+    import xylax.acoustic
+    import xylax.acoustic.host
 elif extra == "hf":
     import datasets
-    import justdata.vision.host.sources.hf
-    import justdata.acoustic.host.sources.hf
+    import xylax.sources.hf
+elif extra == "tfds":
+    import xylax.sources
+    import xylax.sources.tfds
+
+    if "tensorflow_datasets" in sys.modules:
+        raise SystemExit("xylax.sources.tfds imported tensorflow_datasets eagerly")
 else:
     raise SystemExit(f"Unknown extra: {extra!r}")
 
-leaked = [m for m in ("jax", "jaxlib", "scipy") if m in sys.modules]
+leaked = [m for m in ("jax", "jaxlib", "scipy", "grain") if m in sys.modules]
 if leaked:
     raise SystemExit(
         f"Unexpected modules imported in [{extra}] host probe: {leaked}"
     )
+
+if extra == "tfds":
+    # from_tfds relies on these entrypoints working without TensorFlow installed.
+    from array_record.python.array_record_data_source import ArrayRecordDataSource
+    import numpy as np
+    import tensorflow_datasets as tfds
+    from tensorflow_datasets.core import read_only_builder
+
+    assert callable(read_only_builder.builder_from_files)
+    assert callable(ArrayRecordDataSource)
+    tfds.decode.SkipDecoding()
+    tfds.core.FileFormat.ARRAY_RECORD
+    tfds.features.FeatureConnector.from_json(tfds.features.Tensor(shape=(), dtype=np.int64).to_json())
+
+    # Prepare a tiny ArrayRecord dataset and read it back through both from_tfds entry
+    # points (directory and catalog name), all without TensorFlow.
+    import tempfile
+
+    from xylax.sources import from_tfds
+
+    class ProbeRoundtrip(tfds.core.GeneratorBasedBuilder):
+        VERSION = tfds.core.Version("1.0.0")
+        url_infos = None
+
+        def _info(self):
+            return tfds.core.DatasetInfo(
+                builder=self,
+                features=tfds.features.FeaturesDict(
+                    {
+                        "label": tfds.features.ClassLabel(names=["a", "b"]),
+                        "vec": tfds.features.Tensor(shape=(2,), dtype=np.float32),
+                    }
+                ),
+            )
+
+        def _split_generators(self, dl_manager):
+            return {"train": self._generate_examples()}
+
+        def _generate_examples(self):
+            for i in range(2):
+                yield i, {"label": i, "vec": np.full(2, i, np.float32)}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        builder = ProbeRoundtrip(data_dir=tmp, file_format="array_record")
+        builder.download_and_prepare()
+        record = from_tfds(builder.data_dir, split="train")[1]
+        assert int(record["label"]) == 1, record
+        assert np.array_equal(record["vec"], np.full(2, 1, np.float32)), record
+        assert len(from_tfds("probe_roundtrip", split="train", data_dir=tmp)) == 2
+    if "tensorflow" in sys.modules:
+        raise SystemExit("tensorflow_datasets imported tensorflow in [tfds] probe")
 PY
 done

@@ -1,13 +1,14 @@
-"""Load a Hugging Face vision dataset using the hf: URI source."""
+"""Load a Hugging Face vision dataset with ``xylax.sources.from_hf``."""
 
 from __future__ import annotations
 
 import argparse
 
-import justdata
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.specs import LoaderOptions
+from xylax.sources import from_hf
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 
 def main() -> None:
@@ -17,9 +18,10 @@ def main() -> None:
     args = parser.parse_args()
 
     spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
-    bundle = justdata.load(
-        "hf:cifar10?image_column=img",
-        "train",
+    # The Hub CIFAR-10 stores images under "img"; project it onto the canonical "image" key.
+    cifar10 = from_hf("uoft-cs/cifar10", split="train", columns={"image": "img"})
+    bundle = xylax.load(
+        cifar10,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,

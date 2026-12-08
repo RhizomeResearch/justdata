@@ -1,16 +1,29 @@
+from dataclasses import dataclass, replace
+from typing import Any
+
 import numpy as np
 import pytest
 
-from justdata.acoustic.dcase2025 import SplitLeakageError
-from justdata.acoustic.presets import dcase2025_task1_efficientat_32k_1s
-from justdata.acoustic.stats import (
+from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.acoustic.dcase2025 import SplitLeakageError
+from xylax.acoustic.presets import dcase2025_task1_efficientat_32k_1s
+from xylax.acoustic.stats import (
     compute_feature_stats as acoustic_compute_feature_stats,
 )
-from justdata.core import stats as core_stats
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load
-from justdata.jax.stats import compute_feature_stats as jax_compute_feature_stats
-from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core import stats as core_stats
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load
+from xylax.jax.stats import compute_feature_stats as jax_compute_feature_stats
+
+
+@dataclass(frozen=True)
+class _DcaseSplitSource(InMemoryRecordSource):
+    """Synthetic source describing itself as one DCASE 2025 Task 1 split."""
+
+    split: str = "dev_train_25"
+
+    def describe_source(self) -> dict[str, Any]:
+        return {"kind": "dcase2025_task1", "split": self.split}
 
 
 def _stats_source() -> InMemoryRecordSource:
@@ -46,13 +59,11 @@ def _eval_bundle(
     *,
     feature_shape: tuple[int, ...] = (2, 2),
     global_batch_size: int = 2,
-    split: str | None = None,
     mode: str = "eval",
     topology: TopologySpec | None = None,
 ):
     return load(
         source,
-        split,
         SyntheticV2Spec(feature_shape=feature_shape),
         loader_options=LoaderOptions(
             mode=mode,  # type: ignore[arg-type]
@@ -236,7 +247,7 @@ def test_statistics_exact_parity_and_input_ownership(monkeypatch, layout):
 def test_acoustic_compute_feature_stats_device_frontend_cutpoint_and_split_guard():
     wf_a = np.linspace(-0.5, 0.5, 32000, dtype=np.float32)
     wf_b = np.linspace(0.5, -0.5, 32000, dtype=np.float32) * np.float32(0.5)
-    source = InMemoryRecordSource(
+    source = _DcaseSplitSource(
         records=(
             {
                 "waveform": wf_a,
@@ -257,7 +268,6 @@ def test_acoustic_compute_feature_stats_device_frontend_cutpoint_and_split_guard
 
     train_split_bundle = load(
         source,
-        "dev_train_25",
         spec,
         loader_options=LoaderOptions(
             mode="eval",
@@ -278,8 +288,7 @@ def test_acoustic_compute_feature_stats_device_frontend_cutpoint_and_split_guard
     assert np.all(np.isfinite(stats["b"]["mean"]))
 
     test_split_bundle = load(
-        source,
-        "dev_test",
+        replace(source, split="dev_test"),
         spec,
         loader_options=LoaderOptions(
             mode="eval",

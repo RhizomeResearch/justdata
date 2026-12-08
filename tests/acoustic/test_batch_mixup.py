@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import jax
@@ -6,7 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from loader_harness import InMemoryRecordSource
+from sharding_harness import (
+    assert_zero_collectives,
+    data_parallel_shardings,
+    require_4_devices,
+)
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
@@ -15,25 +21,21 @@ from justdata.acoustic.configs import (
     SegmentStrategyConfig,
     STFTConfig,
 )
-from justdata.acoustic.device.augment.batch import (
+from xylax.acoustic.device.augment.batch import (
     AudioCutMix,
     AudioMixup,
     BatchMixStyle,
     WavMix,
     audio_mixup,
 )
-from justdata.acoustic.device.labels import PrepareAudioLabelsOp
-from justdata.acoustic.device.pipelines import build_acoustic_device_stage
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
-from justdata.jax.loader import load
-from justdata.jax.stages import DeviceStage
-from loader_harness import InMemoryRecordSource
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
+from xylax.acoustic.device.compat.ast import ASTMixWaveformsOp
+from xylax.acoustic.device.labels import PrepareAudioLabelsOp
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.presets import ast_audioset_16k_10s_fbank128
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
+from xylax.jax.loader import load
+from xylax.jax.stages import DeviceStage
 
 
 def test_mixup_single_label_converts_to_soft_one_hot():
@@ -192,7 +194,6 @@ def test_load_mixup_does_not_mix_with_final_batch_padding():
     )
     bundle = load(
         source,
-        None,
         _WaveformMixupSpec(num_classes=3),
         loader_options=LoaderOptions(
             mode="train",
@@ -386,6 +387,44 @@ def test_device_stage_zero_prob_wavmix_leaves_label_smoothing_to_active_mixup():
     mixups = [op for op in stage.ops if isinstance(op, AudioMixup)]
     assert len(mixups) == 1
     assert mixups[0].label_smoothing == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("frontend", ["logmel", "ast"])
+@pytest.mark.parametrize(
+    ("eval_mode", "expected_smoothing"),
+    [("center_crop", 0.1), ("multi_crop", 0.0)],
+)
+def test_augment_eval_label_smoothing_is_off_for_multi_crop_views(
+    frontend, eval_mode, expected_smoothing
+):
+    base = (
+        _one_hot_smoothed_preset({})
+        if frontend == "logmel"
+        else replace(
+            ast_audioset_16k_10s_fbank128(),
+            label_transform=LabelTransformConfig(
+                mode="one_hot", num_classes=4, smoothing=0.1
+            ),
+        )
+    )
+    segment_kwargs: dict[str, Any] = {"eval_mode": eval_mode}
+    if eval_mode == "multi_crop":
+        segment_kwargs["num_views"] = 3
+    preset = replace(
+        base,
+        augment_eval=True,
+        segment=replace(base.segment, **segment_kwargs),
+    )
+
+    stage = build_acoustic_device_stage(preset, mode="eval")
+
+    # Without a view axis the AST waveform mixer owns label preparation.
+    smoothing = [
+        op.smoothing if isinstance(op, PrepareAudioLabelsOp) else op.label_smoothing
+        for op in stage.ops
+        if isinstance(op, (PrepareAudioLabelsOp, ASTMixWaveformsOp))
+    ]
+    assert smoothing == [pytest.approx(expected_smoothing)]
 
 
 def test_device_stage_zero_prob_cutmix_spec_still_rejects_waveform_frontend():

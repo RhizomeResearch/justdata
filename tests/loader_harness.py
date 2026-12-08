@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 import numpy as np
 
-from justdata.core.executed_config import canonical_config_json
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, PipelinePlan, PipelineSpec
+from xylax.core.executed_config import canonical_config_json
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, PipelinePlan, PipelineSpec
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ def make_synthetic_inventory_source(
     split: str = "train",
 ) -> tuple[Any, BatchSchema]:
     """Build a deterministic ``(InventorySource, output_signature)`` pair for inventory tests."""
-    from justdata.core.inventory import InventoryRecord, InventorySource
+    from xylax.core.inventory import InventoryRecord, InventorySource
 
     records = [
         InventoryRecord(
@@ -232,13 +232,13 @@ class SyntheticV2Spec(PipelineSpec):
         import jax
         import jax.numpy as jnp
 
-        from justdata.jax.mixing import (
+        from xylax.jax.mixing import (
             apply_scoped_batch_mix,
             sample_beta,
             sample_valid_partner_indices,
             smooth_labels,
         )
-        from justdata.jax.stages import DeviceStage
+        from xylax.jax.stages import DeviceStage
 
         feature_shape = self.feature_shape
         num_classes = self.num_classes

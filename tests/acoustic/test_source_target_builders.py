@@ -3,17 +3,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from justdata.acoustic import dcase2025
-from justdata.acoustic.configs import (
+from xylax.acoustic import dcase2025
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.acoustic.host.decoding import AudioDecoder
-from justdata.core.filters import filter_by_metadata
-from justdata.core.specs import LoaderOptions
+from xylax.acoustic.host.decoding import AudioDecoder
+from xylax.core.filters import filter_by_metadata
+from xylax.core.specs import LoaderOptions
 
 
 def _tiny_preset() -> AudioPreset:
@@ -38,7 +38,7 @@ def _tiny_preset() -> AudioPreset:
 def test_make_source_dataset_uses_dev_train_25(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         calls.update(
             {
                 "source": source,
@@ -50,7 +50,7 @@ def test_make_source_dataset_uses_dev_train_25(monkeypatch):
         )
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     result = dcase2025.make_source_dataset(global_batch_size=8)
 
@@ -65,13 +65,13 @@ def test_make_source_dataset_uses_dev_train_25(monkeypatch):
 def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, spec, kwargs
         calls["split"] = split
         calls["mode"] = loader_options.mode
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     dcase2025.make_target_dataset()
 
@@ -84,12 +84,12 @@ def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
 def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
     calls = {}
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, split, spec, kwargs
         calls["mode"] = loader_options.mode
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     dcase2025.make_source_dataset(
         loader_options=LoaderOptions(global_batch_size=4, mode="eval")
@@ -110,12 +110,12 @@ def test_domain_and_caller_pre_filter_compose_with_and(
     calls = {}
     extra_filter = filter_by_metadata(split="selected")
 
-    def fake_load(source, split, spec, *, loader_options, **kwargs):
+    def fake_load(source, spec, *, split=None, loader_options, **kwargs):
         del source, split, spec, loader_options
         calls.update(kwargs)
         return "bundle"
 
-    monkeypatch.setattr("justdata.jax.loader.load", fake_load)
+    monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     builder(**{domain_arg: domain, "pre_filter": extra_filter})
 
@@ -155,9 +155,9 @@ def test_domain_filter_skips_rejected_wav_decoding(
     decoded_paths: list[Path] = []
     original_decode = AudioDecoder.decode_file
 
-    def counted_decode(self, path):
+    def counted_decode(self, path, **kwargs):
         decoded_paths.append(Path(path))
-        return original_decode(self, path)
+        return original_decode(self, path, **kwargs)
 
     monkeypatch.setattr(AudioDecoder, "decode_file", counted_decode)
 

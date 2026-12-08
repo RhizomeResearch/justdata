@@ -5,7 +5,7 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from justdata.acoustic.corruptions import (
+from xylax.acoustic.corruptions import (
     apply_audio_corruption,
     get_audio_corruption,
     has_audio_corruption,
@@ -13,13 +13,13 @@ from justdata.acoustic.corruptions import (
     list_audio_corruptions,
     register_audio_corruption,
 )
-from justdata.acoustic.host.corruptions import (
+from xylax.acoustic.host.corruptions import (
     DEFAULT_AUDIO_CORRUPTION_VERSION,
     AudioCorruptionTransform,
     corruption_max_input_rank,
 )
-from justdata.core.cache import _describe_transform
-from justdata.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
+from xylax.core.cache import _describe_transform
+from xylax.core.registry import ACOUSTIC_CORRUPTION_REGISTRY
 
 
 def _seeded_offset(audio_or_features, severity, seed, config=None):
@@ -259,7 +259,7 @@ def test_stochastic_audio_corruptions_draw_identity_salted_seeds():
 def test_audio_corruption_transform_cache_description_is_pinned():
     op = AudioCorruptionTransform(name="additive_white_noise", severity=2)
     assert _describe_transform(op) == {
-        "type": "justdata.acoustic.host.corruptions.registry.AudioCorruptionTransform",
+        "type": "xylax.acoustic.host.corruptions.registry.AudioCorruptionTransform",
         "is_stochastic": True,
         "config": {
             "name": "additive_white_noise",

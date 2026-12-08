@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from justdata.vision.host.corruptions import (
+from xylax.vision.host.corruptions import (
     Horizon,
     VisionCorruptionStackTransform,
     apply_corruption,
@@ -16,7 +16,7 @@ from justdata.vision.host.corruptions import (
     get_corruption_descriptor,
     list_corruption_descriptors,
 )
-from justdata.vision.host.horizon import horizon_coordinates
+from xylax.vision.host.horizon import horizon_coordinates
 
 CONDITIONS = (
     "haze",
@@ -427,7 +427,7 @@ def test_corruption_stack_host_transform_is_picklable_and_deterministic() -> Non
 
 
 def test_corruption_stack_config_records_the_horizon() -> None:
-    from justdata.core.cache import _describe_transform
+    from xylax.core.cache import _describe_transform
 
     steps = (("haze", "2.0.0", 2.0),)
     near = VisionCorruptionStackTransform(steps, horizon=Horizon(10.0, 12.0))

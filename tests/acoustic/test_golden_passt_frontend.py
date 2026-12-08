@@ -4,11 +4,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.compat.efficientat import efficientat_logmel
-from justdata.acoustic.presets import dcase2025_task1_passt_32k_1s, passt_frontend
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
 from loader_harness import InMemoryRecordSource
+from xylax.acoustic.device.compat.efficientat import efficientat_logmel
+from xylax.acoustic.presets import dcase2025_task1_passt_32k_1s, passt_frontend
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 pytestmark = pytest.mark.golden
 
@@ -49,7 +49,6 @@ def test_passt_eval_pipeline_matches_upstream_fixture_without_patchout():
     )
     bundle = load(
         source,
-        None,
         dcase2025_task1_passt_32k_1s(),
         loader_options=LoaderOptions(
             mode="eval",

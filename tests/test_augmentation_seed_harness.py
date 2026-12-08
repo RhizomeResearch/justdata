@@ -12,15 +12,16 @@ from augmentation_harness import (
     assert_host_transform_different_rng_changes_output,
     assert_host_transform_same_rng_same_output,
 )
-from justdata.jax.stages import DeviceStage
-from justdata.vision.device.mixing import MixupCutMixOp, RandomErasingOp
-from justdata.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
-from justdata.vision.host.auto_augment import (
+from xylax.jax.stages import DeviceStage
+from xylax.vision.device.masking import IBOTBlockMaskOp
+from xylax.vision.device.mixing import MixupCutMixOp, RandomErasingOp
+from xylax.vision.device.photometric import ColorJitterOp, DINOv2PhotometricOp
+from xylax.vision.host.auto_augment import (
     RandAugment,
     TrivialAugment,
     TrivialAugmentWide,
 )
-from justdata.vision.host.crops import (
+from xylax.vision.host.crops import (
     ClassificationCropTransform,
     DINOv2MultiCropTransform,
 )
@@ -85,6 +86,7 @@ def test_v2_host_vision_transforms_seed_contract(transform: str) -> None:
         "mixup",
         "cutmix",
         "dinov2_photometric",
+        "ibot_masking",
     ],
 )
 def test_v2_device_vision_ops_seed_contract(kind: str) -> None:
@@ -128,7 +130,7 @@ def test_v2_device_vision_ops_seed_contract(kind: str) -> None:
             )
         )
         batch = _v2_float_batch()
-    else:
+    elif kind == "dinov2_photometric":
         rng = np.random.default_rng(2)
         stage = DeviceStage((DINOv2PhotometricOp(),))
         batch = {
@@ -140,6 +142,16 @@ def test_v2_device_vision_ops_seed_contract(kind: str) -> None:
             ),
             "padding_mask": jnp.asarray([True, True], dtype=jnp.bool_),
             "global_record_index": jnp.asarray([0, 1], dtype=jnp.int32),
+            "epoch": jnp.asarray(0, dtype=jnp.int32),
+            "view": jnp.asarray(0, dtype=jnp.int32),
+            "batch_index": jnp.asarray(0, dtype=jnp.int32),
+        }
+    else:
+        stage = DeviceStage((IBOTBlockMaskOp(grid_size=(8, 8)),))
+        batch = {
+            "global_crops": jnp.zeros((4, 2, 3, 32, 32), dtype=jnp.float32),
+            "padding_mask": jnp.asarray([True, True, True, True], dtype=jnp.bool_),
+            "global_record_index": jnp.asarray([0, 1, 2, 3], dtype=jnp.int32),
             "epoch": jnp.asarray(0, dtype=jnp.int32),
             "view": jnp.asarray(0, dtype=jnp.int32),
             "batch_index": jnp.asarray(0, dtype=jnp.int32),

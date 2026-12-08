@@ -1,9 +1,13 @@
+from dataclasses import asdict
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.compat.ast import (
+from xylax.acoustic.configs import FrontendConfig
+from xylax.acoustic.device.compat.ast import (
+    ASTKaldiFbankOp,
     ast_add_noise_and_roll,
     ast_frequency_mask,
     ast_mix_waveforms,
@@ -13,11 +17,13 @@ from justdata.acoustic.device.compat.ast import (
     ast_time_mask,
     ast_waveform_buffer_length,
 )
-from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
-from justdata.acoustic.host.segment import (
+from xylax.acoustic.device.frontends import AcousticFrontendOp, get_device_frontend
+from xylax.acoustic.device.frontends.ast import ast_kaldi_fbank
+from xylax.acoustic.device.pipelines import build_acoustic_device_stage
+from xylax.acoustic.host.segment import (
     ast_waveform_buffer_length as host_ast_waveform_buffer_length,
 )
-from justdata.acoustic.presets import ast_frontend
+from xylax.acoustic.presets import ast_esc50_16k_5s_fbank128, ast_frontend
 
 
 def test_ast_kaldi_fbank_raw_frame_counts():
@@ -86,6 +92,46 @@ def test_ast_kaldi_fbank_rejects_f_max_above_nyquist():
 
     with pytest.raises(ValueError, match="Nyquist"):
         ast_kaldi_fbank(jnp.zeros((16000, 1), dtype=jnp.float32), config)
+
+
+def _ast_frontend_with_norm() -> dict:
+    return {
+        **asdict(ast_frontend()),
+        "norm": {"kind": "per_clip_mean_std", "axes": ("time", "frequency")},
+    }
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        FrontendConfig.from_dict,
+        lambda cfg: ast_kaldi_fbank(jnp.zeros((16000, 1), dtype=jnp.float32), cfg),
+        lambda cfg: AcousticFrontendOp(cfg, apply_norm=True),
+        ASTKaldiFbankOp,
+        lambda cfg: build_acoustic_device_stage(
+            {**asdict(ast_esc50_16k_5s_fbank128()), "frontend": cfg}, mode="eval"
+        ),
+    ],
+    ids=["config", "fbank", "frontend_op", "fbank_op", "dict_preset_stage"],
+)
+def test_ast_frontend_rejects_feature_norm_it_never_applies(build):
+    with pytest.raises(ValueError, match=r"frontend\.norm.*train_augment\['ast'\]"):
+        build(_ast_frontend_with_norm())
+
+
+def test_ast_kaldi_fbank_ignores_norm_when_apply_norm_is_false():
+    waveform = jnp.linspace(-0.5, 0.5, 16000, dtype=jnp.float32)[:, None]
+    with_norm = _ast_frontend_with_norm()
+
+    np.testing.assert_array_equal(
+        np.asarray(
+            get_device_frontend("ast_kaldi_fbank")(
+                waveform, with_norm, apply_norm=False
+            )
+        ),
+        np.asarray(ast_kaldi_fbank(waveform, ast_frontend())),
+    )
+    assert AcousticFrontendOp(with_norm).apply_norm is False
 
 
 def test_ast_pad_or_crop_fbank_right_pads_and_front_crops():

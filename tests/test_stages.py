@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.jax.stages import DeviceStage
-from justdata.vision.device.normalize import (
+from xylax.jax.prefetch import compile_device_runner
+from xylax.jax.stages import DeviceStage
+from xylax.vision.device.normalize import (
     NormalizeImage,
     PermuteNHWCToNCHW,
     ScaleUint8ToFloat32,
 )
-from justdata.vision.host.crops import EvalViewTransform
-from justdata.vision.host.decode import DecodeVisionImage
-from justdata.vision.specs import EvalViewConfig
+from xylax.vision.host.crops import EvalViewTransform
+from xylax.vision.host.decode import DecodeVisionImage
+from xylax.vision.specs import EvalViewConfig
 
 
 class TestV2VisionStages:
@@ -140,3 +144,21 @@ class TestV2VisionStages:
         out_5d = stage_5d({"image": jnp.asarray(multi)})["image"]
         assert out_5d.shape == (2, 5, 3, 16, 16)
         assert out_5d.dtype == jnp.float32
+
+
+# eq=True without frozen=True sets __hash__ to None, so instances are unhashable.
+@dataclass
+class _UnhashableAddOne:
+    scope: str = "per_batch"
+    is_stochastic: bool = False
+    cutpoint: str | None = None
+
+    def __call__(self, batch: dict[str, Any], key: Any = None) -> dict[str, Any]:
+        return {"x": batch["x"] + 1.0}
+
+
+def test_jitted_deterministic_stage_accepts_unhashable_custom_op() -> None:
+    stage = DeviceStage((_UnhashableAddOne(),))
+    runner = compile_device_runner(stage, key=None, jit_compile=True)
+    out = runner({"x": jnp.zeros((2,), dtype=jnp.float32)})
+    np.testing.assert_array_equal(np.asarray(out["x"]), np.ones(2, dtype=np.float32))

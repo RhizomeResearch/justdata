@@ -1,13 +1,13 @@
 import numpy as np
 import pytest
 
-import justdata.acoustic  # noqa: F401
-from justdata.acoustic.host.adapters import (
+import xylax.acoustic  # noqa: F401
+from xylax.acoustic.host.adapters import (
     adapt_acoustic_sample,
     speech_commands_adapter,
     to_float32_waveform,
 )
-from justdata.core.registry import DATASET_REGISTRY
+from xylax.core.registry import DATASET_REGISTRY
 
 
 def _adapted_sample():
@@ -131,3 +131,23 @@ def test_adapter_rejects_declared_rate_contradicting_decoded_header(
 
     with pytest.raises(ValueError, match=r"16000.*8000|8000.*16000"):
         adapt_acoustic_sample(sample)
+
+
+@pytest.mark.parametrize("layout_hint", ["auto", "tc", "ct"])
+def test_adapter_layout_hint_never_transposes_decoded_audio(
+    layout_hint, make_wav_bytes
+):
+    stereo = np.zeros((100, 2), dtype=np.int16)
+    sample = {"audio": {"bytes": make_wav_bytes(stereo, sample_rate=8000)}}
+
+    result = adapt_acoustic_sample(sample, layout_hint=layout_hint)
+
+    assert result["waveform"].shape == (100, 2)
+
+
+def test_adapter_layout_hint_still_orients_in_memory_arrays():
+    sample = {"waveform": np.zeros((2, 100), np.float32), "sample_rate": 8000}
+
+    result = adapt_acoustic_sample(sample, layout_hint="ct")
+
+    assert result["waveform"].shape == (100, 2)

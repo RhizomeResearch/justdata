@@ -1,6 +1,6 @@
 """Compare host Poisson cloning with OpenCV ``seamlessClone(NORMAL_CLONE)``.
 
-OpenCV solves in float32 and justdata in float64, and both truncate, so a value
+OpenCV solves in float32 and xylax in float64, and both truncate, so a value
 within float32 rounding of an integer may land one level apart.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from justdata.vision.host.poisson import clone_bounds, seamless_clone
+from xylax.vision.host.poisson import clone_bounds, seamless_clone
 
 pytestmark = pytest.mark.golden
 

@@ -16,8 +16,8 @@ import sys
 
 from PIL import Image
 
-from justdata.vision.host.corruptions import apply_corruption_at
-from justdata.vision.host.decode import decode_rgb_file
+from xylax.vision.host.corruptions import apply_corruption_at
+from xylax.vision.host.decode import decode_rgb_file
 
 
 def drift(index: int, count: int, peak: float = 3.0) -> float:

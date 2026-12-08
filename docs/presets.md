@@ -1,24 +1,27 @@
 # Presets
 
-Presets in `justdata` v2.0 are frozen, validated, canonically serializable `PipelineSpec` dataclasses registered in
-`justdata.core.PRESET_REGISTRY`. They define model input resolution/duration, frontend semantics, crop and augmentation
+Presets in `xylax` v2.0 are frozen, validated, canonically serializable `PipelineSpec` dataclasses registered in
+`xylax.core.PRESET_REGISTRY`. They define model input resolution/duration, frontend semantics, crop and augmentation
 policies, label transforms, normalization, and tensor layout while staying strictly seed- and mode-agnostic.
 
 Runtime execution settings (`global_batch_size`, `mode`, `seed`, `view`, `num_workers`, `per_worker_buffer_size`,
-`intra_op_threads`, `drop_remainder`, `mixing_scope`, `metadata_mode`) are owned solely by `LoaderOptions`.
+`intra_op_threads`, `drop_remainder`, `mixing_scope`, `metadata_mode`) are owned solely by `LoaderOptions`. How a preset
+is chosen for each task is in [vision.md §4](vision.md#4-how-to-choose-a-preset) and
+[acoustic.md §4](acoustic.md#4-choosing-a-preset-and-loading-data); [datasets.md](datasets.md) pairs presets with
+popular datasets.
 
 ______________________________________________________________________
 
 ## Constructing and customizing presets
 
-Import the modality package first (`justdata.vision` or `justdata.acoustic`) to register its built-in presets, then
-resolve a typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
+Import the modality package first (`xylax.vision` or `xylax.acoustic`) to register its built-in presets, then resolve a
+typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
 
 ```python
-import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.vision import VisionClassificationSpec, VisionSegmentationSpec
+import xylax.acoustic  # noqa: F401
+import xylax.vision  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.vision import VisionClassificationSpec, VisionSegmentationSpec
 
 cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(
     num_classes=10,
@@ -42,26 +45,26 @@ thread-safe registry with explicit aliases (no implicit prefix fallback); inspec
 
 ______________________________________________________________________
 
-## Hashable contracts (`justdata.preset.v2:`)
+## Hashable contracts (`xylax.preset.v1:`)
 
 Every `PipelineSpec` serializes deterministically via `canonical_config_json` and computes a namespaced v2 SHA-256
 digest via `preset_hash()`:
 
 ```python
-import justdata.acoustic  # noqa: F401
-import justdata.vision  # noqa: F401
-from justdata.acoustic import AudioPreset
-from justdata.vision import VisionClassificationSpec
+import xylax.acoustic  # noqa: F401
+import xylax.vision  # noqa: F401
+from xylax.acoustic import AudioPreset
+from xylax.vision import VisionClassificationSpec
 
 vision_spec = VisionClassificationSpec.from_preset("cifar10")
 audio_spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
-# 64-char SHA-256 of "justdata.preset.v2:" + spec.to_json().
+# 64-char SHA-256 of "xylax.preset.v1:" + spec.to_json().
 print(vision_spec.preset_hash())
 print(audio_spec.preset_hash())
 ```
 
-- `spec.preset_hash()` hashes `"justdata.preset.v2:" + spec.to_json()` with SHA-256 (64 hex characters) so v1 and v2
+- `spec.preset_hash()` hashes `"xylax.preset.v1:" + spec.to_json()` with SHA-256 (64 hex characters) so v1 and v2
   experiment hashes never collide.
 - `spec.to_dict()`, `spec.to_json()`, `Spec.from_dict(...)`, and `Spec.from_json(...)` round-trip specs cleanly.
 - Nested `_SerializableConfig` objects also expose `.hash()` (16-char SHA-256 prefix of `to_json()`).
@@ -75,33 +78,33 @@ ______________________________________________________________________
 
 ## Built-in preset catalog (47 presets + 5 aliases)
 
-`justdata` ships **47 built-in presets** — **20 vision presets** (with **5 explicit exact-key aliases**) and **27
-acoustic presets**.
+`xylax` ships **47 built-in presets** — **20 vision presets** (with **5 explicit exact-key aliases**) and **27 acoustic
+presets**.
 
 ### Vision presets (20 canonical + 5 aliases)
 
-| Preset                    | Spec Class                 | Aliases                                             | Contract summary                                                                                                                                 |
-| :------------------------ | :------------------------- | :-------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_default`                | `VisionClassificationSpec` | `imagenet`, `imagenette`, `stanford_dogs`, `zenodo` | 224 px, `val_resize_size="auto"` (256 px), `random_resized`, bicubic, RandAugment (`m=9`), Mixup 0.8 / CutMix 1.0, RE 0.25, ImageNet norm, NCHW. |
-| `cifar`                   | `VisionClassificationSpec` | `cifar10`                                           | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-10 norm, NCHW.                              |
-| `cifar100`                | `VisionClassificationSpec` | —                                                   | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-100 norm, NCHW.                             |
-| `imagenet_resnet`         | `VisionClassificationSpec` | —                                                   | 224 px, `val_resize_size="auto"`, `random_resized`, ColorJitter (`0.4/0.4/0.4/0.1`), Mixup 0.2 / CutMix 1.0, RE 0.25, ImageNet norm.             |
-| `imagenet_a1`             | `VisionClassificationSpec` | —                                                   | RSB A1: 224 px, `val_resize_size=None`, RandAugment (`m=7`), Mixup 0.2 / CutMix 1.0, RE 0.35, label smoothing 0.1.                               |
-| `imagenet_a2`             | `VisionClassificationSpec` | —                                                   | RSB A2: 224 px, `val_resize_size=None`, RandAugment (`m=6`), Mixup 0.2 / CutMix 1.0, RE 0.25, label smoothing 0.1.                               |
-| `imagenet_a3`             | `VisionClassificationSpec` | —                                                   | RSB A3: 160 px train / 224 px eval (`val_resize_size=236`), RandAugment (`m=6`, `translate_const=72`), Mixup 0.1 / CutMix 1.0, RE 0.0.           |
-| `dinov2`                  | `VisionDINOv2Spec`         | —                                                   | 2 global (224 px) + 8 local (96 px) crops, ColorJitter, Grayscale, 9×9 separable `GaussianBlur`, Solarize, ImageNet norm.                        |
-| `wilds:camelyon17`        | `VisionClassificationSpec` | —                                                   | 96 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                            |
-| `wilds:fmow`              | `VisionClassificationSpec` | —                                                   | 224 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                           |
-| `wilds:iwildcam`          | `VisionClassificationSpec` | —                                                   | 448 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                           |
-| `wilds:rxrx1`             | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `normalization_mode="per_image"` (benchmark-faithful).                                                             |
-| `wilds:camelyon17_strong` | `VisionClassificationSpec` | —                                                   | 96 px, `random_rot90_hflip`, mild ColorJitter (`0.2/0.2/0.2/0.05`), ImageNet norm.                                                               |
-| `wilds:fmow_strong`       | `VisionClassificationSpec` | —                                                   | 224 px, `resize_random_hflip`, RandAugment (`m=9`), ImageNet norm.                                                                               |
-| `wilds:iwildcam_strong`   | `VisionClassificationSpec` | —                                                   | 448 px, `resize_random_hflip`, RandAugment (`m=9`, `translate_const=203`), ImageNet norm.                                                        |
-| `wilds:rxrx1_strong`      | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `random_erasing_prob=0.25`, `normalization_mode="per_image"`.                                                      |
-| `kitti_road`              | `VisionSegmentationSpec`   | —                                                   | Non-recorded (`recorded_geometry=False`), 224 px, `random_resized`, mask-synced RandAugment, `mask_fill_value=255`.                              |
-| `segmentation_a3`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.8, 1.25]`, no photometric distortion, 1024 px eval cap, patch 16.                                  |
-| `segmentation_a2`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.5, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                               |
-| `segmentation_a1`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.1, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                               |
+| Preset                    | Spec Class                 | Aliases                                             | Contract summary                                                                                                                                                         |
+| :------------------------ | :------------------------- | :-------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_default`                | `VisionClassificationSpec` | `imagenet`, `imagenette`, `stanford_dogs`, `zenodo` | 224 px, `val_resize_size="auto"` (256 px), `random_resized`, bicubic, RandAugment (`m=9`), Mixup 0.8 / CutMix 1.0, RE 0.25, ImageNet norm, NCHW.                         |
+| `cifar`                   | `VisionClassificationSpec` | `cifar10`                                           | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-10 norm, NCHW.                                                      |
+| `cifar100`                | `VisionClassificationSpec` | —                                                   | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-100 norm, NCHW.                                                     |
+| `imagenet_resnet`         | `VisionClassificationSpec` | —                                                   | 224 px, `val_resize_size="auto"`, `random_resized`, ColorJitter (`0.4/0.4/0.4/0.1`), Mixup 0.2 / CutMix 1.0, RE 0.25, ImageNet norm.                                     |
+| `imagenet_a1`             | `VisionClassificationSpec` | —                                                   | RSB A1: 224 px, `val_resize_size=None`, RandAugment (`m=7`), Mixup 0.2 / CutMix 1.0, RE 0.35, label smoothing 0.1.                                                       |
+| `imagenet_a2`             | `VisionClassificationSpec` | —                                                   | RSB A2: 224 px, `val_resize_size=None`, RandAugment (`m=6`), Mixup 0.2 / CutMix 1.0, RE 0.25, label smoothing 0.1.                                                       |
+| `imagenet_a3`             | `VisionClassificationSpec` | —                                                   | RSB A3: 160 px train / 224 px eval (`val_resize_size=236`), RandAugment (`m=6`, `translate_const=72`), Mixup 0.1 / CutMix 1.0, RE 0.0.                                   |
+| `dinov2`                  | `VisionDINOv2Spec`         | —                                                   | 2 global (224 px) + 8 local (98 px) crops, permuted ColorJitter, Grayscale, 9×9 separable `GaussianBlur`, Solarize, iBOT block masking (`patch_size=14`), ImageNet norm. |
+| `wilds:camelyon17`        | `VisionClassificationSpec` | —                                                   | 96 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                    |
+| `wilds:fmow`              | `VisionClassificationSpec` | —                                                   | 224 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
+| `wilds:iwildcam`          | `VisionClassificationSpec` | —                                                   | 448 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
+| `wilds:rxrx1`             | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `normalization_mode="per_image"` (benchmark-faithful).                                                                                     |
+| `wilds:camelyon17_strong` | `VisionClassificationSpec` | —                                                   | 96 px, `random_rot90_hflip`, mild ColorJitter (`0.2/0.2/0.2/0.05`), ImageNet norm.                                                                                       |
+| `wilds:fmow_strong`       | `VisionClassificationSpec` | —                                                   | 224 px, `resize_random_hflip`, RandAugment (`m=9`), ImageNet norm.                                                                                                       |
+| `wilds:iwildcam_strong`   | `VisionClassificationSpec` | —                                                   | 448 px, `resize_random_hflip`, RandAugment (`m=9`, `translate_const=203`), ImageNet norm.                                                                                |
+| `wilds:rxrx1_strong`      | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `random_erasing_prob=0.25`, `normalization_mode="per_image"`.                                                                              |
+| `kitti_road`              | `VisionSegmentationSpec`   | —                                                   | Non-recorded (`recorded_geometry=False`), 224 px, `random_resized`, mask-synced RandAugment, `mask_fill_value=255`.                                                      |
+| `segmentation_a3`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.8, 1.25]`, no photometric distortion, 1024 px eval cap, patch 16.                                                          |
+| `segmentation_a2`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.5, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                                       |
+| `segmentation_a1`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.1, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                                       |
 
 `segmentation_a1`/`a2`/`a3` store `class_values=()` so callers specialize them with their dataset ontology via
 `.replace(geometry=preset.geometry.replace(class_values=..., ignore_value=...))` (or copy `preset.geometry` into a
@@ -159,11 +162,23 @@ Every `PipelineBundle` returned by `load` or `load_inventory`, and the `.bundle`
 ```python
 from pathlib import Path
 
+import xylax
+import xylax.sources
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.vision import VisionClassificationSpec
+
+cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(num_classes=10)
 # CIFAR-10 on the Hugging Face Hub names its image column "img".
-bundle = justdata.load(
-    "hf:cifar10?image_column=img", "test", cifar_spec, loader_options=options
+cifar_test = xylax.sources.from_hf(
+    "uoft-cs/cifar10", split="test", columns={"image": "img"}
 )
-Path("executed-justdata-config.json").write_bytes(bundle.config.to_bytes())
+bundle = xylax.load(
+    cifar_test,
+    cifar_spec,
+    loader_options=LoaderOptions(global_batch_size=256, mode="eval"),
+)
+Path("executed-xylax-config.json").write_bytes(bundle.config.to_bytes())
 full_digest = bundle.config.sha256()
 ```
 
@@ -171,7 +186,8 @@ full_digest = bundle.config.sha256()
 
 - `schema_version` (`2`),
 - `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict),
-- `source` (sources, splits, `source_digest`, `num_examples`, `is_admitted_inventory`),
+- `source` (`sources`, `splits`, `provenance` mode, `source_digest`, `num_examples`, `is_admitted_inventory`, and
+  `descriptors` holding the source tree description),
 - `pre_filter` (`filter` via `to_dict()` and selected-indices SHA-256 `digest` when set),
 - `loader_options` (including `effective_drop_remainder`),
 - `topology` (including `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`),
@@ -181,4 +197,4 @@ full_digest = bundle.config.sha256()
 
 `bundle.config.to_json()` uses sorted keys, compact separators, preserved Unicode, and finite JSON numbers.
 `bundle.config.to_bytes()` returns its exact UTF-8 bytes, and `bundle.config.sha256()` returns the 64-character hex
-digest used to bind `ReplayState` v2 checkpoints.
+digest used to bind `ReplayState` checkpoints.

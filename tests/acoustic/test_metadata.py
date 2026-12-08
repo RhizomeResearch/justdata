@@ -1,5 +1,5 @@
-from justdata.acoustic.host.metadata import MetadataEncoder, stable_int64_hash
-from justdata.core import metadata as core_metadata
+from xylax.acoustic.host.metadata import MetadataEncoder, stable_int64_hash
+from xylax.core import metadata as core_metadata
 
 
 def test_acoustic_host_stable_hash_matches_core():

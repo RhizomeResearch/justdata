@@ -5,14 +5,14 @@ Run from the repository root:
     uv run python benchmarks/benchmark_input_resources.py --json-out resources.json
 
 Keep top-level imports strictly host-safe so spawned Grain workers unpickling
-``__mp_main__`` never load ``jax``, ``justdata.jax``, or device modules.
+``__mp_main__`` never load ``jax``, ``xylax.jax``, or device modules.
 
 Measures:
 - Bounded dense-input profiles (512x512, 1024x1024, 576x1024, 1024x576) in fresh
   subprocesses: input throughput (samples/sec), host-wait latency, H2D-wait latency,
   native peak RSS (enforcing <= 1 GiB additional RSS), peak /dev/shm usage within its
   recorded budget, and zero leaked /dev/shm segments.
-- v2 Arrow IPC eager cache materialization and 1-byte ``quota_exceeded`` probe.
+- Arrow IPC eager cache materialization and 1-byte ``quota_exceeded`` probe.
 - Simulated multi-host per-host input scaling efficiency (``P=1`` vs ``P=2``/``4``
   processes at constant ``host_batch_size`` with isolated per-host CPU budgets),
   verifying ``>= 90%`` per-host scaling efficiency, peak /dev/shm usage within its
@@ -46,10 +46,10 @@ from typing import Any, Literal
 
 import numpy as np
 
-from justdata.core.cache import CacheError, CachePolicy, inspect_cache
-from justdata.core.engine import estimate_shm_batch_bytes
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
+from xylax.core.cache import CacheError, CachePolicy, inspect_cache
+from xylax.core.engine import estimate_shm_batch_bytes
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, PipelineSpec
 
 _BENCH_DIR = str(Path(__file__).resolve().parent)
 if _BENCH_DIR not in sys.path:
@@ -76,7 +76,7 @@ MIN_MULTIHOST_SCALING_EFFICIENCY = 0.90
 # Consumed batches stay in /dev/shm until Grain's single background thread unlinks
 # them, so the peak can exceed the in-flight batches by up to this factor.
 DEV_SHM_UNLINK_SLACK = 2
-_JSON_MARKER = "__JUSTDATA_RESOURCE_JSON__:"
+_JSON_MARKER = "__XYLAX_RESOURCE_JSON__:"
 
 
 def _rss_bytes() -> int:
@@ -148,7 +148,7 @@ class _ShmPeakMonitor:
         self._stop = threading.Event()
         self.peak_bytes = 0
         self._thread = threading.Thread(
-            target=self._run, name="justdata-shm-monitor", daemon=True
+            target=self._run, name="xylax-shm-monitor", daemon=True
         )
 
     def _run(self) -> None:
@@ -224,8 +224,8 @@ class _DenseResourceSpec(PipelineSpec):
         data_shards: int = 1,
     ) -> PipelinePlan:
         del mode, mixing_scope, data_shards
-        from justdata.jax.stages import DeviceStage
-        from justdata.vision.device.normalize import ScaleUint8ToFloat32
+        from xylax.jax.stages import DeviceStage
+        from xylax.vision.device.normalize import ScaleUint8ToFloat32
 
         height, width = SHAPES[self.profile]
         coords = {
@@ -272,7 +272,7 @@ def _run_dense_case(
 ) -> dict[str, Any]:
     import jax
 
-    from justdata.jax.loader import load
+    from xylax.jax.loader import load
 
     _ = jax.devices()
     baseline_rss = _rss_bytes()
@@ -280,7 +280,7 @@ def _run_dense_case(
     source = _DenseFixtureSource(profile, records)
     spec = _DenseResourceSpec(profile=profile)
 
-    with tempfile.TemporaryDirectory(prefix="justdata-res-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xylax-res-") as directory:
         cache_dir = Path(directory) / "prepared"
         policy = (
             CachePolicy(
@@ -304,7 +304,7 @@ def _run_dense_case(
             metadata_mode="numeric_only",
         )
         start = time.perf_counter()
-        bundle = load(source, None, spec, loader_options=options, cache=policy)
+        bundle = load(source, spec, loader_options=options, cache=policy)
         jit_dt = jax.jit(bundle.device_transform)
         shm_budget_bytes = shm_start_bytes + _dev_shm_budget_bytes(
             bundle.host_schema,
@@ -369,14 +369,14 @@ def _run_dense_case(
 def _run_quota_probe(num_workers: int) -> dict[str, Any]:
     import jax
 
-    from justdata.jax.loader import load
+    from xylax.jax.loader import load
 
     _ = jax.devices()
     _, shm_before = snapshot_dev_shm()
     source = _DenseFixtureSource("training", 32)
     spec = _DenseResourceSpec(profile="training")
 
-    with tempfile.TemporaryDirectory(prefix="justdata-quota-") as directory:
+    with tempfile.TemporaryDirectory(prefix="xylax-quota-") as directory:
         cache_dir = Path(directory) / "limited"
         policy = CachePolicy(
             path=cache_dir,
@@ -396,7 +396,7 @@ def _run_quota_probe(num_workers: int) -> dict[str, Any]:
             metadata_mode="numeric_only",
         )
         try:
-            load(source, None, spec, loader_options=options, cache=policy)
+            load(source, spec, loader_options=options, cache=policy)
         except CacheError as error:
             if error.code != "quota_exceeded":
                 raise
@@ -447,9 +447,9 @@ def _run_multihost_worker(
         build_workload_spec,
         open_timed_prefetcher,
     )
-    from justdata.core.specs import TopologySpec
-    from justdata.jax.loader import load
-    from justdata.jax.topology import topology_from_jax
+    from xylax.core.specs import TopologySpec
+    from xylax.jax.loader import load
+    from xylax.jax.topology import topology_from_jax
 
     if use_distributed and num_processes > 1:
         jax.distributed.initialize(
@@ -493,7 +493,7 @@ def _run_multihost_worker(
             drop_remainder=True,
             metadata_mode="none",
         )
-        bundle = load(source, None, spec, loader_options=options, topology=topo)
+        bundle = load(source, spec, loader_options=options, topology=topo)
         jit_dt = jax.jit(bundle.device_transform)
         prefetch = 2
         shm_budget_bytes = _dev_shm_budget_bytes(
@@ -601,9 +601,7 @@ def _run_multihost_scaling_suite(
     effective_workers = min(workers_per_host, max_host_workers)
 
     tmp_ctx = (
-        tempfile.TemporaryDirectory(prefix="justdata-mh-")
-        if fixture_dir is None
-        else None
+        tempfile.TemporaryDirectory(prefix="xylax-mh-") if fixture_dir is None else None
     )
     active_dir = Path(tmp_ctx.name) if tmp_ctx is not None else fixture_dir
     assert active_dir is not None
@@ -922,7 +920,7 @@ def main() -> None:
     report: dict[str, Any] = {
         "schema_version": 2,
         "benchmark": "input_resources",
-        "justdata_version": pkg_version("justdata"),
+        "xylax_version": pkg_version("xylax"),
         "tensorflow_installed": importlib.util.find_spec("tensorflow") is not None,
         "hardware": {
             "python": platform.python_version(),

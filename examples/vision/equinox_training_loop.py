@@ -1,7 +1,7 @@
 """Idiomatic JAX/Equinox vision training loop with fused device transforms and replay resume.
 
 Demonstrates:
-- Loading a replayable training epoch via ``justdata.load_replay_epoch`` and a preset spec
+- Loading a replayable training epoch via ``xylax.load_replay_epoch`` and a preset spec
   (``VisionClassificationSpec.from_preset("cifar10").replace(num_classes=...)``).
 - Explicit ``NamedSharding`` data parallelism (``jax.make_mesh`` + ``PartitionSpec("data")``)
   paired with ``topology_from_jax`` and ``epoch.bundle.iter_device(sharding=...)``.
@@ -22,11 +22,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-import justdata
-from justdata.core.replay import ReplayState
-from justdata.core.specs import LoaderOptions
-import justdata.vision  # noqa: F401
-from justdata.vision.specs import VisionClassificationSpec
+import xylax
+from xylax.core.replay import ReplayState
+from xylax.core.specs import LoaderOptions
+import xylax.vision  # noqa: F401
+from xylax.vision.specs import VisionClassificationSpec
 
 if TYPE_CHECKING:
     import jax
@@ -201,18 +201,23 @@ def _build_model_and_step(
 
 
 def main() -> None:
-    # Keep JAX and justdata.jax imports inside main() so spawned Grain CPU workers
+    # Keep JAX and xylax.jax imports inside main() so spawned Grain CPU workers
     # unpickling _SyntheticVisionSource from __main__ stay isolated from device modules.
     import jax
     from jax.sharding import AxisType, NamedSharding, PartitionSpec
 
-    from justdata.jax.topology import topology_from_jax
+    from xylax.jax.topology import topology_from_jax
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--dataset",
         default=None,
-        help="Optional URI source such as hf:cifar10?image_column=img (defaults to a synthetic offline source).",
+        help=(
+            "Optional catalog URI whose records carry an 'image' key, such as "
+            "tfds:cifar10 (defaults to a synthetic offline source). Build Hub "
+            "datasets with other column names via xylax.sources.from_hf(..., "
+            "columns={'image': '<column>'})."
+        ),
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--num-examples", type=int, default=18)
@@ -258,10 +263,10 @@ def main() -> None:
         metadata_mode="numeric_only",
     )
 
-    epoch = justdata.load_replay_epoch(
+    epoch = xylax.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         topology=topology,
@@ -290,10 +295,10 @@ def main() -> None:
     # Persist and restore the committed-batch ReplayState mid-epoch.
     checkpoint_json = state.to_json()
     restored_state = ReplayState.from_json(checkpoint_json)
-    resumed_epoch = justdata.load_replay_epoch(
+    resumed_epoch = xylax.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         state=restored_state,
@@ -307,10 +312,10 @@ def main() -> None:
             state = state.with_next_batch(state.next_batch + 1)
 
     # Verify the paused+resumed epoch matches an uninterrupted epoch bit-for-bit.
-    ref_epoch = justdata.load_replay_epoch(
+    ref_epoch = xylax.load_replay_epoch(
         source,
-        split,
         spec,
+        split=split,
         loader_options=loader_options,
         epoch=0,
         topology=topology,

@@ -2,8 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from justdata.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
-from justdata.acoustic.device.frontends.kaldi import kaldi_fbank
+from xylax.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
+from xylax.acoustic.device.frontends.kaldi import kaldi_fbank
 
 
 def test_kaldi_fbank_shape_and_finite():

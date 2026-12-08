@@ -3,10 +3,10 @@
 uv run python benchmarks/gpu_preflight.py
 
 Keep top-level imports strictly host-safe so spawned Grain workers unpickling
-``__mp_main__`` never load ``jax``, ``justdata.jax``, or device modules. Initializes
+``__mp_main__`` never load ``jax``, ``xylax.jax``, or device modules. Initializes
 JAX in the main process, iterates 2 batches through a ``num_workers=2``
 ``DevicePrefetcher`` + ``jax.jit(bundle.device_transform)``, confirms spawned worker
-PIDs report zero non-CPU XLA backends and zero ``justdata.jax`` imports, and verifies
+PIDs report zero non-CPU XLA backends and zero ``xylax.jax`` imports, and verifies
 finite output parity against ``num_workers=0`` CPU execution. GPU placement assertions
 are enforced whenever a GPU device is present and skipped on CPU-only hosts.
 """
@@ -22,8 +22,8 @@ from typing import Any, Literal
 
 import numpy as np
 
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import (
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import (
     HostStage,
     LoaderOptions,
     PipelinePlan,
@@ -75,7 +75,7 @@ class _WorkerIsolationProbe:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         del rng
-        justdata_jax_loaded = int("justdata.jax" in sys.modules)
+        xylax_jax_loaded = int("xylax.jax" in sys.modules)
         non_cpu_backends = 0
         if "jax" in sys.modules:
             # Read the backend cache directly: the public `jax.extend.backend.backends()`
@@ -98,7 +98,7 @@ class _WorkerIsolationProbe:
         return dict(sample) | {
             "worker_pid": np.int64(os.getpid()),
             "non_cpu_backends": np.int32(non_cpu_backends),
-            "justdata_jax_loaded": np.int32(justdata_jax_loaded),
+            "xylax_jax_loaded": np.int32(xylax_jax_loaded),
         }
 
 
@@ -116,8 +116,8 @@ class _PreflightSpec(PipelineSpec):
         data_shards: int = 1,
     ) -> PipelinePlan:
         del mode, start_cutpoint, mixing_scope, data_shards
-        from justdata.jax.stages import DeviceStage
-        from justdata.vision.device.normalize import (
+        from xylax.jax.stages import DeviceStage
+        from xylax.vision.device.normalize import (
             IMAGENET_MEAN,
             IMAGENET_STD,
             NormalizeImage,
@@ -131,7 +131,7 @@ class _PreflightSpec(PipelineSpec):
                 "label": ArraySpec((None,), "int32"),
                 "worker_pid": ArraySpec((None,), "int64"),
                 "non_cpu_backends": ArraySpec((None,), "int32"),
-                "justdata_jax_loaded": ArraySpec((None,), "int32"),
+                "xylax_jax_loaded": ArraySpec((None,), "int32"),
             }
         )
         device_schema = BatchSchema(
@@ -140,7 +140,7 @@ class _PreflightSpec(PipelineSpec):
                 "label": ArraySpec((None,), "int32"),
                 "worker_pid": ArraySpec((None,), "int64"),
                 "non_cpu_backends": ArraySpec((None,), "int32"),
-                "justdata_jax_loaded": ArraySpec((None,), "int32"),
+                "xylax_jax_loaded": ArraySpec((None,), "int32"),
             }
         )
         device = DeviceStage(
@@ -174,8 +174,8 @@ def _collect_batches(
 ) -> tuple[list[np.ndarray], set[int], int, int]:
     import jax
 
-    from justdata.jax.loader import load
-    from justdata.jax.topology import is_single_device_sharding
+    from xylax.jax.loader import load
+    from xylax.jax.topology import is_single_device_sharding
 
     options = LoaderOptions(
         global_batch_size=4,
@@ -186,7 +186,7 @@ def _collect_batches(
     )
     is_single_device = sharding is not None and is_single_device_sharding(sharding)
     topology = TopologySpec() if is_single_device else None
-    bundle = load(source, None, spec, loader_options=options, topology=topology)
+    bundle = load(source, spec, loader_options=options, topology=topology)
     transform = jax.jit(bundle.device_transform)
     run_key = (
         jax.device_put(bundle.run_key, sharding) if is_single_device else bundle.run_key
@@ -226,7 +226,7 @@ def _collect_batches(
             )
             max_jax_loaded = max(
                 max_jax_loaded,
-                int(np.max(np.asarray(transformed["justdata_jax_loaded"]))),
+                int(np.max(np.asarray(transformed["xylax_jax_loaded"]))),
             )
             if len(outputs) >= num_batches:
                 break
@@ -242,7 +242,7 @@ def run_preflight() -> dict[str, Any]:
     """Execute the multi-worker DevicePrefetcher + JAX JIT preflight check."""
     import jax
 
-    from justdata.jax.topology import make_single_device_sharding
+    from xylax.jax.topology import make_single_device_sharding
 
     # Initialize JAX in the main process before spawning Grain workers.
     all_devices = jax.devices()
@@ -273,7 +273,7 @@ def run_preflight() -> dict[str, Any]:
             f"Spawned Grain worker initialized non-CPU XLA backends ({max_non_cpu})."
         )
     if max_jax_loaded != 0:
-        raise RuntimeError("Spawned Grain worker imported `justdata.jax`.")
+        raise RuntimeError("Spawned Grain worker imported `xylax.jax`.")
 
     cpu_sharding = make_single_device_sharding(cpu_device)
     with jax.default_device(cpu_device):
@@ -299,7 +299,7 @@ def run_preflight() -> dict[str, Any]:
         "main_pid": main_pid,
         "spawned_worker_pids": spawned_pids,
         "worker_non_cpu_backends": max_non_cpu,
-        "worker_justdata_jax_loaded": bool(max_jax_loaded),
+        "worker_xylax_jax_loaded": bool(max_jax_loaded),
         "gpu_device": str(active_gpu) if active_gpu is not None else None,
         "cpu_device": str(cpu_device),
         "batches_checked": len(mp_outputs),

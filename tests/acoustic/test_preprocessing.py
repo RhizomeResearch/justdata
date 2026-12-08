@@ -1,14 +1,14 @@
 import numpy as np
 import pytest
 
-from justdata.acoustic.configs import (
+from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
     FrontendConfig,
     LabelTransformConfig,
     SegmentStrategyConfig,
 )
-from justdata.acoustic.host.preprocessing import (
+from xylax.acoustic.host.preprocessing import (
     PreprocessWaveformTransform,
     make_preprocessing,
     normalize_waveform,
@@ -150,3 +150,19 @@ def test_preprocessing_rejects_declared_rate_contradicting_decoded_header(
 
     with pytest.raises(ValueError, match=r"16000.*8000|8000.*16000"):
         preprocess(sample)
+
+
+@pytest.mark.parametrize("layout_hint", ["auto", "tc", "ct"])
+def test_preprocessing_layout_hint_never_transposes_decoded_audio(
+    layout_hint, make_wav_bytes
+):
+    stereo = np.zeros((100, 2), dtype=np.int16)
+    sample = {"audio": {"bytes": make_wav_bytes(stereo, sample_rate=8000)}}
+    preprocess = PreprocessWaveformTransform(
+        target_sample_rate=8000,
+        resampler="soxr",
+        channel_strategy="keep",
+        layout_hint=layout_hint,
+    )
+
+    assert preprocess(sample)["waveform"].shape == (100, 2)

@@ -7,15 +7,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import justdata
-from justdata.core.cache import CachePolicy
-from justdata.core.filters import filter_by_metadata
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import PipelineBundle
-import justdata.vision  # noqa: F401
-from justdata.vision.minic import _LEGACY_MINIC_VERSIONS, create_minic_datasets
-from justdata.vision.specs import EvalViewConfig, VisionClassificationSpec
 from loader_harness import InMemoryRecordSource
+import xylax
+from xylax.core.cache import CachePolicy
+from xylax.core.filters import filter_by_metadata
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import PipelineBundle
+import xylax.vision  # noqa: F401
+from xylax.vision.minic import _LEGACY_MINIC_VERSIONS, create_minic_datasets
+from xylax.vision.specs import EvalViewConfig, VisionClassificationSpec
 
 
 def _v2_vision_record_source(num_examples: int = 10) -> InMemoryRecordSource:
@@ -53,18 +53,16 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     topo = TopologySpec()
 
     # Eval mode: partial batch padding_mask & exact worker invariance.
-    eval_0 = justdata.load(
+    eval_0 = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=7, num_workers=0
         ),
         topology=topo,
     )
-    eval_2 = justdata.load(
+    eval_2 = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="eval", seed=7, num_workers=2
@@ -92,18 +90,16 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
         np.testing.assert_array_equal(np.asarray(b0["label"]), np.asarray(b2["label"]))
 
     # Train mode: seeded reproducibility.
-    train_a = justdata.load(
+    train_a = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=42, num_workers=0
         ),
         topology=topo,
     )
-    train_b = justdata.load(
+    train_b = xylax.load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             global_batch_size=4, mode="train", seed=42, num_workers=0
@@ -141,7 +137,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     # String -> single PipelineBundle; Sequence -> list[PipelineBundle].
     single = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -153,7 +148,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
 
     bundles = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=["noise", "gaussian_noise", "blur", "haze"],
         severity=2,
@@ -168,7 +162,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     # Worker-count invariance for stochastic corruption.
     single_w2 = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -177,7 +170,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     )
     single_alt = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=3,
@@ -200,7 +192,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     with pytest.raises(ValueError, match="severity"):
         create_minic_datasets(
             source,
-            None,
             spec,
             corruption_types="noise",
             severity=6,
@@ -210,7 +201,6 @@ def test_v2_create_minic_datasets_single_sequence_versions_and_workers() -> None
     with pytest.raises(ValueError, match="gaussian_noise@1.0.0"):
         create_minic_datasets(
             source,
-            None,
             spec,
             corruption_types="gaussian_noise",
             severity=2,
@@ -240,7 +230,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     noise_uncached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -249,7 +238,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     noise_cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -270,7 +258,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     blur_cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=2,
@@ -283,7 +270,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     # pre_filter selects only the 3 "keep" records.
     filtered = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="digital",
         severity=2,
@@ -306,7 +292,6 @@ def test_v2_create_minic_datasets_cache_prefilter_and_multicrop(tmp_path: Path) 
     )
     mc_bundle = create_minic_datasets(
         source,
-        None,
         mc_spec,
         corruption_types="gaussian_noise",
         severity=2,
@@ -339,7 +324,6 @@ def test_v2_create_minic_datasets_share_one_base_cache_across_corruptions(
 
     uncached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=corruptions,
         severity=2,
@@ -348,7 +332,6 @@ def test_v2_create_minic_datasets_share_one_base_cache_across_corruptions(
     )
     cached = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=corruptions,
         severity=2,
@@ -384,7 +367,6 @@ def test_v2_create_minic_datasets_rejects_corruption_dependent_cache_cutpoint(
     with pytest.raises(ValueError, match="corruption-independent base cache"):
         create_minic_datasets(
             _v2_vision_record_source(2),
-            None,
             spec,
             corruption_types="blur",
             severity=2,
@@ -402,7 +384,7 @@ def test_v2_create_minic_datasets_rejects_corruption_dependent_cache_cutpoint(
 
 
 def test_v2_create_corruption_datasets_vision_dispatch() -> None:
-    from justdata import create_corruption_datasets
+    from xylax import create_corruption_datasets
 
     source = _v2_vision_record_source(4)
     spec = VisionClassificationSpec(
@@ -417,7 +399,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     via_root = create_corruption_datasets(
         "vision",
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -426,7 +407,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     )
     via_minic = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -443,7 +423,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
     bundle_list = create_corruption_datasets(
         "vision",
         source,
-        None,
         spec,
         corruption_types=["blur", "haze"],
         severity=2,
@@ -456,7 +435,6 @@ def test_v2_create_corruption_datasets_vision_dispatch() -> None:
         create_corruption_datasets(
             "invalid",  # type: ignore[arg-type]
             source,
-            None,
             spec,
             corruption_types="blur",
             severity=2,
@@ -469,7 +447,7 @@ def test_v2_vision_host_cache_survives_jax_version_bump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Vision host-only caches (host_ready / host_preprocessed) are invariant to JAX version changes."""
-    import justdata.jax.loader as loader_mod
+    import xylax.jax.loader as loader_mod
 
     real_collect = loader_mod.collect_backend_versions
     jax_ver = {"value": "0.12.1"}
@@ -497,15 +475,11 @@ def test_v2_vision_host_cache_survives_jax_version_bump(
         max_examples=100,
     )
 
-    b1 = justdata.load(
-        source, None, spec, loader_options=opts, topology=topo, cache=policy
-    )
+    b1 = xylax.load(source, spec, loader_options=opts, topology=topo, cache=policy)
     assert b1.config.to_dict()["cache"]["cutpoint"] == "host_ready"
 
     jax_ver["value"] = "99.0.0"
-    b2 = justdata.load(
-        source, None, spec, loader_options=opts, topology=topo, cache=policy
-    )
+    b2 = xylax.load(source, spec, loader_options=opts, topology=topo, cache=policy)
     assert (
         b1.config.to_dict()["cache"]["fingerprint"]
         == b2.config.to_dict()["cache"]["fingerprint"]

@@ -14,8 +14,9 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 import pytest
 
-from justdata.core.filters import filter_by_metadata
-from justdata.core.inventory import (
+from loader_harness import SyntheticV2Spec
+from xylax.core.filters import filter_by_metadata
+from xylax.core.inventory import (
     InventoryAsset,
     InventoryFilter,
     InventoryLoadError,
@@ -24,10 +25,9 @@ from justdata.core.inventory import (
     admit_inventory,
     open_inventory,
 )
-from justdata.core.protocols import ArraySpec, BatchSchema
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load_inventory
-from loader_harness import SyntheticV2Spec
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load_inventory
 
 
 def _reader(payloads: dict[str, bytes], metadata: dict[str, Any]) -> dict[str, Any]:
@@ -112,6 +112,45 @@ def test_offline_ordered_snapshot_survives_source_removal(
         assert reopened.report["failures"] == []
         assert reopened.report["splits"][0]["requested_ids"] == _ids(reopened)
     admitted.close()
+
+
+def test_admitted_inventory_source_hooks_read_manifest_without_opening_files(
+    tmp_path: Path,
+) -> None:
+    """Columnar paths and keys come from the manifest; releasing keeps it readable."""
+    from xylax.core.protocols import (
+        SourceProvenance,
+        describe_source_tree,
+        get_source_provenance,
+    )
+
+    admitted = _admit(tmp_path)
+    try:
+        paths = admitted.metadata_column_paths()
+        assert list(paths.values()) == [("example_id",)]
+        assert admitted.record_keys() == frozenset({"x", "metadata"})
+        assert admitted._store is None
+        assert get_source_provenance(admitted) == SourceProvenance(
+            "verified", admitted.source_digest()
+        )
+        assert describe_source_tree(admitted) == {
+            "kind": "admitted_inventory",
+            "inventory_id": "fixture-revision-1",
+            "num_examples": 3,
+            "provenance": "verified",
+        }
+
+        batches = list(admitted.iter_metadata_batches(list(paths)))
+        assert [b.column(0).to_pylist() for b in batches] == [
+            ["row-0", "row-1", "row-2"]
+        ]
+        assert int(admitted[1]["x"]) == 3
+        admitted.release_handles()
+        store = admitted._get_store()
+        assert store._records_source is None and store._metadata_source is None
+        assert int(admitted[2]["x"]) == 9
+    finally:
+        admitted.close()
 
 
 def test_requested_source_split_and_record_order(tmp_path: Path) -> None:
@@ -662,12 +701,11 @@ def test_load_inventory_executes_v2_pipeline_and_exports_config(tmp_path: Path) 
     assert snap["loader_options"]["global_batch_size"] == 2
 
     # AdmittedInventory rejects pre_filter under load()
-    from justdata.jax.loader import load
+    from xylax.jax.loader import load
 
     with pytest.raises(ValueError, match="pre_filter"):
         load(
             admitted,
-            None,
             spec,
             loader_options=opts,
             topology=TopologySpec(),

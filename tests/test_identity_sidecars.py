@@ -10,29 +10,29 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from justdata.core.cache import CachePolicy
-from justdata.core.inventory import (
+from loader_harness import InMemoryRecordSource, SyntheticV2Spec
+from xylax.core.cache import CachePolicy
+from xylax.core.inventory import (
     InventoryAsset,
     InventoryRecord,
     InventorySource,
     admit_inventory,
 )
-from justdata.core.metadata import MetadataSidecar, stable_int64_hash
-from justdata.core.protocols import ArraySpec
-from justdata.core.specs import LoaderOptions, TopologySpec
-from justdata.jax.loader import load, load_inventory
-import justdata.vision  # noqa: F401
-from justdata.vision.host.corruptions import (
+from xylax.core.metadata import MetadataSidecar, derive_row_id, stable_int64_hash
+from xylax.core.protocols import ArraySpec
+from xylax.core.specs import LoaderOptions, TopologySpec
+from xylax.jax.loader import load, load_inventory
+import xylax.vision  # noqa: F401
+from xylax.vision.host.corruptions import (
     corruption_view_descriptor,
     get_corruption_descriptor,
 )
-from justdata.vision.minic import CorruptedVisionSpec, create_minic_datasets
-from justdata.vision.specs import (
+from xylax.vision.minic import CorruptedVisionSpec, create_minic_datasets
+from xylax.vision.specs import (
     EvalViewConfig,
     RandAugmentConfig,
     VisionClassificationSpec,
 )
-from loader_harness import InMemoryRecordSource, SyntheticV2Spec
 
 
 def _source(ids: list[str]) -> InMemoryRecordSource:
@@ -62,7 +62,6 @@ def test_immutable_mapping_survives_reordering_and_padded_rows() -> None:
 
     bundle = load(
         _source(["revision-b", "revision-a"]),
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=LoaderOptions(
             global_batch_size=3,
@@ -100,7 +99,6 @@ def test_zero_is_a_valid_real_key_and_padding_is_not_a_mapping() -> None:
     sidecar = MetadataSidecar.from_metadata([{"example_id": 0, "source": "zero"}])
     bundle = load(
         source,
-        None,
         SyntheticV2Spec(feature_shape=(2, 2)),
         loader_options=LoaderOptions(
             global_batch_size=2,
@@ -118,13 +116,47 @@ def test_zero_is_a_valid_real_key_and_padding_is_not_a_mapping() -> None:
     np.testing.assert_array_equal(batch["padding_mask"], [True, False])
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"dataset": b"d", "split": "s", "clip_id": "c"},
+        {"dataset": np.bytes_(b"d"), "split": "s", "clip_id": "c"},
+        {"dataset": "d", "split": "s", "clip_id": (1, 2)},
+        {"example_id": np.array(5)},
+        {"example_id": np.int64(5)},
+        {"example_id": b"abc"},
+    ],
+)
+def test_worker_row_id_matches_sidecar_row_id(metadata: dict) -> None:
+    sidecar_row_id, _ = MetadataSidecar().record_metadata(metadata)
+    assert derive_row_id(metadata, global_record_index=99) == sidecar_row_id
+
+
+# The sidecar rejects ``row_id`` as a reserved key, so explicit row IDs are
+# checked against the spec directly rather than against a sidecar key.
+@pytest.mark.parametrize(
+    ("row_id", "expected"),
+    [
+        (7, 7),
+        (np.int64(7), 7),
+        (np.array(7), 7),
+        (np.bool_(True), 99),
+        (True, 99),
+    ],
+)
+def test_derive_row_id_normalizes_explicit_row_id(
+    row_id: object, expected: int
+) -> None:
+    assert derive_row_id({"row_id": row_id}, global_record_index=99) == expected
+
+
 def test_complete_mapping_rejects_conflicts_and_hash_collisions() -> None:
     record = {"example_id": "a", "coverage": "full", "source_group": "g"}
     sidecar = MetadataSidecar.from_metadata([record, record])
     assert len(sidecar.records) == 1
     with pytest.raises(ValueError, match="Conflicting metadata"):
         MetadataSidecar.from_metadata([record, record | {"coverage": "partial"}])
-    with patch("justdata.core.metadata.stable_int64_hash", return_value=5):
+    with patch("xylax.core.metadata.stable_int64_hash", return_value=5):
         with pytest.raises(ValueError, match="Conflicting"):
             MetadataSidecar.from_metadata([record, record | {"example_id": "b"}])
 
@@ -147,9 +179,7 @@ def test_sidecar_resume_validates_and_atomic_failure_preserves_previous_bytes(
     assert path.read_bytes() == accepted
 
     second = MetadataSidecar.from_metadata([{"example_id": "b", "coverage": "full"}])
-    with patch(
-        "justdata.core.metadata.os.replace", side_effect=OSError("write failed")
-    ):
+    with patch("xylax.core.metadata.os.replace", side_effect=OSError("write failed")):
         with pytest.raises(OSError, match="write failed"):
             second.write_jsonl(os.fspath(path))
     assert path.read_bytes() == accepted
@@ -288,7 +318,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     ok_bundle = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -300,7 +329,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     bad_missing = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -313,7 +341,6 @@ def test_cached_pipeline_rejects_missing_or_conflicting_immutable_sidecar(
 
     bad_changed = load(
         source,
-        None,
         spec,
         loader_options=opts,
         topology=TopologySpec(),
@@ -376,7 +403,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     host_sidecar = MetadataSidecar(path=host_path, policy="create")
     bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -414,7 +440,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     dev_sidecar = MetadataSidecar()
     dev_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -431,7 +456,6 @@ def test_v2_vision_corruption_sidecar_records_2_0_0_view_descriptors(
     ready_sidecar = MetadataSidecar()
     ready_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="noise",
         severity=2,
@@ -482,7 +506,6 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
     )
     bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -497,7 +520,6 @@ def test_v2_vision_corruption_immutable_sidecar_validates_views_and_cache(
     no_view_sidecar = MetadataSidecar.from_metadata(records)
     bad_bundle = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="blur",
         severity=3,
@@ -518,7 +540,6 @@ def test_v2_executed_config_hashes_2_0_0_corruption_descriptors() -> None:
 
     bundles = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types=("blur", "gaussian_noise", "haze"),
         severity=2,
@@ -527,7 +548,6 @@ def test_v2_executed_config_hashes_2_0_0_corruption_descriptors() -> None:
     )
     sev4_haze = create_minic_datasets(
         source,
-        None,
         spec,
         corruption_types="haze",
         severity=4,
@@ -588,11 +608,11 @@ def test_corrupted_vision_spec_json_and_dict_roundtrip() -> None:
     with pytest.raises(ValueError, match="base_spec_type"):
         CorruptedVisionSpec.from_dict(missing_type)
 
-    non_spec_justdata = spec.to_dict() | {
-        "base_spec_type": "justdata.core.specs.LoaderOptions"
+    non_spec_xylax = spec.to_dict() | {
+        "base_spec_type": "xylax.core.specs.LoaderOptions"
     }
     with pytest.raises(TypeError, match="PipelineSpec"):
-        CorruptedVisionSpec.from_dict(non_spec_justdata)
+        CorruptedVisionSpec.from_dict(non_spec_xylax)
 
 
 def test_immutable_sidecar_rejects_direct_mutation_and_aligns_numeric_views(

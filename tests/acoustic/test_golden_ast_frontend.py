@@ -4,20 +4,20 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from justdata.acoustic.device.compat.ast import (
+from loader_harness import InMemoryRecordSource
+from xylax.acoustic.device.compat.ast import (
     ast_normalize_fbank,
     ast_pad_or_crop_fbank,
 )
-from justdata.acoustic.device.frontends.ast import ast_kaldi_fbank
-from justdata.acoustic.presets import (
+from xylax.acoustic.device.frontends.ast import ast_kaldi_fbank
+from xylax.acoustic.presets import (
     ast_audioset_16k_10s_fbank128,
     ast_esc50_16k_5s_fbank128,
     ast_frontend,
     ast_speechcommands_16k_1s_fbank128,
 )
-from justdata.core.specs import LoaderOptions
-from justdata.jax.loader import load
-from loader_harness import InMemoryRecordSource
+from xylax.core.specs import LoaderOptions
+from xylax.jax.loader import load
 
 pytestmark = pytest.mark.golden
 
@@ -85,7 +85,6 @@ def test_ast_eval_pipeline_matches_torchaudio_ast_fixture(preset, fixture_name):
     )
     bundle = load(
         source,
-        None,
         spec,
         loader_options=LoaderOptions(
             mode="eval",

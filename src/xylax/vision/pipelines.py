@@ -14,31 +14,27 @@ if TYPE_CHECKING:
     from xylax.core.metadata import MetadataSidecar
     from xylax.core.specs import LoaderOptions, TopologySpec
     from xylax.jax.loader import PipelineBundle
-    from xylax.vision.host.decode import PngMaskDecodeMode
     from xylax.vision.host.geometry import DenseGeometryConfig
+    from xylax.vision.host.semantic_targets import SemanticTargetConfig
     from xylax.vision.specs import (
         ColorJitterConfig,
         PhotometricDistortionConfig,
-        VisionSegmentationSpec,
+        VisionDenseSpec,
     )
 
 
 def load_dense_from_files(
     image_paths: Sequence[str | os.PathLike[str]],
-    config: DenseGeometryConfig | VisionSegmentationSpec,
+    config: DenseGeometryConfig | VisionDenseSpec,
     *,
     mask_paths: Sequence[str | os.PathLike[str]] | None = None,
-    mask_dtype: PngMaskDecodeMode
-    | np.dtype[Any]
-    | type[np.unsignedinteger[Any]]
-    | None = "auto",
+    semantic: SemanticTargetConfig | None = None,
     seeds: Sequence[Any] | np.ndarray | None = None,
     loader_options: LoaderOptions | None = None,
     eval_canvas: tuple[int, int] | None = None,
     photometric: PhotometricDistortionConfig | None = None,
     color_jitter: ColorJitterConfig | None = None,
-    emit_semantic_targets: bool = False,
-    keep_original_mask: bool = False,
+    keep_original_annotations: bool = False,
     normalize_image: bool = True,
     normalization_params: (
         tuple[tuple[float, float, float], tuple[float, float, float]] | None
@@ -49,60 +45,52 @@ def load_dense_from_files(
     sidecar: MetadataSidecar | None = None,
     allow_symlinks: bool = False,
 ) -> PipelineBundle:
-    """Load local image (and mask) files into a dense ``PipelineBundle``.
+    """Load local image (and semantic mask) files into a dense ``PipelineBundle``.
 
-    Accepts either a ``DenseGeometryConfig`` or a ``VisionSegmentationSpec(recorded_geometry=True)``.
-    Files are decoded once, inside ``HostStage.preprocess``; ``mask_dtype`` (``"auto"``
-    by default, ``None`` meaning ``"auto"``) selects the mask decoder and is hashed into
-    cache fingerprints. Explicit per-file ``seeds`` replay deterministic training geometry
-    in input order and do not support ``cache``. Symlinked files are rejected unless
-    ``allow_symlinks=True``. All JAX / device imports stay strictly
-    lazy inside this function so importing ``xylax.vision.pipelines`` preserves host
-    firewall isolation.
+    Accepts either a ``DenseGeometryConfig``, combined with ``semantic`` and the other
+    keyword spec fields into a ``VisionDenseSpec``, or a ``VisionDenseSpec`` (whose
+    ``eval_canvas`` an explicit ``eval_canvas`` overrides; the other keyword spec
+    fields then do not apply). ``mask_paths`` requires a semantic family, whose
+    ``mask_dtype`` selects the mask decoder and is hashed into cache fingerprints.
+    Files are decoded once, inside ``HostStage.preprocess``. Explicit per-file
+    ``seeds`` replay deterministic training geometry in input order and do not
+    support ``cache``. Symlinked files are rejected unless ``allow_symlinks=True``.
+    All JAX / device imports stay strictly lazy inside this function so importing
+    ``xylax.vision.pipelines`` preserves host firewall isolation.
     """
     from dataclasses import replace
 
     from xylax.core.executed_config import canonical_config_sha256
     from xylax.core.specs import (
         LoaderOptions,
-        PipelinePlan,
         SelectInputKeys,
         TopologySpec,
     )
     from xylax.jax.loader import _build_bundle
     from xylax.jax.topology import topology_from_jax
-    from xylax.vision.host.decode import DecodeVisionImage, _normalize_mask_dtype
+    from xylax.vision.host.decode import DecodeVisionImage
     from xylax.vision.host.geometry import (
         DenseGeometryConfig,
+        DenseGeometryTransform,
         ValidateDenseSample,
         dense_views_from_files,
     )
-    from xylax.vision.host.semantic_targets import SemanticTargetsTransform
-    from xylax.vision.specs import IMAGENET_NORM, VisionSegmentationSpec
+    from xylax.vision.specs import IMAGENET_NORM, VisionDenseSpec
 
-    requested_mask_dtype = "auto" if mask_dtype is None else mask_dtype
-    mask_mode = _normalize_mask_dtype(requested_mask_dtype, allow_panoptic=False)
-    if isinstance(config, VisionSegmentationSpec):
-        if not config.recorded_geometry:
-            raise ValueError(
-                "load_dense_from_files requires recorded_geometry=True with a DenseGeometryConfig."
-            )
+    if isinstance(config, VisionDenseSpec):
         spec = (
             config.replace(eval_canvas=eval_canvas)
             if eval_canvas is not None
             else config
         )
-        geometry_config = spec.geometry
     elif isinstance(config, DenseGeometryConfig):
-        geometry_config = config
-        spec = VisionSegmentationSpec(
-            recorded_geometry=True,
+        spec = VisionDenseSpec(
             geometry=config,
+            semantic=semantic,
             eval_canvas=eval_canvas,
             photometric=photometric,
             color_jitter=color_jitter,
-            emit_semantic_targets=emit_semantic_targets,
-            keep_original_mask=keep_original_mask,
+            keep_original_annotations=keep_original_annotations,
             normalize_image=normalize_image,
             normalization_params=(
                 IMAGENET_NORM if normalization_params is None else normalization_params
@@ -111,21 +99,15 @@ def load_dense_from_files(
         )
     else:
         raise TypeError(
-            "config must be a DenseGeometryConfig or VisionSegmentationSpec; "
+            "config must be a DenseGeometryConfig or VisionDenseSpec; "
             f"got {type(config).__name__}."
-        )
-
-    assert geometry_config is not None
-    if not geometry_config.class_values:
-        raise ValueError(
-            "load_dense_from_files requires non-empty geometry.class_values."
         )
 
     source, view_transform = dense_views_from_files(
         image_paths,
-        geometry_config,
+        spec.geometry,
         mask_paths=mask_paths,
-        mask_dtype=requested_mask_dtype,
+        targets=spec.target_families,
         seeds=seeds,
         eval_canvas=spec.eval_canvas,
         fixed_eval_canvas=True,
@@ -147,31 +129,14 @@ def load_dense_from_files(
         )
 
     if seeds is None:
-        custom_plan: PipelinePlan | None = None
-        if mask_mode != "auto":
-            # The spec decodes masks with "auto"; swap in the requested decoder so the
-            # plan (and any cache fingerprint) carries it.
-            plan = spec.compile(
-                resolved_options.mode,
-                start_cutpoint=None,
-                mixing_scope=resolved_options.mixing_scope,
-                data_shards=resolved_topology.effective_data_shards,
-            )
-            preprocess = tuple(
-                view_transform.decode_op if isinstance(op, DecodeVisionImage) else op
-                for op in plan.host.preprocess
-            )
-            custom_plan = replace(plan, host=replace(plan.host, preprocess=preprocess))
-        bundle = _build_bundle(
+        return _build_bundle(
             source,
             spec,
             loader_options=resolved_options,
             topology=resolved_topology,
             cache=cache,
             sidecar=sidecar,
-            _compiled_plan=custom_plan,
         )
-        return bundle
 
     if cache is not None:
         raise ValueError(
@@ -196,24 +161,25 @@ def load_dense_from_files(
             data_shards=resolved_topology.effective_data_shards,
         ).device
     )
-    # Seeded replay swaps in the per-file decoder and runs the training geometry
-    # deterministically, so the train plan's augment ops move into preprocess.
-    select_op, _, validate_op = train_plan.host.preprocess
-    _, *targets_ops = train_plan.host.augment
+    # Seeded replay runs the training geometry deterministically from per-file
+    # seeds, so the train plan's geometry op moves into preprocess, replaced by the
+    # seeded one.
+    select_op, decode_op, validate_op = train_plan.host.preprocess
+    (geometry_op,) = train_plan.host.augment
     # Positional unpacking alone would accept a same-length reorder of the train plan.
     assert isinstance(select_op, SelectInputKeys)
+    assert isinstance(decode_op, DecodeVisionImage)
     assert isinstance(validate_op, ValidateDenseSample)
-    assert all(isinstance(op, SemanticTargetsTransform) for op in targets_ops)
+    assert isinstance(geometry_op, DenseGeometryTransform)
     seeded_plan = replace(
         train_plan,
         host=replace(
             train_plan.host,
             preprocess=(
                 select_op,
-                view_transform.decode_op,
+                decode_op,
                 validate_op,
                 view_transform.geometry_op,
-                *targets_ops,
             ),
             augment=(),
             op_index_offset=0,
@@ -222,7 +188,7 @@ def load_dense_from_files(
         num_repeats=1,
         view_descriptors=(),
     )
-    bundle = _build_bundle(
+    return _build_bundle(
         source,
         spec,
         loader_options=resolved_options,
@@ -233,7 +199,6 @@ def load_dense_from_files(
             "record_seeds_sha256": canonical_config_sha256(view_transform.record_seeds)
         },
     )
-    return bundle
 
 
 __all__ = ["load_dense_from_files"]

@@ -49,9 +49,8 @@ from xylax.vision.device.photometric import (
 )
 from xylax.vision.device.pipelines import (
     build_classification_device_stage,
+    build_dense_device_stage,
     build_dinov2_device_stage,
-    build_panoptic_device_stage,
-    build_segmentation_device_stage,
 )
 from xylax.vision.device.targets import (
     ExpandTargetIndexMapOp,
@@ -84,9 +83,8 @@ __all__ = [
     "adjust_hue",
     "adjust_saturation",
     "build_classification_device_stage",
+    "build_dense_device_stage",
     "build_dinov2_device_stage",
-    "build_panoptic_device_stage",
-    "build_segmentation_device_stage",
     "compute_ibot_mask_weights",
     "expand_target_index_map",
     "gaussian_blur_9x9",

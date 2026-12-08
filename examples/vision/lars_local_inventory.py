@@ -31,13 +31,16 @@ from xylax.core.protocols import ArraySpec
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision  # noqa: F401
 from xylax.vision.host.decode import decode_mask_png, decode_rgb_bytes
-from xylax.vision.host.geometry import PanopticGeometryConfig
 from xylax.vision.host.panoptic_targets import (
     decode_panoptic_rgb,
     panoptic_map_to_semantic,
     validate_panoptic_sample,
 )
-from xylax.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
+from xylax.vision.specs import (
+    PanopticTargetConfig,
+    SemanticTargetConfig,
+    VisionDenseSpec,
+)
 
 _MAX_MEMBERS = 100_000
 _MAX_EXPANDED_BYTES = 100 * 1024**3
@@ -501,42 +504,20 @@ def _build_lars_spec(
     labels: str,
     source_info: dict,
 ):
-    preset = VisionSegmentationSpec.from_preset(preset_name)
-    assert preset.geometry is not None
+    preset = VisionDenseSpec.from_preset(preset_name)
     if labels == "semantic":
         return preset.replace(
-            geometry=preset.geometry.replace(
-                class_values=_CLASSES,
-                ignore_value=_IGNORE,
-            ),
-            emit_semantic_targets=True,
-            keep_original_mask=False,
+            semantic=SemanticTargetConfig(class_values=_CLASSES, ignore_value=_IGNORE)
         )
 
     class_values, thing_class_values, _ = _category_contract(source_info["categories"])
-    geom = preset.geometry
-    panoptic_geom = PanopticGeometryConfig(
-        train_crop_size=geom.train_crop_size,
-        train_resize_range=geom.train_resize_range,
-        train_scale_range=geom.train_scale_range,
-        horizontal_flip_probability=geom.horizontal_flip_probability,
-        eval_long_side=geom.eval_long_side,
-        eval_upscale=geom.eval_upscale,
-        eval_canvas=geom.eval_canvas,
-        patch_size=geom.patch_size,
-        image_pad_mode=geom.image_pad_mode,
-        image_pad_value=geom.image_pad_value,
-        image_antialias=geom.image_antialias,
-    )
-    return VisionPanopticSpec(
-        geometry=panoptic_geom,
-        class_values=class_values,
-        thing_class_values=thing_class_values,
-        void_value=0,
-        max_segments=source_info["max_segments"],
-        photometric=preset.photometric,
-        emit_panoptic_targets=True,
-        keep_original_annotations=False,
+    return preset.replace(
+        panoptic=PanopticTargetConfig(
+            class_values=class_values,
+            thing_class_values=thing_class_values,
+            void_value=0,
+            max_segments=source_info["max_segments"],
+        )
     )
 
 
@@ -591,9 +572,9 @@ def main() -> None:
 
     real = np.asarray(first["padding_mask"], dtype=bool)
     record_indices = np.asarray(first["global_record_index"])[real]
-    mask_key = "mask" if args.labels == "semantic" else "panoptic_mask"
-    target_valid = np.asarray(first["targets"]["target_valid_mask"])[real][0]
-    class_ids = np.asarray(first["targets"]["class_ids"])[real][0][target_valid]
+    targets = first[args.labels]
+    target_valid = np.asarray(targets["target_valid_mask"])[real][0]
+    class_ids = np.asarray(targets["class_ids"])[real][0][target_valid]
     with admitted:
         first_batch_ids = [
             sidecar.records[
@@ -612,14 +593,12 @@ def main() -> None:
                 "image_shape": list(first["image"].shape),
                 "labels": args.labels,
                 "preset": args.preset,
-                "mask_shape": list(first[mask_key].shape),
-                "target_shape": list(first["targets"]["masks"].shape),
+                "mask_shape": list(targets["mask"].shape),
+                "target_shape": list(targets["masks"].shape),
                 "category_ids": class_ids.tolist(),
-                "present_targets": np.asarray(first["targets"]["num_targets"])[
-                    real
-                ].tolist(),
+                "present_targets": np.asarray(targets["num_targets"])[real].tolist(),
                 "valid_pixels": np.sum(
-                    np.asarray(first["pixel_valid_mask"], dtype=np.int32),
+                    np.asarray(targets["pixel_valid_mask"], dtype=np.int32),
                     axis=(1, 2),
                 )[real].tolist(),
                 "original_sizes": np.asarray(first["geometry"]["original_size"])[

@@ -37,11 +37,12 @@ from xylax.sources import (
     wrap,
 )
 import xylax.vision  # noqa: F401
-from xylax.vision.host.geometry import DenseGeometryConfig, PanopticGeometryConfig
+from xylax.vision.host.geometry import DenseGeometryConfig
 from xylax.vision.specs import (
+    PanopticTargetConfig,
+    SemanticTargetConfig,
     VisionClassificationSpec,
-    VisionPanopticSpec,
-    VisionSegmentationSpec,
+    VisionDenseSpec,
 )
 
 MAX_FIXTURE_BYTES = 10 * 1024**2
@@ -294,16 +295,16 @@ def test_lars_style_manifest_serves_semantic_masks_and_mask_free_eval(
         "image,example_id\n" + "".join(f"images/{i}.png,{i:04d}\n" for i in range(2))
     )
 
-    spec = VisionSegmentationSpec(
-        recorded_geometry=True,
-        geometry=DenseGeometryConfig(class_values=(0, 1, 2), patch_size=16),
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(patch_size=16),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2)),
         eval_canvas=(32, 32),
     )
     labeled = from_manifest(manifest, split_column=None)
     # Zero-padded IDs stay strings rather than parsing as integers.
     assert labeled.get_record_metadata(1)["example_id"] == "0001"
     batch = _first_ready(labeled, spec)
-    masks = np.asarray(batch["targets"]["masks"])
+    masks = np.asarray(batch["semantic"]["masks"])
     assert masks.shape[0] == 2 and masks.any()
 
     unlabeled = _first_ready(from_manifest(mask_free, split_column=None), spec)
@@ -338,25 +339,28 @@ def test_coco_style_panoptic_records_keep_segment_table_dtypes(tmp_path: Path) -
     assert segments["category_ids"].dtype == np.int32
     assert segments["is_crowd"].tolist() == [False, True]
 
-    spec = VisionPanopticSpec(
-        geometry=PanopticGeometryConfig(
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(
             train_crop_size=32,
             train_resize_range=None,
             train_scale_range=(0.5, 2.0),
             eval_long_side=32,
             patch_size=16,
         ),
-        class_values=(1, 11),
-        thing_class_values=(11,),
-        void_value=0,
-        max_segments=4,
+        panoptic=PanopticTargetConfig(
+            class_values=(1, 11),
+            thing_class_values=(11,),
+            void_value=0,
+            max_segments=4,
+        ),
         eval_canvas=(32, 32),
     )
     batch = _first_ready(source, spec)
+    panoptic = batch["panoptic"]
     np.testing.assert_array_equal(
-        np.asarray(batch["segments"]["segment_ids"])[:, :2], [[1, 2], [1, 302]]
+        np.asarray(panoptic["segments"]["segment_ids"])[:, :2], [[1, 2], [1, 302]]
     )
-    assert np.asarray(batch["targets"]["masks"]).shape == (2, 4, 32, 32)
+    assert np.asarray(panoptic["masks"]).shape == (2, 4, 32, 32)
 
 
 # Acoustic -----------------------------------------------------------------------

@@ -391,10 +391,22 @@ def test_host_cutpoints_are_declared_once() -> None:
             "IMAGENET_NORM",
         ),
         (
-            "xylax.vision.specs",
+            "xylax.vision.host.panoptic_targets",
             "_MAX_INT16_TARGETS",
             "xylax.vision.host.semantic_targets",
             "_MAX_INT16_TARGETS",
+        ),
+        (
+            "xylax.vision.host.semantic_targets",
+            "_CATEGORICAL_DTYPES",
+            "xylax.vision.host.geometry",
+            "_CATEGORICAL_DTYPES",
+        ),
+        (
+            "xylax.vision.host.panoptic_targets",
+            "_CATEGORICAL_DTYPES",
+            "xylax.vision.host.geometry",
+            "_CATEGORICAL_DTYPES",
         ),
         (
             "xylax.jax.mixing",

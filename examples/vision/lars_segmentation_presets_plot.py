@@ -23,8 +23,11 @@ import numpy as np
 from xylax import open_inventory
 from xylax.core.engine import make_host_rng
 import xylax.vision  # noqa: F401 - register vision presets
-from xylax.vision.host.geometry import PanopticGeometryConfig
-from xylax.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
+from xylax.vision.specs import (
+    PanopticTargetConfig,
+    SemanticTargetConfig,
+    VisionDenseSpec,
+)
 
 PRESETS = ("segmentation_a1", "segmentation_a2", "segmentation_a3")
 SEMANTIC_COLORS = {
@@ -45,16 +48,11 @@ def _source(directory: Path, labels: str):
 
 
 def _batch_single_sample(sample: dict[str, Any], row_index: int) -> dict[str, Any]:
-    batched: dict[str, Any] = {}
-    for key, value in sample.items():
-        if key == "metadata":
-            continue
-        if isinstance(value, dict):
-            batched[key] = {
-                sub_k: jnp.asarray(sub_v)[None] for sub_k, sub_v in value.items()
-            }
-        else:
-            batched[key] = jnp.asarray(value)[None]
+    batched: dict[str, Any] = {
+        key: jax.tree.map(lambda leaf: jnp.asarray(leaf)[None], value)
+        for key, value in sample.items()
+        if key != "metadata"
+    }
     batched["padding_mask"] = jnp.array([True], dtype=jnp.bool_)
     batched["global_record_index"] = np.array([row_index], dtype=np.int64)
     batched["epoch"] = jnp.asarray(0, dtype=jnp.int32)
@@ -64,48 +62,32 @@ def _batch_single_sample(sample: dict[str, Any], row_index: int) -> dict[str, An
 
 
 def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
-    base = VisionSegmentationSpec.from_preset(preset_name)
-    assert base.geometry is not None
+    base = VisionDenseSpec.from_preset(preset_name).replace(
+        normalize_image=False, permute_image=False
+    )
     if kind == "semantic":
-        spec: VisionSegmentationSpec | VisionPanopticSpec = base.replace(
-            geometry=base.geometry.replace(class_values=(0, 1, 2), ignore_value=255),
-            emit_semantic_targets=False,
-            normalize_image=False,
-            permute_image=False,
+        spec = base.replace(
+            semantic=SemanticTargetConfig(
+                class_values=(0, 1, 2), ignore_value=255, emit_targets=False
+            )
         )
     else:
-        geom = base.geometry
-        panoptic_geom = PanopticGeometryConfig(
-            train_crop_size=geom.train_crop_size,
-            train_resize_range=geom.train_resize_range,
-            train_scale_range=geom.train_scale_range,
-            horizontal_flip_probability=geom.horizontal_flip_probability,
-            eval_long_side=geom.eval_long_side,
-            eval_upscale=geom.eval_upscale,
-            eval_canvas=geom.eval_canvas,
-            patch_size=geom.patch_size,
-            image_pad_mode=geom.image_pad_mode,
-            image_pad_value=geom.image_pad_value,
-            image_antialias=geom.image_antialias,
-        )
-        spec = VisionPanopticSpec(
-            geometry=panoptic_geom,
-            class_values=tuple(
-                sorted(category["id"] for category in panoptic_info["categories"])
-            ),
-            thing_class_values=tuple(
-                sorted(
-                    category["id"]
-                    for category in panoptic_info["categories"]
-                    if category["isthing"]
-                )
-            ),
-            void_value=0,
-            max_segments=panoptic_info["max_segments"],
-            photometric=base.photometric,
-            emit_panoptic_targets=False,
-            normalize_image=False,
-            permute_image=False,
+        spec = base.replace(
+            panoptic=PanopticTargetConfig(
+                class_values=tuple(
+                    sorted(category["id"] for category in panoptic_info["categories"])
+                ),
+                thing_class_values=tuple(
+                    sorted(
+                        category["id"]
+                        for category in panoptic_info["categories"]
+                        if category["isthing"]
+                    )
+                ),
+                void_value=0,
+                max_segments=panoptic_info["max_segments"],
+                emit_targets=False,
+            )
         )
 
     plan = spec.compile("train")
@@ -134,15 +116,11 @@ def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
         batch = _batch_single_sample(current, row_index)
         key = jax.random.key(seed) if plan.device.is_stochastic else None
         ready = device(batch, key)
-        unbatched: dict[str, Any] = {}
-        for k, v in ready.items():
-            if k in ("epoch", "view", "batch_index"):
-                continue
-            if isinstance(v, dict):
-                unbatched[k] = {sk: np.asarray(sv[0]) for sk, sv in v.items()}
-            else:
-                unbatched[k] = np.asarray(v[0])
-        return unbatched
+        return {
+            k: jax.tree.map(lambda leaf: np.asarray(leaf[0]), v)
+            for k, v in ready.items()
+            if k not in ("epoch", "view", "batch_index")
+        }
 
     return run_view
 
@@ -234,10 +212,10 @@ def plot(semantic_dir: Path, panoptic_dir: Path, output: Path, seed: int) -> Non
                     raise ValueError("Semantic and panoptic views are not aligned")
                 panels = (
                     np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8),
-                    _semantic_rgb(semantic_view["mask"]),
+                    _semantic_rgb(semantic_view["semantic"]["mask"]),
                     _panoptic_rgb(
-                        panoptic_view["panoptic_mask"],
-                        panoptic_view["segments"],
+                        panoptic_view["panoptic"]["mask"],
+                        panoptic_view["panoptic"]["segments"],
                         category_colors,
                     ),
                 )

@@ -30,6 +30,7 @@ from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     dense_views_from_files,
 )
+from xylax.vision.host.semantic_targets import SemanticTargetConfig
 from xylax.vision.pipelines import load_dense_from_files
 
 
@@ -213,13 +214,23 @@ def _write_pairs(tmp_path: Path, count: int = 2) -> tuple[list[Path], list[Path]
 
 
 def _geometry() -> DenseGeometryConfig:
-    return DenseGeometryConfig(class_values=(0, 1, 2))
+    return DenseGeometryConfig()
+
+
+def _semantic(**overrides: Any) -> SemanticTargetConfig:
+    return SemanticTargetConfig(
+        **({"class_values": (0, 1, 2), "emit_targets": False} | overrides)
+    )
 
 
 def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:
     images, masks = _write_pairs(tmp_path)
     source, transform = dense_views_from_files(
-        images, _geometry(), mask_paths=masks, seeds=[[1, 2], [3, 4]]
+        images,
+        _geometry(),
+        mask_paths=masks,
+        targets=(_semantic(),),
+        seeds=[[1, 2], [3, 4]],
     )
     assert isinstance(transform, DecodeAndDenseGeometryTransform)
     raw = source[0]
@@ -231,8 +242,8 @@ def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:
     assert restored.record_seeds == transform.geometry_op.record_seeds
     view = restored(source[0], None)
     assert view["image"].dtype == np.uint8
-    assert view["mask"].ndim == 2
-    assert view["mask"].dtype == np.uint16
+    assert view["semantic"]["mask"].ndim == 2
+    assert view["semantic"]["mask"].dtype == np.uint16
 
 
 def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
@@ -245,7 +256,7 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
             images,
             _geometry(),
             mask_paths=masks,
-            mask_dtype=mask_dtype,  # type: ignore[arg-type]
+            semantic=_semantic(mask_dtype=mask_dtype),
             loader_options=_eval_options(),
             topology=TopologySpec(),
             cache=CachePolicy(
@@ -264,7 +275,7 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
     assert explicit_cache["fingerprint"] != default_cache["fingerprint"]
     with explicit.iter_host() as host_it:
         batch = next(host_it)
-    assert np.asarray(batch["mask"]).dtype == np.uint16
+    assert np.asarray(batch["semantic"]["mask"]).dtype == np.uint16
     assert "path" not in batch
 
     with pytest.raises(HostWorkerError, match="masks must be 8-bit grayscale PNG"):
@@ -280,6 +291,7 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
         images,
         _geometry(),
         mask_paths=masks,
+        semantic=_semantic(),
         seeds=[[1, 2], [3, 4]],
         loader_options=_eval_options(),
         topology=TopologySpec(),
@@ -290,7 +302,7 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
     with bundle.iter_ready() as ready_it:
         batch = next(ready_it)
     assert "path" not in batch
-    assert np.asarray(batch["mask"]).shape[0] == 2
+    assert np.asarray(batch["semantic"]["mask"]).shape[0] == 2
 
 
 # Acoustic -----------------------------------------------------------------------

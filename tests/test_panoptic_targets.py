@@ -16,24 +16,24 @@ from xylax.core.inventory import (
 from xylax.core.protocols import ArraySpec, BatchSchema
 from xylax.vision.host.geometry import (
     DenseGeometryConfig,
-    PanopticGeometryConfig,
-    PanopticGeometryTransform,
-    ValidatePanopticSample,
+    DenseGeometryTransform,
+    ValidateDenseSample,
     replay_dense_geometry,
-    replay_panoptic_geometry,
     restore_dense_scores,
     sample_dense_geometry,
-    sample_panoptic_geometry,
+    validate_dense_sample,
 )
 from xylax.vision.host.panoptic_targets import (
-    PanopticTargetsTransform,
+    PanopticTargetConfig,
     decode_panoptic_rgb,
     panoptic_map_to_semantic,
     panoptic_map_to_targets,
     validate_panoptic_sample,
-    with_panoptic_targets,
 )
-from xylax.vision.host.semantic_targets import expand_target_index_map
+from xylax.vision.host.semantic_targets import (
+    SemanticTargetConfig,
+    expand_target_index_map,
+)
 
 CONFIG = dict(
     class_values=(1, 3, 5, 11),
@@ -42,6 +42,16 @@ CONFIG = dict(
     max_segments=6,
 )
 CROWDED = dict(class_values=(1, 11, 12), thing_class_values=(11, 12), void_value=0)
+
+
+def _family(**overrides):
+    return PanopticTargetConfig(**(CONFIG | overrides))
+
+
+def _replay(sample, record, *families, **kwargs):
+    """Replay through the given families, by default the panoptic one without targets."""
+    targets = families or (_family(emit_targets=False),)
+    return replay_dense_geometry(sample, record, targets=targets, **kwargs)
 
 
 def _sample(*, crowd=False):
@@ -100,19 +110,21 @@ def test_rgb_decode_and_distinct_same_class_instances():
     np.testing.assert_array_equal(decoded, [[11, 65537]])
 
     sample = validate_panoptic_sample(_sample(), **CONFIG)
-    record = sample_panoptic_geometry(
-        [4, 5],
-        PanopticGeometryConfig(eval_long_side=5, patch_size=1),
-        void_value=0,
-        is_training=False,
+    record = sample_dense_geometry(
+        [4, 5], DenseGeometryConfig(eval_long_side=5, patch_size=1), is_training=False
     )
-    view = replay_panoptic_geometry(sample, record, **CONFIG)
+    view = _replay(sample, record)["panoptic"]
     targets = panoptic_map_to_targets(
-        view["panoptic_mask"],
+        view["mask"],
         view["segments"],
         pixel_valid_mask=view["pixel_valid_mask"],
         **CONFIG,
     )
+    # The family packs the same targets next to the replayed fields.
+    packed = _replay(sample, record, _family())["panoptic"]
+    assert packed.keys() == view.keys() | targets.keys()
+    for key, value in targets.items():
+        np.testing.assert_array_equal(packed[key], value)
     assert "masks" not in targets
     assert targets["target_index_map"].dtype == np.int16
     assert int(targets["num_targets"]) == 5
@@ -128,50 +140,17 @@ def test_rgb_decode_and_distinct_same_class_instances():
     assert restored.shape == (4, 5, 2)
 
 
-def test_geometry_records_reject_the_wrong_label_contract():
-    sample = _sample()
-    panoptic_record = sample_panoptic_geometry(
-        [4, 5],
-        PanopticGeometryConfig(eval_long_side=5, patch_size=1),
-        void_value=0,
-        is_training=False,
-    )
-    semantic_record = sample_dense_geometry(
-        [4, 5],
-        DenseGeometryConfig(class_values=(1,), eval_long_side=5, patch_size=1),
-        is_training=False,
-    )
-    with pytest.raises(ValueError, match="semantic geometry requires"):
-        replay_dense_geometry({"image": sample["image"]}, panoptic_record)
-    with pytest.raises(ValueError, match="panoptic geometry must not"):
-        replay_panoptic_geometry(sample, semantic_record, **CONFIG)
-    with pytest.raises(ValueError, match="void value mismatch"):
-        replay_panoptic_geometry(
-            sample,
-            panoptic_record | {"mask_fill_value": np.asarray(1, dtype=np.int64)},
-            **CONFIG,
-        )
-    with pytest.raises(ValueError, match="unsupported geometry version"):
-        replay_panoptic_geometry(
-            sample,
-            panoptic_record | {"version": np.asarray(3, dtype=np.int32)},
-            **CONFIG,
-        )
-
-
 def test_crop_removes_instance_and_preserves_remaining_ids():
     sample = validate_panoptic_sample(_sample(), **CONFIG)
-    geometry = PanopticGeometryConfig(
+    geometry = DenseGeometryConfig(
         train_crop_size=4,
         train_resize_range=(4, 4),
         horizontal_flip_probability=0.0,
         patch_size=1,
     )
-    record = sample_panoptic_geometry(
-        [4, 5], geometry, void_value=0, is_training=True, seed=[4, 5]
-    )
+    record = sample_dense_geometry([4, 5], geometry, is_training=True, seed=[4, 5])
     record["crop_box"] = np.array([0, 0, 4, 4], dtype=np.int32)
-    view = replay_panoptic_geometry(sample, record, **CONFIG)
+    view = _replay(sample, record)["panoptic"]
     np.testing.assert_array_equal(
         view["segments"]["segment_ids"][view["segments"]["valid_mask"]],
         [1, 3, 5, 11],
@@ -183,50 +162,42 @@ def test_crop_removes_instance_and_preserves_remaining_ids():
 def test_panoptic_replay_carries_categorical_fields_and_commutes_with_projection():
     sample = validate_panoptic_sample(_sample(), **CONFIG)
     projection = dict(semantic_values=(0, 1, 2, 0), **CONFIG)
-    semantic = panoptic_map_to_semantic(
+    class_map = panoptic_map_to_semantic(
         sample["panoptic_mask"], sample["segments"], **projection
     )
-    spatial = dict(train_crop_size=4, train_resize_range=(6, 6), patch_size=1)
+    semantic_family = SemanticTargetConfig(class_values=(0, 1, 2), emit_targets=False)
+    geometry = DenseGeometryConfig(
+        train_crop_size=4, train_resize_range=(6, 6), patch_size=1
+    )
     for seed in range(4):
-        panoptic_record = sample_panoptic_geometry(
-            [4, 5],
-            PanopticGeometryConfig(**spatial),
-            void_value=0,
-            is_training=True,
-            seed=[seed, 1],
+        record = sample_dense_geometry(
+            [4, 5], geometry, is_training=True, seed=[seed, 1]
         )
-        view = replay_panoptic_geometry(
-            sample | {"semantic": semantic},
-            panoptic_record,
-            categorical_fields={"semantic": 255},
-            **CONFIG,
+        view = _replay(
+            sample | {"class_map": class_map, "mask": class_map},
+            record,
+            _family(emit_targets=False),
+            semantic_family,
+            categorical_fields={"class_map": 255},
         )
-        dense = replay_dense_geometry(
-            {"image": sample["image"], "mask": semantic},
-            sample_dense_geometry(
-                [4, 5],
-                DenseGeometryConfig(class_values=(0, 1, 2), **spatial),
-                is_training=True,
-                seed=[seed, 1],
-            ),
-        )
-        np.testing.assert_array_equal(view["semantic"], dense["mask"])
+        semantic = view["semantic"]["mask"]
+        np.testing.assert_array_equal(view["class_map"], semantic)
         np.testing.assert_array_equal(
             panoptic_map_to_semantic(
-                view["panoptic_mask"], view["segments"], **projection
+                view["panoptic"]["mask"], view["panoptic"]["segments"], **projection
             ),
-            dense["mask"],
+            semantic,
         )
 
 
 def test_crowd_excluded_from_panoptic_supervision_but_semantic_projection_keeps_it():
     sample = validate_panoptic_sample(_sample(crowd=True), **CONFIG)
-    geometry = PanopticGeometryConfig(eval_long_side=5, patch_size=1)
-    record = sample_panoptic_geometry([4, 5], geometry, void_value=0, is_training=False)
-    view = replay_panoptic_geometry(sample, record, **CONFIG)
+    geometry = DenseGeometryConfig(eval_long_side=5, patch_size=1)
+    record = sample_dense_geometry([4, 5], geometry, is_training=False)
+    view = _replay(sample, record)["panoptic"]
     assert not view["pixel_valid_mask"][:, 4].all()
     targets = panoptic_map_to_targets(
-        view["panoptic_mask"],
+        view["mask"],
         view["segments"],
         pixel_valid_mask=view["pixel_valid_mask"],
         **CONFIG,
@@ -368,15 +339,13 @@ def test_supervision_state(mode):
             "is_crowd": np.array([False], bool),
             "valid_mask": np.array([True], bool),
         }
-    geo_tx = PanopticGeometryTransform(
-        PanopticGeometryConfig(eval_long_side=5, patch_size=1),
+    geo_tx = DenseGeometryTransform(
+        DenseGeometryConfig(eval_long_side=5, patch_size=1),
+        targets=(_family(),),
         is_training=False,
         fixed_eval_canvas=False,
-        **CONFIG,
     )
-    target_tx = PanopticTargetsTransform(**CONFIG)
-    result = target_tx(geo_tx(original, None), None)
-    targets = result["targets"]
+    targets = geo_tx(original, None)["panoptic"]
     expected = int(mode == "stuff_only")
     assert int(targets["num_targets"]) == expected
     assert bool(targets["supervision_valid"]) == bool(expected)
@@ -403,6 +372,8 @@ def test_invalid_annotations_are_rejected(problem):
     sample["segments"] = segments
     with pytest.raises(ValueError):
         validate_panoptic_sample(sample, **CONFIG)
+    with pytest.raises(ValueError):
+        validate_dense_sample(sample, (_family(),))
 
 
 def test_panoptic_transforms_picklable_and_inventory_roundtrip(tmp_path):
@@ -442,13 +413,16 @@ def test_panoptic_transforms_picklable_and_inventory_roundtrip(tmp_path):
     )
     reopened = open_inventory(admitted.path)
 
+    family = _family(max_targets=4, overflow_policy="exclude_supervision")
     val_tx = pickle.loads(
-        pickle.dumps(ValidatePanopticSample(keep_original_annotations=True, **CONFIG))
+        pickle.dumps(
+            ValidateDenseSample(targets=(family,), keep_original_annotations=True)
+        )
     )
     geo_tx = pickle.loads(
         pickle.dumps(
-            PanopticGeometryTransform(
-                PanopticGeometryConfig(
+            DenseGeometryTransform(
+                DenseGeometryConfig(
                     train_crop_size=4,
                     train_resize_range=(4, 4),
                     horizontal_flip_probability=0.0,
@@ -456,33 +430,23 @@ def test_panoptic_transforms_picklable_and_inventory_roundtrip(tmp_path):
                     eval_canvas=(8, 8),
                     patch_size=4,
                 ),
+                targets=(family,),
                 is_training=False,
-                **CONFIG,
-            )
-        )
-    )
-    target_tx = pickle.loads(
-        pickle.dumps(
-            PanopticTargetsTransform(
-                class_values=CONFIG["class_values"],
-                thing_class_values=CONFIG["thing_class_values"],
-                void_value=CONFIG["void_value"],
-                max_segments=4,
-                overflow_policy="exclude_supervision",
             )
         )
     )
     assert geo_tx.output_size == (8, 8)
     for idx in range(len(reopened)):
-        rec = val_tx(reopened[idx], None)
-        assert "original_panoptic_mask" in rec
-        view = target_tx(geo_tx(rec, None), None)
+        stored = reopened[idx]
+        rec = val_tx(stored, None)
+        np.testing.assert_array_equal(
+            rec["original"]["panoptic"]["panoptic_mask"], stored["panoptic_mask"]
+        )
+        view = geo_tx(rec, None)
+        targets = view["panoptic"]
         assert view["image"].shape == (8, 8, 3)
-        assert view["targets"]["target_index_map"].shape == (8, 8)
-        assert int(view["targets"]["num_targets"]) == 4
-        assert int(view["targets"]["num_overflow_things"]) == (0 if idx % 2 else 1)
-
-    with pytest.raises(ValueError, match="already contains targets"):
-        with_panoptic_targets(view, **CONFIG)
+        assert targets["target_index_map"].shape == (8, 8)
+        assert int(targets["num_targets"]) == 4
+        assert int(targets["num_overflow_things"]) == (0 if idx % 2 else 1)
     reopened.close()
     admitted.close()

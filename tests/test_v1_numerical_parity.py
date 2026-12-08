@@ -63,10 +63,17 @@ from xylax.vision.host.geometry import (
     restore_dense_scores,
     sample_dense_geometry,
 )
+from xylax.vision.host.semantic_targets import SemanticTargetConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "v1_7_reference.npz"
 MAX_FIXTURE_BYTES = 2 * 1024 * 1024
+# The frozen geometry records are version 2, which also carried this label contract
+# as ``mask_fill_value`` and ``class_values``. Version 3 records keep the rest of that
+# layout and leave the contract to the semantic family.
+SEMANTIC = SemanticTargetConfig(class_values=(0, 1, 2, 3), ignore_value=255)
+FROZEN_RECORD_VERSION = 2
+RECORD_VERSION = 3
 
 CAPTURED_CORRUPTIONS = (
     "blur",
@@ -371,8 +378,6 @@ def test_float64_dense_geometry_coordinates_parity(ref: dict[str, np.ndarray]) -
             "v1_geo_eval_64",
             (64, 64),
             DenseGeometryConfig(
-                class_values=(0, 1, 2, 3),
-                ignore_value=255,
                 eval_long_side=48,
                 eval_upscale=False,
                 patch_size=16,
@@ -383,8 +388,6 @@ def test_float64_dense_geometry_coordinates_parity(ref: dict[str, np.ndarray]) -
             "v1_geo_eval_rect",
             (53, 61),
             DenseGeometryConfig(
-                class_values=(0, 1, 2, 3),
-                ignore_value=255,
                 eval_long_side=48,
                 eval_upscale=False,
                 patch_size=16,
@@ -395,8 +398,6 @@ def test_float64_dense_geometry_coordinates_parity(ref: dict[str, np.ndarray]) -
             "v1_geo_eval_tie",
             (3, 8),
             DenseGeometryConfig(
-                class_values=(0, 1, 2, 3),
-                ignore_value=255,
                 eval_long_side=12,
                 eval_upscale=True,
                 patch_size=16,
@@ -407,8 +408,6 @@ def test_float64_dense_geometry_coordinates_parity(ref: dict[str, np.ndarray]) -
             "v1_geo_eval_hd",
             (721, 1920),
             DenseGeometryConfig(
-                class_values=(0, 1, 2, 3),
-                ignore_value=255,
                 eval_long_side=1024,
                 eval_upscale=False,
                 patch_size=16,
@@ -417,10 +416,18 @@ def test_float64_dense_geometry_coordinates_parity(ref: dict[str, np.ndarray]) -
         ),
     ]
 
+    label_fields = {
+        "mask_fill_value": SEMANTIC.ignore_value,
+        "class_values": SEMANTIC.class_values,
+    }
     v2_scales: list[np.ndarray] = []
     for prefix, orig_size, cfg in cases:
         v1_rec = _extract_record(ref, prefix)
         v2_rec = sample_dense_geometry(orig_size, cfg, is_training=False)
+        for field, supplied in label_fields.items():
+            np.testing.assert_array_equal(v1_rec.pop(field), supplied)
+        assert int(v1_rec.pop("version")) == FROZEN_RECORD_VERSION
+        assert int(v2_rec.pop("version")) == RECORD_VERSION
         assert set(v2_rec.keys()) == set(v1_rec.keys())
         for field, expected_val in v1_rec.items():
             np.testing.assert_array_equal(
@@ -581,15 +588,19 @@ def test_replay_dense_geometry_rgb_and_mask_parity(
         "image": ref["input_rgb_image"],
         "mask": ref["input_class_mask"],
     }
-    out = replay_dense_geometry(sample, record)
+    out = replay_dense_geometry(
+        sample, record, targets=(SEMANTIC.replace(emit_targets=False),)
+    )
 
     # Exact categorical mask and validity masks.
-    np.testing.assert_array_equal(out["mask"], ref[f"v1_replay_{replay_tag}_mask"])
+    np.testing.assert_array_equal(
+        out["semantic"]["mask"], ref[f"v1_replay_{replay_tag}_mask"]
+    )
     np.testing.assert_array_equal(
         out["source_valid_mask"], ref[f"v1_replay_{replay_tag}_source_valid"]
     )
     np.testing.assert_array_equal(
-        out["pixel_valid_mask"], ref[f"v1_replay_{replay_tag}_pixel_valid"]
+        out["semantic"]["pixel_valid_mask"], ref[f"v1_replay_{replay_tag}_pixel_valid"]
     )
 
     # RGB parity: max pixel diff <= 1/255 (1.0 in [0, 255]) or PSNR >= 45 dB.

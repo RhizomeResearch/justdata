@@ -94,20 +94,16 @@ if TYPE_CHECKING:
         DenseGeometryTransform as DenseGeometryTransform,
         PairedSegmentationCropTransform as PairedSegmentationCropTransform,
         PairedSegmentationEvalTransform as PairedSegmentationEvalTransform,
-        PanopticGeometryConfig as PanopticGeometryConfig,
-        PanopticGeometryTransform as PanopticGeometryTransform,
+        SpatialView as SpatialView,
         ValidateDenseSample as ValidateDenseSample,
-        ValidatePanopticSample as ValidatePanopticSample,
         center_dense_crop as center_dense_crop,
         dense_views_from_files as dense_views_from_files,
         read_original_mask as read_original_mask,
         replay_dense_geometry as replay_dense_geometry,
-        replay_panoptic_geometry as replay_panoptic_geometry,
         resolve_eval_canvas as resolve_eval_canvas,
         restore_dense_predictions as restore_dense_predictions,
         restore_dense_scores as restore_dense_scores,
         sample_dense_geometry as sample_dense_geometry,
-        sample_panoptic_geometry as sample_panoptic_geometry,
         train_input_size as train_input_size,
         validate_dense_sample as validate_dense_sample,
     )
@@ -121,12 +117,11 @@ if TYPE_CHECKING:
         horizon_pixel_coordinates as horizon_pixel_coordinates,
     )
     from xylax.vision.host.panoptic_targets import (
-        PanopticTargetsTransform as PanopticTargetsTransform,
+        PanopticTargetConfig as PanopticTargetConfig,
         decode_panoptic_rgb as decode_panoptic_rgb,
         panoptic_map_to_semantic as panoptic_map_to_semantic,
         panoptic_map_to_targets as panoptic_map_to_targets,
         validate_panoptic_sample as validate_panoptic_sample,
-        with_panoptic_targets as with_panoptic_targets,
     )
     from xylax.vision.host.poisson import (
         ERODE_ITERATIONS as ERODE_ITERATIONS,
@@ -136,10 +131,9 @@ if TYPE_CHECKING:
         solve_poisson_dirichlet as solve_poisson_dirichlet,
     )
     from xylax.vision.host.semantic_targets import (
-        SemanticTargetsTransform as SemanticTargetsTransform,
+        SemanticTargetConfig as SemanticTargetConfig,
         expand_target_index_map as expand_target_index_map,
         semantic_map_to_targets as semantic_map_to_targets,
-        with_semantic_targets as with_semantic_targets,
     )
 
 _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
@@ -241,36 +235,30 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "DenseGeometryTransform",
         "PairedSegmentationCropTransform",
         "PairedSegmentationEvalTransform",
-        "PanopticGeometryConfig",
-        "PanopticGeometryTransform",
+        "SpatialView",
         "ValidateDenseSample",
-        "ValidatePanopticSample",
         "center_dense_crop",
         "dense_views_from_files",
         "read_original_mask",
         "replay_dense_geometry",
-        "replay_panoptic_geometry",
         "resolve_eval_canvas",
         "restore_dense_predictions",
         "restore_dense_scores",
         "sample_dense_geometry",
-        "sample_panoptic_geometry",
         "train_input_size",
         "validate_dense_sample",
     ),
     "semantic_targets": (
-        "SemanticTargetsTransform",
+        "SemanticTargetConfig",
         "expand_target_index_map",
         "semantic_map_to_targets",
-        "with_semantic_targets",
     ),
     "panoptic_targets": (
-        "PanopticTargetsTransform",
+        "PanopticTargetConfig",
         "decode_panoptic_rgb",
         "panoptic_map_to_semantic",
         "panoptic_map_to_targets",
         "validate_panoptic_sample",
-        "with_panoptic_targets",
     ),
 }
 

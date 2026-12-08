@@ -27,7 +27,7 @@ from xylax.jax.loader import (
 )
 from xylax.jax.prng import make_run_key
 from xylax.vision.host.geometry import eval_resized_size
-from xylax.vision.specs import VisionPanopticSpec, VisionSegmentationSpec
+from xylax.vision.specs import VisionDenseSpec
 
 MAX_EVAL_BUCKETS: int = 6
 
@@ -184,18 +184,11 @@ def load_bucketed_eval(
             f"got {loader_options.mode!r}."
         )
 
-    if not isinstance(spec, (VisionSegmentationSpec, VisionPanopticSpec)):
+    if not isinstance(spec, VisionDenseSpec):
         raise ValueError(
-            "`load_bucketed_eval` requires a dense recorded-geometry spec "
-            "(VisionSegmentationSpec(recorded_geometry=True) or VisionPanopticSpec)."
-        )
-    if isinstance(spec, VisionSegmentationSpec) and not spec.recorded_geometry:
-        raise ValueError(
-            "`load_bucketed_eval` requires a dense recorded-geometry spec "
-            "(VisionSegmentationSpec(recorded_geometry=True) or VisionPanopticSpec)."
+            "`load_bucketed_eval` requires a recorded-geometry VisionDenseSpec."
         )
     geometry = spec.geometry
-    assert geometry is not None
 
     normalized_buckets = _normalize_buckets(buckets, patch_size=geometry.patch_size)
 
@@ -234,7 +227,7 @@ def load_bucketed_eval(
 
 def _load_buckets(
     setup: _SourceSetup,
-    spec: VisionSegmentationSpec | VisionPanopticSpec,
+    spec: VisionDenseSpec,
     normalized_buckets: tuple[tuple[int, int], ...],
     *,
     loader_options: LoaderOptions,

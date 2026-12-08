@@ -75,9 +75,10 @@ def _assert_non_recorded_sample(
     """Forbid affine RA/TA spatial warps on recorded-geometry or panoptic samples."""
     if not any(op in RAND_AUGMENT_SPATIAL_OPS for op in available_ops):
         return
-    targets = sample.get("targets")
-    has_compact_targets = isinstance(targets, Mapping) and (
-        "target_index_map" in targets
+    # Recorded target families write compact index maps under their own key.
+    has_compact_targets = any(
+        isinstance(value, Mapping) and "target_index_map" in value
+        for value in sample.values()
     )
     if (
         "geometry" in sample

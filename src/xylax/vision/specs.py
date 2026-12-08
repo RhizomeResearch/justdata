@@ -1,4 +1,4 @@
-"""JAX-free vision classification, DINOv2 SSL, semantic segmentation, and panoptic specs."""
+"""JAX-free vision classification, DINOv2 SSL, recorded dense, and paired segmentation specs."""
 
 from __future__ import annotations
 
@@ -34,10 +34,12 @@ from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     InterpolationMode,
     PadMode,
-    PanopticGeometryConfig,
 )
-from xylax.vision.host.panoptic_targets import OverflowPolicy
-from xylax.vision.host.semantic_targets import _MAX_INT16_TARGETS
+from xylax.vision.host.panoptic_targets import OverflowPolicy, PanopticTargetConfig
+from xylax.vision.host.semantic_targets import SemanticTargetConfig
+
+if TYPE_CHECKING:
+    from xylax.vision.host.geometry import TargetFamily
 
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
@@ -56,8 +58,6 @@ AugmentType = Literal[
 NormalizationMode = Literal["mean_std", "per_image"]
 EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
 
-_VALID_OVERFLOW_POLICIES: frozenset[str] = frozenset(get_args(OverflowPolicy))
-
 _VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
 _VALID_AUGMENT_TYPES: frozenset[str] = frozenset(get_args(AugmentType))
 _VALID_LABEL_MODES: frozenset[str] = frozenset(get_args(LabelMode))
@@ -70,20 +70,19 @@ _SUPPORTED_CUTPOINTS: tuple[str, ...] = HOST_CUTPOINTS
 _IMAGE_INPUT_GROUP: tuple[str, ...] = ("image", "path")
 _CLASSIFICATION_INPUT_KEYS: tuple[str, ...] = ("image", "label", "metadata", "path")
 _IMAGE_ONLY_INPUT_KEYS: tuple[str, ...] = ("image", "metadata", "path")
-_SEGMENTATION_INPUT_KEYS: tuple[str, ...] = (
+_PAIRED_SEGMENTATION_INPUT_KEYS: tuple[str, ...] = (
     "annotation_valid_mask",
     "image",
     "mask",
     "metadata",
     "path",
 )
-_PANOPTIC_INPUT_KEYS: tuple[str, ...] = (
+# Recorded dense specs add each configured target family's input keys.
+_DENSE_INPUT_KEYS: tuple[str, ...] = (
     "annotation_valid_mask",
     "image",
     "metadata",
-    "panoptic_mask",
     "path",
-    "segments",
 )
 
 
@@ -703,29 +702,6 @@ def _select_input_keys(
         preprocess=(SelectInputKeys(accepted_keys), *host.preprocess),
         required_input_keys=required_input_keys,
     )
-
-
-def _build_recorded_dense_host_stage(
-    *,
-    mode: PipelineMode,
-    start_cutpoint: str | None,
-    decode_op: HostTransform,
-    validate_op: HostTransform,
-    geometry_op: HostTransform,
-    targets_op: HostTransform | None,
-) -> HostStage:
-    preprocess_ops: list[HostTransform] = []
-    if start_cutpoint is None:
-        preprocess_ops.extend((decode_op, validate_op))
-
-    trailing: tuple[HostTransform, ...] = (
-        (geometry_op, targets_op) if targets_op is not None else (geometry_op,)
-    )
-    if mode == "eval":
-        if start_cutpoint is None:
-            preprocess_ops.extend(trailing)
-        return HostStage(preprocess=tuple(preprocess_ops), augment=())
-    return HostStage(preprocess=tuple(preprocess_ops), augment=trailing)
 
 
 class _VisionSpecMixin(PipelineSpec):
@@ -1602,32 +1578,7 @@ def _coerce_canvas(
     return (h, w)
 
 
-def _coerce_int_tuple(
-    name: str,
-    value: Any,
-    *,
-    minimum: int | None = None,
-    maximum: int | None = None,
-    allow_empty: bool = False,
-) -> tuple[int, ...]:
-    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        raise TypeError(f"{name} must be a sequence of integers.")
-    parsed = tuple(
-        _require_int(f"{name}[{idx}]", item, minimum=minimum, maximum=maximum)
-        for idx, item in enumerate(value)
-    )
-    if not allow_empty and not parsed:
-        raise ValueError(f"{name} must be non-empty.")
-    if len(set(parsed)) != len(parsed):
-        raise ValueError(f"{name} must contain unique integers.")
-    return parsed
-
-
-def _recorded_geometry_schema(
-    *,
-    is_panoptic: bool,
-    num_semantic_classes: int = 0,
-) -> BatchSchema:
+def _recorded_geometry_schema() -> BatchSchema:
     return BatchSchema(
         {
             "version": ArraySpec((None,), "int32"),
@@ -1647,39 +1598,53 @@ def _recorded_geometry_schema(
             "image_antialias": ArraySpec((None,), "bool"),
             "image_pad_mode": ArraySpec((None,), "int32"),
             "image_pad_value": ArraySpec((None, 3), "float32"),
-            "mask_fill_value": ArraySpec((None,), "int64" if is_panoptic else "int32"),
-            "class_values": ArraySpec(
-                (None, 0 if is_panoptic else num_semantic_classes), "int32"
-            ),
         }
     )
 
 
-@dataclass(frozen=True)
-class VisionSegmentationSpec(_VisionSpecMixin):
-    """Declarative v2.0 vision semantic segmentation specification.
+def _dense_schema_fields(
+    spec: _VisionSpecMixin,
+    height: int,
+    width: int,
+    *,
+    recorded: bool,
+) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+    """Host and device leaves shared by dense specs: image, coordinates, and, for
+    recorded views, the geometry record and ``source_valid_mask``."""
+    coord_fields = coordinate_schema_fields(include_repetition_index=False)
+    host_image, device_image = spec._rgb_image_specs(height, width)
+    shared: dict[str, ArraySpec | BatchSchema] = dict(coord_fields)
+    if recorded:
+        shared |= {
+            "geometry": _recorded_geometry_schema(),
+            "source_valid_mask": ArraySpec((None, height, width), "bool"),
+        }
+    return {"image": host_image, **shared}, {"image": device_image, **shared}
 
-    Supports both recorded-geometry dense views (``recorded_geometry=True``) with
-    compact ``target_index_map`` host transport and late device mask expansion, and
-    non-recorded paired image+mask pipelines (``recorded_geometry=False``) with
-    mask-synced host CPU RA/TA.
+
+@dataclass(frozen=True)
+class VisionDenseSpec(_VisionSpecMixin):
+    """Declarative v2.0 recorded-geometry dense vision specification.
+
+    One ``DenseGeometryConfig`` view replays the image and every configured target
+    family (``semantic``, ``panoptic``), each writing one batch key named after it;
+    a spec without families yields image and geometry only. Families travel as
+    compact host leaves, and the device stage expands each family's
+    ``target_index_map`` into boolean ``masks`` as its last op. Training samples
+    the view in ``HostStage.augment``; evaluation replays the fixed
+    ``eval_canvas`` (default from ``geometry``) in ``HostStage.preprocess``.
+    ``photometric`` or ``color_jitter`` runs on device in training only.
+    ``keep_original_annotations`` keeps each family's validated original-frame
+    inputs under ``original``.
     """
 
-    recorded_geometry: bool = True
-    geometry: DenseGeometryConfig | None = None
+    geometry: DenseGeometryConfig
+    semantic: SemanticTargetConfig | None = None
+    panoptic: PanopticTargetConfig | None = None
     eval_canvas: tuple[int, int] | None = None
     photometric: PhotometricDistortionConfig | None = None
     color_jitter: ColorJitterConfig | None = None
-    emit_semantic_targets: bool = True
-    keep_original_mask: bool = False
-    image_size: int = 224
-    crop_type: CropType = "random_resized"
-    augment_type: AugmentType = "none"
-    ra_config: RandAugmentConfig | None = None
-    ta_config: TrivialAugmentConfig | None = None
-    mask_fill_value: int = 255
-    patch_align: bool = False
-    patch_size: int = 16
+    keep_original_annotations: bool = False
     normalize_image: bool = True
     normalization_params: tuple[
         tuple[float, float, float], tuple[float, float, float]
@@ -1687,11 +1652,27 @@ class VisionSegmentationSpec(_VisionSpecMixin):
     permute_image: bool = True
 
     def validate(self) -> Self:
-        _require_bool("recorded_geometry", self.recorded_geometry)
+        geometry = _coerce_nested_config(
+            "geometry", DenseGeometryConfig, self.geometry, allow_none=False
+        )
+        assert geometry is not None
+        object.__setattr__(self, "geometry", geometry)
         object.__setattr__(
             self,
-            "geometry",
-            _coerce_nested_config("geometry", DenseGeometryConfig, self.geometry),
+            "semantic",
+            _coerce_nested_config("semantic", SemanticTargetConfig, self.semantic),
+        )
+        object.__setattr__(
+            self,
+            "panoptic",
+            _coerce_nested_config("panoptic", PanopticTargetConfig, self.panoptic),
+        )
+        object.__setattr__(
+            self,
+            "eval_canvas",
+            _coerce_canvas(
+                "eval_canvas", self.eval_canvas, patch_size=geometry.patch_size
+            ),
         )
         object.__setattr__(
             self,
@@ -1705,8 +1686,150 @@ class VisionSegmentationSpec(_VisionSpecMixin):
             "color_jitter",
             _coerce_nested_config("color_jitter", ColorJitterConfig, self.color_jitter),
         )
-        _require_bool("emit_semantic_targets", self.emit_semantic_targets)
-        _require_bool("keep_original_mask", self.keep_original_mask)
+        if self.photometric is not None and self.color_jitter is not None:
+            raise ValueError(
+                "photometric and color_jitter are mutually exclusive on VisionDenseSpec."
+            )
+        _require_bool("keep_original_annotations", self.keep_original_annotations)
+        self._validate_normalization()
+        return self
+
+    @property
+    def target_families(self) -> tuple[TargetFamily, ...]:
+        """Configured target families, in field order."""
+        return tuple(
+            family for family in (self.semantic, self.panoptic) if family is not None
+        )
+
+    def _build_schemas(
+        self,
+        *,
+        mode: PipelineMode,
+    ) -> tuple[BatchSchema, BatchSchema]:
+        from xylax.vision.host.geometry import resolve_eval_canvas, train_input_size
+
+        height, width = (
+            train_input_size(self.geometry)
+            if mode == "train"
+            else resolve_eval_canvas(self.geometry, self.eval_canvas)
+        )
+        host_fields, device_fields = _dense_schema_fields(
+            self, height, width, recorded=True
+        )
+        for family in self.target_families:
+            host_leaves, device_leaves = family.schema(height, width)
+            host_fields[family.name] = BatchSchema(host_leaves)
+            device_fields[family.name] = BatchSchema(host_leaves | device_leaves)
+        return BatchSchema(host_fields), BatchSchema(device_fields)
+
+    def _build_host_stage(
+        self,
+        *,
+        mode: PipelineMode,
+        start_cutpoint: str | None,
+    ) -> HostStage:
+        if start_cutpoint == "host_ready":
+            return HostStage(preprocess=(), augment=())
+
+        from xylax.vision.host.decode import DecodeVisionImage
+        from xylax.vision.host.geometry import (
+            DenseGeometryTransform,
+            ValidateDenseSample,
+        )
+
+        families = self.target_families
+        geometry_op = DenseGeometryTransform(
+            config=self.geometry,
+            targets=families,
+            is_training=mode != "eval",
+            eval_canvas=self.eval_canvas,
+            fixed_eval_canvas=True,
+        )
+        preprocess_ops: list[HostTransform] = []
+        if start_cutpoint is None:
+            # Families decode their own annotation payloads while validating.
+            preprocess_ops.extend(
+                (
+                    DecodeVisionImage(),
+                    ValidateDenseSample(
+                        targets=families,
+                        keep_original_annotations=self.keep_original_annotations,
+                    ),
+                )
+            )
+        if mode == "eval":
+            if start_cutpoint is None:
+                preprocess_ops.append(geometry_op)
+            return HostStage(preprocess=tuple(preprocess_ops), augment=())
+        return HostStage(preprocess=tuple(preprocess_ops), augment=(geometry_op,))
+
+    def compile(
+        self,
+        mode: PipelineMode,
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        """Compile the recorded dense spec into a host/device ``PipelinePlan``."""
+        _validate_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
+        families = self.target_families
+        host_stage = _select_input_keys(
+            self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
+            start_cutpoint=start_cutpoint,
+            accepted_keys=tuple(
+                sorted(
+                    {
+                        *_DENSE_INPUT_KEYS,
+                        *(key for family in families for key in family.input_keys),
+                    }
+                )
+            ),
+            required_input_keys=(
+                _IMAGE_INPUT_GROUP,
+                *((key,) for family in families for key in family.required_input_keys),
+            ),
+        )
+
+        from xylax.vision.device.pipelines import build_dense_device_stage
+
+        device_stage = build_dense_device_stage(self, mode=mode)
+        host_schema, device_schema = self._build_schemas(mode=mode)
+        return self._build_plan(
+            host=host_stage,
+            device=device_stage,
+            host_schema=host_schema,
+            device_schema=device_schema,
+        )
+
+
+@dataclass(frozen=True)
+class VisionPairedSegmentationSpec(_VisionSpecMixin):
+    """Declarative v2.0 non-recorded paired image+mask segmentation specification.
+
+    Crops and resizes image and ``mask`` together on host (``crop_type``), with
+    optional mask-synced CPU RandAugment/TrivialAugment (``augment_type``); the
+    mask stays a top-level ``mask`` key padded with ``mask_fill_value``.
+    Evaluation resizes to ``image_size`` (or pads to a patch-aligned
+    ``eval_canvas`` when ``patch_align``). No geometry record is emitted.
+    """
+
+    image_size: int = 224
+    crop_type: CropType = "random_resized"
+    augment_type: AugmentType = "none"
+    ra_config: RandAugmentConfig | None = None
+    ta_config: TrivialAugmentConfig | None = None
+    mask_fill_value: int = 255
+    patch_align: bool = False
+    patch_size: int = 16
+    eval_canvas: tuple[int, int] | None = None
+    normalize_image: bool = True
+    normalization_params: tuple[
+        tuple[float, float, float], tuple[float, float, float]
+    ] = IMAGENET_NORM
+    permute_image: bool = True
+
+    def validate(self) -> Self:
         object.__setattr__(
             self, "image_size", _require_int("image_size", self.image_size, minimum=1)
         )
@@ -1732,77 +1855,20 @@ class VisionSegmentationSpec(_VisionSpecMixin):
             self, "patch_size", _require_int("patch_size", self.patch_size, minimum=1)
         )
         self._validate_normalization()
-
-        if self.photometric is not None and self.color_jitter is not None:
+        if self.augment_type == "color_jitter":
             raise ValueError(
-                "photometric and color_jitter are mutually exclusive on VisionSegmentationSpec."
+                "VisionPairedSegmentationSpec forbids augment_type='color_jitter'."
             )
-
-        if self.recorded_geometry:
-            if self.geometry is None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=True) requires geometry to be set."
-                )
-            if self.augment_type != "none":
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=True) forbids "
-                    f"augment_type={self.augment_type!r}; RA/TA affine warps are only "
-                    "allowed when recorded_geometry=False."
-                )
-            if self.ra_config is not None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=True) forbids ra_config."
-                )
-            if self.ta_config is not None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=True) forbids ta_config."
-                )
-            object.__setattr__(
-                self,
+        _validate_trivial_augment_consistency(self.augment_type, self.ta_config)
+        object.__setattr__(
+            self,
+            "eval_canvas",
+            _coerce_canvas(
                 "eval_canvas",
-                _coerce_canvas(
-                    "eval_canvas",
-                    self.eval_canvas,
-                    patch_size=self.geometry.patch_size,
-                ),
-            )
-        else:
-            if self.geometry is not None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids geometry."
-                )
-            if self.photometric is not None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids photometric."
-                )
-            if self.color_jitter is not None:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids color_jitter."
-                )
-            if self.augment_type == "color_jitter":
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids "
-                    "augment_type='color_jitter'."
-                )
-            _validate_trivial_augment_consistency(self.augment_type, self.ta_config)
-            if self.emit_semantic_targets:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids emit_semantic_targets=True."
-                )
-            if self.keep_original_mask:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=False) forbids keep_original_mask=True."
-                )
-            object.__setattr__(
-                self,
-                "eval_canvas",
-                _coerce_canvas(
-                    "eval_canvas",
-                    self.eval_canvas,
-                    patch_size=self.patch_size if self.patch_align else 1,
-                ),
-            )
-
+                self.eval_canvas,
+                patch_size=self.patch_size if self.patch_align else 1,
+            ),
+        )
         return self
 
     def _resolved_spatial_size(
@@ -1810,17 +1876,7 @@ class VisionSegmentationSpec(_VisionSpecMixin):
         *,
         mode: PipelineMode,
     ) -> tuple[int, int]:
-        from xylax.vision.host.geometry import (
-            _resolve_paired_eval_canvas,
-            resolve_eval_canvas,
-            train_input_size,
-        )
-
-        if self.recorded_geometry:
-            assert self.geometry is not None
-            if mode == "train":
-                return train_input_size(self.geometry)
-            return resolve_eval_canvas(self.geometry, self.eval_canvas)
+        from xylax.vision.host.geometry import _resolve_paired_eval_canvas
 
         if mode == "train":
             return (self.image_size, self.image_size)
@@ -1837,49 +1893,9 @@ class VisionSegmentationSpec(_VisionSpecMixin):
         mode: PipelineMode,
     ) -> tuple[BatchSchema, BatchSchema]:
         height, width = self._resolved_spatial_size(mode=mode)
-        coord_fields = coordinate_schema_fields(include_repetition_index=False)
-        host_image, device_image = self._rgb_image_specs(height, width)
-
-        host_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": host_image,
-            **coord_fields,
-        }
-        device_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": device_image,
-            **coord_fields,
-        }
-
-        if self.recorded_geometry:
-            assert self.geometry is not None
-            num_classes = len(self.geometry.class_values)
-            geom_schema = _recorded_geometry_schema(
-                is_panoptic=False, num_semantic_classes=num_classes
-            )
-            valid_mask_spec = ArraySpec((None, height, width), "bool")
-            shared_dense: dict[str, ArraySpec | BatchSchema] = {
-                "geometry": geom_schema,
-                "source_valid_mask": valid_mask_spec,
-                "pixel_valid_mask": valid_mask_spec,
-            }
-            host_fields.update(shared_dense)
-            device_fields.update(shared_dense)
-
-            if self.emit_semantic_targets:
-                host_target_fields: dict[str, ArraySpec | BatchSchema] = {
-                    "class_ids": ArraySpec((None, num_classes), "int32"),
-                    "class_indices": ArraySpec((None, num_classes), "int32"),
-                    "target_index_map": ArraySpec((None, height, width), "int16"),
-                    "target_valid_mask": ArraySpec((None, num_classes), "bool"),
-                    "pixel_valid_mask": ArraySpec((None, height, width), "bool"),
-                    "num_targets": ArraySpec((None,), "int32"),
-                    "supervision_valid": ArraySpec((None,), "bool"),
-                }
-                device_target_fields = host_target_fields | {
-                    "masks": ArraySpec((None, num_classes, height, width), "bool"),
-                }
-                host_fields["targets"] = BatchSchema(host_target_fields)
-                device_fields["targets"] = BatchSchema(device_target_fields)
-
+        host_fields, device_fields = _dense_schema_fields(
+            self, height, width, recorded=False
+        )
         return BatchSchema(host_fields), BatchSchema(device_fields)
 
     def _build_host_stage(
@@ -1893,47 +1909,14 @@ class VisionSegmentationSpec(_VisionSpecMixin):
 
         from xylax.vision.host.decode import DecodeVisionImage
         from xylax.vision.host.geometry import (
-            DenseGeometryTransform,
             PairedSegmentationCropTransform,
             PairedSegmentationEvalTransform,
-            ValidateDenseSample,
         )
-        from xylax.vision.host.semantic_targets import SemanticTargetsTransform
 
-        decode_op = DecodeVisionImage(mask_key="mask", mask_dtype="auto")
-        if self.recorded_geometry:
-            assert self.geometry is not None
-            geom = self.geometry
-            return _build_recorded_dense_host_stage(
-                mode=mode,
-                start_cutpoint=start_cutpoint,
-                decode_op=decode_op,
-                validate_op=ValidateDenseSample(
-                    class_values=geom.class_values,
-                    ignore_value=geom.ignore_value,
-                    keep_original_mask=self.keep_original_mask,
-                ),
-                geometry_op=DenseGeometryTransform(
-                    config=geom,
-                    is_training=mode != "eval",
-                    eval_canvas=self.eval_canvas,
-                    fixed_eval_canvas=True,
-                ),
-                targets_op=(
-                    SemanticTargetsTransform(
-                        class_values=geom.class_values,
-                        ignore_value=geom.ignore_value,
-                    )
-                    if self.emit_semantic_targets
-                    else None
-                ),
-            )
-
-        # Non-recorded segmentation mode (recorded_geometry=False).
         preprocess_ops: list[HostTransform] = []
         augment_ops: list[HostTransform] = []
         if start_cutpoint is None:
-            preprocess_ops.append(decode_op)
+            preprocess_ops.append(DecodeVisionImage(mask_key="mask", mask_dtype="auto"))
 
         if mode == "eval":
             if start_cutpoint is None:
@@ -1982,289 +1965,18 @@ class VisionSegmentationSpec(_VisionSpecMixin):
         mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
     ) -> PipelinePlan:
-        """Compile semantic segmentation spec into a host/device ``PipelinePlan``."""
+        """Compile the paired segmentation spec into a host/device ``PipelinePlan``."""
         _validate_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
-        if self.recorded_geometry:
-            assert self.geometry is not None
-            if not self.geometry.class_values:
-                raise ValueError(
-                    "VisionSegmentationSpec(recorded_geometry=True) requires non-empty "
-                    "geometry.class_values before compilation; specialize presets via "
-                    "spec.replace(geometry=spec.geometry.replace(class_values=...))."
-                )
-
         host_stage = _select_input_keys(
             self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
             start_cutpoint=start_cutpoint,
-            accepted_keys=_SEGMENTATION_INPUT_KEYS,
+            accepted_keys=_PAIRED_SEGMENTATION_INPUT_KEYS,
             required_input_keys=(_IMAGE_INPUT_GROUP,),
         )
 
-        from xylax.vision.device.pipelines import build_segmentation_device_stage
+        from xylax.vision.device.pipelines import build_dense_device_stage
 
-        device_stage = build_segmentation_device_stage(self, mode=mode)
-        host_schema, device_schema = self._build_schemas(mode=mode)
-        return self._build_plan(
-            host=host_stage,
-            device=device_stage,
-            host_schema=host_schema,
-            device_schema=device_schema,
-        )
-
-
-@dataclass(frozen=True)
-class VisionPanopticSpec(_VisionSpecMixin):
-    """Declarative v2.0 vision panoptic segmentation specification."""
-
-    geometry: PanopticGeometryConfig
-    class_values: tuple[int, ...]
-    thing_class_values: tuple[int, ...]
-    void_value: int = 0
-    max_segments: int = 128
-    max_targets: int | None = None
-    overflow_policy: OverflowPolicy = "error"
-    eval_canvas: tuple[int, int] | None = None
-    photometric: PhotometricDistortionConfig | None = None
-    color_jitter: ColorJitterConfig | None = None
-    emit_panoptic_targets: bool = True
-    keep_original_annotations: bool = False
-    normalize_image: bool = True
-    normalization_params: tuple[
-        tuple[float, float, float], tuple[float, float, float]
-    ] = IMAGENET_NORM
-    permute_image: bool = True
-
-    def validate(self) -> Self:
-        geom = _coerce_nested_config(
-            "geometry", PanopticGeometryConfig, self.geometry, allow_none=False
-        )
-        assert geom is not None
-        object.__setattr__(self, "geometry", geom)
-
-        classes = _coerce_int_tuple(
-            "class_values",
-            self.class_values,
-            minimum=0,
-            maximum=2**31 - 1,
-            allow_empty=False,
-        )
-        things = _coerce_int_tuple(
-            "thing_class_values",
-            self.thing_class_values,
-            minimum=0,
-            maximum=2**31 - 1,
-            allow_empty=True,
-        )
-        if not set(things) <= set(classes):
-            raise ValueError(
-                "thing_class_values must be a unique subset of class_values."
-            )
-        object.__setattr__(self, "class_values", classes)
-        object.__setattr__(self, "thing_class_values", things)
-
-        object.__setattr__(
-            self,
-            "void_value",
-            _require_int("void_value", self.void_value, minimum=0, maximum=2**63 - 1),
-        )
-        object.__setattr__(
-            self,
-            "max_segments",
-            _require_int(
-                "max_segments",
-                self.max_segments,
-                minimum=1,
-                maximum=_MAX_INT16_TARGETS,
-            ),
-        )
-        if self.max_targets is not None:
-            object.__setattr__(
-                self,
-                "max_targets",
-                _require_int(
-                    "max_targets",
-                    self.max_targets,
-                    minimum=1,
-                    maximum=_MAX_INT16_TARGETS,
-                ),
-            )
-        _require_literal(
-            "overflow_policy", self.overflow_policy, _VALID_OVERFLOW_POLICIES
-        )
-        object.__setattr__(
-            self,
-            "eval_canvas",
-            _coerce_canvas("eval_canvas", self.eval_canvas, patch_size=geom.patch_size),
-        )
-        object.__setattr__(
-            self,
-            "photometric",
-            _coerce_nested_config(
-                "photometric", PhotometricDistortionConfig, self.photometric
-            ),
-        )
-        object.__setattr__(
-            self,
-            "color_jitter",
-            _coerce_nested_config("color_jitter", ColorJitterConfig, self.color_jitter),
-        )
-        if self.photometric is not None and self.color_jitter is not None:
-            raise ValueError(
-                "photometric and color_jitter are mutually exclusive on VisionPanopticSpec."
-            )
-        _require_bool("emit_panoptic_targets", self.emit_panoptic_targets)
-        _require_bool("keep_original_annotations", self.keep_original_annotations)
-        self._validate_normalization()
-        return self
-
-    @property
-    def effective_max_targets(self) -> int:
-        return self.max_targets if self.max_targets is not None else self.max_segments
-
-    def _build_schemas(
-        self,
-        *,
-        mode: PipelineMode,
-    ) -> tuple[BatchSchema, BatchSchema]:
-        from xylax.vision.host.geometry import resolve_eval_canvas, train_input_size
-
-        height, width = (
-            train_input_size(self.geometry)
-            if mode == "train"
-            else resolve_eval_canvas(self.geometry, self.eval_canvas)
-        )
-        coord_fields = coordinate_schema_fields(include_repetition_index=False)
-        host_image, device_image = self._rgb_image_specs(height, width)
-        geom_schema = _recorded_geometry_schema(is_panoptic=True)
-        valid_mask_spec = ArraySpec((None, height, width), "bool")
-        panoptic_mask_spec = ArraySpec((None, height, width), "int64")
-        segments_schema = BatchSchema(
-            {
-                "segment_ids": ArraySpec((None, self.max_segments), "int64"),
-                "category_ids": ArraySpec((None, self.max_segments), "int32"),
-                "is_crowd": ArraySpec((None, self.max_segments), "bool"),
-                "valid_mask": ArraySpec((None, self.max_segments), "bool"),
-                "area": ArraySpec((None, self.max_segments), "int32"),
-                "bbox": ArraySpec((None, self.max_segments, 4), "int32"),
-            }
-        )
-        shared_fields: dict[str, ArraySpec | BatchSchema] = {
-            "panoptic_mask": panoptic_mask_spec,
-            "segments": segments_schema,
-            "geometry": geom_schema,
-            "source_valid_mask": valid_mask_spec,
-            "pixel_valid_mask": valid_mask_spec,
-            **coord_fields,
-        }
-
-        host_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": host_image,
-            **shared_fields,
-        }
-        device_fields: dict[str, ArraySpec | BatchSchema] = {
-            "image": device_image,
-            **shared_fields,
-        }
-
-        if self.emit_panoptic_targets:
-            cap = self.effective_max_targets
-            host_target_fields: dict[str, ArraySpec | BatchSchema] = {
-                "class_ids": ArraySpec((None, cap), "int32"),
-                "class_indices": ArraySpec((None, cap), "int32"),
-                "segment_ids": ArraySpec((None, cap), "int64"),
-                "is_thing": ArraySpec((None, cap), "bool"),
-                "target_index_map": ArraySpec((None, height, width), "int16"),
-                "target_valid_mask": ArraySpec((None, cap), "bool"),
-                "pixel_valid_mask": ArraySpec((None, height, width), "bool"),
-                "num_targets": ArraySpec((None,), "int32"),
-                "num_overflow_things": ArraySpec((None,), "int32"),
-                "supervision_valid": ArraySpec((None,), "bool"),
-            }
-            device_target_fields = host_target_fields | {
-                "masks": ArraySpec((None, cap, height, width), "bool"),
-            }
-            host_fields["targets"] = BatchSchema(host_target_fields)
-            device_fields["targets"] = BatchSchema(device_target_fields)
-
-        return BatchSchema(host_fields), BatchSchema(device_fields)
-
-    def _build_host_stage(
-        self,
-        *,
-        mode: PipelineMode,
-        start_cutpoint: str | None,
-    ) -> HostStage:
-        if start_cutpoint == "host_ready":
-            return HostStage(preprocess=(), augment=())
-
-        from xylax.vision.host.decode import DecodeVisionImage
-        from xylax.vision.host.geometry import (
-            PanopticGeometryTransform,
-            ValidatePanopticSample,
-        )
-        from xylax.vision.host.panoptic_targets import PanopticTargetsTransform
-
-        return _build_recorded_dense_host_stage(
-            mode=mode,
-            start_cutpoint=start_cutpoint,
-            decode_op=DecodeVisionImage(
-                mask_key="panoptic_mask", mask_dtype="panoptic"
-            ),
-            validate_op=ValidatePanopticSample(
-                class_values=self.class_values,
-                thing_class_values=self.thing_class_values,
-                void_value=self.void_value,
-                max_segments=self.max_segments,
-                keep_original_annotations=self.keep_original_annotations,
-            ),
-            geometry_op=PanopticGeometryTransform(
-                config=self.geometry,
-                class_values=self.class_values,
-                thing_class_values=self.thing_class_values,
-                void_value=self.void_value,
-                max_segments=self.max_segments,
-                is_training=mode != "eval",
-                eval_canvas=self.eval_canvas,
-                fixed_eval_canvas=True,
-            ),
-            targets_op=(
-                PanopticTargetsTransform(
-                    class_values=self.class_values,
-                    thing_class_values=self.thing_class_values,
-                    void_value=self.void_value,
-                    max_segments=self.effective_max_targets,
-                    overflow_policy=self.overflow_policy,
-                )
-                if self.emit_panoptic_targets
-                else None
-            ),
-        )
-
-    def compile(
-        self,
-        mode: PipelineMode,
-        *,
-        start_cutpoint: str | None = None,
-        mixing_scope: MixingScope = "per_device",
-        data_shards: int = 1,
-    ) -> PipelinePlan:
-        """Compile panoptic segmentation spec into a host/device ``PipelinePlan``."""
-        _validate_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
-
-        host_stage = _select_input_keys(
-            self._build_host_stage(mode=mode, start_cutpoint=start_cutpoint),
-            start_cutpoint=start_cutpoint,
-            accepted_keys=_PANOPTIC_INPUT_KEYS,
-            required_input_keys=(
-                _IMAGE_INPUT_GROUP,
-                ("panoptic_mask",),
-                ("segments",),
-            ),
-        )
-
-        from xylax.vision.device.pipelines import build_panoptic_device_stage
-
-        device_stage = build_panoptic_device_stage(self, mode=mode)
+        device_stage = build_dense_device_stage(self, mode=mode)
         host_schema, device_schema = self._build_schemas(mode=mode)
         return self._build_plan(
             host=host_stage,
@@ -2290,12 +2002,13 @@ __all__ = [
     "NormalizationMode",
     "OverflowPolicy",
     "PadMode",
-    "PanopticGeometryConfig",
+    "PanopticTargetConfig",
     "PhotometricDistortionConfig",
     "RandAugmentConfig",
+    "SemanticTargetConfig",
     "TrivialAugmentConfig",
     "VisionClassificationSpec",
     "VisionDINOv2Spec",
-    "VisionPanopticSpec",
-    "VisionSegmentationSpec",
+    "VisionDenseSpec",
+    "VisionPairedSegmentationSpec",
 ]

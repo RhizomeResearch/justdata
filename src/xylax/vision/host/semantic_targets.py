@@ -1,20 +1,25 @@
-"""Compact host semantic target encoding (pure NumPy, JAX- and TF-free)."""
+"""Compact host semantic targets and the semantic dense target family (pure NumPy)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 
-_CATEGORICAL_DTYPES: tuple[np.dtype[Any], ...] = (
-    np.dtype(np.uint8),
-    np.dtype(np.uint16),
-    np.dtype(np.int16),
-    np.dtype(np.int32),
-    np.dtype(np.int64),
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import _SerializableConfig
+from xylax.vision.host.decode import (
+    PngMaskDecodeMode,
+    _normalize_mask_dtype,
+    decode_mask_payload,
 )
+from xylax.vision.host.geometry import _CATEGORICAL_DTYPES
+
+if TYPE_CHECKING:
+    from xylax.vision.host.geometry import SpatialView
+
 _MAX_INT16_TARGETS = 32767
 
 
@@ -81,29 +86,6 @@ def _assert_declared_labels(
         raise ValueError("mask contains undeclared class/ignore values")
 
 
-def _validate_rgb_image_hwc(image: Any) -> np.ndarray:
-    arr = np.asarray(image)
-    if arr.ndim != 3 or arr.shape[2] != 3:
-        raise ValueError(f"image must have shape [H, W, 3]; got {arr.shape}")
-    if arr.shape[0] <= 0 or arr.shape[1] <= 0:
-        raise ValueError("image spatial dimensions must be positive")
-    return arr
-
-
-def _validate_annotation_valid_mask(
-    value: Any,
-    expected_shape: tuple[int, int],
-) -> np.ndarray:
-    valid = np.asarray(value)
-    if valid.dtype != np.bool_:
-        raise TypeError("annotation_valid_mask must be boolean")
-    if valid.shape != expected_shape:
-        raise ValueError(
-            f"annotation validity size mismatch: {valid.shape} vs {expected_shape}"
-        )
-    return np.ascontiguousarray(valid, dtype=np.bool_)
-
-
 def _validate_bool_scalar(value: Any, name: str) -> bool:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
@@ -167,7 +149,7 @@ def semantic_map_to_targets(
     Slots follow ``class_values`` order (``0..T-1``). Pixels that are invalid,
     ignored, unlabelled, or belong to an invalid example receive ``-1`` in
     ``target_index_map``. Device-side expansion turns ``target_index_map`` into
-    4D boolean ``targets["masks"]``.
+    4D boolean ``masks``.
     """
     values = _class_contract(class_values, ignore_value)
     num_slots = len(values)
@@ -230,58 +212,111 @@ def semantic_map_to_targets(
     }
 
 
-def with_semantic_targets(
-    sample: dict[str, Any],
-    *,
-    class_values: Sequence[int],
-    ignore_value: int,
-) -> dict[str, Any]:
-    """Attach compact semantic targets after paired geometry while preserving provenance."""
-    if "targets" in sample:
-        raise ValueError("sample already contains targets")
-    if "pixel_valid_mask" not in sample:
-        raise ValueError("sample requires pixel_valid_mask")
-    targets = semantic_map_to_targets(
-        sample.get("mask"),
-        class_values=class_values,
-        ignore_value=ignore_value,
-        pixel_valid_mask=sample["pixel_valid_mask"],
-        example_valid=sample.get("padding_mask", True),
-    )
-    return sample | {"targets": targets}
-
-
 @dataclass(frozen=True)
-class SemanticTargetsTransform:
-    """Picklable deterministic ``HostTransform`` attaching compact semantic targets."""
+class SemanticTargetConfig(_SerializableConfig):
+    """Semantic class-map target family of ``VisionDenseSpec`` (batch key ``semantic``).
+
+    Reads the optional original-frame ``mask`` (grayscale PNG bytes/path or integer
+    ``[H, W]``/``[H, W, 1]`` array, decoded through ``decode_mask_payload`` with
+    ``mask_dtype``) whose values must be ``class_values`` or ``ignore_value``.
+    Replay emits ``mask`` (nearest-resampled, padded with ``ignore_value``, source
+    dtype) when a mask is present and ``pixel_valid_mask`` (inside the source
+    frame, not ignored, and annotation-valid; all ``False`` without a mask). With
+    ``emit_targets``, ``semantic_map_to_targets`` also packs ``class_ids``,
+    ``class_indices``, ``target_index_map``, ``target_valid_mask``,
+    ``num_targets``, and ``supervision_valid``, and the device stage expands the
+    index map into ``masks: bool[B, len(class_values), H, W]``.
+    """
+
+    name: ClassVar[str] = "semantic"
+    input_keys: ClassVar[tuple[str, ...]] = ("mask",)
 
     class_values: tuple[int, ...]
     ignore_value: int = 255
+    emit_targets: bool = True
+    mask_dtype: PngMaskDecodeMode = "auto"
 
-    def __post_init__(self) -> None:
-        validated = _class_contract(self.class_values, self.ignore_value)
-        object.__setattr__(self, "class_values", validated)
+    def validate(self) -> Self:
+        values = _class_contract(tuple(self.class_values), self.ignore_value)
+        if not isinstance(self.emit_targets, bool):
+            raise TypeError("emit_targets must be a bool")
+        object.__setattr__(self, "class_values", values)
+        # Stored as the mode string so np.uint8 / np.uint16 hash like "uint8" /
+        # "uint16" in cache fingerprints.
+        object.__setattr__(
+            self,
+            "mask_dtype",
+            _normalize_mask_dtype(self.mask_dtype, allow_panoptic=False),
+        )
+        return self
 
     @property
-    def is_stochastic(self) -> bool:
-        return False
+    def required_input_keys(self) -> tuple[str, ...]:
+        return ()
 
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
+    @property
+    def index_map(self) -> tuple[str, int] | None:
+        if not self.emit_targets:
+            return None
+        return ("target_index_map", len(self.class_values))
+
+    def prepare(
+        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
     ) -> dict[str, Any]:
-        del rng
-        return with_semantic_targets(
-            sample,
-            class_values=self.class_values,
-            ignore_value=self.ignore_value,
+        if sample.get("mask") is None:
+            return {}
+        mask = _categorical_mask(
+            decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
         )
+        if mask.shape != image_hw:
+            raise ValueError(f"image/mask size mismatch: {image_hw} vs {mask.shape}")
+        _assert_declared_labels(mask, self.class_values, self.ignore_value)
+        return {"mask": mask}
+
+    def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
+        support = view.source_valid_mask
+        replayed: dict[str, Any] = {}
+        if "mask" in inputs:
+            mask = view.categorical(inputs["mask"], self.ignore_value)
+            replayed["mask"] = mask
+            valid = support & (mask != np.asarray(self.ignore_value, dtype=mask.dtype))
+        else:
+            valid = np.zeros_like(support, dtype=np.bool_)
+        if view.annotation_valid_mask is not None:
+            valid = valid & view.annotation_valid_mask
+        replayed["pixel_valid_mask"] = np.ascontiguousarray(valid, dtype=np.bool_)
+        if self.emit_targets:
+            replayed |= semantic_map_to_targets(
+                replayed.get("mask"),
+                class_values=self.class_values,
+                ignore_value=self.ignore_value,
+                pixel_valid_mask=replayed["pixel_valid_mask"],
+            )
+        return replayed
+
+    def schema(
+        self, height: int, width: int
+    ) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+        pixels = ArraySpec((None, height, width), "bool")
+        host: dict[str, ArraySpec | BatchSchema] = {"pixel_valid_mask": pixels}
+        if not self.emit_targets:
+            return host, {}
+        num_classes = len(self.class_values)
+        host |= {
+            "class_ids": ArraySpec((None, num_classes), "int32"),
+            "class_indices": ArraySpec((None, num_classes), "int32"),
+            "target_index_map": ArraySpec((None, height, width), "int16"),
+            "target_valid_mask": ArraySpec((None, num_classes), "bool"),
+            "num_targets": ArraySpec((None,), "int32"),
+            "supervision_valid": ArraySpec((None,), "bool"),
+        }
+        return host, {
+            "masks": ArraySpec((None, num_classes, height, width), "bool"),
+        }
 
 
 __all__ = [
-    "SemanticTargetsTransform",
+    "SemanticTargetConfig",
     "expand_target_index_map",
     "semantic_map_to_targets",
-    "with_semantic_targets",
 ]

@@ -1,20 +1,29 @@
-"""Panoptic segment validation, projection, and compact fixed-capacity targets (pure NumPy)."""
+"""Panoptic segment validation, projection, compact fixed-capacity targets, and the
+panoptic dense target family (pure NumPy)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 
 import numpy as np
 
-from xylax.vision.host.semantic_targets import (
+from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.specs import _SerializableConfig
+from xylax.vision.host.decode import decode_mask_payload
+from xylax.vision.host.geometry import (
     _CATEGORICAL_DTYPES,
-    _MAX_INT16_TARGETS,
     _validate_annotation_valid_mask,
-    _validate_bool_scalar,
     _validate_rgb_image_hwc,
 )
+from xylax.vision.host.semantic_targets import (
+    _MAX_INT16_TARGETS,
+    _validate_bool_scalar,
+)
+
+if TYPE_CHECKING:
+    from xylax.vision.host.geometry import SpatialView
 
 OverflowPolicy = Literal["error", "exclude_supervision", "merge_by_category"]
 _OVERFLOW_POLICIES: tuple[str, ...] = get_args(OverflowPolicy)
@@ -198,6 +207,28 @@ def _lookup(
     return cat, is_crowd
 
 
+def _prepared_panoptic(
+    mask: Any,
+    segments: Mapping[str, Any],
+    image_hw: tuple[int, int],
+    classes: tuple[int, ...],
+    void_value: int,
+    max_segments: int,
+) -> dict[str, Any]:
+    """Validate a map against its table and pad the table to ``max_segments`` rows."""
+    mask64, ids, categories, crowd = _validate_map_segments(
+        mask, segments, classes, void_value, max_segments
+    )
+    if mask64.shape != image_hw:
+        raise ValueError(
+            f"image/panoptic_mask size mismatch: {image_hw} vs {mask64.shape}"
+        )
+    return {
+        "panoptic_mask": mask64,
+        "segments": _pad_segment_table(ids, categories, crowd, max_segments),
+    }
+
+
 def validate_panoptic_sample(
     sample: Mapping[str, Any],
     *,
@@ -209,23 +240,22 @@ def validate_panoptic_sample(
     """Return a sorted, padded segment table and verify exact map references."""
     classes, _ = _values(class_values, thing_class_values, void_value, max_segments)
     image = _validate_rgb_image_hwc(sample["image"])
-    mask, ids, categories, crowd = _validate_map_segments(
-        sample["panoptic_mask"], sample["segments"], classes, void_value, max_segments
-    )
-    if mask.shape != image.shape[:2]:
-        raise ValueError(
-            f"image/panoptic_mask size mismatch: {image.shape[:2]} vs {mask.shape}"
+    image_hw = (int(image.shape[0]), int(image.shape[1]))
+    result = (
+        dict(sample)
+        | {"image": image}
+        | _prepared_panoptic(
+            sample["panoptic_mask"],
+            sample["segments"],
+            image_hw,
+            classes,
+            void_value,
+            max_segments,
         )
-    padded = _pad_segment_table(ids, categories, crowd, max_segments)
-    result = dict(sample) | {
-        "image": image,
-        "panoptic_mask": mask,
-        "segments": padded,
-    }
+    )
     if "annotation_valid_mask" in sample:
         result["annotation_valid_mask"] = _validate_annotation_valid_mask(
-            sample["annotation_valid_mask"],
-            (int(mask.shape[0]), int(mask.shape[1])),
+            sample["annotation_valid_mask"], image_hw
         )
     return result
 
@@ -531,82 +561,204 @@ def panoptic_map_to_targets(
     }
 
 
-def with_panoptic_targets(
-    sample: dict[str, Any],
-    *,
-    class_values: Sequence[int],
-    thing_class_values: Sequence[int],
-    void_value: int = 0,
+def _visible_segments(
+    mask: np.ndarray,
+    segments: Mapping[str, np.ndarray],
     max_segments: int,
-    overflow_policy: OverflowPolicy = "error",
-) -> dict[str, Any]:
-    """Attach compact panoptic targets after paired geometry while preserving provenance."""
-    if "targets" in sample:
-        raise ValueError("sample already contains targets")
-    if "pixel_valid_mask" not in sample:
-        raise ValueError("sample requires pixel_valid_mask")
-    targets = panoptic_map_to_targets(
-        sample["panoptic_mask"],
-        sample["segments"],
-        class_values=class_values,
-        thing_class_values=thing_class_values,
-        void_value=void_value,
-        max_segments=max_segments,
-        pixel_valid_mask=sample["pixel_valid_mask"],
-        example_valid=sample.get("padding_mask", True),
-        overflow_policy=overflow_policy,
+) -> dict[str, np.ndarray]:
+    """Keep segments visible in a replayed view and recompute area and bbox."""
+    height, width = int(mask.shape[0]), int(mask.shape[1])
+    flat = mask.ravel()
+    unique_ids, inv = np.unique(flat, return_inverse=True)
+    size = int(unique_ids.size)
+    counts = np.bincount(inv, minlength=size).astype(np.int32)
+    rows = np.repeat(np.arange(height, dtype=np.int32), width)
+    cols = np.tile(np.arange(width, dtype=np.int32), height)
+    top = np.full(size, height, dtype=np.int32)
+    left = np.full(size, width, dtype=np.int32)
+    bottom = np.full(size, -1, dtype=np.int32)
+    right = np.full(size, -1, dtype=np.int32)
+    np.minimum.at(top, inv, rows)
+    np.minimum.at(left, inv, cols)
+    np.maximum.at(bottom, inv, rows)
+    np.maximum.at(right, inv, cols)
+
+    source_ids = segments["segment_ids"]
+    if size > 0 and source_ids.size > 0:
+        pos = np.minimum(np.searchsorted(unique_ids, source_ids), size - 1)
+        found = (unique_ids[pos] == source_ids) & segments["valid_mask"]
+        areas = np.where(found, counts[pos], np.int32(0))
+        box_left = left[pos]
+        box_top = top[pos]
+        boxes = np.stack(
+            [
+                box_left,
+                box_top,
+                right[pos] - box_left + 1,
+                bottom[pos] - box_top + 1,
+            ],
+            axis=-1,
+        ).astype(np.int32)
+        boxes = np.where(found[:, np.newaxis], boxes, np.int32(0))
+    else:
+        found = np.zeros_like(segments["valid_mask"], dtype=np.bool_)
+        areas = np.zeros(source_ids.shape, dtype=np.int32)
+        boxes = np.zeros((source_ids.shape[0], 4), dtype=np.int32)
+
+    kept = found & (areas > 0)
+    return _pad_segment_table(
+        source_ids[kept],
+        segments["category_ids"][kept],
+        segments["is_crowd"][kept],
+        max_segments,
+        area=areas[kept],
+        bbox=boxes[kept],
     )
-    return sample | {"targets": targets}
 
 
 @dataclass(frozen=True)
-class PanopticTargetsTransform:
-    """Picklable deterministic ``HostTransform`` attaching compact panoptic targets."""
+class PanopticTargetConfig(_SerializableConfig):
+    """Panoptic target family of ``VisionDenseSpec`` (batch key ``panoptic``).
+
+    Reads the required original-frame ``panoptic_mask`` (decoded through
+    ``decode_mask_payload(dtype="panoptic")``) and its ``segments`` table, checked
+    by ``validate_panoptic_sample`` rules with at most ``max_segments`` valid rows.
+    Replay emits ``mask: int64`` (nearest-resampled, padded with ``void_value``),
+    ``segments`` (visible rows first, with recomputed ``area`` and ``bbox``, padded
+    to ``max_segments``), and ``pixel_valid_mask``. Without ``emit_targets`` that
+    mask covers source-frame, non-void, non-crowd, annotation-valid pixels; with
+    ``emit_targets`` it is the supervised validity of ``panoptic_map_to_targets``
+    (which also drops overflow-excluded pixels), packed next to the target leaves
+    at capacity ``max_targets`` (default ``max_segments``) under
+    ``overflow_policy``; the device stage expands ``target_index_map`` into
+    ``masks: bool[B, capacity, H, W]``.
+    """
+
+    name: ClassVar[str] = "panoptic"
+    input_keys: ClassVar[tuple[str, ...]] = ("panoptic_mask", "segments")
 
     class_values: tuple[int, ...]
     thing_class_values: tuple[int, ...]
     void_value: int = 0
     max_segments: int = 128
+    max_targets: int | None = None
     overflow_policy: OverflowPolicy = "error"
+    emit_targets: bool = True
 
-    def __post_init__(self) -> None:
+    def validate(self) -> Self:
         classes, things = _values(
-            self.class_values,
-            self.thing_class_values,
+            tuple(self.class_values),
+            tuple(self.thing_class_values),
             self.void_value,
             self.max_segments,
         )
+        if self.max_targets is not None and (
+            type(self.max_targets) is not int
+            or not 1 <= self.max_targets <= _MAX_INT16_TARGETS
+        ):
+            raise ValueError(
+                f"max_targets must be None or an integer in [1, {_MAX_INT16_TARGETS}]"
+            )
         if self.overflow_policy not in _OVERFLOW_POLICIES:
             raise ValueError(f"overflow_policy must be one of {_OVERFLOW_POLICIES}")
+        if not isinstance(self.emit_targets, bool):
+            raise TypeError("emit_targets must be a bool")
         object.__setattr__(self, "class_values", classes)
         object.__setattr__(self, "thing_class_values", things)
+        return self
 
     @property
-    def is_stochastic(self) -> bool:
-        return False
+    def _target_capacity(self) -> int:
+        return self.max_targets if self.max_targets is not None else self.max_segments
 
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
+    @property
+    def required_input_keys(self) -> tuple[str, ...]:
+        return self.input_keys
+
+    @property
+    def index_map(self) -> tuple[str, int] | None:
+        if not self.emit_targets:
+            return None
+        return ("target_index_map", self._target_capacity)
+
+    def prepare(
+        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
     ) -> dict[str, Any]:
-        del rng
-        return with_panoptic_targets(
-            sample,
-            class_values=self.class_values,
-            thing_class_values=self.thing_class_values,
-            void_value=self.void_value,
-            max_segments=self.max_segments,
-            overflow_policy=self.overflow_policy,
+        return _prepared_panoptic(
+            decode_mask_payload(sample["panoptic_mask"], dtype="panoptic"),
+            sample["segments"],
+            image_hw,
+            self.class_values,
+            self.void_value,
+            self.max_segments,
         )
+
+    def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
+        mask = view.categorical(inputs["panoptic_mask"], self.void_value)
+        segments = _visible_segments(mask, inputs["segments"], self.max_segments)
+        valid = view.source_valid_mask & (mask != self.void_value)
+        if view.annotation_valid_mask is not None:
+            valid = valid & view.annotation_valid_mask
+        _, crowd = _lookup(mask, *_valid_sorted_segments(segments))
+        replayed: dict[str, Any] = {
+            "mask": mask,
+            "segments": segments,
+            "pixel_valid_mask": np.ascontiguousarray(valid & ~crowd, dtype=np.bool_),
+        }
+        if self.emit_targets:
+            replayed |= panoptic_map_to_targets(
+                mask,
+                segments,
+                class_values=self.class_values,
+                thing_class_values=self.thing_class_values,
+                void_value=self.void_value,
+                max_segments=self._target_capacity,
+                pixel_valid_mask=replayed["pixel_valid_mask"],
+                overflow_policy=self.overflow_policy,
+            )
+        return replayed
+
+    def schema(
+        self, height: int, width: int
+    ) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+        rows = self.max_segments
+        pixels = ArraySpec((None, height, width), "bool")
+        host: dict[str, ArraySpec | BatchSchema] = {
+            "mask": ArraySpec((None, height, width), "int64"),
+            "segments": BatchSchema(
+                {
+                    "segment_ids": ArraySpec((None, rows), "int64"),
+                    "category_ids": ArraySpec((None, rows), "int32"),
+                    "is_crowd": ArraySpec((None, rows), "bool"),
+                    "valid_mask": ArraySpec((None, rows), "bool"),
+                    "area": ArraySpec((None, rows), "int32"),
+                    "bbox": ArraySpec((None, rows, 4), "int32"),
+                }
+            ),
+            "pixel_valid_mask": pixels,
+        }
+        if not self.emit_targets:
+            return host, {}
+        cap = self._target_capacity
+        host |= {
+            "class_ids": ArraySpec((None, cap), "int32"),
+            "class_indices": ArraySpec((None, cap), "int32"),
+            "segment_ids": ArraySpec((None, cap), "int64"),
+            "is_thing": ArraySpec((None, cap), "bool"),
+            "target_index_map": ArraySpec((None, height, width), "int16"),
+            "target_valid_mask": ArraySpec((None, cap), "bool"),
+            "num_targets": ArraySpec((None,), "int32"),
+            "num_overflow_things": ArraySpec((None,), "int32"),
+            "supervision_valid": ArraySpec((None,), "bool"),
+        }
+        return host, {"masks": ArraySpec((None, cap, height, width), "bool")}
 
 
 __all__ = [
     "OverflowPolicy",
-    "PanopticTargetsTransform",
+    "PanopticTargetConfig",
     "decode_panoptic_rgb",
     "panoptic_map_to_semantic",
     "panoptic_map_to_targets",
     "validate_panoptic_sample",
-    "with_panoptic_targets",
 ]

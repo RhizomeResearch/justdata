@@ -42,6 +42,7 @@ import functools
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import jax
 import numpy as np
 import pytest
 
@@ -52,26 +53,26 @@ from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision as xylax_vision
 from xylax.vision.host.geometry import (
     DenseGeometryConfig,
-    PanopticGeometryConfig,
     center_dense_crop,
     replay_dense_geometry,
-    replay_panoptic_geometry,
     restore_dense_predictions,
     restore_dense_scores,
     sample_dense_geometry,
-    sample_panoptic_geometry,
 )
 from xylax.vision.host.panoptic_targets import (
     OverflowPolicy,
+    PanopticTargetConfig,
     panoptic_map_to_targets,
 )
-from xylax.vision.host.semantic_targets import semantic_map_to_targets
+from xylax.vision.host.semantic_targets import (
+    SemanticTargetConfig,
+    semantic_map_to_targets,
+)
 from xylax.vision.pipelines import load_dense_from_files
 from xylax.vision.specs import (
     ColorJitterConfig,
     PhotometricDistortionConfig,
-    VisionPanopticSpec,
-    VisionSegmentationSpec,
+    VisionDenseSpec,
 )
 
 FIXTURE_PATH = (
@@ -89,6 +90,11 @@ META_SOURCE_REVISION = f"meta{CASE_SEPARATOR}source_revision"
 # one uint8 input level makes after normalization.
 DEVICE_SEGMENT = "ready"
 DEVICE_FLOAT_ATOL = 1e-5
+# Every frozen version-2 record was sampled by the code, which now samples version 3:
+# the version-2 layout without its label fields (see ``_canonical``). Version-1
+# records set by a case and zero-filled padding rows keep their frozen version.
+FROZEN_SAMPLED_VERSION = 2
+SAMPLED_VERSION = 3
 
 
 # ---------------------------------------------------------------------------
@@ -370,46 +376,38 @@ def write_dense_files(
 _SKIPPED_ROOTS = frozenset(
     {"metadata", "global_record_index", "epoch", "view", "batch_index"}
 )
-_SHARED_ROOTS = frozenset(
-    {"image", "source_valid_mask", "annotation_valid_mask", "padding_mask"}
-)
-_CATEGORICAL_ROOTS = frozenset({"instance_ids", "road_mask"})
-_TARGET_LEAF_NAMES = {
-    "pixel_valid_mask": "supervised_pixel_valid_mask",
-    "segment_ids": "target_segment_ids",
+# Today's leaf path prefix -> the canonical name it reproduces. The longest listed
+# prefix of a path wins and the rest of the path is appended. Each target family
+# writes one key named after itself; validated original-frame inputs live under
+# ``original/<family>/<input key>``.
+_CANONICAL_PREFIXES: dict[tuple[str, ...], str] = {
+    ("geometry",): "record",
+    ("image",): "image",
+    ("source_valid_mask",): "source_valid_mask",
+    ("annotation_valid_mask",): "annotation_valid_mask",
+    ("padding_mask",): "padding_mask",
+    ("instance_ids",): "categorical/instance_ids",
+    ("road_mask",): "categorical/road_mask",
+    ("semantic",): "semantic",
+    ("panoptic",): "panoptic",
+    ("panoptic", "segment_ids"): "panoptic/target_segment_ids",
+    ("original", "semantic", "mask"): "original/semantic/mask",
+    ("original", "panoptic", "panoptic_mask"): "original/panoptic/mask",
+    ("original", "panoptic", "segments"): "original/panoptic/segments",
+    ("original", "annotation_valid_mask"): "original/annotation_valid_mask",
 }
-# Validated annotations kept in the original frame, before any geometry.
-_ORIGINAL_ROOTS = {
-    "original_mask": "original/semantic/mask",
-    "original_panoptic_mask": "original/panoptic/mask",
-    "original_segments": "original/panoptic/segments",
-    "original_annotation_valid_mask": "original/annotation_valid_mask",
-}
+_TARGET_FAMILIES = ("semantic", "panoptic")
 
 
-def _canonical_name(path: tuple[str, ...], family: str) -> str:
-    head, rest = path[0], path[1:]
-    if head in _ORIGINAL_ROOTS:
-        return "/".join((_ORIGINAL_ROOTS[head], *rest))
-    if head == "geometry":
-        return "record/" + "/".join(rest)
-    if head == "targets":
-        return f"{family}/{_TARGET_LEAF_NAMES.get(rest[0], rest[0])}"
-    if head == "segments":
-        return "panoptic/segments/" + "/".join(rest)
-    if head in ("mask", "panoptic_mask"):
-        return f"{family}/mask"
-    if head == "pixel_valid_mask":
-        return f"{family}/pixel_valid_mask"
-    if head in _SHARED_ROOTS and not rest:
-        return head
-    if head in _CATEGORICAL_ROOTS and not rest:
-        return f"categorical/{head}"
+def _canonical_name(path: tuple[str, ...]) -> str:
+    for length in range(len(path), 0, -1):
+        if path[:length] in _CANONICAL_PREFIXES:
+            return "/".join((_CANONICAL_PREFIXES[path[:length]], *path[length:]))
     raise KeyError(f"no canonical name for {'/'.join(path)}")
 
 
 def _flatten(
-    tree: Mapping[str, Any], family: str, prefix: tuple[str, ...] = ()
+    tree: Mapping[str, Any], prefix: tuple[str, ...] = ()
 ) -> dict[str, np.ndarray]:
     flat: dict[str, np.ndarray] = {}
     for key, value in tree.items():
@@ -417,10 +415,75 @@ def _flatten(
         if path[0] in _SKIPPED_ROOTS:
             continue
         if isinstance(value, Mapping):
-            flat |= _flatten(value, family, path)
+            flat |= _flatten(value, path)
         else:
-            flat[_canonical_name(path, family)] = np.asarray(value)
+            flat[_canonical_name(path)] = np.asarray(value)
     return flat
+
+
+class LabelContract(NamedTuple):
+    """The label fields a version-2 record carried for the family it was sampled for."""
+
+    mask_fill_value: np.ndarray
+    class_values: np.ndarray
+
+
+def _semantic_contract(config: SemanticTargetConfig) -> LabelContract:
+    return LabelContract(
+        np.asarray(config.ignore_value, dtype=np.int32),
+        np.asarray(config.class_values, dtype=np.int32),
+    )
+
+
+def _panoptic_contract(config: PanopticTargetConfig) -> LabelContract:
+    # Panoptic records were told apart by an int64 void fill and no class list.
+    return LabelContract(
+        np.asarray(config.void_value, dtype=np.int64), np.zeros((0,), dtype=np.int32)
+    )
+
+
+def _canonical(
+    tree: Mapping[str, Any], contract: LabelContract | None = None
+) -> dict[str, np.ndarray]:
+    """Canonical outputs of one replayed sample, record, or batch.
+
+    Two layout changes are by design. A family emitting targets keeps one
+    ``pixel_valid_mask``, its supervised validity, where the frozen layout kept it
+    next to an equal replay validity; it must reproduce both. Version-3 records drop
+    ``mask_fill_value`` and ``class_values``, which the family config now supplies:
+    ``contract`` emits the config's values under the frozen names, zero on padded
+    batch rows as the engine fills them, so the frozen values are checked against
+    the config rather than skipped.
+    """
+    flat = _flatten(tree)
+    for family in _TARGET_FAMILIES:
+        if f"{family}/target_index_map" in flat:
+            flat[f"{family}/supervised_pixel_valid_mask"] = flat[
+                f"{family}/pixel_valid_mask"
+            ]
+    if "record/version" in flat:
+        assert contract is not None
+        assert "record/mask_fill_value" not in flat
+        assert "record/class_values" not in flat
+        fill, classes = contract
+        real = flat.get("padding_mask")
+        if real is not None:
+            fill = np.where(real, fill, 0).astype(fill.dtype)
+            classes = np.where(real[:, np.newaxis], classes, 0).astype(classes.dtype)
+        flat["record/mask_fill_value"] = fill
+        flat["record/class_values"] = classes
+    return flat
+
+
+def _packed_targets(family: str, targets: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """Canonical target leaves; their ``pixel_valid_mask`` is the supervised one."""
+    named = _flatten(
+        {family: {k: v for k, v in targets.items() if k != "pixel_valid_mask"}}
+    )
+    named[f"{family}/supervised_pixel_valid_mask"] = np.asarray(
+        targets["pixel_valid_mask"]
+    )
+    return named
 
 
 def _prefixed(prefix: str, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -433,24 +496,34 @@ def _stacked(items: Sequence[Mapping[str, np.ndarray]]) -> dict[str, np.ndarray]
     return {name: np.stack([item[name] for item in items]) for name in names}
 
 
-def _semantic_config(
-    geometry: str, labels: Labels, **overrides: Any
-) -> DenseGeometryConfig:
-    return DenseGeometryConfig(
-        class_values=labels.class_values,
-        ignore_value=labels.ignore_value,
-        **(GEOMETRY[geometry] | overrides),
+def _geometry_config(geometry: str, **overrides: Any) -> DenseGeometryConfig:
+    return DenseGeometryConfig(**(GEOMETRY[geometry] | overrides))
+
+
+def _semantic_family(labels: Labels, **overrides: Any) -> SemanticTargetConfig:
+    return SemanticTargetConfig(
+        class_values=labels.class_values, ignore_value=labels.ignore_value, **overrides
     )
 
 
-def _panoptic_config(geometry: str, **overrides: Any) -> PanopticGeometryConfig:
-    return PanopticGeometryConfig(**(GEOMETRY[geometry] | overrides))
+def _panoptic_family(void_value: int, **overrides: Any) -> PanopticTargetConfig:
+    return PanopticTargetConfig(
+        class_values=PANOPTIC_CLASS_VALUES,
+        thing_class_values=PANOPTIC_THING_CLASS_VALUES,
+        void_value=void_value,
+        max_segments=PANOPTIC_MAX_SEGMENTS,
+        **overrides,
+    )
+
+
+# Records sampled without a family were captured with this semantic label contract.
+_RECORD_CONTRACT = _semantic_contract(_semantic_family(LABELS["uint8"]))
 
 
 def run_semantic_records(
     geometry: str, *, is_training: bool, eval_canvas: tuple[int, int] | None = None
 ) -> dict[str, np.ndarray]:
-    config = _semantic_config(geometry, LABELS["uint8"])
+    config = _geometry_config(geometry)
     records = []
     for size in RECORD_SIZES:
         if is_training:
@@ -464,31 +537,26 @@ def run_semantic_records(
                     size, config, is_training=False, eval_canvas=eval_canvas
                 )
             )
-    return _stacked([_flatten({"geometry": r}, "semantic") for r in records])
+    return _stacked([_canonical({"geometry": r}, _RECORD_CONTRACT) for r in records])
 
 
 def run_panoptic_records(
     geometry: str, *, is_training: bool, void_value: int
 ) -> dict[str, np.ndarray]:
-    config = _panoptic_config(geometry)
+    config = _geometry_config(geometry)
+    contract = _panoptic_contract(_panoptic_family(void_value))
     records = []
     for size in RECORD_SIZES:
         seeds = RECORD_SEEDS if is_training else (None,)
         records.extend(
-            sample_panoptic_geometry(
-                size,
-                config,
-                void_value=void_value,
-                is_training=is_training,
-                seed=seed,
-            )
+            sample_dense_geometry(size, config, is_training=is_training, seed=seed)
             for seed in seeds
         )
-    return _stacked([_flatten({"geometry": r}, "panoptic") for r in records])
+    return _stacked([_canonical({"geometry": r}, contract) for r in records])
 
 
 def run_centered_crops(geometry: str) -> dict[str, np.ndarray]:
-    config = _semantic_config(geometry, LABELS["uint8"])
+    config = _geometry_config(geometry)
     records = []
     for size in RECORD_SIZES:
         record = sample_dense_geometry(size, config, is_training=True, seed=5)
@@ -500,7 +568,16 @@ def run_centered_crops(geometry: str) -> dict[str, np.ndarray]:
         ):
             for offset in ((0, 0), (3, -2)):
                 records.append(center_dense_crop(record, center, offset=offset))
-    return _stacked([_flatten({"geometry": r}, "semantic") for r in records])
+    return _stacked([_canonical({"geometry": r}, _RECORD_CONTRACT) for r in records])
+
+
+def _with_version(
+    record: dict[str, np.ndarray], version: int | None
+) -> dict[str, np.ndarray]:
+    """Replay the sampled record, or relabel it as an older version to replay."""
+    if version is None:
+        return record
+    return record | {"version": np.asarray(version, dtype=np.int32)}
 
 
 def run_semantic_replay(
@@ -510,7 +587,7 @@ def run_semantic_replay(
     labels: str,
     seed: int | None,
     overrides: Mapping[str, Any] | None = None,
-    version: int = 2,
+    version: int | None = None,
     with_mask: bool = True,
     with_annotation: bool = False,
     categorical: tuple[str, ...] = (),
@@ -520,14 +597,14 @@ def run_semantic_replay(
 ) -> dict[str, np.ndarray]:
     label_set = LABELS[labels]
     height, width = size
-    config = _semantic_config(geometry, label_set, **(overrides or {}))
+    config = _geometry_config(geometry, **(overrides or {}))
     if seed is None:
         record = sample_dense_geometry(
             size, config, is_training=False, eval_canvas=eval_canvas
         )
     else:
         record = sample_dense_geometry(size, config, is_training=True, seed=seed)
-    record = record | {"version": np.asarray(version, dtype=np.int32)}
+    record = _with_version(record, version)
 
     image_seed = 0 if seed is None else seed
     image_builder = build_float_image if float_image else build_image
@@ -539,15 +616,23 @@ def run_semantic_replay(
     maps, fills = build_categorical_fields(image_seed, height, width, categorical)
     sample |= maps
 
-    replayed = replay_dense_geometry(sample, record, categorical_fields=fills or None)
-    targets = semantic_map_to_targets(
-        replayed.get("mask"),
-        class_values=label_set.class_values,
-        ignore_value=label_set.ignore_value,
-        pixel_valid_mask=replayed["pixel_valid_mask"],
-        example_valid=example_valid,
+    # The family packs targets for valid examples only; an invalid example's
+    # targets come from packing its replayed class map directly.
+    family = _semantic_family(label_set, emit_targets=example_valid)
+    replayed = replay_dense_geometry(
+        sample, record, targets=(family,), categorical_fields=fills or None
     )
-    return _flatten(replayed | {"targets": targets}, "semantic")
+    outputs = _canonical(replayed, _semantic_contract(family))
+    if example_valid:
+        return outputs
+    targets = semantic_map_to_targets(
+        replayed["semantic"].get("mask"),
+        class_values=family.class_values,
+        ignore_value=family.ignore_value,
+        pixel_valid_mask=replayed["semantic"]["pixel_valid_mask"],
+        example_valid=False,
+    )
+    return outputs | _packed_targets("semantic", targets)
 
 
 PANOPTIC_POLICY_CAPACITY: dict[OverflowPolicy, int] = {
@@ -563,7 +648,7 @@ def run_panoptic_replay(
     size: tuple[int, int],
     seed: int | None,
     overrides: Mapping[str, Any] | None = None,
-    version: int = 2,
+    version: int | None = None,
     center: tuple[float, float] | None = None,
     with_annotation: bool = False,
     categorical: tuple[str, ...] = (),
@@ -571,17 +656,13 @@ def run_panoptic_replay(
     example_valid: bool = True,
 ) -> dict[str, np.ndarray]:
     height, width = size
-    config = _panoptic_config(geometry, **(overrides or {}))
-    record = sample_panoptic_geometry(
-        size,
-        config,
-        void_value=void_value,
-        is_training=seed is not None,
-        seed=seed,
+    config = _geometry_config(geometry, **(overrides or {}))
+    record = sample_dense_geometry(
+        size, config, is_training=seed is not None, seed=seed
     )
     if center is not None:
         record = center_dense_crop(record, (center[0] * height, center[1] * width))
-    record = record | {"version": np.asarray(version, dtype=np.int32)}
+    record = _with_version(record, version)
 
     image_seed = 0 if seed is None else seed
     mask, segments = build_panoptic(height, width, void_value)
@@ -595,45 +676,53 @@ def run_panoptic_replay(
     maps, fills = build_categorical_fields(image_seed, height, width, categorical)
     sample |= maps
 
-    replayed = replay_panoptic_geometry(
-        sample,
-        record,
-        class_values=PANOPTIC_CLASS_VALUES,
-        thing_class_values=PANOPTIC_THING_CLASS_VALUES,
-        void_value=void_value,
-        max_segments=PANOPTIC_MAX_SEGMENTS,
-        categorical_fields=fills or None,
+    family = _panoptic_family(void_value, emit_targets=False)
+    replayed = replay_dense_geometry(
+        sample, record, targets=(family,), categorical_fields=fills or None
     )
-    outputs = _flatten(replayed, "panoptic")
+    outputs = _canonical(replayed, _panoptic_contract(family))
+    panoptic = replayed["panoptic"]
     for policy, capacity in PANOPTIC_POLICY_CAPACITY.items():
-        targets = panoptic_map_to_targets(
-            replayed["panoptic_mask"],
-            replayed["segments"],
-            class_values=PANOPTIC_CLASS_VALUES,
-            thing_class_values=PANOPTIC_THING_CLASS_VALUES,
-            void_value=void_value,
-            max_segments=capacity,
-            pixel_valid_mask=replayed["pixel_valid_mask"],
-            example_valid=example_valid,
-            overflow_policy=policy,
-        )
-        outputs |= _prefixed(policy, _flatten({"targets": targets}, "panoptic"))
+        if example_valid:
+            packing = family.replace(
+                emit_targets=True, max_targets=capacity, overflow_policy=policy
+            )
+            packed = replay_dense_geometry(sample, record, targets=(packing,))
+            # Packing adds the target leaves and narrows pixel_valid_mask to the
+            # supervised pixels.
+            targets = {
+                key: value
+                for key, value in packed["panoptic"].items()
+                if key == "pixel_valid_mask" or key not in panoptic
+            }
+        else:
+            # The family packs targets for valid examples only.
+            targets = panoptic_map_to_targets(
+                panoptic["mask"],
+                panoptic["segments"],
+                class_values=family.class_values,
+                thing_class_values=family.thing_class_values,
+                void_value=void_value,
+                max_segments=capacity,
+                pixel_valid_mask=panoptic["pixel_valid_mask"],
+                example_valid=False,
+                overflow_policy=policy,
+            )
+        outputs |= _prefixed(policy, _packed_targets("panoptic", targets))
     return outputs
 
 
 def run_restore(
     *, geometry: str, size: tuple[int, int], channels: int, from_model_input: bool
 ) -> dict[str, np.ndarray]:
-    record = sample_dense_geometry(
-        size, _semantic_config(geometry, LABELS["uint8"]), is_training=False
-    )
+    record = sample_dense_geometry(size, _geometry_config(geometry), is_training=False)
     grid = record["model_input_size"] if from_model_input else record["grid_size"]
     scores = (
         np.random.default_rng(channels)
         .normal(size=(int(grid[0]), int(grid[1]), channels))
         .astype(np.float32)
     )
-    return _flatten({"geometry": record}, "semantic") | {
+    return _canonical({"geometry": record}, _RECORD_CONTRACT) | {
         "restore/scores": restore_dense_scores(
             scores, record, from_model_input=from_model_input
         ),
@@ -643,13 +732,31 @@ def run_restore(
     }
 
 
+def _spec_contract(spec: VisionDenseSpec) -> LabelContract:
+    if spec.panoptic is not None:
+        return _panoptic_contract(spec.panoptic)
+    assert spec.semantic is not None
+    return _semantic_contract(spec.semantic)
+
+
 def _bundle_outputs(
-    bundle: Any, family: str, *, stack_batches: bool = True
+    bundle: Any, contract: LabelContract, *, stack_batches: bool = True
 ) -> dict[str, np.ndarray]:
+    # Device batches hold the contract's values in JAX's default dtypes, as they held
+    # the frozen record fields.
+    device_contract = LabelContract(
+        *(
+            value.astype(jax.dtypes.canonicalize_dtype(value.dtype))
+            for value in contract
+        )
+    )
     outputs: dict[str, np.ndarray] = {}
-    for stage, iterate in (("host", bundle.iter_host), ("ready", bundle.iter_ready)):
+    for stage, iterate, stage_contract in (
+        ("host", bundle.iter_host, contract),
+        ("ready", bundle.iter_ready, device_contract),
+    ):
         with iterate() as batches:
-            flat = [_flatten(batch, family) for batch in batches]
+            flat = [_canonical(batch, stage_contract) for batch in batches]
         if stack_batches:
             outputs |= _prefixed(stage, _stacked(flat))
         else:
@@ -664,46 +771,38 @@ def _loader_options(mode: PipelineMode, batch_size: int = 2) -> LoaderOptions:
     )
 
 
-def _segmentation_spec(variant: str) -> VisionSegmentationSpec:
+def _segmentation_spec(variant: str) -> VisionDenseSpec:
     if variant == "targets_photometric":
-        return VisionSegmentationSpec(
-            recorded_geometry=True,
-            geometry=_semantic_config(
+        return VisionDenseSpec(
+            geometry=_geometry_config(
                 "resize_range",
-                LABELS["uint8"],
                 train_resize_range=(24, 56),
                 eval_long_side=48,
                 image_pad_mode="REFLECT",
             ),
+            semantic=_semantic_family(LABELS["uint8"]),
             eval_canvas=(32, 48),
             photometric=PhotometricDistortionConfig(probability=1.0),
-            emit_semantic_targets=True,
         )
     if variant == "no_targets_color_jitter":
-        return VisionSegmentationSpec(
-            recorded_geometry=True,
-            geometry=_semantic_config(
+        return VisionDenseSpec(
+            geometry=_geometry_config(
                 "resize_range",
-                LABELS["uint16"],
                 train_resize_range=(24, 56),
                 eval_long_side=32,
                 image_pad_value=CONSTANT_FILL,
             ),
+            semantic=_semantic_family(LABELS["uint16"], emit_targets=False),
             color_jitter=ColorJitterConfig(
                 brightness=0.3, contrast=0.3, saturation=0.3, hue=0.05
             ),
-            emit_semantic_targets=False,
         )
     # The registered recipes, shrunk to 32-pixel crops and evaluation sides so batches
     # stay small.
-    preset = VisionSegmentationSpec.from_preset(variant)
-    assert preset.geometry is not None
+    preset = VisionDenseSpec.from_preset(variant)
     return preset.replace(
-        geometry=preset.geometry.replace(
-            class_values=LABELS["uint8"].class_values,
-            train_crop_size=32,
-            eval_long_side=32,
-        )
+        geometry=preset.geometry.replace(train_crop_size=32, eval_long_side=32),
+        semantic=_semantic_family(LABELS["uint8"]),
     )
 
 
@@ -720,7 +819,7 @@ def run_segmentation_pipeline(
     keep_original: bool = False,
     mask_channel_axis: bool = False,
 ) -> dict[str, np.ndarray]:
-    spec = _segmentation_spec(variant).replace(keep_original_mask=keep_original)
+    spec = _segmentation_spec(variant).replace(keep_original_annotations=keep_original)
     batch_size = KEEP_ORIGINAL_BATCH_SIZE if keep_original else 2
     labels = "uint16" if variant == "no_targets_color_jitter" else "uint8"
     source = InMemoryRecordSource(
@@ -738,7 +837,9 @@ def run_segmentation_pipeline(
         loader_options=_loader_options(mode, batch_size),
         topology=TopologySpec(),
     )
-    return _bundle_outputs(bundle, "semantic", stack_batches=not keep_original)
+    return _bundle_outputs(
+        bundle, _spec_contract(spec), stack_batches=not keep_original
+    )
 
 
 def run_panoptic_pipeline(
@@ -749,22 +850,21 @@ def run_panoptic_pipeline(
     annotated: bool = False,
     keep_original: bool = False,
 ) -> dict[str, np.ndarray]:
-    spec = VisionPanopticSpec(
-        geometry=_panoptic_config(
+    spec = VisionDenseSpec(
+        geometry=_geometry_config(
             "resize_range",
             train_resize_range=(24, 56),
             eval_long_side=48,
             image_pad_mode="SYMMETRIC",
         ),
-        class_values=PANOPTIC_CLASS_VALUES,
-        thing_class_values=PANOPTIC_THING_CLASS_VALUES,
-        void_value=void_value,
-        max_segments=PANOPTIC_MAX_SEGMENTS,
-        max_targets=6,
-        overflow_policy="merge_by_category",
+        panoptic=_panoptic_family(
+            void_value,
+            max_targets=6,
+            overflow_policy="merge_by_category",
+            emit_targets=emit_targets,
+        ),
         eval_canvas=(32, 48),
         photometric=PhotometricDistortionConfig(probability=1.0),
-        emit_panoptic_targets=emit_targets,
         keep_original_annotations=keep_original,
     )
     source = InMemoryRecordSource(
@@ -780,7 +880,9 @@ def run_panoptic_pipeline(
         loader_options=_loader_options(mode, batch_size),
         topology=TopologySpec(),
     )
-    return _bundle_outputs(bundle, "panoptic", stack_batches=not keep_original)
+    return _bundle_outputs(
+        bundle, _spec_contract(spec), stack_batches=not keep_original
+    )
 
 
 def run_bucketed_eval() -> dict[str, np.ndarray]:
@@ -798,36 +900,40 @@ def run_bucketed_eval() -> dict[str, np.ndarray]:
     )
     outputs: dict[str, np.ndarray] = {}
     for (height, width), bundle in bundles:
-        outputs |= _prefixed(f"{height}x{width}", _bundle_outputs(bundle, "semantic"))
+        outputs |= _prefixed(
+            f"{height}x{width}", _bundle_outputs(bundle, _spec_contract(spec))
+        )
     return outputs
 
 
 def run_dense_files(directory: Path) -> dict[str, np.ndarray]:
     labels = LABELS["uint8"]
     image_paths, mask_paths = write_dense_files(directory, labels, seed=90)
-    config = _semantic_config(
-        "resize_range", labels, train_resize_range=(24, 56), eval_long_side=48
+    config = _geometry_config(
+        "resize_range", train_resize_range=(24, 56), eval_long_side=48
     )
+    semantic = _semantic_family(labels)
     evaluation = load_dense_from_files(
         image_paths,
         config,
         mask_paths=mask_paths,
+        semantic=semantic,
         loader_options=_loader_options("eval"),
         eval_canvas=(32, 48),
-        emit_semantic_targets=True,
         topology=TopologySpec(),
     )
     seeded = load_dense_from_files(
         image_paths,
         config,
         mask_paths=mask_paths,
+        semantic=semantic,
         seeds=np.asarray([[1, 2], [3, 4], [5, 6]], dtype=np.int32),
         loader_options=_loader_options("train"),
-        emit_semantic_targets=True,
         topology=TopologySpec(),
     )
-    return _prefixed("eval", _bundle_outputs(evaluation, "semantic")) | _prefixed(
-        "seeded", _bundle_outputs(seeded, "semantic")
+    contract = _semantic_contract(semantic)
+    return _prefixed("eval", _bundle_outputs(evaluation, contract)) | _prefixed(
+        "seeded", _bundle_outputs(seeded, contract)
     )
 
 
@@ -1218,6 +1324,9 @@ def _assert_matches_reference(
     assert sorted(actual) == sorted(expected)
     for name, want in expected.items():
         got = np.asarray(actual[name])
+        if name.endswith("record/version"):
+            sampled = want == FROZEN_SAMPLED_VERSION
+            want = np.where(sampled, SAMPLED_VERSION, want).astype(want.dtype)
         assert got.dtype == want.dtype, (
             f"{case}: {name} dtype {got.dtype} != {want.dtype}"
         )

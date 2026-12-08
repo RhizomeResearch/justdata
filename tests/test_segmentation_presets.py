@@ -9,19 +9,21 @@ from loader_harness import InMemoryRecordSource
 import xylax
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision  # noqa: F401
+from xylax.vision.device import ExpandTargetIndexMapOp
 from xylax.vision.host.geometry import (
     DenseGeometryConfig,
-    PanopticGeometryConfig,
     replay_dense_geometry,
-    replay_panoptic_geometry,
     sample_dense_geometry,
-    sample_panoptic_geometry,
 )
 from xylax.vision.specs import (
     IMAGENET_NORM,
+    PanopticTargetConfig,
     PhotometricDistortionConfig,
-    VisionSegmentationSpec,
+    SemanticTargetConfig,
+    VisionDenseSpec,
 )
+
+SEMANTIC = SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255)
 
 PRESETS = {
     "segmentation_a3": ((0.8, 1.25), False),
@@ -73,32 +75,27 @@ def test_fit_scale_has_explicit_anchor_and_preserves_large_ids() -> None:
             "horizontal_flip_probability": 0.0,
             "patch_size": 1,
         }
-        semantic_record = sample_dense_geometry(
-            (4, 6),
-            DenseGeometryConfig(class_values=(0, 1, 2), **common),
-            is_training=True,
-            seed=(1, 2),
+        record = sample_dense_geometry(
+            (4, 6), DenseGeometryConfig(**common), is_training=True, seed=(1, 2)
         )
-        panoptic_record = sample_panoptic_geometry(
-            (4, 6),
-            PanopticGeometryConfig(**common),
-            void_value=0,
-            is_training=True,
-            seed=(1, 2),
+        np.testing.assert_array_equal(record["resized_size"], expected)
+        view = replay_dense_geometry(
+            semantic | panoptic,
+            record,
+            targets=(
+                SEMANTIC,
+                PanopticTargetConfig(
+                    class_values=(1, 2),
+                    thing_class_values=(2,),
+                    void_value=0,
+                    max_segments=2,
+                    emit_targets=False,
+                ),
+            ),
         )
-        np.testing.assert_array_equal(semantic_record["resized_size"], expected)
-        np.testing.assert_array_equal(panoptic_record["resized_size"], expected)
-        dense = replay_dense_geometry(semantic, semantic_record)
-        pan = replay_panoptic_geometry(
-            panoptic,
-            panoptic_record,
-            class_values=(1, 2),
-            thing_class_values=(2,),
-            void_value=0,
-            max_segments=2,
-        )
-        assert dense["mask"].shape == pan["panoptic_mask"].shape == (4, 4)
-        assert set(np.unique(pan["panoptic_mask"])) <= {0, 3, 16777217}
+        dense, pan = view["semantic"], view["panoptic"]
+        assert dense["mask"].shape == pan["mask"].shape == (4, 4)
+        assert set(np.unique(pan["mask"])) <= {0, 3, 16777217}
         for row in pan["segments"]["segment_ids"][pan["segments"]["valid_mask"]]:
             assert int(row) in (3, 16777217)
 
@@ -114,24 +111,19 @@ def test_fit_scale_has_explicit_anchor_and_preserves_large_ids() -> None:
 )
 def test_scale_policy_rejects_ambiguous_or_invalid_ranges(config: dict) -> None:
     with pytest.raises(ValueError):
-        DenseGeometryConfig(class_values=(0,), **config)
-    with pytest.raises(ValueError):
-        PanopticGeometryConfig(**config)
+        DenseGeometryConfig(**config)
 
 
 @pytest.mark.parametrize("name", PRESETS)
 def test_preset_hash_and_resize_range_override(name: str) -> None:
-    spec = VisionSegmentationSpec.from_preset(name)
+    spec = VisionDenseSpec.from_preset(name)
     assert len(spec.preset_hash()) == 64
-    assert spec.geometry is not None
     overridden = spec.replace(
         geometry=spec.geometry.replace(
-            class_values=(0, 1),
-            train_scale_range=None,
-            train_resize_range=(256, 512),
-        )
+            train_scale_range=None, train_resize_range=(256, 512)
+        ),
+        semantic=SemanticTargetConfig(class_values=(0, 1)),
     )
-    assert overridden.geometry is not None
     assert overridden.geometry.train_resize_range == (256, 512)
     assert overridden.geometry.train_scale_range is None
     assert overridden.preset_hash() != spec.preset_hash()
@@ -149,10 +141,9 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
     preset_name: str,
 ) -> None:
     scale_range, has_photo = PRESETS[preset_name]
-    preset = VisionSegmentationSpec.from_preset(preset_name)
-    assert preset.recorded_geometry is True
-    assert preset.geometry is not None
-    assert preset.geometry.class_values == ()
+    preset = VisionDenseSpec.from_preset(preset_name)
+    assert isinstance(preset, VisionDenseSpec)
+    assert preset.target_families == ()
     assert preset.geometry.train_scale_range == scale_range
     assert preset.geometry.train_resize_range is None
     assert preset.geometry.train_crop_size == 512
@@ -162,21 +153,21 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
     assert preset.normalization_params == IMAGENET_NORM
     assert preset.permute_image is True
 
-    # Dataset-agnostic template rejects compile() until class_values is specialized.
-    with pytest.raises(ValueError, match="class_values"):
-        preset.compile("train")
+    # The dataset-agnostic recipe compiles to image and geometry only until a
+    # target family specializes it.
+    assert not any(
+        isinstance(op, ExpandTargetIndexMapOp)
+        for op in preset.compile("train").device.ops
+    )
 
     specialized = preset.replace(
         geometry=preset.geometry.replace(
-            class_values=(0, 1, 2),
-            ignore_value=255,
-            train_crop_size=32,
-            eval_long_side=32,
-            patch_size=16,
+            train_crop_size=32, eval_long_side=32, patch_size=16
         ),
+        semantic=SEMANTIC,
         eval_canvas=(32, 32),
     )
-    assert VisionSegmentationSpec.from_json(specialized.to_json()) == specialized
+    assert VisionDenseSpec.from_json(specialized.to_json()) == specialized
     assert len(specialized.preset_hash()) == 64
 
     image = (
@@ -213,16 +204,17 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
             out1 = next(iter(it1))
             out2 = next(iter(it2))
         assert out1["image"].shape == (2, 3, 32, 32)
-        assert out1["targets"]["masks"].shape == (2, 3, 32, 32)
-        assert out1["targets"]["target_index_map"].shape == (2, 32, 32)
+        sem1, sem2 = out1["semantic"], out2["semantic"]
+        assert sem1["masks"].shape == (2, 3, 32, 32)
+        assert sem1["target_index_map"].shape == (2, 32, 32)
         np.testing.assert_array_equal(
             np.asarray(out1["image"]), np.asarray(out2["image"])
         )
         np.testing.assert_array_equal(
-            np.asarray(out1["pixel_valid_mask"]), np.asarray(out2["pixel_valid_mask"])
+            np.asarray(sem1["pixel_valid_mask"]), np.asarray(sem2["pixel_valid_mask"])
         )
         np.testing.assert_array_equal(
-            np.asarray(out1["targets"]["masks"]), np.asarray(out2["targets"]["masks"])
+            np.asarray(sem1["masks"]), np.asarray(sem2["masks"])
         )
         if mode == "eval":
             assert not bool(np.any(np.asarray(out1["geometry"]["horizontal_flip"])))
@@ -233,14 +225,12 @@ def test_v2_constant_pad_restores_exact_fractional_pad_value_with_and_without_ph
     use_photometric: bool,
 ) -> None:
     fractional_pad = (123.675, 116.28, 103.53)
-    preset = VisionSegmentationSpec.from_preset(
+    preset = VisionDenseSpec.from_preset(
         "segmentation_a2" if use_photometric else "segmentation_a3"
     )
-    assert preset.geometry is not None
     spec = preset.replace(
+        semantic=SEMANTIC,
         geometry=preset.geometry.replace(
-            class_values=(0, 1, 2),
-            ignore_value=255,
             train_crop_size=16,
             train_scale_range=(0.25, 0.25),
             patch_size=1,

@@ -13,8 +13,9 @@ import xylax.vision  # noqa: F401
 from xylax.vision.specs import (
     IMAGENET_NORM,
     VisionClassificationSpec,
+    VisionDenseSpec,
     VisionDINOv2Spec,
-    VisionSegmentationSpec,
+    VisionPairedSegmentationSpec,
 )
 
 
@@ -96,14 +97,15 @@ class TestV2DenseSegmentationPresets:
         expected_photo: bool,
     ) -> None:
         assert name in PRESET_REGISTRY
-        spec = VisionSegmentationSpec.from_preset(name)
-        assert spec.recorded_geometry is expected_recorded
+        spec_type = (
+            VisionDenseSpec if expected_recorded else VisionPairedSegmentationSpec
+        )
+        spec = spec_type.from_preset(name)
         assert spec.normalize_image is True
         assert spec.normalization_params == IMAGENET_NORM
         assert spec.permute_image is True
 
-        if expected_recorded:
-            assert spec.geometry is not None
+        if isinstance(spec, VisionDenseSpec):
             assert spec.geometry.train_scale_range == expected_scale
             assert spec.geometry.train_resize_range is None
             assert spec.geometry.train_crop_size == 512
@@ -113,16 +115,15 @@ class TestV2DenseSegmentationPresets:
             assert spec.geometry.image_pad_value == (0.0, 0.0, 0.0)
             assert spec.geometry.image_antialias is True
             assert (spec.photometric is not None) is expected_photo
-            assert spec.emit_semantic_targets is True
-            assert spec.keep_original_mask is False
+            # Dataset-agnostic recipes: users add their own target families.
+            assert spec.target_families == ()
+            assert spec.keep_original_annotations is False
         else:
-            assert spec.geometry is None
             assert spec.image_size == 224
             assert spec.crop_type == "random_resized"
             assert spec.augment_type == "rand_augment"
-            assert spec.emit_semantic_targets is False
 
         digest = spec.preset_hash()
         assert len(digest) == 64
-        assert VisionSegmentationSpec.from_json(spec.to_json()) == spec
-        assert VisionSegmentationSpec.from_dict(spec.to_dict()).preset_hash() == digest
+        assert spec_type.from_json(spec.to_json()) == spec
+        assert spec_type.from_dict(spec.to_dict()).preset_hash() == digest

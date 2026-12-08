@@ -202,14 +202,28 @@ def test_full_plans_keep_optional_mix_and_validity_inputs() -> None:
     """AST mix partners and annotation validity masks survive input selection."""
     from xylax.acoustic.presets import ast_esc50_16k_5s_fbank128
     from xylax.acoustic.schema import AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM
-    from xylax.vision.specs import VisionSegmentationSpec
+    from xylax.vision.specs import (
+        SemanticTargetConfig,
+        VisionDenseSpec,
+        VisionPairedSegmentationSpec,
+    )
 
     cases = [
         (
             ast_esc50_16k_5s_fbank128(),
             {AST_MIX_LABEL, AST_MIX_LAMBDA, AST_MIX_WAVEFORM},
         ),
-        (VisionSegmentationSpec.from_preset("kitti_road"), {"annotation_valid_mask"}),
+        (
+            VisionPairedSegmentationSpec.from_preset("kitti_road"),
+            {"annotation_valid_mask"},
+        ),
+        (VisionDenseSpec.from_preset("segmentation_a2"), {"annotation_valid_mask"}),
+        (
+            VisionDenseSpec.from_preset("segmentation_a2").replace(
+                semantic=SemanticTargetConfig(class_values=(0, 1))
+            ),
+            {"annotation_valid_mask", "mask"},
+        ),
         (_spec(), {"label"}),
     ]
     for spec, optional in cases:

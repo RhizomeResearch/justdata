@@ -64,137 +64,79 @@ def _v2_panoptic_records(shapes=((24, 32), (24, 32), (24, 32))):
 
 
 def test_v2_segmentation_and_panoptic_spec_validation_invariants():
-    from xylax.vision.host.geometry import (
-        DenseGeometryConfig,
-        PanopticGeometryConfig,
-    )
+    from xylax.vision.host.geometry import DenseGeometryConfig
     from xylax.vision.specs import (
         ColorJitterConfig,
         PhotometricDistortionConfig,
-        RandAugmentConfig,
+        SemanticTargetConfig,
         TrivialAugmentConfig,
-        VisionPanopticSpec,
-        VisionSegmentationSpec,
+        VisionDenseSpec,
+        VisionPairedSegmentationSpec,
     )
 
-    geom = DenseGeometryConfig(
-        class_values=(0, 1, 2), train_crop_size=32, patch_size=16
-    )
+    geom = DenseGeometryConfig(train_crop_size=32, patch_size=16)
+    semantic = SemanticTargetConfig(class_values=(0, 1, 2))
 
-    # Simultaneous photometric and color_jitter forbidden on both specs.
+    # Recorded dense invariants.
     with pytest.raises(ValueError, match="mutually exclusive"):
-        VisionSegmentationSpec(
-            recorded_geometry=True,
+        VisionDenseSpec(
             geometry=geom,
+            semantic=semantic,
             photometric=PhotometricDistortionConfig(),
             color_jitter=ColorJitterConfig(brightness=0.2),
         )
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        VisionPanopticSpec(
-            geometry=PanopticGeometryConfig(train_crop_size=32, patch_size=16),
-            class_values=(1, 2),
-            thing_class_values=(2,),
-            photometric=PhotometricDistortionConfig(),
-            color_jitter=ColorJitterConfig(brightness=0.2),
-        )
-
-    # recorded_geometry=True invariants.
-    with pytest.raises(ValueError, match="requires geometry"):
-        VisionSegmentationSpec(recorded_geometry=True, geometry=None)
-    with pytest.raises(ValueError, match="forbids augment_type"):
-        VisionSegmentationSpec(
-            recorded_geometry=True, geometry=geom, augment_type="rand_augment"
-        )
-    with pytest.raises(ValueError, match="forbids ra_config"):
-        VisionSegmentationSpec(
-            recorded_geometry=True, geometry=geom, ra_config=RandAugmentConfig()
-        )
-    with pytest.raises(ValueError, match="forbids ta_config"):
-        VisionSegmentationSpec(
-            recorded_geometry=True, geometry=geom, ta_config=TrivialAugmentConfig()
-        )
+    with pytest.raises(TypeError, match="geometry must be a DenseGeometryConfig"):
+        VisionDenseSpec(geometry=None)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="divisible by patch_size"):
-        VisionSegmentationSpec(
-            recorded_geometry=True, geometry=geom, eval_canvas=(30, 32)
-        )
+        VisionDenseSpec(geometry=geom, eval_canvas=(30, 32))
+    with pytest.raises(TypeError, match="semantic must be a SemanticTargetConfig"):
+        VisionDenseSpec(geometry=geom, semantic=(0, 1, 2))  # type: ignore[arg-type]
 
-    # recorded_geometry=False invariants.
-    with pytest.raises(ValueError, match="forbids geometry"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            geometry=geom,
-            emit_semantic_targets=False,
-        )
-    with pytest.raises(ValueError, match="forbids photometric"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            photometric=PhotometricDistortionConfig(),
-            emit_semantic_targets=False,
-        )
-    with pytest.raises(ValueError, match="forbids color_jitter"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            color_jitter=ColorJitterConfig(brightness=0.2),
-            emit_semantic_targets=False,
-        )
+    # Non-recorded paired invariants.
     with pytest.raises(ValueError, match="forbids augment_type='color_jitter'"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            augment_type="color_jitter",
-            emit_semantic_targets=False,
-        )
+        VisionPairedSegmentationSpec(augment_type="color_jitter")
     with pytest.raises(ValueError, match="conflicts with ta_config.wide=True"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            augment_type="trivial_augment",
-            ta_config=TrivialAugmentConfig(),
-            emit_semantic_targets=False,
+        VisionPairedSegmentationSpec(
+            augment_type="trivial_augment", ta_config=TrivialAugmentConfig()
         )
     with pytest.raises(ValueError, match="conflicts with ta_config.wide=False"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
+        VisionPairedSegmentationSpec(
             augment_type="trivial_augment_wide",
             ta_config=TrivialAugmentConfig(wide=False),
-            emit_semantic_targets=False,
-        )
-    with pytest.raises(ValueError, match="forbids emit_semantic_targets"):
-        VisionSegmentationSpec(recorded_geometry=False, emit_semantic_targets=True)
-    with pytest.raises(ValueError, match="forbids keep_original_mask"):
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            emit_semantic_targets=False,
-            keep_original_mask=True,
         )
 
-    # Panoptic invariants.
+    # Panoptic family invariants, also when the family is given as a mapping.
     with pytest.raises(ValueError, match="subset"):
-        VisionPanopticSpec(
-            geometry=PanopticGeometryConfig(train_crop_size=32, patch_size=16),
-            class_values=(1, 2),
-            thing_class_values=(3,),
+        VisionDenseSpec(
+            geometry=geom,
+            panoptic={"class_values": (1, 2), "thing_class_values": (3,)},  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError, match="overflow_policy"):
-        VisionPanopticSpec(
-            geometry=PanopticGeometryConfig(train_crop_size=32, patch_size=16),
-            class_values=(1, 2),
-            thing_class_values=(2,),
-            overflow_policy="drop_all",  # type: ignore[arg-type]
+        VisionDenseSpec(
+            geometry=geom,
+            panoptic={  # type: ignore[arg-type]
+                "class_values": (1, 2),
+                "thing_class_values": (2,),
+                "overflow_policy": "drop_all",
+            },
         )
 
 
-@pytest.mark.parametrize("option", ["photometric", "color_jitter"])
-def test_v2_non_recorded_segmentation_device_builder_rejects_device_color_ops(option):
-    from xylax.vision.device import build_segmentation_device_stage
-    from xylax.vision.specs import ColorJitterConfig, PhotometricDistortionConfig
+def test_v2_paired_segmentation_device_stage_runs_no_color_or_target_ops():
+    from xylax.vision.device import (
+        ColorJitterOp,
+        ExpandTargetIndexMapOp,
+        PhotometricDistortionOp,
+        build_dense_device_stage,
+    )
+    from xylax.vision.specs import VisionPairedSegmentationSpec
 
-    configs = {
-        "photometric": PhotometricDistortionConfig(),
-        "color_jitter": ColorJitterConfig(brightness=0.4),
-    }
-    with pytest.raises(ValueError, match=rf"recorded_geometry=False.*{option}"):
-        build_segmentation_device_stage(
-            None, recorded_geometry=False, **{option: configs[option]}
-        )
+    stage = build_dense_device_stage(VisionPairedSegmentationSpec(), mode="train")
+    assert stage.ops
+    assert not any(
+        isinstance(op, (ColorJitterOp, PhotometricDistortionOp, ExpandTargetIndexMapOp))
+        for op in stage.ops
+    )
 
 
 @pytest.mark.parametrize(
@@ -208,7 +150,7 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
     from xylax.vision.specs import (
         RandAugmentConfig,
         TrivialAugmentConfig,
-        VisionSegmentationSpec,
+        VisionPairedSegmentationSpec,
     )
 
     exclude = tuple(op for op in RAND_AUGMENT_OPS if op != "TranslateX")
@@ -216,9 +158,7 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
         records=_v2_semantic_records(((32, 32), (32, 32), (32, 32))),
         name=f"v2-nonrec-{augment_type}",
     )
-    spec = VisionSegmentationSpec(
-        recorded_geometry=False,
-        emit_semantic_targets=False,
+    spec = VisionPairedSegmentationSpec(
         image_size=32,
         crop_type="none",
         augment_type=augment_type,
@@ -248,7 +188,7 @@ def test_v2_non_recorded_segmentation_mask_synced_cpu_ra_ta_end_to_end(augment_t
         ),
         topology=TopologySpec(),
     )
-    assert VisionSegmentationSpec.from_json(spec.to_json()) == spec
+    assert VisionPairedSegmentationSpec.from_json(spec.to_json()) == spec
     with bundle.iter_ready() as it:
         batch = next(iter(it))
     assert batch["image"].shape == (2, 3, 32, 32)
@@ -273,15 +213,13 @@ def test_v2_non_recorded_segmentation_patch_align_eval_uses_one_static_canvas(
     from loader_harness import InMemoryRecordSource
     import xylax
     from xylax.core.specs import LoaderOptions, TopologySpec
-    from xylax.vision.specs import VisionSegmentationSpec
+    from xylax.vision.specs import VisionPairedSegmentationSpec
 
     source = InMemoryRecordSource(
         records=_v2_semantic_records(((30, 44), (44, 30), (30, 44), (44, 30))),
         name=f"v2-patch-align-{eval_canvas}",
     )
-    spec = VisionSegmentationSpec(
-        recorded_geometry=False,
-        emit_semantic_targets=False,
+    spec = VisionPairedSegmentationSpec(
         image_size=32,
         patch_align=True,
         patch_size=14,
@@ -327,14 +265,14 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
     from xylax.vision.device.targets import ExpandTargetIndexMapOp
     from xylax.vision.host.geometry import (
         DenseGeometryConfig,
-        PanopticGeometryConfig,
         read_original_mask,
         restore_dense_scores,
     )
     from xylax.vision.specs import (
+        PanopticTargetConfig,
         PhotometricDistortionConfig,
-        VisionPanopticSpec,
-        VisionSegmentationSpec,
+        SemanticTargetConfig,
+        VisionDenseSpec,
     )
 
     sem_source = InMemoryRecordSource(
@@ -343,11 +281,8 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
         ),
         name=f"v2-rec-sem-w{num_workers}",
     )
-    sem_spec = VisionSegmentationSpec(
-        recorded_geometry=True,
+    sem_spec = VisionDenseSpec(
         geometry=DenseGeometryConfig(
-            class_values=(0, 1, 2),
-            ignore_value=255,
             train_crop_size=32,
             train_resize_range=(24, 36),
             eval_long_side=36,
@@ -355,14 +290,15 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
             image_pad_mode="CONSTANT",
             image_pad_value=(123.675, 116.28, 103.53),
         ),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
         eval_canvas=(32, 48),
         photometric=PhotometricDistortionConfig(),
-        emit_semantic_targets=True,
     )
-    assert VisionSegmentationSpec.from_json(sem_spec.to_json()) == sem_spec
+    assert VisionDenseSpec.from_json(sem_spec.to_json()) == sem_spec
 
     train_plan = sem_spec.compile("train")
     assert isinstance(train_plan.device.ops[-1], ExpandTargetIndexMapOp)
+    assert train_plan.device.ops[-1].targets_key == "semantic"
 
     eval_bundle = xylax.load(
         sem_source,
@@ -380,8 +316,8 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
         batches = list(it)
     assert len(batches) == 2
     assert batches[0]["image"].shape == (2, 3, 32, 48)
-    assert batches[0]["targets"]["target_index_map"].shape == (2, 32, 48)
-    assert batches[0]["targets"]["masks"].shape == (2, 3, 32, 48)
+    assert batches[0]["semantic"]["target_index_map"].shape == (2, 32, 48)
+    assert batches[0]["semantic"]["masks"].shape == (2, 3, 32, 48)
     # Restore logits on host and verify original mask lookup via read_original_mask.
     rec_geom = {k: np.asarray(v[0]) for k, v in batches[0]["geometry"].items()}
     logits_grid = np.ones((2, 3, 3), dtype=np.float32)
@@ -393,33 +329,36 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
 
     # Partial eval batch sentinel row must not fabricate slot-0 masks.
     np.testing.assert_array_equal(np.asarray(batches[1]["padding_mask"]), [True, False])
-    assert np.all(np.asarray(batches[1]["targets"]["target_index_map"][1]) == -1)
-    assert not np.any(np.asarray(batches[1]["targets"]["masks"][1]))
+    assert np.all(np.asarray(batches[1]["semantic"]["target_index_map"][1]) == -1)
+    assert not np.any(np.asarray(batches[1]["semantic"]["masks"][1]))
 
     # Panoptic end-to-end with ExpandTargetIndexMapOp as final DeviceOp.
     pan_source = InMemoryRecordSource(
         records=_v2_panoptic_records(((24, 36), (24, 36), (24, 36))),
         name=f"v2-rec-pan-w{num_workers}",
     )
-    pan_spec = VisionPanopticSpec(
-        geometry=PanopticGeometryConfig(
+    pan_spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(
             train_crop_size=32,
             train_resize_range=(24, 36),
             eval_long_side=36,
             patch_size=16,
         ),
-        class_values=(1, 3, 11),
-        thing_class_values=(11,),
-        void_value=0,
-        max_segments=6,
-        max_targets=5,
+        panoptic=PanopticTargetConfig(
+            class_values=(1, 3, 11),
+            thing_class_values=(11,),
+            void_value=0,
+            max_segments=6,
+            max_targets=5,
+        ),
         eval_canvas=(32, 48),
         photometric=PhotometricDistortionConfig(),
     )
-    assert VisionPanopticSpec.from_json(pan_spec.to_json()) == pan_spec
+    assert VisionDenseSpec.from_json(pan_spec.to_json()) == pan_spec
     pan_plan = pan_spec.compile("train")
     assert isinstance(pan_plan.device.ops[-1], ExpandTargetIndexMapOp)
     assert pan_plan.device.ops[-1].max_targets == 5
+    assert pan_plan.device.ops[-1].targets_key == "panoptic"
 
     pan_bundle = xylax.load(
         pan_source,
@@ -435,9 +374,9 @@ def test_v2_recorded_segmentation_and_panoptic_device_stage_and_workers(num_work
     )
     with pan_bundle.iter_ready() as it:
         pan_batches = list(it)
-    assert pan_batches[0]["targets"]["masks"].shape == (2, 5, 32, 48)
-    assert np.all(np.asarray(pan_batches[1]["targets"]["target_index_map"][1]) == -1)
-    assert not np.any(np.asarray(pan_batches[1]["targets"]["masks"][1]))
+    assert pan_batches[0]["panoptic"]["masks"].shape == (2, 5, 32, 48)
+    assert np.all(np.asarray(pan_batches[1]["panoptic"]["target_index_map"][1]) == -1)
+    assert not np.any(np.asarray(pan_batches[1]["panoptic"]["masks"][1]))
 
 
 def test_v2_device_pad_restoration_masked_contrast_and_upsample_logits():
@@ -539,24 +478,25 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     from xylax.core.specs import LoaderOptions, TopologySpec
     import xylax.vision as jv
     from xylax.vision.host.geometry import DenseGeometryConfig
-    from xylax.vision.specs import VisionSegmentationSpec
+    from xylax.vision.specs import (
+        SemanticTargetConfig,
+        VisionDenseSpec,
+        VisionPairedSegmentationSpec,
+    )
 
     # 2 landscape (16x48), 1 portrait (48x16), 0 square records.
     source = InMemoryRecordSource(
         records=_v2_semantic_records(((16, 48), (48, 16), (16, 48))),
         name="v2-bucketed-eval",
     )
-    spec = VisionSegmentationSpec(
-        recorded_geometry=True,
+    spec = VisionDenseSpec(
         geometry=DenseGeometryConfig(
-            class_values=(0, 1, 2),
-            ignore_value=255,
             train_crop_size=32,
             train_resize_range=(32, 32),
             eval_long_side=48,
             patch_size=16,
         ),
-        emit_semantic_targets=True,
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
     )
     opts = LoaderOptions(global_batch_size=1, mode="eval", num_workers=0)
     bundles = jv.load_bucketed_eval(
@@ -621,7 +561,7 @@ def test_v2_load_bucketed_eval_partitions_and_omits_empty_buckets():
     with pytest.raises(ValueError, match="recorded-geometry"):
         jv.load_bucketed_eval(
             source,
-            VisionSegmentationSpec.from_preset("kitti_road"),
+            VisionPairedSegmentationSpec.from_preset("kitti_road"),
             loader_options=opts,
             buckets=[(16, 48)],
             topology=TopologySpec(),
@@ -636,7 +576,7 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     from xylax.core.specs import LoaderOptions, TopologySpec
     from xylax.vision.host.geometry import DenseGeometryConfig
     from xylax.vision.pipelines import load_dense_from_files
-    from xylax.vision.specs import VisionSegmentationSpec
+    from xylax.vision.specs import SemanticTargetConfig, VisionDenseSpec
 
     img_paths = []
     mask_paths = []
@@ -652,57 +592,53 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         mask_paths.append(mask_p)
 
     cfg = DenseGeometryConfig(
-        class_values=(0, 1),
-        ignore_value=255,
         train_crop_size=32,
         train_resize_range=(24, 32),
         eval_long_side=32,
         patch_size=16,
     )
+    semantic = SemanticTargetConfig(class_values=(0, 1), ignore_value=255)
 
     # Eval bundle with masks and targets.
     eval_bundle = load_dense_from_files(
         img_paths,
         cfg,
         mask_paths=mask_paths,
+        semantic=semantic,
         eval_canvas=(32, 32),
-        emit_semantic_targets=True,
         topology=TopologySpec(),
     )
     with eval_bundle.iter_ready() as it:
         eval_batches = list(it)
     assert len(eval_batches) == 3
     assert eval_batches[0]["image"].shape == (1, 3, 32, 32)
-    assert eval_batches[0]["targets"]["masks"].shape == (1, 2, 32, 32)
+    assert eval_batches[0]["semantic"]["masks"].shape == (1, 2, 32, 32)
 
     # Mask-free inference bundle works cleanly without host_schema errors.
     infer_bundle = load_dense_from_files(
         img_paths,
         cfg,
         eval_canvas=(32, 32),
-        emit_semantic_targets=False,
         topology=TopologySpec(),
     )
     with infer_bundle.iter_ready() as it:
         infer_batches = list(it)
     assert len(infer_batches) == 3
-    assert "mask" not in infer_batches[0]
+    assert "semantic" not in infer_batches[0]
 
     # Explicit per-file seeds replay deterministic training crops in input order.
     seeds = np.asarray([[1, 2], [3, 4], [5, 6]], dtype=np.int32)
     other_seeds = np.asarray([[7, 8], [9, 10], [11, 12]], dtype=np.int32)
-    seeded_a = load_dense_from_files(
-        img_paths, cfg, mask_paths=mask_paths, seeds=seeds, topology=TopologySpec()
-    )
-    seeded_b = load_dense_from_files(
-        img_paths, cfg, mask_paths=mask_paths, seeds=seeds, topology=TopologySpec()
-    )
-    seeded_c = load_dense_from_files(
-        img_paths,
-        cfg,
-        mask_paths=mask_paths,
-        seeds=other_seeds,
-        topology=TopologySpec(),
+    seeded_a, seeded_b, seeded_c = (
+        load_dense_from_files(
+            img_paths,
+            cfg,
+            mask_paths=mask_paths,
+            semantic=semantic.replace(emit_targets=False),
+            seeds=file_seeds,
+            topology=TopologySpec(),
+        )
+        for file_seeds in (seeds, seeds, other_seeds)
     )
     # SHA-256 of the compact sorted-key JSON '[[1,2],[3,4],[5,6]]'.
     assert seeded_a.config.to_dict()["source"]["record_seeds_sha256"] == (
@@ -715,21 +651,18 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         batches_b = list(itb)
     for ba, bb in zip(batches_a, batches_b, strict=True):
         np.testing.assert_array_equal(np.asarray(ba["image"]), np.asarray(bb["image"]))
-        np.testing.assert_array_equal(np.asarray(ba["mask"]), np.asarray(bb["mask"]))
+        np.testing.assert_array_equal(
+            np.asarray(ba["semantic"]["mask"]), np.asarray(bb["semantic"]["mask"])
+        )
 
-    # Cutpoint cache round-trip on VisionSegmentationSpec.
+    # Cutpoint cache round-trip on VisionDenseSpec.
     from xylax.sources import from_columns
 
     file_src = from_columns(
         {"path": [str(p) for p in img_paths], "mask": [str(p) for p in mask_paths]},
         path_columns=("path", "mask"),
     )
-    spec = VisionSegmentationSpec(
-        recorded_geometry=True,
-        geometry=cfg,
-        eval_canvas=(32, 32),
-        emit_semantic_targets=True,
-    )
+    spec = VisionDenseSpec(geometry=cfg, semantic=semantic, eval_canvas=(32, 32))
     cache_policy = CachePolicy(
         path=tmp_path / "seg-cache",
         cutpoint="host_preprocessed",
@@ -757,8 +690,204 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
                 np.asarray(b1["image"]), np.asarray(b2["image"])
             )
             np.testing.assert_array_equal(
-                np.asarray(b1["targets"]["masks"]), np.asarray(b2["targets"]["masks"])
+                np.asarray(b1["semantic"]["masks"]), np.asarray(b2["semantic"]["masks"])
             )
+
+
+# Category of each synthetic panoptic segment; void pixels have no category.
+_PANOPTIC_CATEGORY = {1: 1, 3: 3, 65547: 11}
+_SEMANTIC_IGNORE = 255
+
+
+def _v2_multitask_records(shapes):
+    """Panoptic records whose semantic ``mask`` is each segment's category."""
+    records = []
+    for record in _v2_panoptic_records(shapes):
+        semantic = np.full(record["panoptic_mask"].shape, _SEMANTIC_IGNORE, np.uint8)
+        for segment_id, category in _PANOPTIC_CATEGORY.items():
+            semantic[record["panoptic_mask"] == segment_id] = category
+        records.append(record | {"mask": semantic})
+    return tuple(records)
+
+
+def _multitask_spec(**overrides):
+    from xylax.vision.host.geometry import DenseGeometryConfig
+    from xylax.vision.specs import (
+        PanopticTargetConfig,
+        SemanticTargetConfig,
+        VisionDenseSpec,
+    )
+
+    return VisionDenseSpec(
+        geometry=DenseGeometryConfig(
+            train_crop_size=32,
+            train_resize_range=(24, 40),
+            eval_long_side=36,
+            patch_size=16,
+        ),
+        semantic=SemanticTargetConfig(
+            class_values=(1, 3, 11), ignore_value=_SEMANTIC_IGNORE
+        ),
+        panoptic=PanopticTargetConfig(
+            class_values=(1, 3, 11), thing_class_values=(11,), max_segments=4
+        ),
+        eval_canvas=(32, 48),
+        **overrides,
+    )
+
+
+def test_v2_dense_spec_without_families_yields_image_and_geometry_only():
+    from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.device import ExpandTargetIndexMapOp
+
+    spec = _multitask_spec().replace(semantic=None, panoptic=None)
+    assert spec.target_families == ()
+    for mode in ("train", "eval"):
+        plan = spec.compile(mode)
+        assert not any(isinstance(op, ExpandTargetIndexMapOp) for op in plan.device.ops)
+        for schema in (plan.host_schema, plan.device_schema):
+            assert {"image", "geometry", "source_valid_mask"} <= set(schema.fields)
+            assert {"semantic", "panoptic", "mask", "original"}.isdisjoint(
+                schema.fields
+            )
+
+    bundle = xylax.load(
+        InMemoryRecordSource(
+            records=_v2_multitask_records(((24, 36), (24, 36))), name="v2-no-family"
+        ),
+        spec,
+        loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=0),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready() as it:
+        (batch,) = list(it)
+    # Annotation inputs no family reads are dropped before decoding.
+    assert {"mask", "panoptic_mask", "segments", "semantic", "panoptic"}.isdisjoint(
+        batch
+    )
+    assert batch["image"].shape == (2, 3, 32, 48)
+    np.testing.assert_array_equal(np.asarray(batch["geometry"]["version"]), [3, 3])
+    assert np.asarray(batch["source_valid_mask"]).sum() == 2 * 24 * 36
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_v2_dense_spec_replays_semantic_and_panoptic_through_one_view(mode):
+    from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.vision.device import ExpandTargetIndexMapOp
+
+    spec = _multitask_spec()
+    plan = spec.compile(mode)
+    expand_ops = [
+        op for op in plan.device.ops if isinstance(op, ExpandTargetIndexMapOp)
+    ]
+    assert [(op.targets_key, op.max_targets) for op in expand_ops] == [
+        ("semantic", 3),
+        ("panoptic", 4),
+    ]
+    assert plan.device.ops[-len(expand_ops) :] == tuple(expand_ops)
+
+    bundle = xylax.load(
+        InMemoryRecordSource(
+            records=_v2_multitask_records(((24, 36), (30, 20), (24, 36), (30, 20))),
+            name=f"v2-multitask-{mode}",
+        ),
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=2, mode=mode, seed=3, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_host() as it:
+        host_batches = list(it)
+    with bundle.iter_ready() as it:
+        ready_batches = list(it)
+    assert len(host_batches) == len(ready_batches) == 2
+    height, width = (32, 32) if mode == "train" else (32, 48)
+    for batch in host_batches:
+        semantic, panoptic = batch["semantic"], batch["panoptic"]
+        assert semantic["mask"].shape == panoptic["mask"].shape == (2, height, width)
+        # One view: every replayed panoptic segment carries its category in the
+        # semantic map, and padding is void in one and ignored in the other.
+        category = np.full(panoptic["mask"].shape, _SEMANTIC_IGNORE, np.int64)
+        for segment_id, category_id in _PANOPTIC_CATEGORY.items():
+            category[panoptic["mask"] == segment_id] = category_id
+        np.testing.assert_array_equal(semantic["mask"], category)
+        np.testing.assert_array_equal(
+            semantic["pixel_valid_mask"], panoptic["pixel_valid_mask"]
+        )
+        np.testing.assert_array_equal(
+            semantic["pixel_valid_mask"],
+            batch["source_valid_mask"] & (semantic["mask"] != _SEMANTIC_IGNORE),
+        )
+    for batch in ready_batches:
+        assert batch["semantic"]["masks"].shape == (2, 3, height, width)
+        assert batch["panoptic"]["masks"].shape == (2, 4, height, width)
+
+
+def test_v2_dense_spec_coerces_geometry_and_family_mappings():
+    from xylax.vision.host.geometry import DenseGeometryConfig
+    from xylax.vision.specs import (
+        PanopticTargetConfig,
+        SemanticTargetConfig,
+        VisionDenseSpec,
+    )
+
+    explicit = _multitask_spec().replace(
+        semantic=SemanticTargetConfig(class_values=(1, 3, 11), mask_dtype=np.uint8)
+    )
+    coerced = VisionDenseSpec(
+        geometry=explicit.geometry.to_dict(),  # type: ignore[arg-type]
+        semantic={"class_values": [1, 3, 11], "mask_dtype": "uint8"},  # type: ignore[arg-type]
+        panoptic={  # type: ignore[arg-type]
+            "class_values": [1, 3, 11],
+            "thing_class_values": [11],
+            "max_segments": 4,
+        },
+        eval_canvas=[32, 48],  # type: ignore[arg-type]
+    )
+    assert coerced == explicit
+    assert isinstance(coerced.geometry, DenseGeometryConfig)
+    assert isinstance(coerced.semantic, SemanticTargetConfig)
+    assert isinstance(coerced.panoptic, PanopticTargetConfig)
+    assert coerced.semantic.class_values == (1, 3, 11)
+    assert coerced.semantic.mask_dtype == "uint8"
+    assert coerced.target_families == (coerced.semantic, coerced.panoptic)
+    assert VisionDenseSpec.from_json(coerced.to_json()) == coerced
+
+
+def test_v2_dense_host_ops_describe_target_families_by_name():
+    import pickle
+
+    from xylax.core.cache import describe_upstream_host_plan
+    from xylax.vision.host.geometry import DenseGeometryTransform, ValidateDenseSample
+    from xylax.vision.specs import VisionDenseSpec
+
+    spec = _multitask_spec()
+    assert spec.semantic is not None and spec.panoptic is not None
+    families = {
+        "semantic": spec.semantic.to_dict(),
+        "panoptic": spec.panoptic.to_dict(),
+    }
+    for op in (
+        ValidateDenseSample(targets=spec.target_families),
+        DenseGeometryTransform(spec.geometry, targets=spec.target_families),
+    ):
+        assert op.to_dict()["targets"] == families
+        assert pickle.loads(pickle.dumps(op)).to_dict() == op.to_dict()
+
+    def plan_json(dense_spec):
+        return describe_upstream_host_plan(
+            dense_spec.compile("eval"), "host_preprocessed"
+        )
+
+    rebuilt = VisionDenseSpec.from_json(spec.to_json())
+    assert plan_json(rebuilt) == plan_json(spec)
+    relabelled = spec.replace(semantic=spec.semantic.replace(ignore_value=254))
+    assert plan_json(relabelled) != plan_json(spec)
 
 
 def test_v2_expand_target_index_map_host_device_signature_and_parity():

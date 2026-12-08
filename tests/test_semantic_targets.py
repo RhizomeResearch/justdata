@@ -21,11 +21,12 @@ from xylax.vision.host.geometry import (
     sample_dense_geometry,
 )
 from xylax.vision.host.semantic_targets import (
-    SemanticTargetsTransform,
+    SemanticTargetConfig,
     expand_target_index_map,
     semantic_map_to_targets,
-    with_semantic_targets,
 )
+
+SEMANTIC = SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255)
 
 
 def _inventory(tmp_path):
@@ -189,7 +190,7 @@ def test_converter_rejects_invalid_mapping_labels_and_validity():
         )
 
 
-def test_hw1_conversion_and_sample_wrapper_preserve_identity_and_geometry():
+def test_hw1_conversion_and_family_replay_preserve_identity_and_other_keys():
     result = semantic_map_to_targets(
         np.array([[[0], [16777217]]], np.int64),
         class_values=(0, 16777217, 2),
@@ -201,39 +202,34 @@ def test_hw1_conversion_and_sample_wrapper_preserve_identity_and_geometry():
     np.testing.assert_array_equal(result["target_valid_mask"], [True, True, False])
 
     sample = {
+        "image": np.zeros((1, 2, 3), np.uint8),
         "mask": np.array([[0, 2]], dtype=np.int32),
-        "pixel_valid_mask": np.array([[True, True]], dtype=bool),
         "metadata": {"example_id": "sample-a"},
-        "geometry": {"original_size": np.array([1, 2], dtype=np.int32)},
         "instance_ref": np.int32(17),
     }
-    wrapped = with_semantic_targets(sample, class_values=(0, 1, 2), ignore_value=255)
-    assert wrapped["metadata"] == sample["metadata"]
-    np.testing.assert_array_equal(
-        wrapped["geometry"]["original_size"], sample["geometry"]["original_size"]
+    record = sample_dense_geometry(
+        (1, 2),
+        DenseGeometryConfig(eval_long_side=2, patch_size=1),
+        is_training=False,
     )
-    assert wrapped["instance_ref"] == 17
-    assert int(wrapped["targets"]["num_targets"]) == 2
-    with pytest.raises(ValueError, match="already contains targets"):
-        with_semantic_targets(wrapped, class_values=(0, 1, 2), ignore_value=255)
-    with pytest.raises(ValueError, match="pixel_valid_mask"):
-        with_semantic_targets(
-            {"mask": sample["mask"]}, class_values=(0, 1, 2), ignore_value=255
-        )
+    replayed = replay_dense_geometry(sample, record, targets=(SEMANTIC,))
+    assert replayed["metadata"] == sample["metadata"]
+    np.testing.assert_array_equal(replayed["geometry"]["original_size"], [1, 2])
+    assert replayed["instance_ref"] == 17
+    assert "mask" not in replayed
+    assert int(replayed["semantic"]["num_targets"]) == 2
 
 
 def test_targets_transform_after_geometry_and_crop_removes_class():
     cfg = DenseGeometryConfig(
-        class_values=(0, 1, 2),
-        ignore_value=255,
         train_crop_size=4,
         train_resize_range=(2, 2),
         horizontal_flip_probability=0.5,
         eval_long_side=4,
         patch_size=2,
     )
-    target_tx = pickle.loads(pickle.dumps(SemanticTargetsTransform((0, 1, 2), 255)))
-    assert not target_tx.is_stochastic
+    family = pickle.loads(pickle.dumps(SEMANTIC))
+    assert family == SEMANTIC
 
     source = {
         "image": np.zeros((2, 8, 3), np.uint8),
@@ -241,13 +237,13 @@ def test_targets_transform_after_geometry_and_crop_removes_class():
     }
     for index in range(12):
         rec = sample_dense_geometry((2, 8), cfg, is_training=True, seed=(index, 7))
-        cropped = replay_dense_geometry(source, rec)
+        cropped = replay_dense_geometry(source, rec, targets=(family,))
         if int(cropped["geometry"]["crop_box"][1]) < 4:
-            result = target_tx(cropped, None)
+            result = cropped["semantic"]
             np.testing.assert_array_equal(
-                result["targets"]["target_valid_mask"], [True, False, False]
+                result["target_valid_mask"], [True, False, False]
             )
-            assert int(result["targets"]["num_targets"]) == 1
+            assert int(result["num_targets"]) == 1
             assert not np.any(result["mask"] == 2)
             break
     else:
@@ -258,25 +254,20 @@ def test_inventory_roundtrip_with_host_transforms(tmp_path):
     admitted = _inventory(tmp_path)
     reopened = open_inventory(admitted.path)
     cfg = DenseGeometryConfig(
-        class_values=(0, 1, 2),
-        ignore_value=255,
         train_crop_size=4,
         train_resize_range=(2, 2),
         eval_long_side=4,
         patch_size=2,
     )
-    geo_tx = DenseGeometryTransform(cfg, is_training=False)
-    target_tx = SemanticTargetsTransform((0, 1, 2), 255)
+    geo_tx = DenseGeometryTransform(cfg, targets=(SEMANTIC,), is_training=False)
 
     supervision = {}
     for idx in range(len(reopened)):
         rec = reopened[idx]
-        view = target_tx(geo_tx(rec, None), None)
-        supervision[rec["metadata"]["example_id"]] = bool(
-            view["targets"]["supervision_valid"]
-        )
-        assert view["targets"]["target_index_map"].dtype == np.int16
-        assert view["targets"]["class_ids"].dtype == np.int32
+        view = geo_tx(rec, None)["semantic"]
+        supervision[rec["metadata"]["example_id"]] = bool(view["supervision_valid"])
+        assert view["target_index_map"].dtype == np.int16
+        assert view["class_ids"].dtype == np.int32
     assert supervision == {"sample-0": True, "sample-1": False, "sample-2": True}
     reopened.close()
     admitted.close()

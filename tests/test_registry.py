@@ -23,7 +23,8 @@ from xylax.core.registry import (
 import xylax.vision  # noqa: F401
 from xylax.vision.specs import (
     VisionClassificationSpec,
-    VisionSegmentationSpec,
+    VisionDenseSpec,
+    VisionPairedSegmentationSpec,
 )
 
 BUILTIN_VISION_DATASETS = (
@@ -124,20 +125,19 @@ class TestV2VisionRegistriesAndLazyExports:
             "segmentation",
             "kitti_road",
         )
-        for preset_name in (
-            "kitti_road",
-            "segmentation_a1",
-            "segmentation_a2",
-            "segmentation_a3",
+        for preset_name, spec_type in (
+            ("kitti_road", VisionPairedSegmentationSpec),
+            ("segmentation_a1", VisionDenseSpec),
+            ("segmentation_a2", VisionDenseSpec),
+            ("segmentation_a3", VisionDenseSpec),
         ):
             assert PRESET_REGISTRY.has(preset_name)
-            assert isinstance(
-                VisionSegmentationSpec.from_preset(preset_name),
-                VisionSegmentationSpec,
-            )
+            assert isinstance(spec_type.from_preset(preset_name), spec_type)
 
-        with pytest.raises(TypeError, match="VisionSegmentationSpec"):
+        with pytest.raises(TypeError, match="VisionDenseSpec"):
             VisionClassificationSpec.from_preset("segmentation_a2")
+        with pytest.raises(TypeError, match="VisionPairedSegmentationSpec"):
+            VisionDenseSpec.from_preset("kitti_road")
 
     def test_corruption_registry_lookup(self) -> None:
         import xylax.vision.host.corruptions  # noqa: F401
@@ -156,8 +156,10 @@ class TestV2VisionRegistriesAndLazyExports:
                 (
                     "import sys\n"
                     "import xylax.vision as jv\n"
-                    "assert 'VisionSegmentationSpec' in jv.__all__\n"
-                    "assert 'VisionPanopticSpec' in jv.__all__\n"
+                    "assert 'VisionDenseSpec' in jv.__all__\n"
+                    "assert 'VisionPairedSegmentationSpec' in jv.__all__\n"
+                    "assert 'SemanticTargetConfig' in jv.__all__\n"
+                    "assert 'PanopticTargetConfig' in jv.__all__\n"
                     "assert 'load_bucketed_eval' in jv.__all__\n"
                     "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'tensorflow', 'grain', "
                     "'xylax.jax', 'xylax.vision.device', 'xylax.vision.eval_buckets') "

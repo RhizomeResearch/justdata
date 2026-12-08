@@ -412,20 +412,15 @@ def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
 def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
     from xylax.core.specs import LoaderOptions, TopologySpec
     import xylax.vision as jv
-    from xylax.vision.specs import VisionSegmentationSpec
+    from xylax.vision.specs import SemanticTargetConfig, VisionDenseSpec
 
     images, annotations = _archives(tmp_path / "bucket-archives")
     output = tmp_path / "bucket-admitted"
     admitted = build_inventory(images, annotations, "val", output)
-    preset = VisionSegmentationSpec.from_preset("segmentation_a2")
-    assert preset.geometry is not None
+    preset = VisionDenseSpec.from_preset("segmentation_a2")
     spec = preset.replace(
-        geometry=preset.geometry.replace(
-            class_values=(0, 1, 2),
-            ignore_value=255,
-            eval_long_side=32,
-            patch_size=16,
-        )
+        geometry=preset.geometry.replace(eval_long_side=32, patch_size=16),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
     )
     bundles = jv.load_bucketed_eval(
         admitted,
@@ -439,5 +434,5 @@ def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
     with bundle.iter_ready() as it:
         batch = next(iter(it))
     assert batch["image"].shape == (1, 3, 16, 32)
-    assert batch["targets"]["masks"].shape == (1, 3, 16, 32)
-    assert int(np.sum(np.asarray(batch["pixel_valid_mask"]))) == 20
+    assert batch["semantic"]["masks"].shape == (1, 3, 16, 32)
+    assert int(np.sum(np.asarray(batch["semantic"]["pixel_valid_mask"]))) == 20

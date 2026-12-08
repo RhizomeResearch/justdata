@@ -1,58 +1,45 @@
 """Versioned, paired host dense geometry, restoration, and mask readers (JAX-/TF-free).
 
 Coordinate sampling executes in host ``np.float64`` while emitting canonical
-numeric ``sample["geometry"]`` fields so identical warps replay across paired
-masks/modalities and OpenCV ``restore_dense_scores`` / ``restore_dense_predictions``
-invert evaluation views back to original coordinates.
+numeric ``sample["geometry"]`` fields so identical warps replay across the image,
+every target family, and extra aligned maps, and OpenCV ``restore_dense_scores`` /
+``restore_dense_predictions`` invert evaluation views back to original coordinates.
+Label contracts live in target families (``TargetFamily``), never in the record.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import InitVar, dataclass, field, fields
 import math
 import os
-from typing import TYPE_CHECKING, Any, Literal, Self, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, get_args
 
 import numpy as np
 
-from xylax.core.protocols import RecordSource
+from xylax.core.protocols import ArraySpec, BatchSchema, RecordSource
 from xylax.core.specs import _SerializableConfig
-from xylax.vision.host.panoptic_targets import (
-    _lookup,
-    _pad_segment_table,
-    _valid_sorted_segments,
-    validate_panoptic_sample,
-)
-from xylax.vision.host.semantic_targets import (
-    _CATEGORICAL_DTYPES,
-    _assert_declared_labels,
-    _categorical_mask,
-    _class_contract,
-    _validate_annotation_valid_mask,
-    _validate_rgb_image_hwc,
-)
 
 if TYPE_CHECKING:
     from xylax.sources.tabular import TabularRecordSource
-    from xylax.vision.host.decode import (
-        DecodeVisionImage,
-        PngMaskDecodeMode,
-        decode_mask_png,
-    )
+    from xylax.vision.host.decode import DecodeVisionImage, decode_mask_png
 
-# Sample fields that replay validates, derives, or transforms itself.
+# Sample fields the engine itself validates, derives, or transforms; target
+# families additionally own their input keys and their output key.
 _REPLAYED_FIELDS = frozenset(
     {
         "image",
-        "mask",
-        "panoptic_mask",
-        "segments",
         "annotation_valid_mask",
         "geometry",
         "source_valid_mask",
-        "pixel_valid_mask",
     }
+)
+_CATEGORICAL_DTYPES: tuple[np.dtype[Any], ...] = (
+    np.dtype(np.uint8),
+    np.dtype(np.uint16),
+    np.dtype(np.int16),
+    np.dtype(np.int32),
+    np.dtype(np.int64),
 )
 # Defined here rather than in ``vision.specs`` (which re-exports them) because
 # ``vision.specs`` imports this module eagerly.
@@ -79,6 +66,29 @@ def _align_to_patch(length: int, patch_size: int) -> int:
     return ((length + patch_size - 1) // patch_size) * patch_size
 
 
+def _validate_rgb_image_hwc(image: Any) -> np.ndarray:
+    arr = np.asarray(image)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"image must have shape [H, W, 3]; got {arr.shape}")
+    if arr.shape[0] <= 0 or arr.shape[1] <= 0:
+        raise ValueError("image spatial dimensions must be positive")
+    return arr
+
+
+def _validate_annotation_valid_mask(
+    value: Any,
+    expected_shape: tuple[int, int],
+) -> np.ndarray:
+    valid = np.asarray(value)
+    if valid.dtype != np.bool_:
+        raise TypeError("annotation_valid_mask must be boolean")
+    if valid.shape != expected_shape:
+        raise ValueError(
+            f"annotation validity size mismatch: {valid.shape} vs {expected_shape}"
+        )
+    return np.ascontiguousarray(valid, dtype=np.bool_)
+
+
 def _validate_canvas(
     eval_canvas: Sequence[int] | None,
     patch_size: int,
@@ -101,7 +111,7 @@ def _validate_canvas(
 
 @dataclass(frozen=True)
 class DenseGeometryConfig(_SerializableConfig):
-    """Geometry and categorical-label contract for one dense view.
+    """Spatial settings of one dense view; label contracts belong to target families.
 
     Training samples either an integer shorter-side size from the inclusive
     resize range or a scale relative to fitting the image inside the crop.
@@ -109,15 +119,8 @@ class DenseGeometryConfig(_SerializableConfig):
     flips horizontally, then pads to the patch multiple. Evaluation caps the
     longer side, without upscaling by default, and pads to either the tight
     patch multiple or a fixed patch-aligned ``eval_canvas``.
-
-    ``class_values`` defaults to ``()`` so dataset-agnostic presets (e.g.,
-    ``segmentation_a1``/``a2``/``a3``) can be stored in ``PRESET_REGISTRY`` and
-    specialized via ``.replace(class_values=...)`` before sampling, replay, or
-    compilation.
     """
 
-    class_values: tuple[int, ...] = ()
-    ignore_value: int = 255
     train_crop_size: int = 512
     train_resize_range: tuple[int, int] | None = (512, 1024)
     train_scale_range: tuple[float, float] | None = None
@@ -131,15 +134,6 @@ class DenseGeometryConfig(_SerializableConfig):
     image_antialias: bool = True
 
     def validate(self) -> Self:
-        raw_classes = tuple(self.class_values)
-        if raw_classes:
-            values = _class_contract(raw_classes, self.ignore_value)
-        else:
-            if type(self.ignore_value) is not int or not (
-                -(2**31) <= self.ignore_value < 2**31
-            ):
-                raise ValueError("ignore_value must be an int32 integer")
-            values = ()
         for name in ("train_crop_size", "eval_long_side", "patch_size"):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be a positive integer")
@@ -207,50 +201,12 @@ class DenseGeometryConfig(_SerializableConfig):
                 "image_pad_value must contain three finite RGB values in [0, 255]"
             )
         fill = (float(raw_fill[0]), float(raw_fill[1]), float(raw_fill[2]))
-        object.__setattr__(self, "class_values", values)
         object.__setattr__(self, "eval_canvas", canvas)
         object.__setattr__(self, "image_pad_value", fill)
         return self
 
 
-@dataclass(frozen=True)
-class PanopticGeometryConfig(_SerializableConfig):
-    """Spatial settings shared with dense semantic geometry, without label IDs."""
-
-    train_crop_size: int = 512
-    train_resize_range: tuple[int, int] | None = (512, 1024)
-    train_scale_range: tuple[float, float] | None = None
-    horizontal_flip_probability: float = 0.5
-    eval_long_side: int = 1024
-    eval_upscale: bool = False
-    eval_canvas: tuple[int, int] | None = None
-    patch_size: int = 16
-    image_pad_mode: PadMode = "CONSTANT"
-    image_pad_value: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    image_antialias: bool = True
-
-    def validate(self) -> Self:
-        validated = _spatial_config(self)
-        object.__setattr__(self, "train_resize_range", validated.train_resize_range)
-        object.__setattr__(self, "train_scale_range", validated.train_scale_range)
-        object.__setattr__(
-            self,
-            "horizontal_flip_probability",
-            validated.horizontal_flip_probability,
-        )
-        object.__setattr__(self, "eval_canvas", validated.eval_canvas)
-        object.__setattr__(self, "image_pad_value", validated.image_pad_value)
-        return self
-
-
-def _spatial_config(config: PanopticGeometryConfig) -> DenseGeometryConfig:
-    """Express panoptic spatial settings through the semantic implementation."""
-    return DenseGeometryConfig(class_values=(0,), ignore_value=-1, **asdict(config))
-
-
-def train_input_size(
-    config: DenseGeometryConfig | PanopticGeometryConfig,
-) -> tuple[int, int]:
+def train_input_size(config: DenseGeometryConfig) -> tuple[int, int]:
     """Static ``(H, W)`` of a square training view: crop padded to patch multiple."""
     side = _align_to_patch(config.train_crop_size, config.patch_size)
     return (side, side)
@@ -280,7 +236,7 @@ def eval_resized_size(
 
 
 def resolve_eval_canvas(
-    config: DenseGeometryConfig | PanopticGeometryConfig,
+    config: DenseGeometryConfig,
     eval_canvas: tuple[int, int] | None = None,
 ) -> tuple[int, int]:
     """Resolve the fixed patch-aligned ``(H, W)`` evaluation canvas.
@@ -371,14 +327,13 @@ def sample_dense_geometry(
     rng: np.random.Generator | None = None,
     eval_canvas: tuple[int, int] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Sample a version-2 dense geometry record in host ``np.float64``.
+    """Sample a version-3 dense geometry record in host ``np.float64``.
 
     Training requires either ``seed`` (int or int32/int64 shape ``[2]``) or a
     record-addressed ``np.random.Generator`` (``rng``). Equal integer seed
     values produce identical views regardless of ``int32``/``int64`` dtype.
+    The record is purely spatial: target families supply their own fills.
     """
-    if not config.class_values:
-        raise ValueError("semantic geometry requires non-empty class_values")
     orig_arr = np.asarray(original_size)
     if orig_arr.dtype == np.bool_ or not np.issubdtype(orig_arr.dtype, np.integer):
         raise TypeError("original_size must have integer dtype")
@@ -444,7 +399,7 @@ def sample_dense_geometry(
 
     input_size = (cropped + after).astype(np.int32)
     return {
-        "version": np.asarray(2, dtype=np.int32),
+        "version": np.asarray(3, dtype=np.int32),
         "original_size": np.ascontiguousarray(original, dtype=np.int32),
         "resized_size": np.ascontiguousarray(resized, dtype=np.int32),
         "crop_box": np.array(
@@ -459,7 +414,7 @@ def sample_dense_geometry(
         "grid_size": np.ascontiguousarray(
             input_size // config.patch_size, dtype=np.int32
         ),
-        # Numeric enum values shared by versions 1 and 2, see docs/vision.md.
+        # Numeric enum values shared by versions 1 to 3, see docs/vision.md.
         "image_interpolation": np.asarray(1, dtype=np.int32),
         "mask_interpolation": np.asarray(0, dtype=np.int32),
         "alignment": np.asarray(1, dtype=np.int32),
@@ -468,42 +423,16 @@ def sample_dense_geometry(
             _PAD_MODE_CODES[config.image_pad_mode], dtype=np.int32
         ),
         "image_pad_value": np.array(config.image_pad_value, dtype=np.float32),
-        "mask_fill_value": np.asarray(config.ignore_value, dtype=np.int32),
-        "class_values": np.array(config.class_values, dtype=np.int32),
-    }
-
-
-def sample_panoptic_geometry(
-    original_size: Sequence[int] | np.ndarray,
-    config: PanopticGeometryConfig,
-    *,
-    void_value: int,
-    is_training: bool,
-    seed: int | Sequence[int] | np.ndarray | np.random.Generator | None = None,
-    rng: np.random.Generator | None = None,
-    eval_canvas: tuple[int, int] | None = None,
-) -> dict[str, np.ndarray]:
-    """Sample version-2 geometry with a panoptic label contract."""
-    record = sample_dense_geometry(
-        original_size,
-        _spatial_config(config),
-        is_training=is_training,
-        seed=seed,
-        rng=rng,
-        eval_canvas=eval_canvas,
-    )
-    return record | {
-        "mask_fill_value": np.asarray(void_value, dtype=np.int64),
-        "class_values": np.zeros((0,), dtype=np.int32),
     }
 
 
 def _check_record(record: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """Check a version 1, 2, or 3 record; label fields of versions 1 and 2 are ignored."""
     checked = {key: np.asarray(val) for key, val in record.items()}
     version = checked["version"]
     if version.ndim != 0:
         raise ValueError(f"version must be a scalar; got shape {version.shape}")
-    if int(version) not in (1, 2):
+    if int(version) not in (1, 2, 3):
         raise ValueError("unsupported geometry version")
     for key, expected in (
         ("alignment", 1),
@@ -580,21 +509,89 @@ def center_dense_crop(
     return checked | {"crop_box": np.concatenate([corner, size]).astype(np.int32)}
 
 
+class TargetFamily(Protocol):
+    """One optional label family replayed by the dense engine.
+
+    A family owns its ``input_keys`` (original-frame sample keys) and writes exactly
+    one output key, ``name``. ``prepare`` decodes and validates its inputs against
+    the image size and returns them keyed by input key (omitting absent optional
+    inputs); ``replay`` maps them through a ``SpatialView`` and packs targets;
+    ``schema`` returns the host leaves and the device-only additions under
+    ``name``; ``index_map`` names the ``(leaf, capacity)`` the device stage expands
+    into boolean ``masks``, or ``None``.
+
+    ``prepare`` must return its own output unchanged when given it again: it runs
+    once in preprocessing and again during replay, including on cached
+    preprocessed samples, so a transforming ``prepare`` would apply twice.
+    """
+
+    name: ClassVar[str]
+    input_keys: ClassVar[tuple[str, ...]]
+
+    @property
+    def required_input_keys(self) -> tuple[str, ...]: ...
+
+    @property
+    def index_map(self) -> tuple[str, int] | None: ...
+
+    def prepare(
+        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
+    ) -> dict[str, Any]: ...
+
+    def replay(
+        self, inputs: Mapping[str, Any], view: SpatialView
+    ) -> dict[str, Any]: ...
+
+    def schema(
+        self, height: int, width: int
+    ) -> tuple[
+        dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]
+    ]: ...
+
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+def _check_targets(targets: Sequence[TargetFamily]) -> tuple[TargetFamily, ...]:
+    families = tuple(targets)
+    names = [family.name for family in families]
+    if len(set(names)) != len(names):
+        raise ValueError(f"target families must have distinct names; got {names}")
+    return families
+
+
+def _family_inputs(sample: Mapping[str, Any], family: TargetFamily) -> dict[str, Any]:
+    """Return the family's present inputs from a validated sample."""
+    return {
+        key: sample[key] for key in family.input_keys if sample.get(key) is not None
+    }
+
+
+def _describe_with_targets(op: Any) -> dict[str, Any]:
+    """Describe a host op whose ``targets`` tuple is keyed by family name.
+
+    Family configs serialize as plain field mappings, so keying them by name keeps
+    cache fingerprints and executed configs unambiguous across families.
+    """
+    described = {item.name: getattr(op, item.name) for item in fields(op)}
+    described["targets"] = {family.name: family.to_dict() for family in op.targets}
+    return described
+
+
 def validate_dense_sample(
     sample: Mapping[str, Any],
-    class_values: Sequence[int] | np.ndarray,
-    ignore_value: int | np.integer[Any],
+    targets: Sequence[TargetFamily] = (),
 ) -> dict[str, Any]:
-    """Check HWC RGB and integer HW/HW1 masks before any resampling or crop."""
+    """Check an HWC RGB image, each family's inputs, and annotation validity.
+
+    Returns the sample with the validated image, every family's prepared inputs
+    under their input keys, and a validated boolean ``annotation_valid_mask`` when
+    one is supplied; nothing is resampled or cropped.
+    """
     image = _validate_rgb_image_hwc(sample["image"])
     expected_hw = (int(image.shape[0]), int(image.shape[1]))
     result = dict(sample) | {"image": image}
-    if "mask" in sample and sample["mask"] is not None:
-        mask = _categorical_mask(sample["mask"])
-        if mask.shape != expected_hw:
-            raise ValueError(f"image/mask size mismatch: {expected_hw} vs {mask.shape}")
-        _assert_declared_labels(mask, class_values, ignore_value)
-        result["mask"] = mask
+    for family in targets:
+        result |= family.prepare(sample, expected_hw)
     if (
         "annotation_valid_mask" in sample
         and sample["annotation_valid_mask"] is not None
@@ -607,37 +604,38 @@ def validate_dense_sample(
 
 def _categorical_fields(
     sample: Mapping[str, Any],
-    fields: Mapping[str, int | bool] | None,
+    requested: Mapping[str, int | bool] | None,
+    reserved: frozenset[str],
 ) -> dict[str, tuple[np.ndarray, int | bool]]:
     """Check extra integer or boolean HW/HW1 maps and their constant fills."""
     checked: dict[str, tuple[np.ndarray, int | bool]] = {}
     image_shape = np.asarray(sample["image"]).shape[:2]
-    for name, fill in (fields or {}).items():
-        if name in _REPLAYED_FIELDS:
+    for name, fill in (requested or {}).items():
+        if name in reserved:
             raise ValueError(f"{name} is replayed by its own contract")
         if name not in sample:
             raise ValueError(f"sample has no categorical field {name}")
-        field = np.asarray(sample[name])
-        if field.dtype == np.bool_:
+        values = np.asarray(sample[name])
+        if values.dtype == np.bool_:
             if type(fill) is not bool:
                 raise TypeError(f"{name} fill must be boolean")
-        elif field.dtype in _CATEGORICAL_DTYPES:
-            info = np.iinfo(field.dtype)
+        elif values.dtype in _CATEGORICAL_DTYPES:
+            info = np.iinfo(values.dtype)
             if type(fill) is not int or not int(info.min) <= fill <= int(info.max):
                 raise ValueError(f"{name} fill must be an integer that fits its dtype")
         else:
             raise TypeError(
                 f"{name} must have bool/uint8/uint16/int16/int32/int64 dtype"
             )
-        if field.ndim == 3:
-            if field.shape[-1] != 1:
+        if values.ndim == 3:
+            if values.shape[-1] != 1:
                 raise ValueError(f"{name} must have shape [H, W] or [H, W, 1]")
-            field = field[:, :, 0]
-        elif field.ndim != 2:
+            values = values[:, :, 0]
+        elif values.ndim != 2:
             raise ValueError(f"{name} must have shape [H, W] or [H, W, 1]")
-        if field.shape != image_shape:
+        if values.shape != image_shape:
             raise ValueError(f"image/{name} size mismatch")
-        checked[name] = (np.ascontiguousarray(field), fill)
+        checked[name] = (np.ascontiguousarray(values), fill)
     return checked
 
 
@@ -817,217 +815,172 @@ def _resample_rgb_uint8(
     return _bilinear_window_no_antialias(img_u8, record["resized_size"], start, stop)
 
 
-def _replay_spatial(
-    sample: Mapping[str, Any],
-    record: dict[str, np.ndarray],
-    *,
-    categorical_fields: Mapping[str, int | bool] | None = None,
-) -> tuple[dict[str, Any], Any, np.ndarray | None]:
-    extra_fields = _categorical_fields(sample, categorical_fields)
-    image_arr = np.asarray(sample["image"])
-    if not np.array_equal(image_arr.shape[:2], record["original_size"]):
-        raise ValueError("replay requires original sample dimensions")
+@dataclass(frozen=True, eq=False)
+class SpatialView:
+    """Replay of one geometry record, built once per (sample, record).
 
-    resized = record["resized_size"]
-    origin, size = record["crop_box"][:2], record["crop_box"][2:]
-    before = record["pre_padding"][::2]
-    window = (
-        (int(record["version"]) == 2)
-        & (origin >= before)
-        & (origin + size <= before + resized)
-    )
-    start = np.where(window, origin - before, 0).astype(np.int32)
-    stop = np.where(window, start + size, resized).astype(np.int32)
-    pre_padding = np.where(np.repeat(window, 2), 0, record["pre_padding"]).astype(
-        np.int32
-    )
-    offset = np.where(window, 0, origin).astype(np.int32)
-    flip = bool(record["horizontal_flip"])
+    Continuous original-frame coordinates (pixel ``(r, c)`` covers
+    ``[r, r + 1) x [c, c + 1)``) map to model-input coordinates as
+    ``x' = ax * x + bx`` and ``y' = ay * y + by``; a horizontal flip makes ``ax``
+    negative. ``source_valid_mask`` marks model-input pixels backed by the source
+    frame and ``annotation_valid_mask`` is the replayed original-frame annotation
+    validity (``None`` when none was supplied). ``image`` and ``categorical``
+    resample whole fields; every categorical field of one height and width shares
+    its nearest-neighbor gather indices.
+    """
 
-    def crop_flip(arr: np.ndarray) -> np.ndarray:
-        top, left = int(offset[0]), int(offset[1])
-        height, width = int(size[0]), int(size[1])
-        cropped = arr[top : top + height, left : left + width]
+    record: Mapping[str, Any]
+    original_annotation_valid_mask: InitVar[np.ndarray | None] = None
+    ax: float = field(init=False)
+    bx: float = field(init=False)
+    ay: float = field(init=False)
+    by: float = field(init=False)
+    source_valid_mask: np.ndarray = field(init=False, repr=False)
+    annotation_valid_mask: np.ndarray | None = field(init=False, repr=False)
+    _start: np.ndarray = field(init=False, repr=False)
+    _stop: np.ndarray = field(init=False, repr=False)
+    _pre_padding: np.ndarray = field(init=False, repr=False)
+    _offset: np.ndarray = field(init=False, repr=False)
+    _flip: bool = field(init=False, repr=False)
+    _indices_by_hw: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = field(
+        init=False, repr=False
+    )
+
+    def __post_init__(self, original_annotation_valid_mask: np.ndarray | None) -> None:
+        record = _check_record(self.record)
+        resized = record["resized_size"]
+        origin, size = record["crop_box"][:2], record["crop_box"][2:]
+        before = record["pre_padding"][::2]
+        # Version 2+ resamples only the crop window when it lies inside the resized
+        # frame; version 1 resamples the whole frame, then pads and crops.
+        window = (
+            (int(record["version"]) >= 2)
+            & (origin >= before)
+            & (origin + size <= before + resized)
+        )
+        start = np.where(window, origin - before, 0).astype(np.int32)
+        flip = bool(record["horizontal_flip"])
+        scale = resized.astype(np.float64) / record["original_size"].astype(np.float64)
+        # (top, left) of the resized frame inside the crop, and of the crop inside
+        # the model input.
+        inside = before.astype(np.float64) - origin.astype(np.float64)
+        post = record["post_padding"][::2].astype(np.float64)
         if flip:
+            ax, bx = -float(scale[1]), float(size[1] - inside[1] + post[1])
+        else:
+            ax, bx = float(scale[1]), float(inside[1] + post[1])
+        set_attr = object.__setattr__
+        set_attr(self, "record", record)
+        set_attr(self, "ax", ax)
+        set_attr(self, "bx", bx)
+        set_attr(self, "ay", float(scale[0]))
+        set_attr(self, "by", float(inside[0] + post[0]))
+        set_attr(self, "_start", start)
+        set_attr(
+            self, "_stop", np.where(window, start + size, resized).astype(np.int32)
+        )
+        set_attr(
+            self,
+            "_pre_padding",
+            np.where(np.repeat(window, 2), 0, record["pre_padding"]).astype(np.int32),
+        )
+        set_attr(self, "_offset", np.where(window, 0, origin).astype(np.int32))
+        set_attr(self, "_flip", flip)
+        set_attr(self, "_indices_by_hw", {})
+        # Nearest resampling of an all-True map is all-True with one row and column
+        # per sampled index, so the full-resolution map is never built.
+        rows, cols = self._nearest_indices(
+            (int(record["original_size"][0]), int(record["original_size"][1]))
+        )
+        set_attr(
+            self,
+            "source_valid_mask",
+            self._pad_crop_flip(np.ones((rows.size, cols.size), dtype=np.bool_), False),
+        )
+        set_attr(
+            self,
+            "annotation_valid_mask",
+            None
+            if original_annotation_valid_mask is None
+            else self.categorical(original_annotation_valid_mask, False),
+        )
+
+    def _nearest_indices(self, hw: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+        if hw not in self._indices_by_hw:
+            self._indices_by_hw[hw] = _nearest_indices(
+                hw, self.record["resized_size"], self._start, self._stop
+            )
+        return self._indices_by_hw[hw]
+
+    def _crop_flip(self, arr: np.ndarray) -> np.ndarray:
+        top, left = int(self._offset[0]), int(self._offset[1])
+        size = self.record["crop_box"][2:]
+        cropped = arr[top : top + int(size[0]), left : left + int(size[1])]
+        if self._flip:
             cropped = cropped[:, ::-1]
         return np.ascontiguousarray(cropped)
 
-    image = _resample_rgb_uint8(image_arr, record, start, stop)
-    image = _pad_rgb_uint8(image, pre_padding, record)
-    image = _pad_rgb_uint8(crop_flip(image), record["post_padding"], record)
+    def _pad_crop_flip(self, sampled: np.ndarray, fill: int | bool) -> np.ndarray:
+        padded = _constant_pad(sampled, self._pre_padding, fill)
+        return _constant_pad(self._crop_flip(padded), self.record["post_padding"], fill)
 
-    # Every categorical map of one record shares its HW, so the gather indices are
-    # computed once per HW instead of once per field.
-    indices_by_hw: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray]] = {}
+    def image(self, arr: Any) -> np.ndarray:
+        """Resample an HWC RGB image (``uint8`` or float) to ``uint8`` model input."""
+        image = _resample_rgb_uint8(
+            np.asarray(arr), self.record, self._start, self._stop
+        )
+        image = _pad_rgb_uint8(image, self._pre_padding, self.record)
+        return _pad_rgb_uint8(
+            self._crop_flip(image), self.record["post_padding"], self.record
+        )
 
-    def nearest_indices(hw: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-        if hw not in indices_by_hw:
-            indices_by_hw[hw] = _nearest_indices(hw, resized, start, stop)
-        return indices_by_hw[hw]
-
-    def pad_crop_flip(sampled: np.ndarray, fill: int | bool) -> np.ndarray:
-        padded = _constant_pad(sampled, pre_padding, fill)
-        return _constant_pad(crop_flip(padded), record["post_padding"], fill)
-
-    def categorical(arr: np.ndarray, fill: int | bool) -> np.ndarray:
-        rows, cols = nearest_indices((arr.shape[0], arr.shape[1]))
-        return pad_crop_flip(np.ascontiguousarray(arr[rows][:, cols]), fill)
-
-    # Nearest resampling of an all-True map is all-True with one row and column
-    # per sampled index, so the full-resolution map is never built.
-    rows, cols = nearest_indices(
-        (int(record["original_size"][0]), int(record["original_size"][1]))
-    )
-    support = pad_crop_flip(np.ones((rows.size, cols.size), dtype=np.bool_), False)
-    result = dict(sample) | {
-        "image": image,
-        "geometry": record,
-        "source_valid_mask": support,
-    }
-    for name, (field, fill) in extra_fields.items():
-        result[name] = categorical(field, fill)
-    annotation: np.ndarray | None = None
-    if (
-        "annotation_valid_mask" in sample
-        and sample["annotation_valid_mask"] is not None
-    ):
-        annotation = categorical(sample["annotation_valid_mask"], False)
-        result["annotation_valid_mask"] = annotation
-    return result, categorical, annotation
+    def categorical(self, arr: np.ndarray, fill: int | bool) -> np.ndarray:
+        """Nearest-resample an integer or boolean HW map, padding with ``fill``."""
+        rows, cols = self._nearest_indices((int(arr.shape[0]), int(arr.shape[1])))
+        return self._pad_crop_flip(np.ascontiguousarray(arr[rows][:, cols]), fill)
 
 
 def replay_dense_geometry(
     sample: Mapping[str, Any],
     record: Mapping[str, Any],
     *,
+    targets: Sequence[TargetFamily] = (),
     categorical_fields: Mapping[str, int | bool] | None = None,
 ) -> dict[str, Any]:
     """Apply a stored geometry record to an HWC sample without an RNG.
 
     Emits ``image: uint8[H, W, 3]``, ``geometry``, ``source_valid_mask: bool[H, W]``,
-    and ``pixel_valid_mask: bool[H, W]`` (plus replayed ``mask``,
-    ``annotation_valid_mask``, and any requested ``categorical_fields``).
+    the replayed ``annotation_valid_mask`` when supplied, each requested
+    ``categorical_fields`` map, and one key per target family (named after it)
+    holding that family's replayed fields. Family input keys are consumed; every
+    other sample key passes through unchanged.
     """
+    families = _check_targets(targets)
     checked_record = _check_record(record)
-    if checked_record["class_values"].size == 0:
-        raise ValueError("semantic geometry requires class values")
-    validated_sample = validate_dense_sample(
-        sample,
-        checked_record["class_values"],
-        int(checked_record["mask_fill_value"]),
-    )
-    result, categorical, annotation = _replay_spatial(
-        validated_sample, checked_record, categorical_fields=categorical_fields
-    )
-    support = result["source_valid_mask"]
-    if "mask" in validated_sample and validated_sample["mask"] is not None:
-        fill_val = int(checked_record["mask_fill_value"])
-        mask = categorical(validated_sample["mask"], fill_val)
-        result["mask"] = mask
-        valid = support & (mask != np.asarray(fill_val, dtype=mask.dtype))
-    else:
-        valid = np.zeros_like(support, dtype=np.bool_)
-    if annotation is not None:
-        valid = valid & annotation
-    return result | {"pixel_valid_mask": np.ascontiguousarray(valid, dtype=np.bool_)}
-
-
-def _visible_segments(
-    mask: np.ndarray,
-    segments: Mapping[str, np.ndarray],
-    max_segments: int,
-) -> dict[str, np.ndarray]:
-    """Keep segments visible in a replayed view and recompute area and bbox."""
-    height, width = int(mask.shape[0]), int(mask.shape[1])
-    flat = mask.ravel()
-    unique_ids, inv = np.unique(flat, return_inverse=True)
-    size = int(unique_ids.size)
-    counts = np.bincount(inv, minlength=size).astype(np.int32)
-    rows = np.repeat(np.arange(height, dtype=np.int32), width)
-    cols = np.tile(np.arange(width, dtype=np.int32), height)
-    top = np.full(size, height, dtype=np.int32)
-    left = np.full(size, width, dtype=np.int32)
-    bottom = np.full(size, -1, dtype=np.int32)
-    right = np.full(size, -1, dtype=np.int32)
-    np.minimum.at(top, inv, rows)
-    np.minimum.at(left, inv, cols)
-    np.maximum.at(bottom, inv, rows)
-    np.maximum.at(right, inv, cols)
-
-    source_ids = segments["segment_ids"]
-    if size > 0 and source_ids.size > 0:
-        pos = np.minimum(np.searchsorted(unique_ids, source_ids), size - 1)
-        found = (unique_ids[pos] == source_ids) & segments["valid_mask"]
-        areas = np.where(found, counts[pos], np.int32(0))
-        box_left = left[pos]
-        box_top = top[pos]
-        boxes = np.stack(
-            [
-                box_left,
-                box_top,
-                right[pos] - box_left + 1,
-                bottom[pos] - box_top + 1,
-            ],
-            axis=-1,
-        ).astype(np.int32)
-        boxes = np.where(found[:, np.newaxis], boxes, np.int32(0))
-    else:
-        found = np.zeros_like(segments["valid_mask"], dtype=np.bool_)
-        areas = np.zeros(source_ids.shape, dtype=np.int32)
-        boxes = np.zeros((source_ids.shape[0], 4), dtype=np.int32)
-
-    kept = found & (areas > 0)
-    return _pad_segment_table(
-        source_ids[kept],
-        segments["category_ids"][kept],
-        segments["is_crowd"][kept],
-        max_segments,
-        area=areas[kept],
-        bbox=boxes[kept],
-    )
-
-
-def replay_panoptic_geometry(
-    sample: Mapping[str, Any],
-    record: Mapping[str, Any],
-    *,
-    class_values: Sequence[int],
-    thing_class_values: Sequence[int],
-    void_value: int,
-    max_segments: int,
-    categorical_fields: Mapping[str, int | bool] | None = None,
-) -> dict[str, Any]:
-    """Replay a version 1 or 2 record, including panoptic map, visible segments, and crowd validity."""
-    checked_record = _check_record(record)
-    if checked_record["class_values"].size != 0:
-        raise ValueError("panoptic geometry must not contain semantic class values")
-    if checked_record["mask_fill_value"].dtype != np.dtype(np.int64):
-        raise TypeError("panoptic geometry mask fill must be int64")
-    if int(checked_record["mask_fill_value"]) != int(void_value):
-        raise ValueError("panoptic geometry void value mismatch")
-    validated_sample = validate_panoptic_sample(
-        sample,
-        class_values=class_values,
-        thing_class_values=thing_class_values,
-        void_value=void_value,
-        max_segments=max_segments,
-    )
-    result, categorical, annotation = _replay_spatial(
-        validated_sample, checked_record, categorical_fields=categorical_fields
-    )
-    mask = categorical(validated_sample["panoptic_mask"], int(void_value))
-    segments = _visible_segments(mask, validated_sample["segments"], max_segments)
-    support = result["source_valid_mask"]
-    valid = support & (mask != int(void_value))
-    if annotation is not None:
-        valid = valid & annotation
-    _, crowd = _lookup(mask, *_valid_sorted_segments(segments))
-    valid = valid & ~crowd
-    return result | {
-        "panoptic_mask": mask,
-        "segments": segments,
-        "pixel_valid_mask": np.ascontiguousarray(valid, dtype=np.bool_),
+    validated = validate_dense_sample(sample, families)
+    reserved = _REPLAYED_FIELDS | {
+        key for family in families for key in (family.name, *family.input_keys)
     }
+    extra_fields = _categorical_fields(validated, categorical_fields, reserved)
+    image_arr = np.asarray(validated["image"])
+    if not np.array_equal(image_arr.shape[:2], checked_record["original_size"]):
+        raise ValueError("replay requires original sample dimensions")
+
+    view = SpatialView(checked_record, validated.get("annotation_valid_mask"))
+    consumed = {key for family in families for key in family.input_keys}
+    result = {key: value for key, value in validated.items() if key not in consumed}
+    result |= {
+        "image": view.image(image_arr),
+        "geometry": view.record,
+        "source_valid_mask": view.source_valid_mask,
+    }
+    for name, (values, fill) in extra_fields.items():
+        result[name] = view.categorical(values, fill)
+    if view.annotation_valid_mask is not None:
+        result["annotation_valid_mask"] = view.annotation_valid_mask
+    for family in families:
+        result[family.name] = family.replay(_family_inputs(validated, family), view)
+    return result
 
 
 def _validate_scores(scores: Any) -> np.ndarray:
@@ -1151,21 +1104,28 @@ def read_original_mask(
 
 @dataclass(frozen=True)
 class ValidateDenseSample:
-    """Picklable deterministic ``HostTransform`` validating dense image/mask pairs."""
+    """Picklable deterministic ``HostTransform`` validating dense samples.
 
-    class_values: tuple[int, ...]
-    ignore_value: int = 255
-    keep_original_mask: bool = False
+    Runs ``validate_dense_sample`` for the image, annotation validity, and every
+    target family. With ``keep_original_annotations``, also stores the validated
+    original-frame inputs as ``original[<family>][<input key>]`` and
+    ``original["annotation_valid_mask"]``; geometry replay passes them through.
+    """
+
+    targets: tuple[TargetFamily, ...] = ()
+    keep_original_annotations: bool = False
 
     def __post_init__(self) -> None:
-        validated = _class_contract(self.class_values, self.ignore_value)
-        if not isinstance(self.keep_original_mask, bool):
-            raise TypeError("keep_original_mask must be a bool")
-        object.__setattr__(self, "class_values", validated)
+        object.__setattr__(self, "targets", _check_targets(self.targets))
+        if not isinstance(self.keep_original_annotations, bool):
+            raise TypeError("keep_original_annotations must be a bool")
 
     @property
     def is_stochastic(self) -> bool:
         return False
+
+    def to_dict(self) -> dict[str, Any]:
+        return _describe_with_targets(self)
 
     def __call__(
         self,
@@ -1173,31 +1133,44 @@ class ValidateDenseSample:
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
         del rng
-        validated = validate_dense_sample(sample, self.class_values, self.ignore_value)
-        if self.keep_original_mask:
-            for key in ("mask", "annotation_valid_mask"):
-                if key in validated and validated[key] is not None:
-                    validated = validated | {f"original_{key}": validated[key]}
+        validated = validate_dense_sample(sample, self.targets)
+        if not self.keep_original_annotations:
+            return validated
+        original: dict[str, Any] = {}
+        for family in self.targets:
+            inputs = _family_inputs(validated, family)
+            if inputs:
+                original[family.name] = inputs
+        if validated.get("annotation_valid_mask") is not None:
+            original["annotation_valid_mask"] = validated["annotation_valid_mask"]
+        if original:
+            validated["original"] = original
         return validated
 
 
-class _RecordedGeometryTransformMixin:
-    """Zero-field mixin sharing canvas and common init checks for dense geometry transforms."""
+@dataclass(frozen=True)
+class DenseGeometryTransform:
+    """Picklable ``HostTransform`` sampling and replaying recorded dense geometry.
 
-    if TYPE_CHECKING:
+    Training samples a record from the passed rng, or from ``record_seeds`` looked
+    up by ``metadata["example_id"]`` (else ``global_record_index``); evaluation
+    samples the deterministic view on ``resolved_eval_canvas``. The record is
+    replayed through ``replay_dense_geometry`` with ``targets`` and
+    ``categorical_fields``.
+    """
 
-        @property
-        def config(self) -> DenseGeometryConfig | PanopticGeometryConfig: ...
-        @property
-        def is_training(self) -> bool: ...
-        @property
-        def eval_canvas(self) -> tuple[int, int] | None: ...
-        @property
-        def fixed_eval_canvas(self) -> bool: ...
-        @property
-        def categorical_fields(self) -> tuple[tuple[str, int | bool], ...]: ...
+    config: DenseGeometryConfig
+    targets: tuple[TargetFamily, ...] = ()
+    is_training: bool = True
+    eval_canvas: tuple[int, int] | None = None
+    fixed_eval_canvas: bool = True
+    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
+    record_seeds: tuple[tuple[int, ...], ...] | None = None
 
-    def _validate_common_geometry_fields(self) -> None:
+    def __post_init__(self) -> None:
+        if not isinstance(self.config, DenseGeometryConfig):
+            raise TypeError("config must be a DenseGeometryConfig")
+        object.__setattr__(self, "targets", _check_targets(self.targets))
         if not isinstance(self.is_training, bool):
             raise TypeError("is_training must be a bool")
         if not isinstance(self.fixed_eval_canvas, bool):
@@ -1209,6 +1182,13 @@ class _RecordedGeometryTransformMixin:
             "categorical_fields",
             tuple((str(k), v) for k, v in self.categorical_fields),
         )
+        if self.record_seeds is not None:
+            normalized = tuple(_normalize_seed_pair(s) for s in self.record_seeds)
+            object.__setattr__(self, "record_seeds", normalized)
+
+    @property
+    def is_stochastic(self) -> bool:
+        return self.is_training and self.record_seeds is None
 
     @property
     def resolved_eval_canvas(self) -> tuple[int, int] | None:
@@ -1226,33 +1206,8 @@ class _RecordedGeometryTransformMixin:
             return train_input_size(self.config)
         return self.resolved_eval_canvas
 
-
-@dataclass(frozen=True)
-class DenseGeometryTransform(_RecordedGeometryTransformMixin):
-    """Picklable ``HostTransform`` applying recorded semantic dense geometry."""
-
-    config: DenseGeometryConfig
-    is_training: bool = True
-    eval_canvas: tuple[int, int] | None = None
-    fixed_eval_canvas: bool = True
-    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
-    record_seeds: tuple[tuple[int, ...], ...] | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.config, DenseGeometryConfig):
-            raise TypeError("config must be a DenseGeometryConfig")
-        if not self.config.class_values:
-            raise ValueError(
-                "DenseGeometryTransform requires non-empty config.class_values"
-            )
-        self._validate_common_geometry_fields()
-        if self.record_seeds is not None:
-            normalized = tuple(_normalize_seed_pair(s) for s in self.record_seeds)
-            object.__setattr__(self, "record_seeds", normalized)
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.is_training and self.record_seeds is None
+    def to_dict(self) -> dict[str, Any]:
+        return _describe_with_targets(self)
 
     def __call__(
         self,
@@ -1290,113 +1245,8 @@ class DenseGeometryTransform(_RecordedGeometryTransformMixin):
                 eval_canvas=self.resolved_eval_canvas,
             )
         cat_fields = dict(self.categorical_fields) if self.categorical_fields else None
-        return replay_dense_geometry(sample, record, categorical_fields=cat_fields)
-
-
-@dataclass(frozen=True)
-class ValidatePanopticSample:
-    """Picklable deterministic ``HostTransform`` validating panoptic samples."""
-
-    class_values: tuple[int, ...]
-    thing_class_values: tuple[int, ...]
-    void_value: int = 0
-    max_segments: int = 128
-    keep_original_annotations: bool = False
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.keep_original_annotations, bool):
-            raise TypeError("keep_original_annotations must be a bool")
-        object.__setattr__(self, "class_values", tuple(self.class_values))
-        object.__setattr__(self, "thing_class_values", tuple(self.thing_class_values))
-
-    @property
-    def is_stochastic(self) -> bool:
-        return False
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        del rng
-        validated = validate_panoptic_sample(
-            sample,
-            class_values=self.class_values,
-            thing_class_values=self.thing_class_values,
-            void_value=self.void_value,
-            max_segments=self.max_segments,
-        )
-        if self.keep_original_annotations:
-            validated = validated | {
-                "original_panoptic_mask": validated["panoptic_mask"],
-                "original_segments": validated["segments"],
-            }
-            if (
-                "annotation_valid_mask" in validated
-                and validated["annotation_valid_mask"] is not None
-            ):
-                validated["original_annotation_valid_mask"] = validated[
-                    "annotation_valid_mask"
-                ]
-        return validated
-
-
-@dataclass(frozen=True)
-class PanopticGeometryTransform(_RecordedGeometryTransformMixin):
-    """Picklable ``HostTransform`` applying recorded panoptic geometry."""
-
-    config: PanopticGeometryConfig
-    class_values: tuple[int, ...]
-    thing_class_values: tuple[int, ...]
-    void_value: int = 0
-    max_segments: int = 128
-    is_training: bool = True
-    eval_canvas: tuple[int, int] | None = None
-    fixed_eval_canvas: bool = True
-    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.config, PanopticGeometryConfig):
-            raise TypeError("config must be a PanopticGeometryConfig")
-        self._validate_common_geometry_fields()
-        object.__setattr__(self, "class_values", tuple(self.class_values))
-        object.__setattr__(self, "thing_class_values", tuple(self.thing_class_values))
-
-    @property
-    def is_stochastic(self) -> bool:
-        return self.is_training
-
-    def __call__(
-        self,
-        sample: dict[str, Any],
-        rng: np.random.Generator | None = None,
-    ) -> dict[str, Any]:
-        orig_size = np.asarray(sample["image"]).shape[:2]
-        if self.is_training:
-            record = sample_panoptic_geometry(
-                orig_size,
-                self.config,
-                void_value=self.void_value,
-                is_training=True,
-                rng=rng,
-            )
-        else:
-            record = sample_panoptic_geometry(
-                orig_size,
-                self.config,
-                void_value=self.void_value,
-                is_training=False,
-                eval_canvas=self.resolved_eval_canvas,
-            )
-        cat_fields = dict(self.categorical_fields) if self.categorical_fields else None
-        return replay_panoptic_geometry(
-            sample,
-            record,
-            class_values=self.class_values,
-            thing_class_values=self.thing_class_values,
-            void_value=self.void_value,
-            max_segments=self.max_segments,
-            categorical_fields=cat_fields,
+        return replay_dense_geometry(
+            sample, record, targets=self.targets, categorical_fields=cat_fields
         )
 
 
@@ -1440,9 +1290,7 @@ def dense_views_from_files(
     config: DenseGeometryConfig,
     *,
     mask_paths: Sequence[str | os.PathLike[str]] | None = None,
-    mask_dtype: PngMaskDecodeMode
-    | np.dtype[Any]
-    | type[np.unsignedinteger[Any]] = "auto",
+    targets: Sequence[TargetFamily] = (),
     seeds: Sequence[Any] | np.ndarray | None = None,
     eval_canvas: tuple[int, int] | None = None,
     fixed_eval_canvas: bool = False,
@@ -1452,16 +1300,17 @@ def dense_views_from_files(
 
     The source emits undecoded ``path`` (and ``mask``) file paths with
     ``example_id = str(i)``; element ``i`` obtained via ``transform(source[i], None)``
-    matches ``replay_dense_geometry`` of the decoded sample with the training record
-    for ``seeds[i]`` (when ``seeds`` is provided) or the evaluation record (when
-    ``seeds`` is ``None``). Masks decode through ``decode_mask_payload`` with
-    ``mask_dtype`` (``"auto"``, ``"uint8"``/``np.uint8``, or ``"uint16"``/``np.uint16``).
-    Symlinked files are rejected unless ``allow_symlinks=True``.
+    matches ``replay_dense_geometry`` of the decoded sample with ``targets`` and the
+    training record for ``seeds[i]`` (when ``seeds`` is provided) or the evaluation
+    record (when ``seeds`` is ``None``). Mask files are decoded by the target family
+    that reads ``mask`` (e.g. ``SemanticTargetConfig.mask_dtype``), which
+    ``mask_paths`` requires. Symlinked files are rejected unless
+    ``allow_symlinks=True``.
     """
     from xylax.sources.tabular import from_columns
-    from xylax.vision.host.decode import DecodeVisionImage, _normalize_mask_dtype
+    from xylax.vision.host.decode import DecodeVisionImage
 
-    mask_mode = _normalize_mask_dtype(mask_dtype, allow_panoptic=False)
+    families = _check_targets(targets)
     if isinstance(image_paths, (str, bytes)) or not isinstance(image_paths, Sequence):
         raise TypeError("image_paths must be a sequence of filesystem paths.")
     columns: dict[str, list[str]] = {"path": [os.fspath(p) for p in image_paths]}
@@ -1472,6 +1321,11 @@ def dense_views_from_files(
             raise ValueError(
                 f"mask_paths length ({len(mask_paths)}) must match image_paths length "
                 f"({len(image_paths)})."
+            )
+        if not any("mask" in family.input_keys for family in families):
+            raise ValueError(
+                "mask_paths requires a target family that reads 'mask', such as "
+                "SemanticTargetConfig."
             )
         columns["mask"] = [os.fspath(p) for p in mask_paths]
     source = from_columns(
@@ -1494,20 +1348,17 @@ def dense_views_from_files(
 
     geometry_op = DenseGeometryTransform(
         config=config,
+        targets=families,
         is_training=record_seeds is not None,
         eval_canvas=eval_canvas,
         fixed_eval_canvas=fixed_eval_canvas,
         record_seeds=record_seeds,
     )
-    decode_op = DecodeVisionImage(
-        mask_key="mask" if mask_paths is not None else None,
-        mask_dtype=mask_mode,
-    )
-    return source, DecodeAndDenseGeometryTransform(decode_op, geometry_op)
+    return source, DecodeAndDenseGeometryTransform(DecodeVisionImage(), geometry_op)
 
 
 # ---------------------------------------------------------------------------
-# Non-recorded paired segmentation crop/eval transforms (recorded_geometry=False)
+# Non-recorded paired segmentation crop/eval transforms (VisionPairedSegmentationSpec)
 # ---------------------------------------------------------------------------
 
 
@@ -1734,22 +1585,18 @@ __all__ = [
     "PadMode",
     "PairedSegmentationCropTransform",
     "PairedSegmentationEvalTransform",
-    "PanopticGeometryConfig",
-    "PanopticGeometryTransform",
+    "SpatialView",
     "ValidateDenseSample",
-    "ValidatePanopticSample",
     "center_dense_crop",
     "decode_mask_png",
     "dense_views_from_files",
     "eval_resized_size",
     "read_original_mask",
     "replay_dense_geometry",
-    "replay_panoptic_geometry",
     "resolve_eval_canvas",
     "restore_dense_predictions",
     "restore_dense_scores",
     "sample_dense_geometry",
-    "sample_panoptic_geometry",
     "train_input_size",
     "validate_dense_sample",
 ]

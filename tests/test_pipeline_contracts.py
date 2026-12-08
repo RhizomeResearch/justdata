@@ -9,12 +9,14 @@ from loader_harness import InMemoryRecordSource
 import xylax
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision  # noqa: F401
-from xylax.vision.host.geometry import PanopticGeometryConfig
+from xylax.vision.host.geometry import DenseGeometryConfig
 from xylax.vision.specs import (
+    PanopticTargetConfig,
     PhotometricDistortionConfig,
+    SemanticTargetConfig,
     VisionClassificationSpec,
-    VisionPanopticSpec,
-    VisionSegmentationSpec,
+    VisionDenseSpec,
+    VisionPairedSegmentationSpec,
 )
 
 
@@ -137,7 +139,7 @@ def test_v2_classification_pipeline_contract_seeded_and_deterministic(
 @pytest.mark.parametrize("mode", ["eval", "train"])
 def test_v2_non_recorded_kitti_road_pipeline_contract_end_to_end(mode: str) -> None:
     source = _make_v2_dense_semantic_source(num_examples=3)
-    spec = VisionSegmentationSpec.from_preset("kitti_road").replace(image_size=32)
+    spec = VisionPairedSegmentationSpec.from_preset("kitti_road").replace(image_size=32)
     bundle = xylax.load(
         source,
         spec,
@@ -168,16 +170,12 @@ def test_v2_non_recorded_kitti_road_pipeline_contract_end_to_end(mode: str) -> N
 @pytest.mark.parametrize("mode", ["eval", "train"])
 def test_v2_recorded_segmentation_pipeline_contract_end_to_end(mode: str) -> None:
     source = _make_v2_dense_semantic_source(num_examples=3)
-    preset = VisionSegmentationSpec.from_preset("segmentation_a2")
-    assert preset.geometry is not None
+    preset = VisionDenseSpec.from_preset("segmentation_a2")
     spec = preset.replace(
         geometry=preset.geometry.replace(
-            class_values=(0, 1, 2),
-            ignore_value=255,
-            train_crop_size=32,
-            eval_long_side=32,
-            patch_size=16,
+            train_crop_size=32, eval_long_side=32, patch_size=16
         ),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
         eval_canvas=(32, 32),
     )
     bundle = xylax.load(
@@ -198,35 +196,37 @@ def test_v2_recorded_segmentation_pipeline_contract_end_to_end(mode: str) -> Non
         batches = list(it)
     assert len(batches) == 2
     assert batches[0]["image"].shape == (2, 3, 32, 32)
-    assert batches[0]["targets"]["target_index_map"].shape == (2, 32, 32)
-    assert batches[0]["targets"]["target_index_map"].dtype == np.int16
-    assert batches[0]["targets"]["masks"].shape == (2, 3, 32, 32)
-    assert batches[0]["targets"]["masks"].dtype == np.bool_
+    assert batches[0]["semantic"]["target_index_map"].shape == (2, 32, 32)
+    assert batches[0]["semantic"]["target_index_map"].dtype == np.int16
+    assert batches[0]["semantic"]["masks"].shape == (2, 3, 32, 32)
+    assert batches[0]["semantic"]["masks"].dtype == np.bool_
     assert "camera_id" in batches[0]["metadata"]
     assert "camera_name" not in batches[0]["metadata"]
     # Sentinel row must have -1 index map and all-False expanded masks.
     np.testing.assert_array_equal(
         np.asarray(batches[-1]["padding_mask"]), [True, False]
     )
-    assert np.all(np.asarray(batches[-1]["targets"]["target_index_map"][1]) == -1)
-    assert not np.any(np.asarray(batches[-1]["targets"]["masks"][1]))
+    assert np.all(np.asarray(batches[-1]["semantic"]["target_index_map"][1]) == -1)
+    assert not np.any(np.asarray(batches[-1]["semantic"]["masks"][1]))
 
 
 @pytest.mark.parametrize("mode", ["eval", "train"])
 def test_v2_panoptic_pipeline_contract_end_to_end(mode: str) -> None:
     source = _make_v2_panoptic_source(num_examples=3)
-    spec = VisionPanopticSpec(
-        geometry=PanopticGeometryConfig(
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(
             train_crop_size=32,
             train_resize_range=None,
             train_scale_range=(0.5, 2.0),
             eval_long_side=32,
             patch_size=16,
         ),
-        class_values=(1, 3, 11),
-        thing_class_values=(11,),
-        void_value=0,
-        max_segments=6,
+        panoptic=PanopticTargetConfig(
+            class_values=(1, 3, 11),
+            thing_class_values=(11,),
+            void_value=0,
+            max_segments=6,
+        ),
         eval_canvas=(32, 32),
         photometric=PhotometricDistortionConfig(),
     )
@@ -248,12 +248,12 @@ def test_v2_panoptic_pipeline_contract_end_to_end(mode: str) -> None:
         batches = list(it)
     assert len(batches) == 2
     assert batches[0]["image"].shape == (2, 3, 32, 32)
-    assert batches[0]["panoptic_mask"].shape == (2, 32, 32)
-    assert batches[0]["segments"]["segment_ids"].shape == (2, 6)
-    assert batches[0]["targets"]["target_index_map"].shape == (2, 32, 32)
-    assert batches[0]["targets"]["masks"].shape == (2, 6, 32, 32)
+    assert batches[0]["panoptic"]["mask"].shape == (2, 32, 32)
+    assert batches[0]["panoptic"]["segments"]["segment_ids"].shape == (2, 6)
+    assert batches[0]["panoptic"]["target_index_map"].shape == (2, 32, 32)
+    assert batches[0]["panoptic"]["masks"].shape == (2, 6, 32, 32)
     np.testing.assert_array_equal(
         np.asarray(batches[-1]["padding_mask"]), [True, False]
     )
-    assert np.all(np.asarray(batches[-1]["targets"]["target_index_map"][1]) == -1)
-    assert not np.any(np.asarray(batches[-1]["targets"]["masks"][1]))
+    assert np.all(np.asarray(batches[-1]["panoptic"]["target_index_map"][1]) == -1)
+    assert not np.any(np.asarray(batches[-1]["panoptic"]["masks"][1]))

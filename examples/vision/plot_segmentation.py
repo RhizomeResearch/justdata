@@ -31,11 +31,7 @@ import xylax
 from xylax.core import LoaderOptions
 from xylax.sources import from_records, wrap
 import xylax.vision  # noqa: F401 - registers vision presets
-from xylax.vision import (
-    PanopticGeometryConfig,
-    VisionPanopticSpec,
-    VisionSegmentationSpec,
-)
+from xylax.vision import PanopticTargetConfig, SemanticTargetConfig, VisionDenseSpec
 
 REPO = Path(__file__).resolve().parents[2]
 INPUTS = REPO / "docs/assets/inputs"
@@ -84,38 +80,25 @@ def draw_batch(source: Any, spec: Any, batch_size: int, seed: int) -> dict[str, 
     return jax.tree.map(np.asarray, batch)
 
 
-def semantic_spec(preset: str) -> VisionSegmentationSpec:
-    base = VisionSegmentationSpec.from_preset(preset)
-    assert base.geometry is not None
-    return base.replace(
-        geometry=base.geometry.replace(
-            class_values=tuple(CLASSES), ignore_value=IGNORE
+def semantic_spec(preset: str) -> VisionDenseSpec:
+    return VisionDenseSpec.from_preset(preset).replace(
+        semantic=SemanticTargetConfig(
+            class_values=tuple(CLASSES), ignore_value=IGNORE, emit_targets=False
         ),
-        emit_semantic_targets=False,
         **DISPLAY,
     )
 
 
-def panoptic_spec(preset: str, num_segments: int) -> VisionPanopticSpec:
-    base = VisionSegmentationSpec.from_preset(preset)
-    geometry = base.geometry
-    assert geometry is not None
-    return VisionPanopticSpec(
-        geometry=PanopticGeometryConfig(
-            train_crop_size=geometry.train_crop_size,
-            train_resize_range=geometry.train_resize_range,
-            train_scale_range=geometry.train_scale_range,
-            horizontal_flip_probability=geometry.horizontal_flip_probability,
-            eval_long_side=geometry.eval_long_side,
-            patch_size=geometry.patch_size,
+def panoptic_spec(preset: str, num_segments: int) -> VisionDenseSpec:
+    return VisionDenseSpec.from_preset(preset).replace(
+        panoptic=PanopticTargetConfig(
+            # Category IDs are class + 1 so that 0 stays the void label.
+            class_values=tuple(c + 1 for c in CLASSES),
+            thing_class_values=(BOLLARD + 1,),
+            void_value=0,
+            max_segments=num_segments,
+            emit_targets=False,
         ),
-        # Category IDs are class + 1 so that 0 stays the void label.
-        class_values=tuple(c + 1 for c in CLASSES),
-        thing_class_values=(BOLLARD + 1,),
-        void_value=0,
-        max_segments=num_segments,
-        photometric=base.photometric,
-        emit_panoptic_targets=False,
         **DISPLAY,
     )
 
@@ -200,7 +183,7 @@ def plot(image_path: Path, output: Path, samples: int, seed: int) -> None:
                     overlay(img, semantic_rgb(mask), valid)
                     for img, mask, valid in zip(
                         batch["image"],
-                        batch["mask"],
+                        batch["semantic"]["mask"],
                         batch["source_valid_mask"],
                         strict=True,
                     )
@@ -216,11 +199,13 @@ def plot(image_path: Path, output: Path, samples: int, seed: int) -> None:
     )
     panoptic_views = []
     for index in range(samples):
-        segments = {key: value[index] for key, value in batch["segments"].items()}
+        segments = {
+            key: value[index] for key, value in batch["panoptic"]["segments"].items()
+        }
         panoptic_views.append(
             overlay(
                 batch["image"][index],
-                panoptic_rgb(batch["panoptic_mask"][index], segments),
+                panoptic_rgb(batch["panoptic"]["mask"][index], segments),
                 batch["source_valid_mask"][index],
             )
         )

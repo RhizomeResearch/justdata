@@ -12,8 +12,9 @@ from xylax.vision.specs import (
     RandAugmentConfig,
     TrivialAugmentConfig,
     VisionClassificationSpec,
+    VisionDenseSpec,
     VisionDINOv2Spec,
-    VisionSegmentationSpec,
+    VisionPairedSegmentationSpec,
 )
 
 _CIFAR10_NORM = ((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010))
@@ -257,14 +258,7 @@ def _register_vision_presets() -> None:
 
     PRESET_REGISTRY.register(
         "kitti_road",
-        VisionSegmentationSpec(
-            recorded_geometry=False,
-            geometry=None,
-            eval_canvas=None,
-            photometric=None,
-            color_jitter=None,
-            emit_semantic_targets=False,
-            keep_original_mask=False,
+        VisionPairedSegmentationSpec(
             image_size=224,
             crop_type="random_resized",
             augment_type="rand_augment",
@@ -273,12 +267,15 @@ def _register_vision_presets() -> None:
             mask_fill_value=255,
             patch_align=False,
             patch_size=16,
+            eval_canvas=None,
             normalize_image=True,
             normalization_params=IMAGENET_NORM,
             permute_image=True,
         ),
     )
 
+    # Dataset-agnostic recipes; specialize with
+    # ``.replace(semantic=SemanticTargetConfig(class_values=...))``.
     for seg_name, scale_range, use_photometric in (
         ("segmentation_a3", (0.8, 1.25), False),
         ("segmentation_a2", (0.5, 2.0), True),
@@ -286,11 +283,8 @@ def _register_vision_presets() -> None:
     ):
         PRESET_REGISTRY.register(
             seg_name,
-            VisionSegmentationSpec(
-                recorded_geometry=True,
+            VisionDenseSpec(
                 geometry=DenseGeometryConfig(
-                    class_values=(),
-                    ignore_value=255,
                     train_crop_size=512,
                     train_resize_range=None,
                     train_scale_range=scale_range,
@@ -303,6 +297,8 @@ def _register_vision_presets() -> None:
                     image_pad_value=(0.0, 0.0, 0.0),
                     image_antialias=True,
                 ),
+                semantic=None,
+                panoptic=None,
                 eval_canvas=None,
                 photometric=(
                     PhotometricDistortionConfig(
@@ -316,8 +312,7 @@ def _register_vision_presets() -> None:
                     else None
                 ),
                 color_jitter=None,
-                emit_semantic_targets=True,
-                keep_original_mask=False,
+                keep_original_annotations=False,
                 normalize_image=True,
                 normalization_params=IMAGENET_NORM,
                 permute_image=True,

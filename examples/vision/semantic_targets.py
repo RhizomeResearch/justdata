@@ -12,7 +12,7 @@ import xylax
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision  # noqa: F401
 from xylax.vision.host.geometry import DenseGeometryConfig
-from xylax.vision.specs import VisionSegmentationSpec
+from xylax.vision.specs import SemanticTargetConfig, VisionDenseSpec
 
 
 class _SyntheticSemanticSource:
@@ -51,16 +51,10 @@ class _SyntheticSemanticSource:
 
 def main() -> None:
     source = _SyntheticSemanticSource()
-    spec = VisionSegmentationSpec(
-        recorded_geometry=True,
-        geometry=DenseGeometryConfig(
-            class_values=(0, 1, 2),
-            ignore_value=255,
-            eval_long_side=8,
-            patch_size=4,
-        ),
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(eval_long_side=8, patch_size=4),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
         normalize_image=False,
-        emit_semantic_targets=True,
     )
     bundle = xylax.load(
         source,
@@ -79,13 +73,13 @@ def main() -> None:
     record_idx = int(np.asarray(batch["global_record_index"])[0])
     example_id = source.get_record_metadata(record_idx)["example_id"]
     print("sample:", example_id)
-    print("class IDs:", np.asarray(batch["targets"]["class_ids"])[0])
-    print("present slots:", np.asarray(batch["targets"]["target_valid_mask"])[0])
-    print("target_index_map shape:", tuple(batch["targets"]["target_index_map"].shape))
-    print("expanded masks shape:", tuple(batch["targets"]["masks"].shape))
+    print("class IDs:", np.asarray(batch["semantic"]["class_ids"])[0])
+    print("present slots:", np.asarray(batch["semantic"]["target_valid_mask"])[0])
+    print("target_index_map shape:", tuple(batch["semantic"]["target_index_map"].shape))
+    print("expanded masks shape:", tuple(batch["semantic"]["masks"].shape))
     print(
         "valid pixels:",
-        int(np.sum(np.asarray(batch["targets"]["pixel_valid_mask"], dtype=np.int32))),
+        int(np.sum(np.asarray(batch["semantic"]["pixel_valid_mask"], dtype=np.int32))),
     )
 
 

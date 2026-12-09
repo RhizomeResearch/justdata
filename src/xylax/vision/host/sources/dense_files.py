@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 from pathlib import Path
 from typing import Any, get_args
@@ -82,6 +83,23 @@ def from_kitti_road(root: str | Path) -> TabularRecordSource:
     )
 
 
+def _panoptic_pairs(
+    data: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    images = {image["id"]: image for image in data["images"]}
+    if len(images) != len(data["images"]):
+        raise ValueError("duplicate COCO image ID")
+    for annotation in data["annotations"]:
+        image_id = annotation["image_id"]
+        if image_id not in images:
+            raise ValueError(
+                f"unknown or duplicate COCO annotation image ID {image_id}"
+            )
+        yield images.pop(image_id), annotation
+    if not data["annotations"] or images:
+        raise ValueError("COCO images and panoptic annotations must match one-to-one")
+
+
 def from_coco_panoptic(root: str | Path, *, split: str) -> TabularRecordSource:
     """Join COCO 2017 images and panoptic annotations by image ID, once on host."""
     if split not in ("train2017", "val2017"):
@@ -90,28 +108,17 @@ def from_coco_panoptic(root: str | Path, *, split: str) -> TabularRecordSource:
     prefix = f"panoptic_{split}"
     with (root / "annotations" / f"{prefix}.json").open(encoding="utf-8") as handle:
         data = json.load(handle)
-    images = {image["id"]: image["file_name"] for image in data["images"]}
-    if len(images) != len(data["images"]):
-        raise ValueError("duplicate COCO image ID")
-    rows: list[dict[str, Any]] = []
-    for annotation in data["annotations"]:
-        image_id = annotation["image_id"]
-        if image_id not in images:
-            raise ValueError(
-                f"unknown or duplicate COCO annotation image ID {image_id}"
-            )
-        rows.append(
-            {
-                "image": str(Path(split) / images.pop(image_id)),
-                "panoptic_mask": str(
-                    Path("annotations") / prefix / annotation["file_name"]
-                ),
-                "segments": annotation["segments_info"],
-                "image_id": image_id,
-            }
-        )
-    if not rows or images:
-        raise ValueError("COCO images and panoptic annotations must match one-to-one")
+    rows = [
+        {
+            "image": str(Path(split) / image["file_name"]),
+            "panoptic_mask": str(
+                Path("annotations") / prefix / annotation["file_name"]
+            ),
+            "segments": annotation["segments_info"],
+            "image_id": image["id"],
+        }
+        for image, annotation in _panoptic_pairs(data)
+    ]
     return from_records(
         rows,
         base_dir=root,

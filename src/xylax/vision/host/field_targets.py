@@ -16,6 +16,7 @@ from xylax.vision.host._targets import (
     _required_field,
     _TargetFamilyConfig,
 )
+from xylax.vision.host.decode import decode_mask_payload
 from xylax.vision.host.geometry import FamilySchema, MapInterpolation
 
 if TYPE_CHECKING:
@@ -42,6 +43,52 @@ def _map_schema(height: int, width: int, *channels: int) -> FamilySchema:
         "map": ArraySpec((None, height, width, *channels), "float32"),
         "valid_mask": ArraySpec((None, height, width), "bool"),
     }
+
+
+@dataclass(frozen=True)
+class UncertaintyTargetConfig(_TargetFamilyConfig):
+    """Replay discrete annotation uncertainty without suppressing semantic supervision."""
+
+    name: ClassVar[str] = "uncertainty"
+    input_keys: ClassVar[tuple[str, ...]] = ("uncertainty_mask",)
+    required_input_keys: ClassVar[tuple[str, ...]] = ()
+    prepare_fields: ClassVar[tuple[str, ...]] = ("levels",)
+
+    levels: tuple[int, ...]
+
+    def validate(self) -> Self:
+        levels = tuple(self.levels)
+        if not levels or any(type(v) is not int or not 0 <= v <= 255 for v in levels):
+            raise ValueError("uncertainty levels must be uint8 values")
+        object.__setattr__(self, "levels", levels)
+        return self
+
+    def prepare(
+        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
+    ) -> dict[str, Any]:
+        if sample.get("uncertainty_mask") is None:
+            return {}
+        mask = decode_mask_payload(sample["uncertainty_mask"], dtype="uint8")
+        allowed = np.zeros(256, dtype=bool)
+        allowed[list(self.levels)] = True
+        if mask.shape != image_hw or not allowed[mask].all():
+            raise ValueError("uncertainty mask has incorrect dimensions or levels")
+        return {"uncertainty_mask": mask}
+
+    def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
+        mask = inputs.get("uncertainty_mask")
+        values = (
+            np.zeros(view.source_valid_mask.shape, dtype=np.uint8)
+            if mask is None
+            else view.categorical(mask, 0)
+        )
+        return {"map": values, "available": np.bool_(mask is not None)}
+
+    def schema(self, height: int, width: int) -> FamilySchema:
+        return {
+            "map": ArraySpec((None, height, width), "uint8"),
+            "available": ArraySpec((None,), "bool"),
+        }
 
 
 @dataclass(frozen=True)
@@ -189,4 +236,5 @@ __all__ = [
     "CameraTargetConfig",
     "DepthTargetConfig",
     "FlowTargetConfig",
+    "UncertaintyTargetConfig",
 ]

@@ -80,7 +80,7 @@ ______________________________________________________________________
 
 ## Built-in preset catalog
 
-There are **35 vision and 34 acoustic presets**, plus two vision aliases. Dataset names identify sources; a preset names
+There are **40 vision and 34 acoustic presets**, plus two vision aliases. Dataset names identify sources; a preset names
 the transform and target contract. `imagenette`, `stanford_dogs`, and `zenodo` are no longer preset aliases. Use
 `transfer_224` for supervised transfer or `imagenet` to keep the strong augmentation previously selected by these
 aliases. The `zenodo:` loader and dataset descriptions are unchanged.
@@ -123,7 +123,7 @@ convention is described in [vision.md](vision.md#6-cifar-imagenet-dinov2-and-wil
 ### Dense vision
 
 These are xylax geometry baselines with official **annotation** conventions. Use `VisionDenseSpec.from_preset(...)`. The
-four local builders in `xylax.vision.datasets` read extracted releases and return ordinary sources for `xylax.load`.
+local builders in `xylax.vision.datasets` read extracted releases and return ordinary sources for `xylax.load`.
 
 | Preset                                                  | Source and supervision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -137,6 +137,16 @@ four local builders in `xylax.vision.datasets` read extracted releases and retur
 
 Semantic presets emit `semantic.target_index_map` (`-1` for invalid pixels) without expanding a full mask per class.
 `semantic.class_ids` maps slots back to the configured IDs.
+
+| Preset                            | Dataset-specific defaults                                                                                                                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `real_iad_anomaly`                | Fit the entire view into 1024 px with a paired horizontal flip during training; nonzero lossless defect mask pixels are foreground.                                                                       |
+| `polypgen_semantic`               | Fit the entire frame into 512 px with a paired flip; threshold JPEG masks before geometry.                                                                                                                |
+| `acdc_semantic`, `muses_semantic` | 768 px training crops with scale jitter and horizontal flips; full-frame evaluation at up to 1920 px, padded to 1088×1920. Train IDs and uncertainty maps are independent targets.                        |
+| `muses_panoptic`                  | Same geometry; intact 24-bit segment IDs and visible segment tables. Set `panoptic.emit_targets=True` for per-target training masks. The 64-row table covers the released train/val JSONs (maxima 53/38). |
+
+See the [source layouts, evaluation protocol and examples](datasets.md#local-benchmark-releases). Wild-Time FMoW reuses
+`wilds:fmow` preprocessing with its own [temporal source](datasets.md#wild-time-fmow).
 
 ### Acoustic presets
 

@@ -109,7 +109,8 @@ flowchart TD
     - `./vision/host/corruptions/EGM.md`: 19 pure-CPU Mini-C, standard, and continuous-strength photometric corruptions
       and stack composition.
     - `./vision/host/sources/EGM.md`: Picklable Zenodo (`zenodo:`), WILDS (`wilds:`), and SHIFT (`shift:`) catalog
-      `RecordSource` adapters.
+      `RecordSource` adapters, plus local builders for dense image releases, Real-IAD, PolypGen, ACDC, RGB MUSES, and
+      Wild-Time FMoW.
   - `./vision/device/EGM.md`: Pure-JAX normalization, photometric distortion, color jitter, solarize/blur, random
     erasing, zero-collective Mixup/CutMix, late target index expansion, and logit upsampling ops.
 - `./acoustic/EGM.md`: Acoustic modality root (`AudioSample` schema, `AudioPreset` specs, 34 built-in presets, dataset

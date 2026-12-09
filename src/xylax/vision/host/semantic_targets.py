@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from os import PathLike
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 
 import numpy as np
 
-from xylax.core.specs import _require_bool
+from xylax.core.specs import _require_bool, _require_int
 from xylax.vision.annotations import cityscapes_train_ids, kitti_road_labels
 from xylax.vision.host._targets import (
     _MAX_INT16_TARGETS,
@@ -21,6 +22,7 @@ from xylax.vision.host.decode import (
     _normalize_mask_dtype,
     decode_mask_payload,
     decode_rgb_payload,
+    validate_image_file,
 )
 from xylax.vision.host.geometry import _CATEGORICAL_DTYPES, FamilySchema
 
@@ -267,6 +269,7 @@ class SemanticTargetConfig(_TargetFamilyConfig):
         "ignore_value",
         "mask_dtype",
         "encoding",
+        "foreground_threshold",
     )
 
     class_values: tuple[int, ...]
@@ -274,11 +277,32 @@ class SemanticTargetConfig(_TargetFamilyConfig):
     expand_masks: bool = True
     mask_dtype: PngMaskDecodeMode = "auto"
     encoding: SemanticMaskEncoding = "class_ids"
+    foreground_threshold: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        if self.foreground_threshold is None:
+            del data["foreground_threshold"]
+        return data
 
     def validate(self) -> Self:
         values = _class_contract(tuple(self.class_values), self.ignore_value)
         if self.encoding not in get_args(SemanticMaskEncoding):
             raise ValueError(f"Unknown semantic mask encoding: {self.encoding!r}")
+        if self.foreground_threshold is not None:
+            _require_int(
+                "foreground_threshold",
+                self.foreground_threshold,
+                minimum=1,
+                maximum=255,
+            )
+            if self.encoding != "class_ids" or not {0, 1} <= {
+                *values,
+                self.ignore_value,
+            }:
+                raise ValueError(
+                    "thresholded masks require class_ids with 0 and 1 as class or ignore values"
+                )
         _require_bool("expand_masks", self.expand_masks)
         object.__setattr__(self, "class_values", values)
         # Stored as the mode string so np.uint8 / np.uint16 hash like "uint8" /
@@ -296,21 +320,49 @@ class SemanticTargetConfig(_TargetFamilyConfig):
             return None
         return ("target_index_map", len(self.class_values))
 
-    def prepare(
-        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
-    ) -> dict[str, Any]:
+    def decode_mask(
+        self, sample: Mapping[str, Any], *, image_hw: tuple[int, int] | None = None
+    ) -> np.ndarray | None:
+        """Decode native ground truth without geometry; only known negatives get a zero mask."""
         if sample.get("mask") is None:
-            return {}
-        if self.encoding == "kitti_road_rgb":
+            known_background = (sample.get("metadata") or {}).get(
+                "known_background", False
+            )
+            if (
+                self.foreground_threshold is None
+                or not isinstance(known_background, (bool, np.bool_))
+                or not known_background
+            ):
+                return None
+            if image_hw is None:
+                image = sample.get("image")
+                if image is None:
+                    image = sample["path"]
+                if isinstance(image, (str, PathLike)):
+                    width, height = validate_image_file(image)
+                    image_hw = height, width
+                else:
+                    image_hw = decode_rgb_payload(image).shape[:2]
+            return np.zeros(image_hw, dtype=np.uint8)
+        if self.foreground_threshold is not None:
+            gray = decode_rgb_payload(sample["mask"], source="binary mask")[..., 0]
+            mask = (gray >= self.foreground_threshold).astype(np.uint8)
+        elif self.encoding == "kitti_road_rgb":
             mask = kitti_road_labels(decode_rgb_payload(sample["mask"]))
         else:
             mask = decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
             if self.encoding == "cityscapes_label_ids":
                 mask = cityscapes_train_ids(mask)
-        if mask.shape != image_hw:
+        if image_hw is not None and mask.shape != image_hw:
             raise ValueError(f"image/mask size mismatch: {image_hw} vs {mask.shape}")
         _assert_declared_labels(mask, self.class_values, self.ignore_value)
-        return {"mask": mask}
+        return mask
+
+    def prepare(
+        self, sample: Mapping[str, Any], image_hw: tuple[int, int]
+    ) -> dict[str, Any]:
+        mask = self.decode_mask(sample, image_hw=image_hw)
+        return {} if mask is None else {"mask": mask}
 
     def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
         if "mask" not in inputs:

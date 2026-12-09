@@ -65,6 +65,8 @@ sh tests/doctor/test_package_support.sh                                     # wh
 - **Regenerating acoustic oracles:** To keep the default test environment torch-free while generating fixtures, use
   `UV_PROJECT_ENVIRONMENT=artifact-staging/preset-oracles uv sync --locked --extra golden --no-install-project --no-default-groups`,
   then run the fixture generator with `artifact-staging/preset-oracles/bin/python`.
+- **MUSES release layout:** Use the `gt_panoptic_trainval.zip` JSON IDs (the `meta.json` scene key without
+  `_frame_camera`) and `*_gt_labelTrainIds.png` in the semantic ZIP. Both differ from examples in the upstream README.
 - **Test speed:** `tests/conftest.py` appends `--xla_backend_optimization_level=0` to `XLA_FLAGS` and sets a session
   `JAX_COMPILATION_CACHE_DIR`; subprocess tests setting `XLA_FLAGS` must append to the inherited value. Run device
   stages under `jax.jit` in tests and avoid needless `num_workers > 0` (~5 s JAX import per Grain worker spawn). Gate

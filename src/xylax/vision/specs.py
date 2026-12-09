@@ -34,6 +34,7 @@ from xylax.vision.host.field_targets import (
     CameraTargetConfig,
     DepthTargetConfig,
     FlowTargetConfig,
+    UncertaintyTargetConfig,
 )
 from xylax.vision.host.geometry import (
     _VALID_INTERPOLATIONS,
@@ -106,6 +107,7 @@ _DENSE_TARGET_FAMILIES = (
     DepthTargetConfig,
     FlowTargetConfig,
     CameraTargetConfig,
+    UncertaintyTargetConfig,
 )
 
 
@@ -1607,7 +1609,7 @@ class VisionDenseSpec(_VisionSpecMixin):
 
     One ``DenseGeometryConfig`` view replays the image and every configured target
     family (``semantic``, ``panoptic``, ``instances``, ``depth``, ``flow``,
-    ``camera``; a mapping is coerced to its config), each writing one batch key
+    ``camera``, ``uncertainty``; a mapping is coerced to its config), each writing one batch key
     named after it; a spec without families yields image and geometry only.
     Families travel as compact host leaves, and the device stage expands the
     index map of each family that requests masks (semantic ``expand_masks``,
@@ -1636,6 +1638,15 @@ class VisionDenseSpec(_VisionSpecMixin):
         tuple[float, float, float], tuple[float, float, float]
     ] = IMAGENET_NORM
     permute_image: bool = True
+
+    uncertainty: UncertaintyTargetConfig | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        if self.uncertainty is None:
+            # Existing dense contracts do not include an uncertainty target.
+            del data["uncertainty"]
+        return data
 
     def validate(self) -> Self:
         geometry = _coerce_nested_config(
@@ -1999,6 +2010,7 @@ __all__ = [
     "PhotometricDistortionConfig",
     "RandAugmentConfig",
     "SemanticTargetConfig",
+    "UncertaintyTargetConfig",
     "TrivialAugmentConfig",
     "VisionClassificationSpec",
     "VisionDINOv2Spec",

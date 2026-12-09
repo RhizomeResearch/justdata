@@ -193,6 +193,11 @@ V2_EXPECTED_ALIASES = {
 
 # Frozen `preset_hash()` values: any change here is a preset contract change.
 PINNED_PRESET_HASHES = {
+    "acdc_semantic": "dcec991fc106af0cbd0f505130c75718d5aa4008f14bae1711dbbbeb4e889e90",
+    "muses_semantic": "8e3c78f2b144b547bc9388a57af1fc541b65cc32dc5ab0119140be40188dcb13",
+    "muses_panoptic": "708cc609af053f879a95c870322adf4b317ba6b728f3e15433c62cb767556d8c",
+    "polypgen_semantic": "bcd54ba81d0d0028e9b3125bc2b095c6990b48f71d7915593d32f33d95043fe6",
+    "real_iad_anomaly": "0db30ef0629de97cbf123aafb31eaf2465d8e80ae5b2c6f503846c90bf59c641",
     "_default": "90e551f20d642b7b5beb011c5b1823367d2d42c9c0735a7312670764557705fb",
     "ade20k_semantic": "2eabc0ac332d317a3468333a3308fc80f3c98a237a897a0a77644d8c13f7eb84",
     "cifar": "e02d93c166416aef23189ced1d670b7d2efb9edfb4b72882b32b05e1ac2071c4",

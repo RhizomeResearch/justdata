@@ -113,6 +113,14 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
 - Semantic encoding runs once during family preparation, before nearest-neighbor geometry replay or a host-preprocessed
   cache. COCO segment rows are converted to columns at the same boundary.
 
+- `SemanticTargetConfig.decode_mask` also decodes original-resolution ground truth for evaluation. An optional
+  `foreground_threshold` binarizes achromatic masks before geometry. Only explicit `metadata.known_background` permits
+  synthesizing a supervised zero map for a missing binary mask.
+
+- `[field_targets.py:UncertaintyTargetConfig]` preserves discrete uint8 levels independently of semantic supervision
+  (`uncertainty.map`, `uncertainty.available`). `[geometry.py:restore_dense_ids]` shares the full-frame evaluation
+  inverse with `restore_dense_scores` but nearest-resamples integer IDs without floating-point conversion.
+
 - **Strict Import Firewall**: No module under `src/xylax/vision/host/` may import `jax`, `jaxlib`, `scipy`,
   `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. The package facades (PEP 562) and `geometry`
   and the target-family modules, which `../specs.py` imports eagerly, keep Pillow/OpenCV lazy.
@@ -253,7 +261,7 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
 - Auto-augment & transforms:
   `uv run pytest tests/test_vision_host_auto_augment.py tests/test_transforms.py tests/test_gaussian_filter.py`
 - Dense/panoptic geometry, targets, and replay:
-  `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py`
+  `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py tests/test_domain_shift_datasets.py`
 - Instance, depth, flow, and camera families and the frozen semantic/panoptic oracle:
   `uv run pytest tests/test_dense_families.py tests/test_dense_numerical_parity.py`
 - Compositing and import firewall: `uv run pytest tests/test_compositing.py tests/test_import_firewall.py`

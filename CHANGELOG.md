@@ -3,13 +3,16 @@
 ## 2.0.0 — Unreleased
 
 First release of `xylax`: a **Google Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and
-acoustic pipelines, with zero `tensorflow`, `torch`, or `torchcodec` in runtime dependencies. It includes 69 built-in
-presets (35 vision and 34 acoustic, plus 2 vision aliases), recorded-geometry dense pipelines that compose semantic,
+acoustic pipelines, with zero `tensorflow`, `torch`, or `torchcodec` in runtime dependencies. It includes 74 built-in
+presets (40 vision and 34 acoustic, plus 2 vision aliases), recorded-geometry dense pipelines that compose semantic,
 panoptic, instance, depth, flow, and camera targets, a SHIFT driving-dataset source, vision and audio corruptions, DCASE
 2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay, and 30 golden tests.
 
 ### Added
 
+- Local readers and [runnable examples](examples/vision/benchmark_datasets.py) for Real-IAD, PolypGen, adverse-driving
+  ACDC, RGB MUSES and Wild-Time FMoW. Dense views preserve binary masks, panoptic IDs and independent uncertainty
+  annotations. Wild-Time reproduces the benchmark's annual splits over WILDS imagery.
 - **Public loading API (`PipelineBundle`, `LoaderOptions`, `TopologySpec`):** `xylax.load`, `xylax.load_inventory`, and
   `xylax.load_replay_epoch` take `(source, spec, *, split=None, loader_options, ...)` and return an immutable
   `PipelineBundle` holding zero OS resources. Consume it through context-managed `bundle.iter_host()`,

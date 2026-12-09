@@ -36,6 +36,7 @@ Recipe catalogs with `--list` and `--dataset NAME`; see [docs/datasets.md](../do
 | [`vision/imagenet_class_folder.py`](vision/imagenet_class_folder.py)             | An ImageNet-style class-folder tree                                                                         | local          |
 | [`vision/imagenet16_zenodo.py`](vision/imagenet16_zenodo.py)                     | ImageNet-16 from Zenodo, plotted with class names                                                           | network        |
 | [`vision/wilds_fmow.py`](vision/wilds_fmow.py)                                   | WILDS FMoW with an auto-gated cache (`[wilds]` extra)                                                       | network        |
+| [`vision/benchmark_datasets.py`](vision/benchmark_datasets.py)                   | Real-IAD, PolypGen, ACDC, RGB MUSES and Wild-Time FMoW from extracted releases                              | local          |
 | [`acoustic/hf_audio_dataset.py`](acoustic/hf_audio_dataset.py)                   | A Hub audio dataset through an `hf:` URI                                                                    | network        |
 | [`acoustic/esc50_and_speech_commands.py`](acoustic/esc50_and_speech_commands.py) | ESC-50 from its CSV, Speech Commands from the Hub                                                           | local, network |
 | [`acoustic/dcase2025_efficientat.py`](acoustic/dcase2025_efficientat.py)         | DCASE 2025 Task 1 with the EfficientAT 1 s preset                                                           | local          |

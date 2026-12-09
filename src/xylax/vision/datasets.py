@@ -18,18 +18,42 @@ from xylax.sources.uris import register_builtin_uri_loaders
 from xylax.vision.host.sources._catalog import ShiftView
 
 if TYPE_CHECKING:
+    from xylax.vision.host.sources.adverse_driving import from_acdc, from_muses
     from xylax.vision.host.sources.dense_files import (
         from_ade20k,
         from_cityscapes,
         from_coco_panoptic,
         from_kitti_road,
     )
+    from xylax.vision.host.sources.inspection import from_polypgen, from_real_iad
+    from xylax.vision.host.sources.wild_time import from_wild_time_fmow
 
-__all__ = ["from_ade20k", "from_cityscapes", "from_coco_panoptic", "from_kitti_road"]
+_BUILDERS = {
+    "host.sources.dense_files": (
+        "from_ade20k",
+        "from_cityscapes",
+        "from_coco_panoptic",
+        "from_kitti_road",
+    ),
+    "host.sources.adverse_driving": ("from_acdc", "from_muses"),
+    "host.sources.inspection": ("from_polypgen", "from_real_iad"),
+    "host.sources.wild_time": ("from_wild_time_fmow",),
+}
+__all__ = [
+    "from_acdc",
+    "from_ade20k",
+    "from_cityscapes",
+    "from_coco_panoptic",
+    "from_kitti_road",
+    "from_muses",
+    "from_polypgen",
+    "from_real_iad",
+    "from_wild_time_fmow",
+]
 __getattr__, __dir__ = bind_lazy_exports(
     "xylax.vision",
     globals(),
-    submodule_exports={"host.sources.dense_files": tuple(__all__)},
+    submodule_exports=_BUILDERS,
 )
 
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
@@ -42,6 +66,11 @@ _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cityscapes", "vision", "segmentation", "cityscapes_semantic"),
     DatasetInfo("ade20k", "vision", "segmentation", "ade20k_semantic"),
     DatasetInfo("coco_panoptic", "vision", "panoptic", "coco_panoptic_lsj"),
+    DatasetInfo("acdc", "vision", "segmentation", "acdc_semantic"),
+    DatasetInfo("muses", "vision", "segmentation", "muses_semantic"),
+    DatasetInfo("polypgen", "vision", "segmentation", "polypgen_semantic"),
+    DatasetInfo("real_iad", "vision", "segmentation", "real_iad_anomaly"),
+    DatasetInfo("wild_time_fmow", "vision", "classification", "wilds:fmow"),
     DatasetInfo("wilds:camelyon17", "vision", "classification", "wilds:camelyon17"),
     DatasetInfo("wilds:fmow", "vision", "classification", "wilds:fmow"),
     DatasetInfo("wilds:iwildcam", "vision", "classification", "wilds:iwildcam"),

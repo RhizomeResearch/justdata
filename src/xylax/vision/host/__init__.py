@@ -82,6 +82,7 @@ if TYPE_CHECKING:
         CameraTargetConfig as CameraTargetConfig,
         DepthTargetConfig as DepthTargetConfig,
         FlowTargetConfig as FlowTargetConfig,
+        UncertaintyTargetConfig as UncertaintyTargetConfig,
     )
     from xylax.vision.host.filters import (
         correlate_hwc as correlate_hwc,
@@ -108,6 +109,7 @@ if TYPE_CHECKING:
         resolve_eval_canvas as resolve_eval_canvas,
         restore_boxes as restore_boxes,
         restore_boxes_3d as restore_boxes_3d,
+        restore_dense_ids as restore_dense_ids,
         restore_dense_predictions as restore_dense_predictions,
         restore_dense_scores as restore_dense_scores,
         restore_flow as restore_flow,
@@ -258,6 +260,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "restore_boxes",
         "restore_boxes_3d",
         "restore_dense_predictions",
+        "restore_dense_ids",
         "restore_dense_scores",
         "restore_flow",
         "restore_intrinsics",
@@ -276,6 +279,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "CameraTargetConfig",
         "DepthTargetConfig",
         "FlowTargetConfig",
+        "UncertaintyTargetConfig",
     ),
     "panoptic_targets": (
         "PanopticTargetConfig",

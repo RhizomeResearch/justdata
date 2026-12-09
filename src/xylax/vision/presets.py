@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from xylax.core.registry import PRESET_REGISTRY
+from xylax.vision.annotations import CITYSCAPES_LABEL_IDS
 from xylax.vision.host.sources._catalog import (
     SHIFT_INSTANCE_CLASS_VALUES,
     SHIFT_SEMANTIC_CLASS_VALUES,
@@ -20,6 +21,7 @@ from xylax.vision.specs import (
     RandAugmentConfig,
     SemanticTargetConfig,
     TrivialAugmentConfig,
+    UncertaintyTargetConfig,
     VisionClassificationSpec,
     VisionDenseSpec,
     VisionDINOv2Spec,
@@ -275,6 +277,51 @@ def _register_dense() -> None:
         train_resize_range=(512, 2048),
         eval_long_side=2048,
         eval_canvas=(1024, 2048),
+    )
+    for name, size, threshold in (
+        ("real_iad_anomaly", 1024, 1),
+        ("polypgen_semantic", 512, 128),
+    ):
+        register(
+            name,
+            VisionDenseSpec(
+                geometry=DenseGeometryConfig(
+                    train_crop_size=size,
+                    train_resize_range=None,
+                    train_scale_range=(1.0, 1.0),
+                    eval_long_side=size,
+                    eval_upscale=True,
+                ),
+                semantic=SemanticTargetConfig(
+                    class_values=(0, 1),
+                    foreground_threshold=threshold,
+                    expand_masks=False,
+                ),
+            ),
+        )
+    driving = VisionDenseSpec(
+        geometry=city.replace(
+            train_crop_size=768, eval_long_side=1920, eval_canvas=(1088, 1920)
+        ),
+        semantic=SemanticTargetConfig(
+            class_values=tuple(range(19)), expand_masks=False
+        ),
+        uncertainty=UncertaintyTargetConfig(levels=(0, 1)),
+    )
+    register("acdc_semantic", driving)
+    muses = driving.replace(uncertainty=UncertaintyTargetConfig(levels=(0, 127, 255)))
+    register("muses_semantic", muses)
+    register(
+        "muses_panoptic",
+        muses.replace(
+            semantic=None,
+            panoptic=PanopticTargetConfig(
+                class_values=CITYSCAPES_LABEL_IDS,
+                thing_class_values=CITYSCAPES_LABEL_IDS[11:],
+                max_segments=64,
+                emit_targets=False,
+            ),
+        ),
     )
     register(
         "cityscapes_semantic",

@@ -38,6 +38,7 @@ from xylax.vision.specs import (
     InstanceTargetConfig,
     PanopticTargetConfig,
     SemanticTargetConfig,
+    UncertaintyTargetConfig,
     VisionDenseSpec,
 )
 
@@ -301,6 +302,7 @@ def _all_families_spec(**overrides):
         depth=DepthTargetConfig(max_depth=40.0, interpolation="bilinear"),
         flow=FlowTargetConfig(),
         camera=CameraTargetConfig(extrinsics=True),
+        uncertainty=UncertaintyTargetConfig(levels=(0, 1)),
         eval_canvas=(12, 20),
         **overrides,
     )
@@ -526,7 +528,15 @@ def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
                 assert batch["flow"]["map"].shape == (2, height, width, 2)
                 assert batch["instances"]["mask_index_map"].shape == (2, height, width)
 
-    names = ["semantic", "panoptic", "instances", "depth", "flow", "camera"]
+    names = [
+        "semantic",
+        "panoptic",
+        "instances",
+        "depth",
+        "flow",
+        "camera",
+        "uncertainty",
+    ]
     assert [family.name for family in spec.target_families] == names
     # Every family-typed spec field is a configured family, so none is ignored.
     hints = get_type_hints(VisionDenseSpec)

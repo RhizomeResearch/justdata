@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Literal
 
 TrainValSplit = Literal["train", "val"]
+TrainTestSplit = Literal["train", "test"]
+TrainValTestSplit = Literal["train", "val", "test"]
 
 ShiftView = Literal[
     "front", "left_stereo", "left_45", "left_90", "right_45", "right_90"
@@ -52,6 +54,8 @@ SHIFT_INSTANCE_CLASS_VALUES: tuple[int, ...] = tuple(
 
 __all__ = [
     "TrainValSplit",
+    "TrainTestSplit",
+    "TrainValTestSplit",
     "ShiftView",
     "SHIFT_SEMANTIC_CLASS_NAMES",
     "SHIFT_SEMANTIC_CLASS_VALUES",

@@ -9,7 +9,7 @@ Label contracts live in target families (``TargetFamily``), never in the record.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import InitVar, dataclass, field, fields
 import math
 import os
@@ -1266,8 +1266,33 @@ def restore_dense_scores(
     to ``original_size`` using ``cv2.INTER_LINEAR`` (half-pixel centers, clamped
     borders, float32). Training crops have no scoring inverse here.
     """
+    return _restore_eval_field(
+        _validate_scores(scores), record, from_model_input, _cv2_bilinear
+    )
+
+
+def _nearest_resize(values: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    target = np.asarray(size)
+    return _nearest(values, target, np.zeros(2, dtype=int), target)
+
+
+def restore_dense_ids(
+    ids: Any, record: Mapping[str, Any], *, from_model_input: bool = False
+) -> np.ndarray:
+    """Unpad and nearest-resample an HW categorical prediction, preserving exact IDs."""
+    arr = np.asarray(ids)
+    if arr.ndim != 2 or not arr.size or not np.issubdtype(arr.dtype, np.integer):
+        raise ValueError("ids must be a nonempty integer [H, W] map")
+    return _restore_eval_field(arr, record, from_model_input, _nearest_resize)
+
+
+def _restore_eval_field(
+    arr: np.ndarray,
+    record: Mapping[str, Any],
+    from_model_input: bool,
+    resize: Callable[[np.ndarray, tuple[int, int]], np.ndarray],
+) -> np.ndarray:
     checked = _check_record(record)
-    arr = _validate_scores(scores)
     if bool(checked["is_training"]):
         raise ValueError("training crops have no defined scoring inverse")
     if bool(checked["horizontal_flip"]):
@@ -1286,13 +1311,13 @@ def restore_dense_scores(
         if arr.shape[:2] != model_size:
             raise ValueError("scores must match padded model input")
     else:
-        arr = _cv2_bilinear(arr, model_size)
+        arr = resize(arr, model_size)
 
     top, _, left, _ = (int(v) for v in checked["post_padding"])
     height, width = int(checked["resized_size"][0]), int(checked["resized_size"][1])
     arr = arr[top : top + height, left : left + width]
     orig_size = (int(checked["original_size"][0]), int(checked["original_size"][1]))
-    return _cv2_bilinear(arr, orig_size)
+    return resize(arr, orig_size)
 
 
 def restore_dense_predictions(
@@ -1901,6 +1926,7 @@ __all__ = [
     "restore_boxes",
     "restore_boxes_3d",
     "restore_dense_predictions",
+    "restore_dense_ids",
     "restore_dense_scores",
     "restore_flow",
     "restore_intrinsics",

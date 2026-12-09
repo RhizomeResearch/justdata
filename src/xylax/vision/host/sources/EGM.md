@@ -13,6 +13,17 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   image ID via `from_records`. `xylax.vision.datasets` exports the builders lazily. Dataset paths are resolved by the
   normal bounded tabular source.
 
+- `[inspection.py]` reads Real-IAD's per-category split manifests and PolypGen's v3 still/sequence tree. The C6 holdout
+  starts at positive seq16 and negative seq14; only the negative-only tree has implicit empty masks.
+
+- `[adverse_driving.py]` reads ACDC adverse frames and MUSES `meta.json` scenes. MUSES and COCO share a one-to-one
+  panoptic join by ID. Auxiliary sensor/reference paths are metadata and need not be installed. Invalid/uncertainty
+  masks are separate payloads, never semantic ignore masks.
+
+- `[wild_time.py:from_wild_time_fmow]` reconstructs Wild-Time's three annual partitions from WILDS v1.1 CSV row IDs
+  without loading the upstream torch pickle. Pre-2013 training concatenates WILDS train then ID validation; later
+  environments reset seed-0 MT19937 for each 90/10 split. Mode `all` retains upstream per-environment order.
+
 - `[__init__.py:__all__]` — Exports 13 catalog symbols lazily via PEP 562 `[__init__.py:__getattr__]` so importing one
   source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, `torch`, or `huggingface_hub`) into
   `sys.modules`.
@@ -118,5 +129,7 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
 ## Verification
 
 - Run:
-  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_vision_shift_source.py tests/test_dense_dataset_presets.py tests/test_import_firewall.py`
+  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_vision_shift_source.py tests/test_dense_dataset_presets.py tests/test_domain_shift_datasets.py tests/test_import_firewall.py`
 - Live (network, ~51 MB): `uv run pytest -o addopts= -m live_sources tests/sources/test_live_sources.py -k shift`
+- Official Wild-Time index parity (only local WILDS `rgb_metadata.csv` required):
+  `XYLAX_FMOW_ROOT=/data/fmow_v1.1 uv run pytest -o addopts= -m live_sources tests/test_domain_shift_datasets.py`

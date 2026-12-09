@@ -19,9 +19,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `InterpolationMode`, `LabelMode`, `MapInterpolation`, `NormalizationMode`, `OverflowPolicy`, `PadMode`).
   - Config dataclasses `[specs.py:RandAugmentConfig]`, `[specs.py:TrivialAugmentConfig]`,
     `[specs.py:ColorJitterConfig]`, `[specs.py:PhotometricDistortionConfig]`, `[specs.py:IBOTMaskingConfig]`,
-    `[specs.py:EvalViewConfig]`, plus re-exported `[host/geometry.py:DenseGeometryConfig]` and the six target family
+    `[specs.py:EvalViewConfig]`, plus re-exported `[host/geometry.py:DenseGeometryConfig]` and the seven target family
     configs (`SemanticTargetConfig`, `PanopticTargetConfig`, `InstanceTargetConfig`, `DepthTargetConfig`,
-    `FlowTargetConfig`, `CameraTargetConfig`).
+    `FlowTargetConfig`, `CameraTargetConfig`, `UncertaintyTargetConfig`).
   - `[specs.py:VisionDenseSpec]` has one optional field per target family, named after the family's batch key; the
     family configs listed in `[specs.py:_DENSE_TARGET_FAMILIES]` drive mapping coercion and `target_families` (field
     order), so a new family needs its field and one entry there.
@@ -50,6 +50,11 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 - **Preset Registration (`presets.py`)**: Groups registrations by classification, SSL, WILDS and dense targets.
   `imagenet` and `cifar10` are the two preset aliases. See `docs/presets.md` for the canonical names and references.
   Official semantic ID conversions and COCO `segments_info` adaptation live in `annotations.py`.
+- **Local benchmark builders (`datasets.py`)**: Lazy `from_real_iad`, `from_polypgen`, `from_acdc`, `from_muses` and
+  `from_wild_time_fmow` return ordinary tabular sources. Wild-Time uses the `wilds:fmow` transform with distinct
+  temporal membership. Binary foreground thresholds and independent uncertainty levels are serialized only when
+  configured. The Real-IAD and PolypGen whole-frame presets fit the long edge to the same size in both modes, including
+  when the source image is smaller than the canvas.
 - **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec`; full and
   `host_preprocessed` tail plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to
   `HostStage.augment`, while `host_ready` tail plans keep the base host stage (cached records already carry the
@@ -134,5 +139,7 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   `uv run pytest tests/test_classification.py tests/test_pipelines.py tests/test_presets.py tests/test_vision_preset_contracts.py tests/test_registry.py`
 - Dense specs, target families, file loading, and bucketed eval:
   `uv run pytest tests/test_segmentation.py tests/test_segmentation_presets.py tests/test_dense_geometry.py tests/test_dense_families.py`
+- Benchmark sources through device batches and native-frame evaluation:
+  `uv run pytest tests/test_domain_shift_datasets.py`
 - Mini-C corruption bundles and modality/firewall contracts:
   `uv run pytest tests/test_loader.py tests/test_corruptions.py tests/test_modalities.py tests/test_import_firewall.py`

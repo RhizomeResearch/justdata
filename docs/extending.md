@@ -38,6 +38,52 @@ comma-separated values. The longest registered prefix wins, and registering the 
 unless `exist_ok=True`. [`custom_uri_scheme.py`](../examples/sources/custom_uri_scheme.py) is a complete scheme that
 renders a toy dataset into the cache on first use.
 
+## Reuse a dense recipe with a different dataset
+
+When only the layout changes, build records rather than writing another transform. For example, a dataset with
+black/white JPEG masks, confirmed negative images and an optional pixel-confidence PNG can use the existing families:
+
+```python
+from xylax.sources import from_records
+from xylax.vision import SemanticTargetConfig, UncertaintyTargetConfig, VisionDenseSpec
+
+source = from_records(
+    [
+        {
+            "image": "a.jpg",
+            "mask": "a-mask.jpg",
+            "uncertainty_mask": "a-confidence.png",
+            "known_background": False,
+        },
+        {
+            "image": "b.jpg",
+            "mask": None,
+            "uncertainty_mask": None,
+            "known_background": True,
+        },
+    ],
+    dataset_name="inspection",
+    split="train",
+    base_dir="/data/inspection",
+    path_columns=("image", "mask", "uncertainty_mask"),
+    metadata_columns=("known_background",),
+    stat_assets=True,
+)
+spec = VisionDenseSpec.from_preset("polypgen_semantic").replace(
+    semantic=SemanticTargetConfig(
+        class_values=(0, 1), foreground_threshold=128, expand_masks=False
+    ),
+    uncertainty=UncertaintyTargetConfig(levels=(0, 1, 2)),
+)
+```
+
+`foreground_threshold` binarizes an achromatic 8-bit image **before** geometry (`>= threshold` is foreground). Use `1`
+for nonzero lossless masks; omit it for integer class IDs or ignore labels. With thresholding, a missing mask means no
+supervision unless the record explicitly sets `metadata.known_background=True`. The uncertainty map is independently
+nearest-resampled using the same view. Neither the builder nor the target configs need a dataset registry entry. To
+score in the native frame, use `restore_dense_scores` for continuous predictions or `restore_dense_ids` for discrete
+IDs; `spec.semantic.decode_mask(record)` returns native ground truth.
+
 ## Custom image corruptions
 
 Image corruptions are versioned: a `CorruptionDescriptor` records what an implementation does at each severity, and its

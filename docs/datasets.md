@@ -1,8 +1,10 @@
 # Popular Datasets
 
 Recipes for loading well-known datasets with xylax. Each one gives the extras to install, where the data comes from, the
-source call, and the preset to start from. Two runnable catalogs implement every recipe on this page except SHIFT, which
-has its own example ([`shift_multitask.py`](../examples/vision/shift_multitask.py)):
+source call, and the preset to start from. Two runnable catalogs implement the recipes on this page. SHIFT and the
+[local benchmark releases](#local-benchmark-releases) have their own examples
+([`shift_multitask.py`](../examples/vision/shift_multitask.py),
+[`benchmark_datasets.py`](../examples/vision/benchmark_datasets.py)):
 
 ```bash
 python examples/vision/popular_datasets.py --list
@@ -215,6 +217,20 @@ clear_days = xylax.load(
 [`shift_multitask.py`](../examples/vision/shift_multitask.py) shows how to select a subset of annotations and maps boxes
 back to original pixels.
 
+## Local benchmark releases
+
+These datasets sit behind a registration form or ship as large archives, so xylax reads the release you extracted
+instead of downloading it. Each `from_<dataset>(root, *, split, ...)` builder in `xylax.vision.datasets` returns a
+random-access source for `xylax.load(source, spec, ...)`. It indexes paths and labels up front and reads pixels only
+when a record is loaded. Install `xylax[vision]`.
+
+In the evaluation snippets, `model` stands for your own network; a comment gives the output shape the snippet expects.
+[`benchmark_datasets.py`](../examples/vision/benchmark_datasets.py) loads one batch from any release in this section:
+
+```bash
+python examples/vision/benchmark_datasets.py muses /data/muses --task panoptic --uncertainty --split val
+```
+
 ### Cityscapes, ADE20K, KITTI Road and COCO panoptic
 
 Use the local source builders with the matching dense presets from [the catalog](presets.md#dense-vision). For example,
@@ -232,6 +248,354 @@ bundle = xylax.load(
     loader_options=LoaderOptions(global_batch_size=4, mode="train"),
 )
 ```
+
+### Real-IAD
+
+[Real-IAD](https://realiad4ad.github.io/Real-IAD/) photographs each industrial part from five cameras. In the standard
+manifests, training images are all normal and test images mix normal and defective parts with pixel masks.
+
+```text
+/data/Real-IAD/
+├── realiad_jsons/audiojack.json    # official train/test split, one file per category
+└── realiad_1024/audiojack/         # or realiad_256, realiad_512, realiad_raw
+    ├── OK/S0001/audiojack_0001_OK_C1_<time>.jpg
+    └── NG/HS/S1013/audiojack_1013_NG_HS_C2_<time>.jpg and .png (defect mask)
+```
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.vision import VisionDenseSpec
+from xylax.vision.datasets import from_real_iad
+
+spec = VisionDenseSpec.from_preset("real_iad_anomaly")
+train = from_real_iad("/data/Real-IAD", category="audiojack", split="train")
+test = from_real_iad("/data/Real-IAD", category="audiojack", split="test")
+
+bundle = xylax.load(
+    train, spec, loader_options=LoaderOptions(global_batch_size=8, mode="train")
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        image = batch["image"]  # float32[8, 3, 1024, 1024]
+        defect = batch["semantic"]["target_index_map"]  # int16[8, 1024, 1024]
+        anomalous = batch["metadata"]["label"]  # int32[8], 1 for a defective image
+```
+
+- **Targets:** `target_index_map` is `1` on defect pixels, `0` on normal pixels, and `-1` on padding. A normal image has
+  an all-zero map, so it still supervises the background.
+- **Geometry:** the whole image fits a 1024 px canvas at the same scale in training and evaluation. Training only flips
+  horizontally; it never crops, so a defect at the border stays in view. Pass `resolution="256"`, `"512"` or `"raw"` to
+  read another archive; it is resized to the same canvas.
+- **Views of one part:** `batch["metadata"]["camera_id"]` is the camera (1–5). `source.get_record_metadata(index)` adds
+  `object_id` and `anomaly_class`; group the five views by `object_id` for sample-level scores.
+
+Score each test image at the resolution of the archive you loaded:
+
+```python
+import numpy as np
+from xylax.vision.host import restore_dense_scores
+
+bundle = xylax.load(
+    test,
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=8, mode="eval", drop_remainder=False
+    ),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        scores = np.asarray(model(batch["image"]))  # float[B, 1024, 1024] anomaly map
+        for row in np.flatnonzero(batch["padding_mask"]):  # skip padded rows
+            index = int(batch["global_record_index"][row])
+            geometry = {key: value[row] for key, value in batch["geometry"].items()}
+            score = restore_dense_scores(
+                scores[row][..., None], geometry, from_model_input=True
+            )[..., 0]
+            truth = spec.semantic.decode_mask(test[index], image_hw=score.shape)
+            view = test.get_record_metadata(index)  # label, object_id, camera_id
+```
+
+`truth` is the untouched ground truth (`uint8`, 1 on defects), so pixel metrics are computed without resizing a mask.
+
+### PolypGen
+
+[PolypGen 2021 v3](https://www.synapse.org/Synapse:syn45200214) collects colonoscopy stills and video sequences from six
+centers, with binary polyp masks ([dataset paper](https://doi.org/10.1038/s41597-023-01981-y)).
+
+```text
+/data/PolypGen2021_MultiCenterData_v3/
+├── data_C1/ ... data_C6/           # stills: images_C1/*.jpg, masks_C1/*_mask.jpg
+└── sequenceData/
+    ├── positive/seq1/ ... seq23/   # images_seq1/*.jpg, masks_seq1/*_mask.jpg
+    └── negativeOnly/seq1_neg/ ... seq23_neg/   # polyp-free frames, no masks
+```
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.vision import VisionDenseSpec
+from xylax.vision.datasets import from_polypgen
+
+spec = VisionDenseSpec.from_preset("polypgen_semantic")
+train = from_polypgen("/data/PolypGen2021_MultiCenterData_v3", split="train")
+test = from_polypgen("/data/PolypGen2021_MultiCenterData_v3", split="test")
+
+bundle = xylax.load(
+    train, spec, loader_options=LoaderOptions(global_batch_size=16, mode="train")
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        image = batch["image"]  # float32[16, 3, 512, 512]
+        polyp = batch["semantic"]["target_index_map"]  # int16[16, 512, 512]
+```
+
+- **Split:** the release has no official split, so xylax holds out a center. `train` is the C1–C5 stills, positive
+  sequences 1–15 and negative sequences 1–13; `test` is the C6 stills, positive sequences 16–23 and negative sequences
+  14–23. A sequence never straddles the two splits.
+- **Targets:** `target_index_map` is `1` on polyp pixels, `0` on background, and `-1` on padding. The masks are JPEGs,
+  so xylax thresholds them at 128 before resizing. Negative-only frames get an all-background mask; a positive frame
+  without its mask file raises `FileNotFoundError`.
+- **Geometry:** the long side is resized to 512 px in both modes and the frame is padded to 512×512. Training only flips
+  horizontally.
+- **Complete extraction:** the builder indexes the folders it finds, so a partial extraction gives a smaller split
+  without an error. The release has 8,037 frames; compare that with `len(train) + len(test)`.
+
+Compare predictions with the original masks, per center or sequence:
+
+```python
+import numpy as np
+from xylax.vision.host import restore_dense_scores
+
+bundle = xylax.load(
+    test,
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=16, mode="eval", drop_remainder=False
+    ),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        probabilities = np.asarray(model(batch["image"]))  # float[B, 512, 512]
+        for row in np.flatnonzero(batch["padding_mask"]):  # skip padded rows
+            index = int(batch["global_record_index"][row])
+            geometry = {key: value[row] for key, value in batch["geometry"].items()}
+            probability = restore_dense_scores(
+                probabilities[row][..., None], geometry, from_model_input=True
+            )[..., 0]
+            prediction = probability >= 0.5  # threshold after restoring
+            truth = spec.semantic.decode_mask(test[index], image_hw=prediction.shape)
+            group = test.get_record_metadata(index)["group"]  # "C6", "seq16", ...
+```
+
+### ACDC
+
+[ACDC](https://acdc.vision.ee.ethz.ch/) has 4,006 driving images in fog, night, rain and snow with Cityscapes classes:
+1,600 for training, 406 for validation and 2,000 unlabeled test images. Extract `rgb_anon_trainvaltest.zip` and
+`gt_trainval.zip` into one folder.
+
+```text
+/data/ACDC/
+├── rgb_anon/fog/train/GOPR0475/<frame>_rgb_anon.png
+└── gt/fog/train/GOPR0475/
+    ├── <frame>_gt_labelTrainIds.png   # classes 0–18, void 255
+    └── <frame>_gt_invIds.png          # 1 where the image is too degraded to read
+```
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.vision import VisionDenseSpec
+from xylax.vision.datasets import from_acdc
+
+spec = VisionDenseSpec.from_preset("acdc_semantic")
+train = from_acdc("/data/ACDC", split="train")  # all four conditions
+val = from_acdc("/data/ACDC", split="val", weather="night")  # one condition
+
+bundle = xylax.load(
+    train, spec, loader_options=LoaderOptions(global_batch_size=4, mode="train")
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        image = batch["image"]  # float32[4, 3, 768, 768]
+        classes = batch["semantic"]["target_index_map"]  # int16[4, 768, 768]
+        degraded = batch["uncertainty"]["map"] == 1  # bool[4, 768, 768]
+```
+
+- **Targets:** `target_index_map` holds train IDs 0–18, and `-1` on void pixels and padding.
+- **Invalid regions:** `uncertainty.map` is `1` where the adverse image is unreadable. Those pixels keep their semantic
+  label, which the annotators took from the clear-weather reference, so they are not ignored. Use the map to weight the
+  loss or to report accuracy on degraded regions separately.
+- **Geometry:** training resizes the shorter side to 512–2048 px, takes a 768 px crop and flips. Evaluation keeps the
+  full 1080×1920 frame, padded to 1088×1920.
+- **Metadata:** `source.get_record_metadata(index)` gives `weather`, `sequence` and `path_to_reference_frame`. The
+  reference is another drive past the same place, so it is not aligned pixel for pixel.
+- **Complete extraction:** the builder indexes the frames it finds; check `len(source)` against the counts above.
+
+Predict at the original resolution. The same loop serves the test split, which only needs `rgb_anon/`:
+
+```python
+import numpy as np
+from xylax.vision.host import restore_dense_predictions
+
+bundle = xylax.load(
+    val,  # or from_acdc("/data/ACDC", split="test")
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=4, mode="eval", drop_remainder=False
+    ),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        logits = np.asarray(model(batch["image"]))  # float[B, 1088, 1920, 19]
+        for row in np.flatnonzero(batch["padding_mask"]):  # skip padded rows
+            index = int(batch["global_record_index"][row])
+            geometry = {key: value[row] for key, value in batch["geometry"].items()}
+            train_ids = restore_dense_predictions(
+                logits[row], geometry, from_model_input=True
+            )  # int32[1080, 1920], resized before the argmax
+            if batch["semantic"]["supervision_valid"][row]:  # False on test frames
+                truth = spec.semantic.decode_mask(val[index])  # uint8, void 255
+```
+
+`np.take(xylax.vision.annotations.CITYSCAPES_LABEL_IDS, train_ids)` converts the prediction to Cityscapes label IDs for
+tools that expect them.
+
+### MUSES
+
+[MUSES](https://muses.ethz.ch/) has 2,500 driving scenes in clear, fog, rain and snow, by day and night: 1,500 for
+training, 250 for validation and 750 unlabeled test scenes. Each scene has panoptic labels and a map of how certain the
+annotators were. xylax reads the frame-camera task. Extract `frame_camera_trainvaltest.zip` and the annotation packages
+you need into one folder:
+
+```text
+/data/muses/
+├── meta.json                       # split, weather and sensor paths of every scene
+├── frame_camera/train/fog/night/<scene>_frame_camera.png
+├── gt_semantic/                    # task="semantic": gt_semantic_trainval.zip
+├── gt_panoptic/                    # task="panoptic": gt_panoptic_trainval.zip
+└── gt_uncertainty/                 # uncertainty=True: gt_uncertainty_trainval.zip
+```
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.core.filters import filter_by_metadata
+from xylax.vision import VisionDenseSpec
+from xylax.vision.datasets import from_muses
+
+spec = VisionDenseSpec.from_preset("muses_panoptic")
+train = from_muses("/data/muses", split="train", task="panoptic", uncertainty=True)
+val = from_muses("/data/muses", split="val", task="panoptic", uncertainty=True)
+
+bundle = xylax.load(
+    train,
+    spec,
+    pre_filter=filter_by_metadata(weather="fog"),  # optional: one condition
+    loader_options=LoaderOptions(global_batch_size=4, mode="train"),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        image = batch["image"]  # float32[4, 3, 768, 768]
+        segment_ids = batch["panoptic"]["mask"]  # int32[4, 768, 768]
+        segments = batch["panoptic"]["segments"]  # category_ids, is_crowd, ...
+        certainty = batch["uncertainty"]["map"]  # uint8[4, 768, 768]
+```
+
+- **Tasks:** the panoptic `segments` table uses Cityscapes **label IDs** (things are 24–33). For semantic segmentation,
+  call `from_muses(root, split=...)` with the `muses_semantic` preset: its `semantic.target_index_map` holds **train
+  IDs** 0–18, like ACDC.
+- **Test split:** the test scenes are unlabeled. Load them with `from_muses(root, split="test", task="image")` and
+  `muses_semantic`, or with `spec.replace(panoptic=None)` for panoptic inference. Only `frame_camera/` is needed.
+- **Uncertainty:** `uncertainty.map` is `0` where the label is certain, `127` where the instance is uncertain and `255`
+  where the class is uncertain. It follows the image through every resize, crop and flip. Without `uncertainty=True` the
+  map is zero and `uncertainty.available` is `False`.
+- **Geometry:** the same as ACDC: 768 px training crops, and full frames padded to 1088×1920 for evaluation.
+- **Metadata:** `weather` and `time_of_day` work with `filter_by_metadata`. Each record also lists `path_to_lidar`,
+  `path_to_radar`, `path_to_event_camera` and the other sensor files, relative to the release root; xylax does not read
+  them.
+
+Restore predicted segment IDs, and the targets they are scored against, to the original 1080×1920 frame:
+
+```python
+import numpy as np
+from xylax.vision.host import restore_dense_ids
+
+bundle = xylax.load(
+    val,
+    spec,
+    loader_options=LoaderOptions(
+        global_batch_size=4, mode="eval", drop_remainder=False
+    ),
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        predicted = np.asarray(model(batch["image"]))  # int[B, 1088, 1920] segment IDs
+        for row in np.flatnonzero(batch["padding_mask"]):  # skip padded rows
+            geometry = {key: value[row] for key, value in batch["geometry"].items()}
+            prediction = restore_dense_ids(
+                predicted[row], geometry, from_model_input=True
+            )
+            truth = restore_dense_ids(
+                batch["panoptic"]["mask"][row], geometry, from_model_input=True
+            )
+            certainty = restore_dense_ids(
+                batch["uncertainty"]["map"][row], geometry, from_model_input=True
+            )
+```
+
+`restore_dense_ids` uses nearest-neighbor sampling, so it never invents a segment ID or an uncertainty level. The three
+restored maps are the inputs of the uncertainty-aware panoptic quality script in the
+[MUSES SDK](https://github.com/timbroed/MUSES).
+
+### Wild-Time FMoW
+
+[Wild-Time](https://wild-time.github.io/) turns FMoW satellite images into a temporal benchmark: train on early years
+and test on later ones. `from_wild_time_fmow` reads the extracted
+[WILDS FMoW v1.1 release](https://huggingface.co/datasets/pangwei/wilds-fmow) and reproduces the
+[Wild-Time preprocessing](https://github.com/huaxiuyao/Wild-Time/blob/23b0696dc82479a0689d678f44328153a19527e1/wildtime/data/fmow.py)
+without importing WILDS or loading a pickle.
+
+```text
+/data/fmow_v1.1/
+├── rgb_metadata.csv
+└── images/rgb_img_<id>.png
+```
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.vision import VisionClassificationSpec
+from xylax.vision.datasets import from_wild_time_fmow
+
+root = "/data/fmow_v1.1"
+spec = VisionClassificationSpec.from_preset("wilds:fmow")
+
+# Eval-Fix: train through 2015, tune on held-out images from those years,
+# then score each later year separately.
+train = from_wild_time_fmow(root, years=range(2002, 2016), split="train")
+heldout = from_wild_time_fmow(root, years=range(2002, 2016), split="heldout")
+test = {
+    year: from_wild_time_fmow(root, years=[year], split="all") for year in (2016, 2017)
+}
+
+bundle = xylax.load(
+    train, spec, loader_options=LoaderOptions(global_batch_size=64, mode="train")
+)
+with bundle.iter_ready() as batches:
+    for batch in batches:
+        image = batch["image"]  # float32[64, 3, 224, 224]
+        label = batch["label"]  # 62 classes
+        year = batch["metadata"]["year"]  # calendar year of each image
+```
+
+- **Partitions:** `train` and `heldout` are Wild-Time's disjoint partitions of each year, and `all` is their union
+  (upstream modes 0, 1 and 2).
+- **Preset, not source:** the `wilds:fmow` **preset** supplies 224 px RGB, ImageNet normalization and 62 sparse labels.
+  The `wilds:fmow` **source URI** is the WILDS benchmark, whose splits differ. `wilds:fmow_strong` adds xylax training
+  augmentation; the reference transform only normalizes.
+- **Reporting:** report average and worst-year accuracy over the test years. For Eval-Stream, train through one year,
+  evaluate the following years with `split="all"`, and only then move the cutoff forward.
 
 ## Audio
 

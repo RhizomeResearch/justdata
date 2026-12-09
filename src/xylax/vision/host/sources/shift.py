@@ -1040,10 +1040,13 @@ _ANNOTATION_FILES: dict[ShiftAnnotation, _ArchiveFile | _LabelFile] = {
 
 
 def _selected_files(
-    annotations: Sequence[ShiftAnnotation],
+    annotations: Sequence[ShiftAnnotation], *, images: bool
 ) -> tuple[_ArchiveFile | _LabelFile, ...]:
-    """Files read besides ``det_2d.json``: the images, then each annotation's file."""
-    return (_IMAGES, *(_ANNOTATION_FILES[name] for name in annotations))
+    """Files read besides ``det_2d.json``: the images if wanted, then each annotation's."""
+    return (
+        *((_IMAGES,) if images else ()),
+        *(_ANNOTATION_FILES[name] for name in annotations),
+    )
 
 
 def _part_key(
@@ -1277,7 +1280,8 @@ class ShiftRecordSource:
     """Picklable ``RecordSource`` over one SHIFT split and camera view.
 
     Records follow ``det_2d.json`` frame order (frame 500, which has archive members but
-    no labels, is excluded). Each record holds ``image`` (JPEG bytes), ``instances``
+    no labels, is excluded). Each record holds ``image`` (JPEG bytes; omitted with
+    ``images=False``, which never reads ``img.zip``), ``instances``
     (``boxes`` half-open xyxy ``float32[N, 4]``, ``class_ids int32``, ``track_ids
     int64``, plus ``boxes_3d float32[N, 10]`` with ``det_3d`` and ``mask_index_map
     int16[H, W]`` with ``det_insseg_2d``), ``camera`` (``intrinsics float32[3, 3]``,
@@ -1294,15 +1298,19 @@ class ShiftRecordSource:
         split: str,
         view: str,
         annotations: Sequence[str] = (),
+        images: bool = True,
         index_dir: str | os.PathLike[str] | None = None,
     ) -> None:
-        from xylax.sources._types import validate_literal
+        from xylax.sources._types import require_bool, validate_literal
         from xylax.sources.arrow import from_arrow
+
+        require_bool(images, name="images")
 
         self._root = Path(root).expanduser().absolute()
         self._split: str = validate_literal(split, ShiftSplit, name="SHIFT split")
         self._view: str = validate_literal(view, ShiftView, name="SHIFT view")
         self._annotations = _normalize_annotations(annotations)
+        self._images = images
         directory = _split_directory(split, view)
         index_root = (
             Path(index_dir).expanduser().absolute()
@@ -1325,7 +1333,7 @@ class ShiftRecordSource:
         )
         det_2d_table = _read_part(part(_DET_2D))
         frames = _Frames.from_det_2d(det_2d_table)
-        files = _selected_files(self._annotations)
+        files = _selected_files(self._annotations, images=images)
         self._part_metadata: dict[str, dict[str, Any]] = {_DET_2D: det_2d}
         for file in files:
             self._part_metadata[file.name] = _ensure_part(
@@ -1376,6 +1384,10 @@ class ShiftRecordSource:
     @property
     def annotations(self) -> tuple[ShiftAnnotation, ...]:
         return self._annotations
+
+    @property
+    def images(self) -> bool:
+        return self._images
 
     def __len__(self) -> int:
         return self._num_examples
@@ -1491,6 +1503,7 @@ class ShiftRecordSource:
             "split": self._split,
             "view": self._view,
             "annotations": list(self._annotations),
+            "images": self._images,
             "num_examples": len(self),
             "num_videos": self._num_videos,
             "excluded_unlabeled_members": {
@@ -1629,6 +1642,7 @@ def load_shift_splits(
     splits: Sequence[str],
     *,
     annotations: Sequence[str] = (),
+    images: bool = True,
     root: str | os.PathLike[str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
     index_dir: str | os.PathLike[str] | None = None,
@@ -1638,8 +1652,10 @@ def load_shift_splits(
     """Load SHIFT ``splits`` of one camera ``view`` as ``ShiftRecordSource``s.
 
     ``root`` (default ``source_cache_dir(data_dir, "shift")``) is laid out like the Hub
-    repository. ``det_2d.json`` and ``img.zip`` are always read; ``annotations`` add
-    ``semseg``, ``depth``, ``flow``, ``det_3d``, or ``det_insseg_2d``. Missing files
+    repository. ``det_2d.json`` is always read, and ``img.zip`` unless ``images=False``
+    (labels, camera, and metadata only: records carry no ``image``, so image specs
+    reject the source); ``annotations`` add ``semseg``, ``depth``, ``flow``,
+    ``det_3d``, or ``det_insseg_2d``. Missing files
     raise one error listing them and the ``hf download`` command, unless
     ``download=True`` fetches exactly those files and verifies their SHA-256.
     ``index_dir`` relocates the Arrow index parts (default ``<root>/.xylax/index/v1``).
@@ -1652,6 +1668,7 @@ def load_shift_splits(
     if root is not None and data_dir is not None:
         raise ValueError("Pass either root or data_dir, not both.")
     require_bool(download, name="download")
+    require_bool(images, name="images")
     base = (
         Path(root).expanduser().absolute()
         if root is not None
@@ -1660,7 +1677,10 @@ def load_shift_splits(
     missing = [
         f"{_split_directory(split, view)}/{file}"
         for split in splits
-        for file in (_DET_2D, *(f.name for f in _selected_files(selected)))
+        for file in (
+            _DET_2D,
+            *(f.name for f in _selected_files(selected, images=images)),
+        )
         if not (base / _split_directory(split, view) / file).is_file()
     ]
     if missing:
@@ -1673,6 +1693,7 @@ def load_shift_splits(
             split=split,
             view=view,
             annotations=selected,
+            images=images,
             index_dir=index_dir,
         )
         for split in splits

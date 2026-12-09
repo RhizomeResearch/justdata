@@ -65,6 +65,7 @@ guards, offline inventory admission, stage-typed caching, committed-batch replay
   is excluded, and the `det_2d.json` frame attributes (weather, time of day, town, simulator parameters) are columnar
   metadata for `filter_by_metadata`. `download=true` fetches exactly the missing files through `huggingface_hub` and
   verifies their SHA-256; `huggingface-hub` is an explicit member of the `[hf]` extra.
+  `load_shift_splits(..., images=False)` loads labels, camera, and metadata without reading or downloading `img.zip`.
   [`shift_multitask.py`](examples/vision/shift_multitask.py) feeds every annotation into one `VisionDenseSpec`.
 - **Unlabeled classification (`VisionClassificationSpec(labeled=False)`):** Runs a classification preset's preprocessing
   over images without labels, for example to extract embeddings or make pseudo-labels. The spec requires only `image` or

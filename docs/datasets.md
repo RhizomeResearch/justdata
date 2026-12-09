@@ -158,8 +158,11 @@ annotation is 17.7 GB, of which `depth.zip` is 12.2 GB and `img.zip` 2.2 GB.
 | `revision`    | `main`  | Hub revision to download from.                                                                                  |
 
 Each URI names one view; several URIs (`["shift:front", "shift:left_45"]`) concatenate views. In Python,
-`xylax.vision.host.sources.load_shift_splits(view, splits, annotations=..., root=..., download=..., revision=...)`
-returns the same `ShiftRecordSource`s and also takes `index_dir=`.
+`xylax.vision.host.sources.load_shift_splits(view, splits, annotations=..., images=True, root=..., download=..., revision=...)`
+returns the same `ShiftRecordSource`s and also takes `index_dir=`. With `images=False` it never reads or downloads
+`img.zip` (2.2 GB for `val/front`, 13.5 GB for `train/front`): records keep labels, camera, and metadata without
+`image`, which suits frame indexing, metadata filtering, and label statistics (`val/front` labels alone are 51 MB), and
+image specs such as `VisionDenseSpec` reject the source.
 
 xylax never extracts the archives. The first load indexes each file into Arrow IPC files under `<root>/.xylax/index/v1/`
 (or `index_dir`), rebuilt when a file's size or modification time changes; records then read each ZIP member with one
@@ -169,7 +172,7 @@ reports how many members were left out.
 
 | Key                        | Needs           | Contents                                                                                                             |
 | :------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------- |
-| `image`                    | always          | JPEG bytes, 1280×800.                                                                                                |
+| `image`                    | `images=True`   | JPEG bytes, 1280×800.                                                                                                |
 | `instances.boxes`          | always          | `float32[N, 4]` half-open `xyxy` pixels.                                                                             |
 | `instances.class_ids`      | always          | `int32` index into `SHIFT_INSTANCE_CLASS_NAMES` (pedestrian, car, truck, bus, motorcycle, bicycle).                  |
 | `instances.track_ids`      | always          | `int64` object ID, unique within a sequence; `(metadata.video_index, track_id)` is unique within one split and view. |

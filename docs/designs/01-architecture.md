@@ -1565,19 +1565,19 @@ spawning workers).
     `shift:<view>` entry each), splits `train` and `val`, and no other or duplicate option (several views are several
     URIs). The root `source_cache_dir(data_dir, "shift")` mirrors the `RhizomeResearch/SHIFT` Hugging Face repository
     (`discrete/images/<split>/<view>/`), so an `hf download` of the selected files or an existing devkit-layout
-    directory works as is. `det_2d.json` and `img.zip` are always read; `annotations` (parsed by
-    `xylax.core.sources.parse_uri_list`) adds `semseg` (`mask`), `depth` (meters), `flow` (original-frame pixels),
-    `det_3d` (`instances.boxes_3d`), and `det_insseg_2d` (`instances.mask_index_map`, decoded from COCO RLE in pure
-    NumPy). Records follow the `det_2d.json` frame order and hold `image` (JPEG bytes), `instances` (half-open `boxes`,
-    `class_ids`, `track_ids`), `camera` (`intrinsics`, camera-to-world `extrinsics`), the selected annotation keys—the
-    per-sample `VisionDenseSpec` family contract above—and `metadata` (`example_id` `<view>/<video>/<frame:08d>`,
-    `view`, `video`, `video_index`, `frame_index`, and the Scalabel frame attributes such as `weather_coarse` and
-    `timeofday_coarse`, as `float64` when every value parses), which is columnar, so `filter_by_metadata` selects
-    domains without reading payloads. Frame 500, which has archive members but no label entry, is never indexed, and
-    `describe_source()` counts its members per archive. Missing files raise one `FileNotFoundError` naming them and the
-    `hf download` command unless `download=true` fetches exactly those files at `revision` through `huggingface_hub`
-    (`[hf]`); in-place indexing, member reads, download verification, and provenance are specified in
-    [`02-sources.md`](./02-sources.md).
+    directory works as is. `det_2d.json` is always read and `img.zip` unless `load_shift_splits(..., images=False)` (no
+    `image` key, so image specs reject the source); `annotations` (parsed by `xylax.core.sources.parse_uri_list`) adds
+    `semseg` (`mask`), `depth` (meters), `flow` (original-frame pixels), `det_3d` (`instances.boxes_3d`), and
+    `det_insseg_2d` (`instances.mask_index_map`, decoded from COCO RLE in pure NumPy). Records follow the `det_2d.json`
+    frame order and hold `image` (JPEG bytes), `instances` (half-open `boxes`, `class_ids`, `track_ids`), `camera`
+    (`intrinsics`, camera-to-world `extrinsics`), the selected annotation keys—the per-sample `VisionDenseSpec` family
+    contract above—and `metadata` (`example_id` `<view>/<video>/<frame:08d>`, `view`, `video`, `video_index`,
+    `frame_index`, and the Scalabel frame attributes such as `weather_coarse` and `timeofday_coarse`, as `float64` when
+    every value parses), which is columnar, so `filter_by_metadata` selects domains without reading payloads. Frame 500,
+    which has archive members but no label entry, is never indexed, and `describe_source()` counts its members per
+    archive. Missing files raise one `FileNotFoundError` naming them and the `hf download` command unless
+    `download=true` fetches exactly those files at `revision` through `huggingface_hub` (`[hf]`); in-place indexing,
+    member reads, download verification, and provenance are specified in [`02-sources.md`](./02-sources.md).
 - **Device pure-JAX scaling, photometrics, DINOv2, mixing & late mask expansion:**
   - `DeviceStage` ([`src/xylax/vision/device/pipelines.py`](../../src/xylax/vision/device/pipelines.py), exporting
     `build_classification_device_stage`, `build_dinov2_device_stage`, and `build_dense_device_stage`; vision specs

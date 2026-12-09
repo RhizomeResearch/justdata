@@ -578,6 +578,27 @@ def test_metadata_identifies_frames_and_types_attributes(shift_root: Path) -> No
     assert source[_row(1, 10)]["instances"]["boxes"].shape == (0, 4)
 
 
+def test_images_false_loads_labels_without_img_zip(shift_root: Path) -> None:
+    with_images = _load(shift_root, annotations=("semseg",)).source_digest()
+    (shift_root / DIRECTORY / "img.zip").unlink()
+    source = _load(shift_root, annotations=("semseg",), images=False)
+    assert not source.images
+    assert source.record_keys() == {"instances", "camera", "mask", "metadata"}
+    record = source[_row(0, FRAMES[0])]
+    assert "image" not in record
+    np.testing.assert_array_equal(record["mask"], _class_map(0, FRAMES[0]))
+    description = source.describe_source()
+    assert description["images"] is False
+    assert description["excluded_unlabeled_members"] == {"semseg.zip": 1}
+    assert source.source_digest() != with_images
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(),
+        semantic=SemanticTargetConfig(class_values=shift.SHIFT_SEMANTIC_CLASS_VALUES),
+    )
+    with pytest.raises(ValueError, match=r"requires one of \['image'"):
+        xylax.load(source, spec, loader_options=LoaderOptions(global_batch_size=1))
+
+
 def test_frame_500_members_are_excluded_and_counted(shift_root: Path) -> None:
     description = _load(shift_root).describe_source()
     assert description["num_examples"] == 6
@@ -1092,6 +1113,9 @@ def test_missing_files_error_lists_files_sizes_and_command(
     message = str(excinfo.value)
     for rel in expected:
         assert f"  {rel} (3.0 MiB)" in message
+    with pytest.raises(FileNotFoundError) as excinfo:
+        _load(root, annotations=("depth",), images=False)
+    assert "img.zip" not in str(excinfo.value)
     assert (
         f"hf download RhizomeResearch/SHIFT --repo-type dataset --local-dir {root} "
         + " ".join(expected)
@@ -1169,6 +1193,17 @@ def test_download_fetches_only_selected_files_and_verifies_them(
     # downloading run must stay compatible with later runs over the same files.
     assert collect_source_backend_versions(source) == collect_source_backend_versions(
         _load(local, annotations=("semseg",))
+    )
+    downloaded.clear()
+    _load(
+        tmp_path / "labels",
+        annotations=("semseg",),
+        images=False,
+        download=True,
+        revision="v1",
+    )
+    assert sorted(downloaded) == sorted(
+        f"{DIRECTORY}/{name}" for name in ("det_2d.json", "semseg.zip")
     )
 
 

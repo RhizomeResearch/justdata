@@ -10,7 +10,6 @@ import signal
 import socket
 import sys
 from typing import Any
-import zipfile
 
 import numpy as np
 import pytest
@@ -148,37 +147,21 @@ def test_live_zenodo_uri(tmp_path: Path) -> None:
 def test_live_shift_labels_download_verify_and_index(tmp_path: Path) -> None:
     pytest.importorskip("huggingface_hub")
     from huggingface_hub import HfApi
-    import pyarrow.ipc as ipc
 
     from xylax.vision.host.sources import load_shift_splits
 
-    root, index_dir = tmp_path / "shift", tmp_path / "index"
+    root = tmp_path / "shift"
     relative = "discrete/images/val/front"
-    directory = root / relative
-    directory.mkdir(parents=True)
-    # img.zip (2 GB) is always required, so a stand-in keeps the download to the 51 MB
-    # det_2d.json. Empty, it fails indexing at the first labeled frame.
-    zipfile.ZipFile(directory / "img.zip", "w").close()
-    with pytest.raises(ValueError, match=r"img\.zip has no member"):
-        load_shift_splits(
-            "front", ["val"], root=root, index_dir=index_dir, download=True
-        )
+    # Labels only: the 51 MB det_2d.json, without the 2 GB img.zip.
+    (source,) = load_shift_splits(
+        "front", ["val"], root=root, images=False, download=True
+    )
     (info,) = HfApi().get_paths_info(
         "RhizomeResearch/SHIFT", [f"{relative}/det_2d.json"], repo_type="dataset"
     )
-    with (directory / "det_2d.json").open("rb") as labels:
+    with (root / relative / "det_2d.json").open("rb") as labels:
         assert hashlib.file_digest(labels, "sha256").hexdigest() == info.lfs.sha256
-
-    # Zero-byte members named after the labeled frames let the frame index build.
-    with ipc.open_file(index_dir / relative / "det_2d.json.arrow") as reader:
-        frames = reader.read_all().select(["video", "frame_index"]).to_pylist()
-    with zipfile.ZipFile(directory / "img.zip", "w") as archive:
-        for frame in frames:
-            name = f"{frame['video']}/{frame['frame_index']:08d}_img_front.jpg"
-            archive.writestr(name, b"")
-    (source,) = load_shift_splits(
-        "front", ["val"], root=root, index_dir=index_dir, download=True
-    )
+    assert not (root / relative / "img.zip").exists()
     # 500 sequences of 50 labeled frames; frame 500 has no labels.
     assert len(source) == 500 * 50
     clear = filter_by_metadata(weather_coarse="clear").select_indices(source)
@@ -187,9 +170,10 @@ def test_live_shift_labels_download_verify_and_index(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError) as excinfo:
         load_shift_splits(
-            "front", ["val"], root=root, index_dir=index_dir, annotations=("semseg",)
+            "front", ["val"], root=root, annotations=("semseg",), images=False
         )
     message = str(excinfo.value)
     assert f"  {relative}/semseg.zip (" in message
     assert f"{relative}/det_2d.json" not in message
+    assert "img.zip" not in message
     assert "hf download RhizomeResearch/SHIFT --repo-type dataset" in message

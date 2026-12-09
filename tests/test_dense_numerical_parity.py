@@ -52,6 +52,7 @@ from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision as xylax_vision
 from xylax.vision.host.geometry import (
     DenseGeometryConfig,
+    SpatialView,
     center_dense_crop,
     replay_dense_geometry,
     restore_dense_predictions,
@@ -281,6 +282,18 @@ def build_categorical_fields(
         else:
             raise ValueError(f"unknown categorical field {name}")
     return maps, fills
+
+
+def replay_categorical_fields(
+    geometry: Mapping[str, Any],
+    maps: Mapping[str, np.ndarray],
+    fills: Mapping[str, int | bool],
+) -> dict[str, np.ndarray]:
+    """Extra aligned maps replayed on a replay's emitted ``geometry`` record."""
+    view = SpatialView(geometry)
+    return {
+        name: view.categorical(values, fills[name]) for name, values in maps.items()
+    }
 
 
 def build_panoptic(
@@ -597,15 +610,14 @@ def run_semantic_replay(
     if with_annotation:
         sample["annotation_valid_mask"] = build_annotation_valid_mask(height, width)
     maps, fills = build_categorical_fields(image_seed, height, width, categorical)
-    sample |= maps
 
     # The family packs targets for valid examples only; an invalid (padded)
     # example's targets pack its replayed class map with no valid pixel.
     family = _semantic_family(label_set, emit_targets=example_valid)
-    replayed = replay_dense_geometry(
-        sample, record, targets=(family,), categorical_fields=fills or None
+    replayed = replay_dense_geometry(sample, record, targets=(family,))
+    outputs = _canonical(
+        replayed | replay_categorical_fields(replayed["geometry"], maps, fills)
     )
-    outputs = _canonical(replayed)
     contract = _semantic_contract(family)
     if example_valid:
         return CaseOutputs(outputs, contract)
@@ -657,13 +669,12 @@ def run_panoptic_replay(
     if with_annotation:
         sample["annotation_valid_mask"] = build_annotation_valid_mask(height, width)
     maps, fills = build_categorical_fields(image_seed, height, width, categorical)
-    sample |= maps
 
     family = _panoptic_family(void_value, emit_targets=False)
-    replayed = replay_dense_geometry(
-        sample, record, targets=(family,), categorical_fields=fills or None
+    replayed = replay_dense_geometry(sample, record, targets=(family,))
+    outputs = _canonical(
+        replayed | replay_categorical_fields(replayed["geometry"], maps, fills)
     )
-    outputs = _canonical(replayed)
     panoptic = replayed["panoptic"]
     for policy, capacity in PANOPTIC_POLICY_CAPACITY.items():
         if example_valid:

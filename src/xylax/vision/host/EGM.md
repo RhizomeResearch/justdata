@@ -145,15 +145,17 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
     from `[geometry.py:_affine_coefficients]`, which forward maps and the `restore_*` inverses share. Float maps never
     rescale values; their validity is `source_valid_mask` AND the source validity of the nearest pixel or of every
     positively weighted bilinear tap, with `fill` elsewhere; `finite=True` also invalidates source pixels with a
-    non-finite channel (checked on the samples for `"nearest"`, which copies values). Nearest fields gather through
-    `[geometry.py:_gather]` (a strided slice when the indices step evenly, else row-major `take`), always into a new
-    C-contiguous array. `vector_map` (`[H, W, 2]` only) scales `(dx, dy)` by `(ax, ay)` in place. `boxes` clip to the
-    bounding rectangle of `source_valid_mask` and report clipped / unclipped mapped area. Under a flip the camera frame
-    is mirrored across `x = 0`: `intrinsics` returns `A K diag(sign(ax), 1, 1)`, `boxes_3d` negates the center x and
-    maps rotation `R` to `M R M_lat` (`M = diag(-1, 1, 1)`, `M_lat = diag(1, 1, -1)`), and `extrinsics` right-multiplies
-    `diag(-1, 1, 1, 1)`. `boxes_3d` and `restore_boxes_3d` return every quaternion with the canonical sign `w >= 0`,
-    flipped or not. `restore_flow` keeps the `restore_dense_scores` evaluation contract; `restore_boxes`,
-    `restore_intrinsics`, and `restore_boxes_3d` accept any record.
+    non-finite channel (checked on the samples for `"nearest"`, which copies values). `categorical` takes a `bool` fill
+    for a boolean map and an `int` fill that fits a `_CATEGORICAL_DTYPES` map, else raises, because padding would wrap
+    it. Nearest fields gather through `[geometry.py:_gather]` (a strided slice when the indices step evenly, else
+    row-major `take`), always into a new C-contiguous array. `vector_map` (`[H, W, 2]` only) scales `(dx, dy)` by
+    `(ax, ay)` in place. `boxes` clip to the bounding rectangle of `source_valid_mask` and report clipped / unclipped
+    mapped area. Under a flip the camera frame is mirrored across `x = 0`: `intrinsics` returns
+    `A K diag(sign(ax), 1, 1)`, `boxes_3d` negates the center x and maps rotation `R` to `M R M_lat`
+    (`M = diag(-1, 1, 1)`, `M_lat = diag(1, 1, -1)`), and `extrinsics` right-multiplies `diag(-1, 1, 1, 1)`. `boxes_3d`
+    and `restore_boxes_3d` return every quaternion with the canonical sign `w >= 0`, flipped or not. `restore_flow`
+    keeps the `restore_dense_scores` evaluation contract; `restore_boxes`, `restore_intrinsics`, and `restore_boxes_3d`
+    accept any record.
   - `[geometry.py:DenseGeometryConfig.validate]` requires positive integer `train_crop_size`, `eval_long_side`, and
     `patch_size`, exactly one of `train_resize_range` (two ordered positive ints) and `train_scale_range` (two ordered
     positive finite numbers), `horizontal_flip_probability` in `[0, 1]`, boolean `eval_upscale` and `image_antialias`,

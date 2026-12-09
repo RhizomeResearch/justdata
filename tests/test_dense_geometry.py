@@ -71,10 +71,8 @@ def _config(**kwargs):
     return DenseGeometryConfig(**kwargs)
 
 
-def _replay(sample, record, semantic=None, **kwargs):
-    return replay_dense_geometry(
-        sample, record, targets=(semantic or _semantic(),), **kwargs
-    )
+def _replay(sample, record, semantic=None):
+    return replay_dense_geometry(sample, record, targets=(semantic or _semantic(),))
 
 
 VIEW_KEYS = ("image", "mask", "source_valid_mask", "pixel_valid_mask")
@@ -321,64 +319,6 @@ def test_training_crop_flip_and_validity_replay_after_numeric_storage(tmp_path):
         for s in range(5)
     ]
     assert len({tuple(box) for box in different}) > 1
-
-
-def test_categorical_fields_replay_like_the_mask_with_their_own_fill():
-    sample = _sample(11, 19)
-    ids = np.arange(11 * 19, dtype=np.uint16).reshape(11, 19) + 300
-    region = ids % 3 == 0
-    config = _config(
-        train_crop_size=7,
-        train_resize_range=(11, 11),
-        patch_size=4,
-        horizontal_flip_probability=1,
-    )
-    record = _geometry(sample, config, train=True)
-    view = _replay(
-        sample | {"ids": ids[..., None], "region": region},
-        record,
-        categorical_fields={"ids": 0, "region": False},
-    )
-    ids_as_mask = _replay(
-        {"image": sample["image"], "mask": ids},
-        record,
-        _semantic(class_values=tuple(int(v) for v in ids.ravel()), ignore_value=0),
-    )
-    assert view["ids"].dtype == np.uint16
-    assert view["ids"].shape == (8, 8)
-    np.testing.assert_array_equal(view["ids"], ids_as_mask["semantic"]["mask"])
-    assert np.all(view["ids"][7] == 0)
-    top, left, height, width = record["crop_box"]
-    expected_region = np.zeros((8, 8), bool)
-    expected_region[:7, :7] = region[top : top + height, left : left + width][:, ::-1]
-    np.testing.assert_array_equal(view["region"], expected_region)
-    plain = _view(_replay(sample, record))
-    for key in VIEW_KEYS:
-        np.testing.assert_array_equal(_view(view)[key], plain[key])
-
-
-@pytest.mark.parametrize(
-    "fields,error,match",
-    [
-        ({"absent": 0}, ValueError, "no categorical field"),
-        ({"mask": 0}, ValueError, "own contract"),
-        ({"semantic": 0}, ValueError, "own contract"),
-        ({"ids": -1}, ValueError, "fits its dtype"),
-        ({"ids": True}, ValueError, "fits its dtype"),
-        ({"region": 0}, TypeError, "must be boolean"),
-        ({"depth": 0}, TypeError, "dtype"),
-        ({"small": 0}, ValueError, "size mismatch"),
-    ],
-)
-def test_categorical_fields_reject_invalid_maps_and_fills(fields, error, match):
-    sample = _sample() | {
-        "ids": np.zeros([5, 9], np.uint16),
-        "region": np.zeros([5, 9], bool),
-        "depth": np.zeros([5, 9], np.float32),
-        "small": np.zeros([4, 9], np.int32),
-    }
-    with pytest.raises(error, match=match):
-        _replay(sample, _geometry(sample), categorical_fields=fields)
 
 
 def test_centered_crop_scales_rounds_offsets_and_clips_the_corner():
@@ -1080,6 +1020,20 @@ def test_boxes_and_intrinsics_follow_a_hand_computed_flipped_crop():
         view.intrinsics([[10, 1, 4], [0, 12, 2], [0, 0, 1]]),
         [[20, -2, 4], [0, 24, 2], [0, 0, 1]],
     )
+
+
+@pytest.mark.parametrize(
+    "dtype,fill,error,match",
+    [
+        (np.uint16, -1, ValueError, "fits uint16"),
+        (np.int16, True, ValueError, "fits int16"),
+        (np.bool_, 0, TypeError, "bool fill"),
+        (np.float32, 0, TypeError, "dtype"),
+    ],
+)
+def test_categorical_rejects_fills_its_map_dtype_cannot_hold(dtype, fill, error, match):
+    with pytest.raises(error, match=match):
+        SpatialView(_hand_record()).categorical(np.zeros((4, 8), dtype), fill)
 
 
 def _camera_annotations(rng):

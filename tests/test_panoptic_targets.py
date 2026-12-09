@@ -48,10 +48,10 @@ def _family(**overrides):
     return PanopticTargetConfig(**(CONFIG | overrides))
 
 
-def _replay(sample, record, *families, **kwargs):
+def _replay(sample, record, *families):
     """Replay through the given families, by default the panoptic one without targets."""
     targets = families or (_family(emit_targets=False),)
-    return replay_dense_geometry(sample, record, targets=targets, **kwargs)
+    return replay_dense_geometry(sample, record, targets=targets)
 
 
 def _sample(*, crowd=False):
@@ -159,7 +159,7 @@ def test_crop_removes_instance_and_preserves_remaining_ids():
     np.testing.assert_array_equal(view["segments"]["bbox"][3], [3, 0, 1, 2])
 
 
-def test_panoptic_replay_carries_categorical_fields_and_commutes_with_projection():
+def test_panoptic_replay_commutes_with_semantic_projection():
     sample = validate_panoptic_sample(_sample(), **CONFIG)
     projection = dict(semantic_values=(0, 1, 2, 0), **CONFIG)
     class_map = panoptic_map_to_semantic(
@@ -174,14 +174,12 @@ def test_panoptic_replay_carries_categorical_fields_and_commutes_with_projection
             [4, 5], geometry, is_training=True, seed=[seed, 1]
         )
         view = _replay(
-            sample | {"class_map": class_map, "mask": class_map},
+            sample | {"mask": class_map},
             record,
             _family(emit_targets=False),
             semantic_family,
-            categorical_fields={"class_map": 255},
         )
         semantic = view["semantic"]["mask"]
-        np.testing.assert_array_equal(view["class_map"], semantic)
         np.testing.assert_array_equal(
             panoptic_map_to_semantic(
                 view["panoptic"]["mask"], view["panoptic"]["segments"], **projection

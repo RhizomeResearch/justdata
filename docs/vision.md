@@ -727,12 +727,14 @@ Direct host helpers in `xylax.vision.host.geometry`:
 
 - `sample_dense_geometry(original_size, config, *, is_training, seed=None, rng=None, eval_canvas=None)`
 - `center_dense_crop(record, center, *, offset=(0, 0))` (object-centric crop repositioning on training records)
-- `replay_dense_geometry(sample, record, *, targets=(), categorical_fields=None)` (validates the sample like
-  `validate_dense_sample(sample, targets)`, then replays RGB, validity, every family in `targets` under its own key, and
-  optional extra paired integer/boolean HW maps without an RNG)
+- `replay_dense_geometry(sample, record, *, targets=())` (validates the sample like
+  `validate_dense_sample(sample, targets)`, then replays RGB, validity, and every family in `targets` under its own key
+  without an RNG)
 - `SpatialView(record, original_annotation_valid_mask=None)` (the replay of one record: `image`, `categorical`,
   `float_map`, and `vector_map` resample whole fields; `boxes`, `intrinsics`, `boxes_3d`, and `extrinsics` map geometric
-  annotations)
+  annotations). Extra aligned maps pass through replay unchanged; replay an integer or boolean `[H, W]` map afterwards
+  from a replay output `out` with `SpatialView(out["geometry"]).categorical(map, fill)`, where `fill` is a `bool` for a
+  boolean map and an `int` that fits an integer map's dtype.
 - `decode_mask_png(contents, *, dtype="auto")` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
   Pillow decode and returns a 2-D `[H, W]` mask; `"auto"` follows the IHDR bit depth, `"uint8"` / `"uint16"` require it;
   rejects palette, RGB, and JPEG masks); `xylax.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also

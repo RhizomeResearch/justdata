@@ -1239,12 +1239,13 @@ spawning workers).
     - `SpatialView(record, original_annotation_valid_mask=None)`, built once per sample and record, maps continuous
       original coordinates to model input as `x' = ax x + bx`, `y' = ay y + by` (`ax < 0` under a flip), exposes
       `source_valid_mask` and the replayed `annotation_valid_mask`, and has one method per aligned-field kind: `image`
-      (HWC RGB to `uint8`), `categorical` (nearest with a constant fill; every nearest field of one size shares its
-      gather indices), `label_valid_mask` (labelled, source-backed, annotation-valid pixels), `float_map` (`"nearest"`
-      or non-antialiased `"bilinear"` `MapInterpolation`, values never rescaled, valid only where the sampled pixel or
-      every positively weighted bilinear tap is valid), `vector_map` (`[H, W, 2]` `(dx, dy)` pixel displacements scaled
-      by `(ax, ay)`, so a flip negates `dx`), `boxes` (xyxy rows mapped, re-sorted, and clipped to the bounding
-      rectangle of `source_valid_mask`, returned with their clipped / unclipped visible fraction), `intrinsics`
+      (HWC RGB to `uint8`), `categorical` (nearest with a constant fill, a `bool` for a boolean map or an `int` that
+      fits an integer map's categorical dtype; every nearest field of one size shares its gather indices),
+      `label_valid_mask` (labelled, source-backed, annotation-valid pixels), `float_map` (`"nearest"` or non-antialiased
+      `"bilinear"` `MapInterpolation`, values never rescaled, valid only where the sampled pixel or every positively
+      weighted bilinear tap is valid), `vector_map` (`[H, W, 2]` `(dx, dy)` pixel displacements scaled by `(ax, ay)`, so
+      a flip negates `dx`), `boxes` (xyxy rows mapped, re-sorted, and clipped to the bounding rectangle of
+      `source_valid_mask`, returned with their clipped / unclipped visible fraction), `intrinsics`
       (`A K diag(sign(ax), 1, 1)` for the pixel map `A`), `boxes_3d` (under a flip, center x negated and rotation `R`
       mapped to `M R M_lat` with `M = diag(-1, 1, 1)` and `M_lat = diag(1, 1, -1)`; quaternions always `w >= 0`), and
       `extrinsics` (right-multiplied by `diag(-1, 1, 1, 1)` under a flip), so every camera-frame annotation follows the
@@ -1256,12 +1257,11 @@ spawning workers).
       targets), `schema(height, width)` (the host leaves and the device-only additions under `name`, typed
       `FamilySchema`), and `index_map` (the `(leaf, capacity)` the device stage expands into boolean `masks`, or
       `None`). Family names within one transform must be distinct.
-    - `replay_dense_geometry(sample, record, *, targets=(), categorical_fields=None)` validates the sample with
-      `validate_dense_sample`, requires it at `original_size`, and emits `image: uint8[H, W, 3]`, `geometry`,
-      `source_valid_mask`, the replayed `annotation_valid_mask` when supplied, each requested integer or boolean
-      `categorical_fields` map (replayed with its constant fill; a name the engine or a family owns raises), and one key
-      per family holding that family's replayed fields; family input keys are consumed, every other sample key passes
-      through, and a family output that would overwrite an existing sample key raises `ValueError`.
+    - `replay_dense_geometry(sample, record, *, targets=())` validates the sample with `validate_dense_sample`, requires
+      it at `original_size`, and emits `image: uint8[H, W, 3]`, `geometry`, `source_valid_mask`, the replayed
+      `annotation_valid_mask` when supplied, and one key per family holding that family's replayed fields; family input
+      keys are consumed, every other sample key passes through, and a family output that would overwrite an existing
+      sample key raises `ValueError`.
     - `restore_dense_scores` accepts only floating, finite, positive-size `[H, W, C]` scores and evaluation records with
       no flip, zero `pre_padding`, and `crop_box == [0, 0, *resized_size]` (training, flipped, pre-padded, or cropped
       records raise `ValueError`); with `from_model_input=True` the scores must already match `model_input_size`.
@@ -1273,7 +1273,7 @@ spawning workers).
       `validate_dense_sample`; with `keep_original_annotations=True` it also keeps each family's validated
       original-frame inputs as `original[<family>][<input key>]` (plus `original["annotation_valid_mask"]`), which
       replay passes through.
-      `DenseGeometryTransform(config, targets=(), is_training=True, eval_canvas=None, fixed_eval_canvas=True, categorical_fields=(), record_seeds=None)`
+      `DenseGeometryTransform(config, targets=(), is_training=True, eval_canvas=None, fixed_eval_canvas=True, record_seeds=None)`
       samples a record and replays it on a sample that `ValidateDenseSample` (or its cached output, or
       `DecodeAndDenseGeometryTransform`) already prepared for the same `targets`; it never re-validates, so composing it
       by hand without `ValidateDenseSample` is unsupported, and validation runs once per sample per pass, in
@@ -1433,7 +1433,7 @@ spawning workers).
       `target_valid_mask`, `pixel_valid_mask`, `num_targets`, `supervision_valid`, omitting `segment_ids`, `is_thing`,
       and `num_overflow_things`). Recorded-geometry validation and semantic-target encoding accept the categorical
       dtypes `uint8`/`uint16`/`int16`/`int32`/`int64` (which also gate `panoptic_mask`, `instances.mask_index_map`, and
-      non-boolean `categorical_fields`), while non-recorded RA/TA accepts any integer dtype. Aligned
+      non-boolean `SpatialView.categorical` maps), while non-recorded RA/TA accepts any integer dtype. Aligned
       `expand_target_index_map(target_index_map, max_targets: int, *, target_valid_mask=None)` helpers
       (`[H, W] -> [T, H, W]`, `[B, H, W] -> [B, T, H, W]`; an integer map and positive `int` `max_targets`, else
       `ValueError` / `TypeError`) live in both

@@ -24,16 +24,6 @@ if TYPE_CHECKING:
     from xylax.sources.tabular import TabularRecordSource
     from xylax.vision.host.decode import DecodeVisionImage, decode_mask_png
 
-# Sample fields the engine itself validates, derives, or transforms; target
-# families additionally own their input keys and their output key.
-_REPLAYED_FIELDS = frozenset(
-    {
-        "image",
-        "annotation_valid_mask",
-        "geometry",
-        "source_valid_mask",
-    }
-)
 _CATEGORICAL_DTYPES: tuple[np.dtype[Any], ...] = (
     np.dtype(np.uint8),
     np.dtype(np.uint16),
@@ -621,43 +611,6 @@ def validate_dense_sample(
     return result
 
 
-def _categorical_fields(
-    sample: Mapping[str, Any],
-    requested: Mapping[str, int | bool] | None,
-    reserved: frozenset[str],
-) -> dict[str, tuple[np.ndarray, int | bool]]:
-    """Check extra integer or boolean HW/HW1 maps and their constant fills."""
-    checked: dict[str, tuple[np.ndarray, int | bool]] = {}
-    image_shape = np.asarray(sample["image"]).shape[:2]
-    for name, fill in (requested or {}).items():
-        if name in reserved:
-            raise ValueError(f"{name} is replayed by its own contract")
-        if name not in sample:
-            raise ValueError(f"sample has no categorical field {name}")
-        values = np.asarray(sample[name])
-        if values.dtype == np.bool_:
-            if type(fill) is not bool:
-                raise TypeError(f"{name} fill must be boolean")
-        elif values.dtype in _CATEGORICAL_DTYPES:
-            info = np.iinfo(values.dtype)
-            if type(fill) is not int or not int(info.min) <= fill <= int(info.max):
-                raise ValueError(f"{name} fill must be an integer that fits its dtype")
-        else:
-            raise TypeError(
-                f"{name} must have bool/uint8/uint16/int16/int32/int64 dtype"
-            )
-        if values.ndim == 3:
-            if values.shape[-1] != 1:
-                raise ValueError(f"{name} must have shape [H, W] or [H, W, 1]")
-            values = values[:, :, 0]
-        elif values.ndim != 2:
-            raise ValueError(f"{name} must have shape [H, W] or [H, W, 1]")
-        if values.shape != image_shape:
-            raise ValueError(f"image/{name} size mismatch")
-        checked[name] = (np.ascontiguousarray(values), fill)
-    return checked
-
-
 def _nearest_indices(
     shape: tuple[int, ...],
     size: np.ndarray,
@@ -1074,7 +1027,25 @@ class SpatialView:
         )
 
     def categorical(self, arr: np.ndarray, fill: int | bool) -> np.ndarray:
-        """Nearest-resample an integer or boolean HW map, padding with ``fill``."""
+        """Nearest-resample an integer or boolean HW map, padding with ``fill``.
+
+        A boolean map takes a ``bool`` fill; a ``uint8``/``uint16``/``int16``/
+        ``int32``/``int64`` map takes an ``int`` fill that fits its dtype.
+        """
+        # Padding casts ``fill`` to the map dtype, which would silently wrap or
+        # truncate a fill the dtype cannot hold.
+        if arr.dtype == np.bool_:
+            if type(fill) is not bool:
+                raise TypeError("a boolean map needs a bool fill")
+        elif arr.dtype in _CATEGORICAL_DTYPES:
+            info = np.iinfo(arr.dtype)
+            if type(fill) is not int or not int(info.min) <= fill <= int(info.max):
+                raise ValueError(f"fill must be an int that fits {arr.dtype}")
+        else:
+            raise TypeError(
+                "categorical map must have bool/uint8/uint16/int16/int32/int64 "
+                f"dtype; got {arr.dtype}"
+            )
         rows, cols = self._nearest_indices((int(arr.shape[0]), int(arr.shape[1])))
         return self._pad_crop_flip(_gather(arr, rows, cols), fill)
 
@@ -1214,34 +1185,25 @@ def replay_dense_geometry(
     record: Mapping[str, Any],
     *,
     targets: Sequence[TargetFamily] = (),
-    categorical_fields: Mapping[str, int | bool] | None = None,
 ) -> dict[str, Any]:
     """Apply a stored geometry record to an HWC sample without an RNG.
 
     Emits ``image: uint8[H, W, 3]``, ``geometry``, ``source_valid_mask: bool[H, W]``,
-    the replayed ``annotation_valid_mask`` when supplied, each requested
-    ``categorical_fields`` map, and one key per target family (named after it)
-    holding that family's replayed fields. Family input keys are consumed; every
-    other sample key passes through unchanged.
+    the replayed ``annotation_valid_mask`` when supplied, and one key per target
+    family (named after it) holding that family's replayed fields. Family input
+    keys are consumed; every other sample key passes through unchanged.
     """
     families = _check_targets(targets)
-    return _replay_prepared(
-        validate_dense_sample(sample, families), record, families, categorical_fields
-    )
+    return _replay_prepared(validate_dense_sample(sample, families), record, families)
 
 
 def _replay_prepared(
     validated: Mapping[str, Any],
     record: Mapping[str, Any],
     families: tuple[TargetFamily, ...],
-    categorical_fields: Mapping[str, int | bool] | None,
 ) -> dict[str, Any]:
     """``replay_dense_geometry`` of a sample ``validate_dense_sample`` already prepared."""
     view = SpatialView(record, validated.get("annotation_valid_mask"))
-    reserved = _REPLAYED_FIELDS | {
-        key for family in families for key in (family.name, *family.input_keys)
-    }
-    extra_fields = _categorical_fields(validated, categorical_fields, reserved)
     image_arr = np.asarray(validated["image"])
     if not np.array_equal(image_arr.shape[:2], view.record["original_size"]):
         raise ValueError("replay requires original sample dimensions")
@@ -1253,8 +1215,6 @@ def _replay_prepared(
         "geometry": view.record,
         "source_valid_mask": view.source_valid_mask,
     }
-    for name, (values, fill) in extra_fields.items():
-        result[name] = view.categorical(values, fill)
     if view.annotation_valid_mask is not None:
         result["annotation_valid_mask"] = view.annotation_valid_mask
     for family in families:
@@ -1509,9 +1469,9 @@ class DenseGeometryTransform:
     Training samples a record from the passed rng, or from ``record_seeds`` looked
     up by ``metadata["example_id"]`` (else ``global_record_index``); evaluation
     samples the deterministic view on ``resolved_eval_canvas``. The record is
-    replayed like ``replay_dense_geometry`` with ``targets`` and
-    ``categorical_fields``, on a sample ``ValidateDenseSample`` (or its cached
-    output) already prepared for the same ``targets``.
+    replayed like ``replay_dense_geometry`` with ``targets``, on a sample
+    ``ValidateDenseSample`` (or its cached output) already prepared for the same
+    ``targets``.
     """
 
     config: DenseGeometryConfig
@@ -1519,7 +1479,6 @@ class DenseGeometryTransform:
     is_training: bool = True
     eval_canvas: tuple[int, int] | None = None
     fixed_eval_canvas: bool = True
-    categorical_fields: tuple[tuple[str, int | bool], ...] = ()
     record_seeds: tuple[tuple[int, ...], ...] | None = None
 
     def __post_init__(self) -> None:
@@ -1532,11 +1491,6 @@ class DenseGeometryTransform:
             raise TypeError("fixed_eval_canvas must be a bool")
         canvas = _validate_canvas(self.eval_canvas, self.config.patch_size)
         object.__setattr__(self, "eval_canvas", canvas)
-        object.__setattr__(
-            self,
-            "categorical_fields",
-            tuple((str(k), v) for k, v in self.categorical_fields),
-        )
         if self.record_seeds is not None:
             normalized = tuple(_normalize_seed_pair(s) for s in self.record_seeds)
             object.__setattr__(self, "record_seeds", normalized)
@@ -1601,8 +1555,7 @@ class DenseGeometryTransform:
                 is_training=False,
                 eval_canvas=self.resolved_eval_canvas,
             )
-        cat_fields = dict(self.categorical_fields) if self.categorical_fields else None
-        return _replay_prepared(sample, record, self.targets, cat_fields)
+        return _replay_prepared(sample, record, self.targets)
 
 
 @dataclass(frozen=True)

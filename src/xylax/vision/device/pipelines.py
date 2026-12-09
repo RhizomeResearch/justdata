@@ -99,10 +99,10 @@ def _append_normalize_and_permute(
     normalization_mode: NormalizationMode = "mean_std",
 ) -> None:
     if normalize_image:
-        if normalization_mode == "per_image":
+        if normalization_mode != "mean_std":
             ops.append(
                 NormalizeImage(
-                    normalization_mode="per_image",
+                    normalization_mode=normalization_mode,
                     mean=None,
                     std=None,
                     keys=keys,
@@ -419,6 +419,9 @@ def build_dinov2_device_stage(
         ops.append(
             IBOTBlockMaskOp(
                 grid_size=(grid, grid),
+                independent_crops=get_config_field(
+                    eff_ibot, "independent_crops", False
+                ),
                 mask_probability=float(
                     get_config_field(eff_ibot, "mask_probability", 0.5)
                 ),

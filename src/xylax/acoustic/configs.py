@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 import math
+from types import MappingProxyType
 from typing import Any, Literal, Self, get_args
 
 from xylax.acoustic.schema import (
@@ -124,6 +126,8 @@ LogKind = Literal["log", "log10", "db", "pcen"]
 FrontendName = Literal[
     "raw_waveform",
     "ast_kaldi_fbank",
+    "beats_fbank",
+    "whisper_logmel",
     "stft_magnitude",
     "mel_power",
     "logmel",
@@ -1047,6 +1051,8 @@ def _frontend_time_frequency(
             hop_length=stft.hop_length,
             center=stft.center,
         )
+    if frontend.name == "whisper_logmel":
+        time = max(0, time - 1)
     return time, frequency
 
 
@@ -1068,14 +1074,13 @@ def expected_audio_static_shape(
     layout: AudioLayout = _get_field(preset, "layout")
     output_kind = frontend_output_kind(frontend)
 
+    segment = _get_field(preset, "segment")
     raw_duration = _get_field(preset, "input_duration")
-    if raw_duration is not None:
-        duration: float | None = float(raw_duration)
-    else:
-        segment = _get_field(preset, "segment")
-        duration = (
-            float(_get_field(segment, "clip_duration")) if segment is not None else None
-        )
+    if segment is not None and (
+        raw_duration is None or frontend.name != "ast_kaldi_fbank"
+    ):
+        raw_duration = _get_field(segment, "clip_duration", raw_duration)
+    duration = None if raw_duration is None else float(raw_duration)
 
     raw_sr = _get_field(preset, "target_sample_rate")
     if raw_sr is not None:
@@ -1163,6 +1168,38 @@ def _extract_waveform_aug_raw(train_augment: Mapping[str, Any]) -> Any:
     return matched or None
 
 
+class _RecipeMapping(Mapping[str, Any]):
+    """Read-only config tree; pickle preserves it, dataclasses.asdict copies it."""
+
+    def __init__(self, value: Mapping[str, Any]):
+        self._data = MappingProxyType(
+            {k: _freeze_recipe_value(v) for k, v in value.items()}
+        )
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
+        return deepcopy(dict(self), memo)
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+
+def _freeze_recipe_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return _RecipeMapping(value)
+    if isinstance(value, (tuple, list)):
+        return tuple(_freeze_recipe_value(v) for v in value)
+    return value
+
+
 @dataclass(frozen=True)
 class AudioPreset(PipelineSpec):
     """Frozen, serializable, JAX-free acoustic ``PipelineSpec`` compiling host & device stages."""
@@ -1178,9 +1215,9 @@ class AudioPreset(PipelineSpec):
     output_key: str | None = None
     static_shape: tuple[int | None, ...] | None = None
     dtype: AudioDtype = "float32"
-    train_augment: dict[str, Any] = field(default_factory=dict)
-    eval_views: dict[str, Any] = field(default_factory=dict)
-    metadata: dict[str, Any] = field(default_factory=dict)
+    train_augment: Mapping[str, Any] = field(default_factory=dict)
+    eval_views: Mapping[str, Any] = field(default_factory=dict)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
     augment_eval: bool = False
 
     def __post_init__(self) -> None:
@@ -1203,10 +1240,29 @@ class AudioPreset(PipelineSpec):
                 LabelTransformConfig.from_dict(self.label_transform),
             )
         object.__setattr__(self, "static_shape", _tuple_value(self.static_shape))
-        object.__setattr__(self, "train_augment", dict(self.train_augment))
-        object.__setattr__(self, "eval_views", dict(self.eval_views))
-        object.__setattr__(self, "metadata", dict(self.metadata))
+        for name in ("train_augment", "eval_views", "metadata"):
+            value = getattr(self, name)
+            if not isinstance(value, _RecipeMapping):
+                object.__setattr__(self, name, _RecipeMapping(dict(value)))
         self.validate()
+
+    def replace(self, **changes: Any) -> Self:
+        """A duration-only override also updates the host crop/pad window."""
+        if changes.get("input_duration") is not None and "segment" not in changes:
+            changes["segment"] = self.segment.replace(
+                clip_duration=changes["input_duration"]
+            )
+        elif (
+            "segment" in changes
+            and "input_duration" not in changes
+            and self.input_duration == self.segment.clip_duration
+        ):
+            changes["input_duration"] = _get_field(changes["segment"], "clip_duration")
+        return super().replace(**changes)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        # Reconstruct through validation so copied recipe mappings remain frozen.
+        return type(self).from_dict(deepcopy(self.to_dict(), memo))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | _SerializableConfig) -> Self:
@@ -1378,7 +1434,10 @@ class AudioPreset(PipelineSpec):
         """Compile this ``AudioPreset`` into a host/device ``PipelinePlan``."""
         _validate_acoustic_compile_args(mode, start_cutpoint, mixing_scope, data_shards)
 
-        from xylax.acoustic.host.preprocessing import PreprocessWaveformTransform
+        from xylax.acoustic.host.preprocessing import (
+            EncodeMultiHotLabels,
+            PreprocessWaveformTransform,
+        )
         from xylax.acoustic.host.segment import (
             SegmentWaveformTransform,
             ast_waveform_buffer_length,
@@ -1448,11 +1507,19 @@ class AudioPreset(PipelineSpec):
                 if self.frontend.name == "ast_kaldi_fbank"
                 else _AUDIO_INPUT_KEYS
             )
+            preprocess_ops: list[HostTransform] = [
+                SelectInputKeys(tuple(sorted(accepted_keys))),
+                preprocess_op,
+            ]
+            if (
+                self.label_transform.mode == "multi_hot"
+                and self.label_transform.num_classes is not None
+            ):
+                preprocess_ops.append(
+                    EncodeMultiHotLabels(self.label_transform.num_classes)
+                )
             host_stage = HostStage(
-                preprocess=(
-                    SelectInputKeys(tuple(sorted(accepted_keys))),
-                    preprocess_op,
-                ),
+                preprocess=tuple(preprocess_ops),
                 augment=(*wf_aug_ops, segment_op),
                 required_input_keys=_AUDIO_REQUIRED_INPUT_KEYS,
             )

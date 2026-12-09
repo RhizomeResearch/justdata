@@ -36,13 +36,17 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
     `[labels.py:prepare_labels_for_mixing]`, `[labels.py:prepare_batch_labels_for_mixing]`, `[labels.py:mix_labels]`,
     `[labels.py:transform_audio_labels]`, and `[labels.py:PrepareAudioLabelsOp]`.
 - **Subdirectories**:
-  - `./frontends/EGM.md`: 9 pure-JAX STFT/Mel/log-mel/Kaldi/MFCC/PCEN/AST frontends and `AcousticFrontendOp`.
+  - `./frontends/EGM.md`: 11 pure-JAX frontends including AST, Whisper and BEATs and `AcousticFrontendOp`.
   - `./compat/EGM.md`: AST and EfficientAT/DyMN/PaSST compatibility ops (`ast.py`, `efficientat.py`).
   - `./augment/EGM.md`: Per-sample spectrogram ops, PaSST `Patchout`, and zero-collective scoped batch mixers.
 
 ## Invariants
 
+- PaSST presets return full spectrograms in both modes. Raw-bin Patchout is an explicit augmentation; the reference
+  model drops tokens after embedding.
+
 - **Canonical `DeviceStage` Order & `device_frontend` Cutpoint**:
+
   - **Standard path**: optional pre-STFT `WavMix` (`is_stochastic=True`) -> `EfficientATLogMelOp` or
     `AcousticFrontendOp` (`cutpoint="device_frontend"`, `apply_norm=False`, emitting canonical `features` in
     `[B, (V,) T, F, C]` or `[B, (V,) T, C]`) -> optional `RandomEQOp` -> optional `FeatureNormalizationOp` -> per-sample
@@ -55,6 +59,7 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   - Starting from `start_cutpoint="device_frontend"` returns `full_stage.suffix_after("device_frontend")` so cached
     frontend features feed directly into post-frontend normalization, augmentation, layout, and mixing without
     recomputing STFT/mel.
+
 - **Compile-Time Validation, `augment_eval`, Inert Mixers & Sliding Views**: In both `"train"` and `"eval"` modes,
   `build_acoustic_device_stage` rejects generic spectrogram/batch specs on AST presets, spectrogram/Patchout ops on
   `raw_waveform` presets, and a `layout` other than `"tfc"` or `None` (which infers `"tfc"` from the rank-3 per-sample
@@ -73,15 +78,18 @@ over frontends (`./frontends/EGM.md`), model-family compat ops (`./compat/EGM.md
   `AudioCutMix` when `prob <= 0.0` or when the label transform mode is `"text"` (and skips `ASTMixWaveformsOp` under
   `"text"`), so inert mixers do not suppress `PrepareAudioLabelsOp` or consume `label_smoothing`; `BatchMixStyle` still
   applies.
+
 - **Multi-Crop View-Axis Detection**: Under multi-crop eval views, `[layouts.py:ConvertAudioLayoutOp]`,
   `[normalization.py:FeatureNormalizationOp]`, and `[compat/ast.py:ASTPadOrCropFbankOp]` detect the leading view axis
   from input rank (sample rank + 2), whereas the frontend ops (`AcousticFrontendOp`, `EfficientATLogMelOp`,
   `ASTKaldiFbankOp`) key on `has_view_axis` or a rank-4 waveform.
+
 - **Label Provenance & Padding Safety**: `PrepareAudioLabelsOp` records sparse integer labels into
   `metadata["hard_label"]` when `keep_hard_label_in_metadata=True`, zeros padded (`padding_mask == False`) label slots
   when converting originally sparse integer labels (`was_sparse=True` and `mode != "index"`), passes `mode="text"`
   through untouched, and is skipped if an active upstream mixer (`WavMix`, `ASTMixWaveformsOp`, `AudioMixup`,
   `AudioCutMix`) already prepared and mixed labels.
+
 - **Inline Numeric Stats Only**: `FeatureNormalizationOp` accepts inline numeric scalars/tuples and explicitly rejects
   unresolved string path references.
 

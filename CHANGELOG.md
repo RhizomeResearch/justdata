@@ -1,12 +1,12 @@
 # Changelog
 
-## 2.0.0 — 2026-12-07
+## 2.0.0 — Unreleased
 
 First release of `xylax`: a **Google Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and
-acoustic pipelines, with zero `tensorflow`, `torch`, or `torchcodec` in runtime dependencies. It ships 47 built-in
-presets (plus 5 explicit vision aliases), recorded-geometry dense pipelines that compose semantic, panoptic, instance,
-depth, flow, and camera targets, a SHIFT driving-dataset source, vision and audio corruptions, DCASE 2025 split-safety
-guards, offline inventory admission, stage-typed caching, committed-batch replay, and 26 external-oracle golden tests.
+acoustic pipelines, with zero `tensorflow`, `torch`, or `torchcodec` in runtime dependencies. It includes 69 built-in
+presets (35 vision and 34 acoustic, plus 2 vision aliases), recorded-geometry dense pipelines that compose semantic,
+panoptic, instance, depth, flow, and camera targets, a SHIFT driving-dataset source, vision and audio corruptions, DCASE
+2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay, and 30 golden tests.
 
 ### Added
 
@@ -20,6 +20,8 @@ guards, offline inventory admission, stage-typed caching, committed-batch replay
 - **Declarative frozen `PipelineSpec` presets:** `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`,
   `VisionPairedSegmentationSpec`, and `AudioPreset` are registered in `PRESET_REGISTRY` and customized with
   `Spec.from_preset(...).replace(...)`. `spec.preset_hash()` is a SHA-256 digest in the `"xylax.preset.v1:"` namespace.
+  The [preset catalog](docs/presets.md) covers image and speech encoders, native semantic and panoptic annotations, and
+  full-duration environmental clips, with references, layouts, and model-side operations for each family.
 - **Acyclic host/device architecture & import firewall:** JAX- and SciPy-free host packages (`xylax.core`,
   `xylax.vision.host`, `xylax.acoustic.host`) are separated from pure-JAX device packages (`xylax.jax`,
   `xylax.vision.device`, `xylax.acoustic.device`), enforced via Ruff `TID251`, subprocess isolation tests, and spawned
@@ -75,9 +77,10 @@ guards, offline inventory admission, stage-typed caching, committed-batch replay
   MiB / 67,108,864-sample decode budgets), forced `Audio(decode=False)` on Hugging Face sources, direct `soxr`
   resampling, the `WAVEFORM_LENGTH` schema key, AST static buffer sizing with masked DC removal and `valid_frames`
   zero-masking, pure-JAX `jax.lax.Precision.HIGHEST` frontends (STFT, Mel, LogMel, MFCC, PCEN, Kaldi fbank, AST,
-  EfficientAT/DyMN, PaSST, CED, PANNs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, phase-vocoder `time_stretch` and
-  `pitch_shift`, and pure-NumPy waveform/spectrogram corruptions. `xylax.acoustic.stats.compute_feature_stats` computes
-  feature normalization statistics from a single-host eval-mode `PipelineBundle` with DCASE split-safety validation.
+  EfficientAT/DyMN, PaSST, CED, PANNs, Whisper, BEATs), pre-STFT `WavMix`, `SpecAugment`, `Patchout`, phase-vocoder
+  `time_stretch` and `pitch_shift`, and pure-NumPy waveform/spectrogram corruptions.
+  `xylax.acoustic.stats.compute_feature_stats` computes feature normalization statistics from a single-host eval-mode
+  `PipelineBundle` with DCASE split-safety validation.
 - **Strict configuration validation:** Acoustic configurations raise instead of silently ignoring, truncating, or
   overriding fields that no pipeline reads (for example `MelConfig` requires `mel_scale` and `mel_norm` to match
   `filterbank_impl`, and `FrontendConfig` rejects a `mel.f_max` above Nyquist).
@@ -111,6 +114,13 @@ guards, offline inventory admission, stage-typed caching, committed-batch replay
 
 ### Changed
 
+- RSB presets use repeated augmentation for A1/A2 and emit BCE class-presence targets. RxRx1 uses per-channel sample
+  standard deviation. AST Speech Commands follows the checkpoint vocabulary; EfficientAT, DyMN, and PaSST use mel-space
+  Kaldi banks. PaSST preserves the full spectrogram for model-side token Patchout. AudioSet tag lists can vary in length
+  within a batch.
+- The `imagenette`, `stanford_dogs`, and `zenodo` preset aliases from development builds are removed. Use `imagenet` for
+  the strong recipe or `transfer_224` for sparse-label transfer. The `zenodo:` source URI remains available.
+
 Recorded dense pipelines were rebuilt around `VisionDenseSpec` before this release. Code written against earlier 2.0.0
 development builds migrates as follows:
 
@@ -138,8 +148,8 @@ fingerprints and are rebuilt.
   (`tests/test_dense_numerical_parity.py`; device-stage floats to `1e-5`); only the record fields removed by design
   differ, and the semantic class map and pixel validity no longer ship apart from `target_index_map`, which reproduces
   them on every supervised pixel.
-- All 26 external-oracle golden tests — 23 acoustic golden tests (17 frontend + 6 fixture-policy) against unmodified
-  `tests/acoustic/golden/` fixtures plus 3 vision Poisson seamless cloning tests — pass with zero skips via
-  `check_report.py --expected 26`.
+- The golden suite covers 20 acoustic frontend tests against the reference fixtures in `tests/acoustic/golden/`, 7
+  fixture-policy tests, and 3 vision Poisson seamless cloning tests. `check_report.py --expected 30` requires all 30 to
+  run with zero skips.
 - Deterministic numerical parity against the frozen TensorFlow reference arrays is verified in
   `tests/test_v1_numerical_parity.py` against `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.

@@ -63,7 +63,7 @@ def _reference_features(
     elif pad < 0:
         fbank = fbank[:target_length, :]
     fbank = (fbank - mean) / (std * 2)
-    return waveform.transpose(0, 1).numpy(), fbank.numpy()
+    return waveform_np[:, None], fbank.numpy()
 
 
 def main() -> None:
@@ -73,7 +73,7 @@ def main() -> None:
         "certification": "frontend_golden",
         "source": {
             "repository": "https://github.com/YuanGongND/ast",
-            "revision": "4e64dfe4a7833a11b14d3d7c11d72dcbcecc1556",
+            "revision": "31088be8a3f6ef96416145c4b8d43c81f99eba7a",
             "path": "src/dataloader.py:torchaudio.compliance.kaldi.fbank",
             "license": "BSD-3-Clause",
         },
@@ -84,7 +84,7 @@ def main() -> None:
         "tolerance": {
             "rtol": 0.0005,
             "atol": 0.0005,
-            "rationale": "TensorFlow and Torch Kaldi fbank kernel drift",
+            "rationale": "JAX and Torch Kaldi fbank kernel drift",
         },
         "logits": {
             "certification": "declared",

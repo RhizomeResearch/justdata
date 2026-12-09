@@ -10,7 +10,7 @@ Keep top-level imports strictly host-safe so spawned Grain workers unpickling
 Measures isolated input throughput, host-wait latency, H2D-wait latency, device
 transform latency, and fused end-to-end training step latency across:
 - ``imagenet_rsb_a2_resnet50``: ImageNet-224 RSB A2 (host CPU Pillow RA/TA +
-  JAX Mixup/CutMix/RandomErasing) with ResNet-50
+  JAX Mixup/CutMix and BCE) with ResNet-50
 - ``imagenet_classification_vit_b16``: ImageNet-224 classification with ViT-B/16
 - ``imagenet_rsb_a2_vit_b16``: ImageNet-224 RSB A2 with ViT-B/16
 - ``dinov2_10crop_vits16``: DINOv2 10-crop SSL (JAX 9x9 separable ``GaussianBlur``)
@@ -115,6 +115,7 @@ def _build_training_step(
     device_transform: Callable[..., Any] | None,
     precision: str,
     num_classes: int,
+    rsb_targets: bool = False,
     seed: int = 0,
 ) -> tuple[Any, Any, Callable[..., Any], int, str]:
     import jax
@@ -128,6 +129,14 @@ def _build_training_step(
     if precision not in dtype_map:
         raise ValueError(f"Unsupported precision: {precision!r}")
     compute_dtype = dtype_map[precision]
+
+    def classification_loss(logits, targets):
+        logits = logits.astype(jnp.float32)
+        if targets.ndim == 1:
+            targets = jax.nn.one_hot(targets, num_classes)
+        if rsb_targets:
+            return jnp.mean(jax.nn.softplus(logits) - targets * logits)
+        return -jnp.mean(jnp.sum(targets * jax.nn.log_softmax(logits), axis=-1))
 
     def init_adamw(params: Any) -> tuple[Any, Any, jax.Array]:
         m = jax.tree_util.tree_map(jnp.zeros_like, params)
@@ -707,13 +716,7 @@ def _build_training_step(
             def loss_fn(cur_p):
                 m = eqx.combine(cur_p, static)
                 logits = m(x)
-                log_probs = jax.nn.log_softmax(logits.astype(jnp.float32), axis=-1)
-                if y.ndim == 2:
-                    return -jnp.mean(
-                        jnp.sum(y.astype(jnp.float32) * log_probs, axis=-1)
-                    )
-                oh = jax.nn.one_hot(y.astype(jnp.int32), num_classes)
-                return -jnp.mean(jnp.sum(oh * log_probs, axis=-1))
+                return classification_loss(logits, y)
 
             loss, grads = eqx.filter_value_and_grad(loss_fn)(p)
             p, opt = adamw_update(p, grads, opt)
@@ -1122,11 +1125,7 @@ def _build_training_step(
 
         def loss_fn(cur_p):
             logits = forward_fn(cur_p, x)
-            log_probs = jax.nn.log_softmax(logits.astype(jnp.float32), axis=-1)
-            if y.ndim == 2:
-                return -jnp.mean(jnp.sum(y.astype(jnp.float32) * log_probs, axis=-1))
-            oh = jax.nn.one_hot(y.astype(jnp.int32), num_classes)
-            return -jnp.mean(jnp.sum(oh * log_probs, axis=-1))
+            return classification_loss(logits, y)
 
         loss, grads = jax.value_and_grad(loss_fn)(p)
         p, opt = adamw_update(p, grads, opt)
@@ -1197,6 +1196,7 @@ def benchmark_training_workload(
             device_transform=bundle.device_transform,
             precision=precision,
             num_classes=meta["num_classes"],
+            rsb_targets=input_workload == "imagenet_rsb_a2",
         )
         step_key = jax.random.key(0)
         step_ms: list[float] = []

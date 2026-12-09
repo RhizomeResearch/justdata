@@ -21,19 +21,12 @@ import xylax
 from xylax.core.specs import LoaderOptions
 from xylax.vision.host.geometry import restore_boxes
 from xylax.vision.host.sources import (
-    SHIFT_INSTANCE_CLASS_VALUES,
-    SHIFT_SEMANTIC_CLASS_VALUES,
     ShiftAnnotation,
     ShiftSplit,
     ShiftView,
     load_shift_splits,
 )
 from xylax.vision.specs import (
-    CameraTargetConfig,
-    DepthTargetConfig,
-    FlowTargetConfig,
-    InstanceTargetConfig,
-    SemanticTargetConfig,
     VisionDenseSpec,
 )
 
@@ -68,19 +61,15 @@ def main() -> None:
     )
     # Each family needs its annotation; boxes, class/track ids, and camera always come
     # with det_2d.json.
-    spec = VisionDenseSpec.from_preset("segmentation_a2").replace(
-        semantic=SemanticTargetConfig(class_values=SHIFT_SEMANTIC_CLASS_VALUES)
-        if "semseg" in annotations
-        else None,
-        instances=InstanceTargetConfig(
-            class_values=SHIFT_INSTANCE_CLASS_VALUES,
-            track_ids=True,
-            masks="det_insseg_2d" in annotations,
-            boxes_3d="det_3d" in annotations,
+    base = VisionDenseSpec.from_preset("shift_multitask")
+    assert base.instances is not None
+    spec = base.replace(
+        semantic=base.semantic if "semseg" in annotations else None,
+        instances=base.instances.replace(
+            masks="det_insseg_2d" in annotations, boxes_3d="det_3d" in annotations
         ),
-        depth=DepthTargetConfig() if "depth" in annotations else None,
-        flow=FlowTargetConfig() if "flow" in annotations else None,
-        camera=CameraTargetConfig(extrinsics=True),
+        depth=base.depth if "depth" in annotations else None,
+        flow=base.flow if "flow" in annotations else None,
     )
     bundle = xylax.load(
         source,

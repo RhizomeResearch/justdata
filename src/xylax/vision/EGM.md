@@ -40,17 +40,16 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `event_frames` labels become `float32`, integer scalars `np.int64`, and other floating arrays `float32`; records
     without `label` pass through.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
-  `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`,
-  `wilds:rxrx1`, and `task_type="dense"` `shift:<view>` per `ShiftView`, default preset `segmentation_a2`) in
-  `DATASET_REGISTRY` (the `shift:` views come from `host/sources/_shift_views.py:ShiftView`), registers lazy `zenodo:`,
-  `wilds:`, and `shift:` URI source loaders (each adapter imports only when its prefix resolves) into
-  `xylax.core.sources`, and calls `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:`
-  catalog loaders (column renaming uses `xylax.sources.from_hf(..., columns=...)`, not URI query options).
-- **Preset Registration (`presets.py`)**: Registers built-in vision presets in `PRESET_REGISTRY`: `_default` (aliases
-  `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`), `cifar` (alias `cifar10`), `cifar100`, `imagenet_resnet`,
-  `imagenet_a1`–`imagenet_a3`, `dinov2`, four `wilds:*` presets and four `wilds:*_strong` variants, `kitti_road`
-  (`VisionPairedSegmentationSpec`), and `segmentation_a3`–`segmentation_a1` (dataset-agnostic `VisionDenseSpec` recipes
-  with no target family, specialized with `.replace(semantic=SemanticTargetConfig(...))`).
+  `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `cityscapes`, `ade20k`, `coco_panoptic`, `wilds:camelyon17`,
+  `wilds:fmow`, `wilds:iwildcam`, `wilds:rxrx1`, and `task_type="dense"` `shift:<view>` per `ShiftView`, default preset
+  `shift_detection`) in `DATASET_REGISTRY` (the `shift:` views come from `host/sources/_catalog.py:ShiftView`),
+  registers lazy `zenodo:`, `wilds:`, and `shift:` URI source loaders (each adapter imports only when its prefix
+  resolves) into `xylax.core.sources`, and calls `xylax.sources.uris.register_builtin_uri_loaders()` for the shared
+  `hf:` / `tfds:` catalog loaders (column renaming uses `xylax.sources.from_hf(..., columns=...)`, not URI query
+  options).
+- **Preset Registration (`presets.py`)**: Groups registrations by classification, SSL, WILDS and dense targets.
+  `imagenet` and `cifar10` are the two preset aliases. See `docs/presets.md` for the canonical names and references.
+  Official semantic ID conversions and COCO `segments_info` adaptation live in `annotations.py`.
 - **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec`; full and
   `host_preprocessed` tail plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to
   `HostStage.augment`, while `host_ready` tail plans keep the base host stage (cached records already carry the

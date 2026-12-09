@@ -52,9 +52,15 @@ _WIDE_TRANSLATE_CONST = 32.0
 _STANDARD_TRANSLATE_RATIO = 150.0 / 331.0
 
 
-def _resolve_available_ops(exclude_ops: Sequence[str]) -> tuple[str, ...]:
+_TIMM_INCREASING_OPS = (*RAND_AUGMENT_OPS[1:], "Invert", "SolarizeAdd")
+
+
+def _resolve_available_ops(
+    exclude_ops: Sequence[str], timm_increasing: bool = False
+) -> tuple[str, ...]:
     excluded = frozenset(exclude_ops)
-    ops = tuple(op for op in RAND_AUGMENT_OPS if op not in excluded)
+    pool = _TIMM_INCREASING_OPS if timm_increasing else RAND_AUGMENT_OPS
+    ops = tuple(op for op in pool if op not in excluded)
     if not ops:
         raise ValueError("AutoAugment requires at least one non-excluded operation.")
     return ops
@@ -212,11 +218,17 @@ def apply_pil_op(
     enhance_max: float = 0.9,
     posterize_max_bits: int = 4,
     fill_color: tuple[int, int, int] = _DEFAULT_FILL_COLOR,
+    timm_increasing: bool = False,
 ) -> Image.Image:
     """Apply one canonical 31-bin RA/TA operation to a PIL RGB image."""
     frac = float(np.clip(level, 0.0, _B)) / _B
     if op_name == "Identity":
         return img
+    if op_name == "Invert":
+        return ImageOps.invert(img)
+    if op_name == "SolarizeAdd":
+        add = int(frac * 110)
+        return img.point([min(i + add, 255) if i < 128 else i for i in range(256)] * 3)
     if op_name == "AutoContrast":
         return ImageOps.autocontrast(img)
     if op_name == "Equalize":
@@ -230,14 +242,20 @@ def apply_pil_op(
             translate_const=translate_const,
             rotate_max=rotate_max,
             shear_max=shear_max,
-            resample=Image.Resampling.BILINEAR,
+            resample=Image.Resampling.BICUBIC
+            if timm_increasing
+            else Image.Resampling.BILINEAR,
             fillcolor=fill_color,
         )
     if op_name == "Posterize":
+        if timm_increasing:
+            return ImageOps.posterize(img, 4 - int(frac * 4))
         bits = 8 - int(round(frac * float(posterize_max_bits)))
         bits = max(1, min(8, bits))
         return ImageOps.posterize(img, bits)
     if op_name == "Solarize":
+        if timm_increasing:
+            return ImageOps.solarize(img, 256 - int(frac * 256))
         threshold = max(0, min(255, int(255.0 * (1.0 - frac))))
         return ImageOps.solarize(img, threshold)
     if op_name == "Color":
@@ -269,10 +287,11 @@ def apply_rand_augment(
     mask: np.ndarray | None = None,
     mask_fill_value: int = 255,
     fill_color: tuple[int, int, int] = _DEFAULT_FILL_COLOR,
+    timm_increasing: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Apply ``num_layers`` sequential 31-bin RandAugment layers in ``uint8 [0, 255]`` space."""
     del cutout_const  # Retained for config parity; Cutout is outside the 14-op pool.
-    available_ops = _resolve_available_ops(exclude_ops)
+    available_ops = _resolve_available_ops(exclude_ops, timm_increasing)
     arr = np.ascontiguousarray(image, dtype=np.uint8)
     if arr.ndim != 3 or arr.shape[-1] != 3:
         raise ValueError(
@@ -300,20 +319,27 @@ def apply_rand_augment(
         level = float(magnitude)
         if magnitude_std > 0.0:
             level = level + float(rng.normal()) * float(magnitude_std)
-        level = float(np.clip(level, 0.0, _B))
+        # apply_pil_op and the paired-mask path share the native 31-bin scale.
+        level = float(np.clip(level * (3.0 if timm_increasing else 1.0), 0.0, _B))
         sign = -1.0 if float(rng.random()) > 0.5 else 1.0
 
+        translation = (
+            0.45 * (pil_img.height if op_name == "TranslateY" else pil_img.width)
+            if timm_increasing
+            else translate_const
+        )
         pil_img = apply_pil_op(
             pil_img,
             op_name,
             level,
             sign,
-            translate_const=translate_const,
+            translate_const=translation,
             rotate_max=rotate_max,
             shear_max=shear_max,
             enhance_max=enhance_max,
             posterize_max_bits=posterize_max_bits,
             fill_color=fill_color,
+            timm_increasing=timm_increasing,
         )
         if pil_mask is not None and op_name in RAND_AUGMENT_SPATIAL_OPS:
             pil_mask = _apply_mask_spatial_op(
@@ -321,7 +347,7 @@ def apply_rand_augment(
                 op_name,
                 level,
                 sign,
-                translate_const=translate_const,
+                translate_const=translation,
                 rotate_max=rotate_max,
                 shear_max=shear_max,
                 mask_fill_value=mask_fill_value,
@@ -385,7 +411,7 @@ def apply_trivial_augment(
 
 
 class _AutoAugmentTransformMixin:
-    """Zero-field mixin sharing host-transform validation and mask-synced invocation."""
+    """Shared host-transform validation and mask-synced invocation."""
 
     if TYPE_CHECKING:
 
@@ -400,10 +426,10 @@ class _AutoAugmentTransformMixin:
         @property
         def mask_fill_value(self) -> int | None: ...
 
-    def _validate_common_fields(self) -> None:
+    def _validate_common_fields(self, *, timm_increasing: bool = False) -> None:
         normalized_exclude = tuple(self.exclude_ops)
         object.__setattr__(self, "exclude_ops", normalized_exclude)
-        _resolve_available_ops(normalized_exclude)
+        _resolve_available_ops(normalized_exclude, timm_increasing)
         if not isinstance(self.image_key, str) or not self.image_key:
             raise ValueError("image_key must be a non-empty string.")
         if not isinstance(self.mask_key, str) or not self.mask_key:
@@ -421,8 +447,12 @@ class _AutoAugmentTransformMixin:
         sample: dict[str, Any],
         rng: np.random.Generator | None,
         apply_fn: Any,
+        *,
+        timm_increasing: bool = False,
     ) -> dict[str, Any]:
-        _assert_non_recorded_sample(sample, _resolve_available_ops(self.exclude_ops))
+        _assert_non_recorded_sample(
+            sample, _resolve_available_ops(self.exclude_ops, timm_increasing)
+        )
         gen = _require_rng(rng, type(self).__name__)
         image = sample[self.image_key]
         sync_mask = self.apply_to_mask and self.mask_key in sample
@@ -457,6 +487,7 @@ class RandAugment(_AutoAugmentTransformMixin):
     apply_to_mask: bool = False
     mask_key: str = "mask"
     mask_fill_value: int | None = None
+    timm_increasing: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -465,13 +496,16 @@ class RandAugment(_AutoAugmentTransformMixin):
             or self.num_layers < 0
         ):
             raise ValueError(f"num_layers must be >= 0; got {self.num_layers!r}.")
+        if not isinstance(self.timm_increasing, bool):
+            raise TypeError("timm_increasing must be a bool")
+        max_magnitude = 10.0 if self.timm_increasing else _B
         if (
             not math.isfinite(self.magnitude)
             or self.magnitude < 0.0
-            or self.magnitude > _B
+            or self.magnitude > max_magnitude
         ):
             raise ValueError(
-                f"magnitude must be in [0.0, {_B}]; got {self.magnitude!r}."
+                f"magnitude must be in [0.0, {max_magnitude}]; got {self.magnitude!r}."
             )
         if not math.isfinite(self.magnitude_std) or self.magnitude_std < 0.0:
             raise ValueError(
@@ -504,7 +538,7 @@ class RandAugment(_AutoAugmentTransformMixin):
             raise ValueError(
                 f"posterize_max_bits must be an int in [0, 7]; got {self.posterize_max_bits!r}."
             )
-        self._validate_common_fields()
+        self._validate_common_fields(timm_increasing=self.timm_increasing)
 
     @property
     def is_stochastic(self) -> bool:
@@ -527,6 +561,10 @@ class RandAugment(_AutoAugmentTransformMixin):
                 magnitude=self.magnitude,
                 magnitude_std=self.magnitude_std,
                 prob_to_apply=self.prob_to_apply,
+                timm_increasing=self.timm_increasing,
+                fill_color=(124, 116, 104)
+                if self.timm_increasing
+                else _DEFAULT_FILL_COLOR,
                 cutout_const=self.cutout_const,
                 translate_const=self.translate_const,
                 rotate_max=self.rotate_max,
@@ -537,6 +575,7 @@ class RandAugment(_AutoAugmentTransformMixin):
                 mask=mask,
                 mask_fill_value=mask_fill_value,
             ),
+            timm_increasing=self.timm_increasing,
         )
 
 

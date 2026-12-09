@@ -31,13 +31,13 @@
     "license": "BSD-3-Clause",
     "path": "src/dataloader.py:torchaudio.compliance.kaldi.fbank",
     "repository": "https://github.com/YuanGongND/ast",
-    "revision": "4e64dfe4a7833a11b14d3d7c11d72dcbcecc1556"
+    "revision": "31088be8a3f6ef96416145c4b8d43c81f99eba7a"
   },
   "tolerance": {
     "atol": 0.0005,
-    "rationale": "TensorFlow and Torch Kaldi fbank kernel drift",
+    "rationale": "JAX and Torch Kaldi fbank kernel drift",
     "rtol": 0.0005
   },
-  "torch": "2.10.0+cu128",
-  "torchaudio": "2.10.0+cu128"
+  "torch": "2.10.0+cpu",
+  "torchaudio": "2.10.0+cpu"
 }

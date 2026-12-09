@@ -17,7 +17,7 @@ flowchart TD
     Vision["xylax.vision (specs, datasets, presets, Mini-C, eval_buckets)"]
     VisionHost["xylax.vision.host (CPU decode, crops, RA/TA, geometry, corruptions, sources)"]
     VisionDev["xylax.vision.device (pure-JAX norm, color/blur/erasing, Mixup/CutMix, targets)"]
-    Acoustic["xylax.acoustic (AudioPreset, schema, 27 presets, DCASE, stats, corruptions)"]
+    Acoustic["xylax.acoustic (AudioPreset, schema, 34 presets, DCASE, stats, corruptions)"]
     AcousticHost["xylax.acoustic.host (soundfile/av, soxr, segment, wf-aug, corruptions, sources)"]
     AcousticDev["xylax.acoustic.device (frontends, AST/EfficientAT compat, augment, layouts)"]
     Lazy["xylax._lazy (shared PEP 562 bind_lazy_exports helper)"]
@@ -112,7 +112,7 @@ flowchart TD
       `RecordSource` adapters.
   - `./vision/device/EGM.md`: Pure-JAX normalization, photometric distortion, color jitter, solarize/blur, random
     erasing, zero-collective Mixup/CutMix, late target index expansion, and logit upsampling ops.
-- `./acoustic/EGM.md`: Acoustic modality root (`AudioSample` schema, `AudioPreset` specs, 27 built-in presets, dataset
+- `./acoustic/EGM.md`: Acoustic modality root (`AudioSample` schema, `AudioPreset` specs, 34 built-in presets, dataset
   registrations, DCASE 2025 builders/metrics, split-guarded stats, and corruption bundles).
   - `./acoustic/host/EGM.md`: JAX-free CPU `soundfile`/`av` decoding, `soxr` resampling, channel selection,
     preprocessing, segmentation, eval views, metadata encoding, and 10 waveform augmentations.
@@ -122,7 +122,7 @@ flowchart TD
       `AudioCorruptionTransform`.
   - `./acoustic/device/EGM.md`: Pure-JAX `DeviceStage` compiler, feature normalization, layout/dtype conversion, and
     label preparation/mixing.
-    - `./acoustic/device/frontends/EGM.md`: 9 pure-JAX STFT/Mel/log-mel/Kaldi/MFCC/PCEN/AST frontends with
+    - `./acoustic/device/frontends/EGM.md`: 11 pure-JAX STFT/Mel/log-mel/Kaldi/MFCC/PCEN/AST frontends with
       host-`float64` precomputation and `Precision.HIGHEST`.
     - `./acoustic/device/compat/EGM.md`: AST and EfficientAT/DyMN/PaSST compatibility ops (`ast.py`, `efficientat.py`).
     - `./acoustic/device/augment/EGM.md`: Per-sample spectrogram ops, static-shape PaSST `Patchout`, and zero-collective

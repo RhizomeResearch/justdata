@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from xylax.acoustic import AudioPreset
 from xylax.acoustic.configs import FrontendConfig, MelConfig, STFTConfig
 from xylax.acoustic.device.frontends.mel import mel_power, mel_weight_matrix
 
@@ -27,6 +28,24 @@ def test_mel_kaldi_matrix_shape():
 
     assert matrix.shape == (201, 64)
     assert matrix.dtype == jnp.float32
+
+
+def test_native_dcase_frontend_has_no_empty_frequency_bands():
+    frontend = AudioPreset.from_preset("dcase2025_task1_native_44k_1s").frontend
+    weights = np.asarray(mel_weight_matrix(frontend))
+    assert np.all(weights.max(axis=0) > 0)
+
+
+def test_efficientat_bank_interpolates_in_kaldi_mel_space():
+    frontend = AudioPreset.from_preset("efficientat_32k_10s_logmel128").frontend
+    weights = np.asarray(mel_weight_matrix(frontend))
+    # torchaudio 2.10 compliance.kaldi.get_mel_banks(128, 1024, 32000, 0, 15000, 100, -500, 1)
+    np.testing.assert_allclose(
+        weights[[1, 3, 25, 109, 405], [0, 4, 30, 72, 121]],
+        [0.18859525, 0.78713024, 0.91222715, 0.62371576, 0.705459],
+        atol=2e-5,
+    )
+    assert not weights[-1].any()
 
 
 def test_mel_slaney_matrix_shape():

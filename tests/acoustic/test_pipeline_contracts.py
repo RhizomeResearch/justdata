@@ -97,7 +97,6 @@ ACOUSTIC_PIPELINE_CONTRACTS = (
         "features",
         (1, 128, 100),
         (),
-        (1, 124, 60),
     ),
     AcousticPipelineContract(
         "ast",

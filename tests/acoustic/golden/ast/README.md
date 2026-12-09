@@ -16,5 +16,5 @@ The generated `.npz` files are intentionally small and contain:
 
 These fixtures are optional and used only by `pytest -m golden`.
 
-The oracle follows the BSD-3-Clause AST repository at revision `4e64dfe4a7833a11b14d3d7c11d72dcbcecc1556`. The fixtures
+The oracle follows the BSD-3-Clause AST repository at revision `31088be8a3f6ef96416145c4b8d43c81f99eba7a`. The fixtures
 certify frontend features only; checkpoint logits remain Declared.

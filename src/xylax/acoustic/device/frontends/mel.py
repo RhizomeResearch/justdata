@@ -64,16 +64,16 @@ def _slaney_mel_to_hz_f64(mels: np.ndarray | float) -> np.ndarray:
     )
 
 
-def _triangular_hz_fbanks_f64(
+def _triangular_fbanks_f64(
     frequencies: np.ndarray,
-    hz_points: np.ndarray,
+    points: np.ndarray,
     *,
     slaney_norm: bool,
 ) -> np.ndarray:
     """Build ``[num_bins, n_mels]`` triangular mel filterbank in host ``np.float64``."""
-    lower = hz_points[:-2]
-    center = hz_points[1:-1]
-    upper = hz_points[2:]
+    lower = points[:-2]
+    center = points[1:-1]
+    upper = points[2:]
     freqs_col = frequencies[:, None]
     lower_slope = (freqs_col - lower) / np.maximum(center - lower, 1e-12)
     upper_slope = (upper - freqs_col) / np.maximum(upper - center, 1e-12)
@@ -82,6 +82,34 @@ def _triangular_hz_fbanks_f64(
         enorm = 2.0 / (upper - lower)
         weights = weights * enorm[None, :]
     return weights
+
+
+@lru_cache(maxsize=64)
+def kaldi_mel_banks(
+    *,
+    num_mel_bins: int,
+    padded_window_size: int,
+    sample_rate: int,
+    low_freq: float = 20.0,
+    high_freq: float = 0.0,
+) -> np.ndarray:
+    """Kaldi triangular filters interpolate in mel, with a zero Nyquist row."""
+    if high_freq <= 0:
+        high_freq += sample_rate * 0.5
+    centers = np.linspace(
+        _kaldi_hz_to_mel_f64(low_freq),
+        _kaldi_hz_to_mel_f64(high_freq),
+        num_mel_bins + 2,
+    )
+    bins = np.arange(padded_window_size // 2, dtype=np.float64) * (
+        sample_rate / padded_window_size
+    )
+    weights = _triangular_fbanks_f64(
+        _kaldi_hz_to_mel_f64(bins), centers, slaney_norm=False
+    )
+    bank = np.pad(weights, ((0, 1), (0, 0))).astype(np.float32)
+    bank.flags.writeable = False
+    return bank
 
 
 @lru_cache(maxsize=64)
@@ -115,7 +143,7 @@ def _mel_weight_matrix_np(
             dtype=np.float64,
         )
         hz_points = _slaney_mel_to_hz_f64(mel_points)
-        weights = _triangular_hz_fbanks_f64(
+        weights = _triangular_fbanks_f64(
             frequencies,
             hz_points,
             slaney_norm=True,
@@ -133,7 +161,7 @@ def _mel_weight_matrix_np(
             dtype=np.float64,
         )
         hz_points = _htk_mel_to_hz_f64(mel_points)
-        weights = _triangular_hz_fbanks_f64(
+        weights = _triangular_fbanks_f64(
             frequencies,
             hz_points,
             slaney_norm=(mel_norm == "slaney"),
@@ -158,26 +186,17 @@ def _mel_weight_matrix_np(
         frequencies = np.linspace(
             0.0, float(sample_rate) / 2.0, num_bins, dtype=np.float64
         )
-        weights = _triangular_hz_fbanks_f64(frequencies, hz_points, slaney_norm=False)
+        weights = _triangular_fbanks_f64(frequencies, hz_points, slaney_norm=False)
         return np.ascontiguousarray(weights, dtype=np.float32)
 
     if filterbank_impl == "efficientat_kaldi":
-        mel_points = np.linspace(
-            float(_kaldi_hz_to_mel_f64(f_min)),
-            float(_kaldi_hz_to_mel_f64(f_max)),
-            n_mels + 2,
-            dtype=np.float64,
+        return kaldi_mel_banks(
+            num_mel_bins=n_mels,
+            padded_window_size=n_fft,
+            sample_rate=sample_rate,
+            low_freq=f_min,
+            high_freq=f_max,
         )
-        hz_points = _kaldi_mel_to_hz_f64(mel_points)
-        num_fft_bins = n_fft // 2
-        frequencies = (
-            np.arange(num_fft_bins, dtype=np.float64)
-            * float(sample_rate)
-            / float(n_fft)
-        )
-        weights = _triangular_hz_fbanks_f64(frequencies, hz_points, slaney_norm=False)
-        weights = np.pad(weights, ((0, 1), (0, 0)), mode="constant")
-        return np.ascontiguousarray(weights, dtype=np.float32)
 
     raise ValueError(f"Unknown mel filterbank implementation: {filterbank_impl!r}")
 

@@ -24,21 +24,22 @@ How the sources work is in [sources.md](sources.md), and presets are in [presets
 | :-------------- | :---------------------------------------------------------------------------------- | :----------------------- | :------------------- |
 | CIFAR-10        | `from_hf("uoft-cs/cifar10", split=..., columns={"image": "img"})`                   | `cifar10`, 10            | Hub, 144 MB          |
 | CIFAR-100       | `from_hf("uoft-cs/cifar100", ..., columns={"image": "img", "label": "fine_label"})` | `cifar100`, 100          | Hub, 142 MB          |
-| MNIST           | `"hf:ylecun/mnist"`                                                                 | `cifar10`, 10            | Hub, 18 MB           |
-| Fashion-MNIST   | `"hf:zalando-datasets/fashion_mnist"`                                               | `cifar10`, 10            | Hub, 36 MB           |
+| MNIST           | `"hf:ylecun/mnist"`                                                                 | `grayscale_28`, 10       | Hub, 18 MB           |
+| Fashion-MNIST   | `"hf:zalando-datasets/fashion_mnist"`                                               | `grayscale_28`, 10       | Hub, 36 MB           |
 | Tiny-ImageNet   | `"hf:zh-plus/tiny-imagenet"` (splits `train`, `valid`)                              | `_default` at 64 px, 200 | Hub, 161 MB          |
-| Oxford-IIIT Pet | `from_hf("timm/oxford-iiit-pet", split=...)`                                        | `_default`, 37           | Hub, 790 MB          |
-| Food-101        | `"hf:ethz/food101"` (splits `train`, `validation`)                                  | `_default`, 101          | Hub, 5.1 GB          |
-| Imagenette      | `from_folder("imagenette2-320", split="train" or "val")`                            | `imagenette`, 10         | fast.ai tarball      |
+| Oxford-IIIT Pet | `from_hf("timm/oxford-iiit-pet", split=...)`                                        | `transfer_224`, 37       | Hub, 790 MB          |
+| Food-101        | `"hf:ethz/food101"` (splits `train`, `validation`)                                  | `transfer_224`, 101      | Hub, 5.1 GB          |
+| Imagenette      | `from_folder("imagenette2-320", split="train" or "val")`                            | `transfer_224`, 10       | fast.ai tarball      |
 | ImageNet-1k     | `from_folder("<root>", split="train" or "val")`                                     | `imagenet`, 1000         | manual (ILSVRC-2012) |
-| ImageNet-16     | `"zenodo:8027520?file=imagenet16.zip"` (splits `train`, `val`)                      | `zenodo`, 16             | Zenodo, automatic    |
+| ImageNet-16     | `"zenodo:8027520?file=imagenet16.zip"` (splits `train`, `val`)                      | `transfer_224`, 16       | Zenodo, automatic    |
 | Camelyon17      | `"wilds:camelyon17?download=true"`                                                  | `wilds:camelyon17`, 2    | WILDS, ~10 GB        |
 | FMoW            | `"wilds:fmow?download=true"`                                                        | `wilds:fmow`, 62         | WILDS, ~50 GB        |
 | iWildCam        | `"wilds:iwildcam?download=true"`                                                    | `wilds:iwildcam`, 182    | WILDS, ~11 GB        |
 | RxRx1           | `"wilds:rxrx1?download=true"`                                                       | `wilds:rxrx1`, 1139      | WILDS, ~7 GB         |
 
-Every vision classification preset needs `num_classes`, so call `.replace(num_classes=N)` on it. MNIST and Fashion-MNIST
-images are 28 px grayscale; the host decoder converts them to RGB and the 32 px `cifar10` preset pads them.
+Set `num_classes` when mixing or smoothing labels for a new dataset. Plain transfer with sparse labels needs no class
+count. MNIST and Fashion-MNIST use `grayscale_28`: the host decoder replicates grayscale into RGB, preserving 28 px
+resolution without flips.
 
 ### Hugging Face Hub datasets
 
@@ -97,7 +98,7 @@ from xylax.vision import VisionClassificationSpec
 
 bundle = xylax.load(
     from_folder("imagenette2-320", split="train"),
-    VisionClassificationSpec.from_preset("imagenette").replace(num_classes=10),
+    VisionClassificationSpec.from_preset("transfer_224").replace(num_classes=10),
     loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
 )
 ```
@@ -136,7 +137,7 @@ archives.
 
 | Dataset          | Source                                                   | Preset                                 | Download                     |
 | :--------------- | :------------------------------------------------------- | :------------------------------------- | :--------------------------- |
-| SHIFT (discrete) | `"shift:<view>?annotations=..."` (splits `train`, `val`) | `segmentation_a2` plus target families | Hub, 17.7 GB for `val/front` |
+| SHIFT (discrete) | `"shift:<view>?annotations=..."` (splits `train`, `val`) | `shift_detection` or `shift_multitask` | Hub, 17.7 GB for `val/front` |
 
 [SHIFT](https://huggingface.co/datasets/RhizomeResearch/SHIFT) is a synthetic driving dataset with semantic masks,
 depth, optical flow, 2D and 3D boxes, instance masks, and camera poses for six camera views (`front`, `left_stereo`,
@@ -198,26 +199,11 @@ import xylax
 import xylax.vision  # noqa: F401
 from xylax.core import LoaderOptions
 from xylax.core.filters import filter_by_metadata
-from xylax.vision import (
-    DepthTargetConfig,
-    InstanceTargetConfig,
-    SemanticTargetConfig,
-    VisionDenseSpec,
-)
-from xylax.vision.host.sources import (
-    SHIFT_INSTANCE_CLASS_VALUES,
-    SHIFT_SEMANTIC_CLASS_VALUES,
-)
+from xylax.vision import VisionDenseSpec
 
-spec = VisionDenseSpec.from_preset("segmentation_a2").replace(
-    semantic=SemanticTargetConfig(class_values=SHIFT_SEMANTIC_CLASS_VALUES),
-    instances=InstanceTargetConfig(
-        class_values=SHIFT_INSTANCE_CLASS_VALUES, track_ids=True
-    ),
-    depth=DepthTargetConfig(),
-)
+spec = VisionDenseSpec.from_preset("shift_multitask")
 clear_days = xylax.load(
-    "shift:front?annotations=semseg,depth&download=true",
+    "shift:front?annotations=semseg,depth,flow,det_3d,det_insseg_2d&download=true",
     spec,
     split="train",
     data_dir="/data/xylax",
@@ -226,8 +212,26 @@ clear_days = xylax.load(
 )
 ```
 
-[`shift_multitask.py`](../examples/vision/shift_multitask.py) adds the flow and camera families, enables instance masks
-and 3D boxes on the `instances` family, and maps boxes back to original pixels.
+[`shift_multitask.py`](../examples/vision/shift_multitask.py) shows how to select a subset of annotations and maps boxes
+back to original pixels.
+
+### Cityscapes, ADE20K, KITTI Road and COCO panoptic
+
+Use the local source builders with the matching dense presets from [the catalog](presets.md#dense-vision). For example,
+with the original Cityscapes fine labels:
+
+```python
+import xylax
+from xylax.core import LoaderOptions
+from xylax.vision import VisionDenseSpec
+from xylax.vision.datasets import from_cityscapes
+
+bundle = xylax.load(
+    from_cityscapes("/data/cityscapes", split="train"),
+    VisionDenseSpec.from_preset("cityscapes_semantic"),
+    loader_options=LoaderOptions(global_batch_size=4, mode="train"),
+)
+```
 
 ## Audio
 
@@ -235,13 +239,13 @@ and 3D boxes on the `instances` family, and maps boxes back to original pixels.
 | :---------------- | :-------------------------------------------------------------------------- | :----------------------------------- | :---------- |
 | Speech Commands   | `from_hf("pollen-robotics/speech-commands-v0.02", ..., class_to_index=...)` | `ast_speechcommands_16k_1s_fbank128` | Hub, 3.3 GB |
 | ESC-50            | `from_hf("ashraq/esc50", ...)` filtered by `fold`, or the CSV manifest      | `ast_esc50_16k_5s_fbank128`          | Hub, 773 MB |
-| UrbanSound8K      | `from_hf("danavery/urbansound8K", ...)` filtered by `fold`, or the CSV      | `audio_default_32k_logmel128`, 10    | Hub, 7 GB   |
+| UrbanSound8K      | `from_hf("danavery/urbansound8K", ...)` filtered by `fold`, or the CSV      | `urbansound8k_32k_4s_logmel128`      | Hub, 7 GB   |
 | AudioSet          | JSONL manifest with integer label lists                                     | `audioset_32k_10s_logmel128`         | manual      |
 | DCASE 2025 Task 1 | `"dcase2025_task1"` URI                                                     | `dcase2025_task1_efficientat_32k_1s` | manual      |
 | LibriSpeech dummy | `"hf:hf-internal-testing/librispeech_asr_dummy?config=clean"`               | `audio_default_16k_waveform`         | Hub, 9 MB   |
 
-Install `xylax[acoustic,hf]`. Audio presets carry their own label transform; the generic `audio_default_*` presets need
-`label_transform=LabelTransformConfig(mode="index", num_classes=N)`.
+Install `xylax[acoustic,hf]` to read Hub sources. The dataset-specific audio presets carry their own class counts and
+clip durations.
 
 ### Speech Commands
 
@@ -256,21 +260,18 @@ from xylax.acoustic import AudioPreset
 from xylax.core import LoaderOptions
 from xylax.sources import from_hf
 
-WORDS = (
-    "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
-    "forward", "four", "go", "happy", "house", "learn", "left", "marvin", "nine",
-    "no", "off", "on", "one", "right", "seven", "sheila", "six", "stop", "three",
-    "tree", "two", "up", "visual", "wow", "yes", "zero",
-)  # fmt: skip
+from xylax.acoustic.presets import SPEECH_COMMANDS_35
+from xylax.core.filters import filter_by_metadata
 
 bundle = xylax.load(
     from_hf(
         "pollen-robotics/speech-commands-v0.02",
         split="train",
-        class_to_index={word: index for index, word in enumerate(WORDS)},
-        metadata_columns=["speaker_id"],
+        class_to_index={word: index for index, word in enumerate(SPEECH_COMMANDS_35)},
+        metadata_columns={"word": "label", "speaker_id": "speaker_id"},
     ),
     AudioPreset.from_preset("ast_speechcommands_16k_1s_fbank128"),
+    pre_filter=filter_by_metadata(word_in=SPEECH_COMMANDS_35),
     loader_options=LoaderOptions(global_batch_size=128, mode="train", seed=0),
 )
 ```

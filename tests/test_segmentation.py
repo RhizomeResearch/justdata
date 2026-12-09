@@ -806,6 +806,7 @@ def test_v2_dense_host_ops_describe_target_families_by_name():
             "class_values": (1, 3, 11),
             "ignore_value": _SEMANTIC_IGNORE,
             "mask_dtype": "auto",
+            "encoding": "class_ids",
         },
         "panoptic": {"class_values": (1, 3, 11), "void_value": 0, "max_segments": 4},
     }

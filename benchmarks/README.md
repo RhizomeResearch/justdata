@@ -24,7 +24,7 @@ fixtures locally, and clean up temporary fixtures and `/dev/shm` segments on exi
   `DevicePrefetcher` H2D + JIT-compiled `device_transform`) across both `cold_disk` (`posix_fadvise` page-cache
   eviction) and `warm_cache` (mmap-backed `xylax.cache.v1` at `cutpoint="host_preprocessed"`):
   - `imagenet_classification`: ImageNet-224 classification baseline.
-  - `imagenet_rsb_a2`: ImageNet-224 RSB A2 with host CPU Pillow RandAugment and JAX device Mixup/CutMix/RandomErasing.
+  - `imagenet_rsb_a2`: ImageNet-224 RSB A2 with host CPU Pillow RandAugment and JAX device Mixup/CutMix.
   - `dinov2_10crop`: DINOv2 10-crop SSL with JAX device 9×9 separable `GaussianBlur`.
   - `dcase_32k_efficientat`: DCASE 32 kHz 10 s acoustic pipeline with JAX `Precision.HIGHEST` EfficientAT STFT/LogMel
     and SpecAugment.

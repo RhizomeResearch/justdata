@@ -126,7 +126,7 @@ class TestV2VisionRegistriesAndLazyExports:
         assert (kitti.modality, kitti.task_type, kitti.default_preset) == (
             "vision",
             "segmentation",
-            "kitti_road",
+            "kitti_road_semantic",
         )
         with pytest.raises(TypeError, match="VisionDenseSpec"):
             VisionClassificationSpec.from_preset("segmentation_a2")

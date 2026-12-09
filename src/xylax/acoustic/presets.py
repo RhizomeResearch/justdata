@@ -39,6 +39,12 @@ DCASE_CLASSES: tuple[str, ...] = (
 )
 
 AST_REFERENCE_COMMIT = "31088be8a3f6ef96416145c4b8d43c81f99eba7a"
+SPEECH_COMMANDS_35 = (
+    "backward", "follow", "five", "bed", "zero", "on", "learn", "two", "house",
+    "tree", "dog", "stop", "seven", "eight", "down", "six", "forward", "cat",
+    "right", "visual", "four", "wow", "no", "nine", "off", "three", "left",
+    "marvin", "yes", "up", "sheila", "happy", "bird", "go", "one",
+)  # fmt: skip
 
 
 class _ASTRecipe(TypedDict):
@@ -329,6 +335,7 @@ def _ast_recipe_preset(name: str, recipe_name: str) -> AudioPreset:
         label_transform=LabelTransformConfig(
             mode="multi_hot",
             num_classes=recipe["num_classes"],
+            class_names=SPEECH_COMMANDS_35 if recipe_name == "speechcommands" else None,
         ),
         layout="btf",
         static_shape=(recipe["target_length"], 128),
@@ -633,7 +640,6 @@ def _passt_preset(
     input_duration: float,
     segment: SegmentStrategyConfig,
     label_transform: LabelTransformConfig,
-    train_augment: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AudioPreset:
     return AudioPreset(
@@ -646,7 +652,6 @@ def _passt_preset(
         layout="bcft",
         static_shape=(1, 128, round(input_duration * 100)),
         label_transform=label_transform,
-        train_augment=train_augment or {},
         metadata=metadata or _passt_metadata(),
     )
 
@@ -657,7 +662,6 @@ def passt_32k_10s_logmel128() -> AudioPreset:
         input_duration=10.0,
         segment=_segment(10.0),
         label_transform=_audioset_label_transform(),
-        train_augment={"patchout": dict(PATCHOUT)},
     )
 
 
@@ -667,7 +671,6 @@ def dcase2025_task1_passt_32k_1s() -> AudioPreset:
         input_duration=1.0,
         segment=_segment(1.0, duration_policy="keep_1s"),
         label_transform=_dcase_label_transform(),
-        train_augment={"patchout": dict(PATCHOUT)},
         metadata=_passt_metadata(source_duration=1.0),
     )
 
@@ -685,7 +688,6 @@ def _passt_dcase_10s(
         input_duration=10.0,
         segment=segment,
         label_transform=_dcase_label_transform(),
-        train_augment={"patchout": dict(PATCHOUT)},
         metadata=metadata,
     )
 
@@ -829,8 +831,8 @@ def _dcase2025_task1_native_44k_1s() -> AudioPreset:
         segment=_segment(1.0),
         frontend=_logmel_frontend(
             sample_rate=44100,
-            n_fft=1024,
-            win_length=1024,
+            n_fft=2048,
+            win_length=2048,
             hop_length=320,
             n_mels=128,
             f_max=14000.0,
@@ -848,11 +850,104 @@ def _dcase2025_task1_native_44k_1s() -> AudioPreset:
     )
 
 
+def _whisper_encoder(n_mels: int) -> AudioPreset:
+    return AudioPreset(
+        name=f"whisper_16k_30s_logmel{n_mels}",
+        input_duration=30.0,
+        target_sample_rate=16000,
+        preprocess=_preprocess(16000),
+        segment=_segment(30.0),
+        frontend=FrontendConfig(
+            name="whisper_logmel",
+            stft=STFTConfig(
+                sample_rate=16000, n_fft=400, win_length=400, hop_length=160
+            ),
+            mel=MelConfig(
+                n_mels=n_mels,
+                f_min=0,
+                f_max=8000,
+                mel_scale="slaney",
+                mel_norm="slaney",
+                filterbank_impl="slaney",
+            ),
+            log=LogCompressionConfig(kind="db", top_db=80),
+            norm=FeatureNormConfig(kind="affine", scale=0.025, bias=1.0),
+        ),
+        label_transform=_label("index"),
+        layout="bft",
+        metadata={"model_family": "whisper", "compatibility_status": "frontend_golden"},
+    )
+
+
+def _beats_encoder() -> AudioPreset:
+    kaldi = ast_frontend()
+    assert kaldi.stft is not None
+    return AudioPreset(
+        name="beats_16k_10s_fbank128",
+        input_duration=10.0,
+        target_sample_rate=16000,
+        preprocess=_preprocess(16000),
+        segment=_segment(10.0),
+        frontend=kaldi.replace(
+            name="beats_fbank",
+            stft=kaldi.stft.replace(window="povey"),
+            norm=FeatureNormConfig(
+                kind="affine", scale=1 / (2 * 6.55582), bias=-15.41663 / (2 * 6.55582)
+            ),
+        ),
+        label_transform=_audioset_label_transform(),
+        layout="btf",
+        metadata={"model_family": "beats", "compatibility_status": "frontend_golden"},
+    )
+
+
 def _register_builtin_presets() -> None:
+    waveform = _audio_default_16k_waveform()
+    logmel = _audio_default_32k_logmel(128)
     for preset in (
-        _audio_default_16k_waveform(),
+        waveform,
         _audio_default_32k_logmel(64),
-        _audio_default_32k_logmel(128),
+        logmel,
+        logmel.replace(
+            name="esc50_32k_5s_logmel128",
+            input_duration=5.0,
+            label_transform=_label("index", 50),
+        ),
+        logmel.replace(
+            name="urbansound8k_32k_4s_logmel128",
+            input_duration=4.0,
+            label_transform=_label("index", 10),
+        ),
+        waveform.replace(
+            name="speechcommands35_16k_1s_waveform",
+            label_transform=LabelTransformConfig(
+                mode="index", num_classes=35, class_names=SPEECH_COMMANDS_35
+            ),
+        ),
+        waveform.replace(
+            name="speechcommands12_16k_1s_waveform",
+            label_transform=LabelTransformConfig(
+                mode="index",
+                num_classes=12,
+                class_names=(
+                    "_silence_",
+                    "_unknown_",
+                    "yes",
+                    "no",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "on",
+                    "off",
+                    "stop",
+                    "go",
+                ),
+            ),
+        ),
+        _whisper_encoder(80),
+        _whisper_encoder(128),
+        _beats_encoder(),
         _audioset_logmel(
             name="audioset_32k_10s_logmel128",
             sample_rate=32000,
@@ -917,6 +1012,7 @@ __all__ = [
     "DCASE_CLASSES",
     "PATCHOUT",
     "PATCH_GRID",
+    "SPEECH_COMMANDS_35",
     "ast_audioset_16k_10s_fbank128",
     "ast_esc50_16k_5s_fbank128",
     "ast_frontend",

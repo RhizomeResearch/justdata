@@ -61,6 +61,18 @@ def _rng(seed: int) -> np.random.Generator:
 
 
 class TestRandAugmentPrimitives:
+    def test_timm_solarize_add_uses_ten_point_magnitude_and_leaves_bright_pixels(self):
+        image = np.array([[[0, 100, 127], [128, 200, 255]]], dtype=np.uint8)
+        transform = RandAugment(
+            num_layers=1,
+            magnitude=7,
+            timm_increasing=True,
+            exclude_ops=(*RAND_AUGMENT_OPS, "Invert"),
+        )
+        out = transform({"image": image}, _rng(0))
+        # timm: add floor(110 * 7/10) only to channels below 128.
+        np.testing.assert_array_equal(out["image"], [[[77, 177, 204], [128, 200, 255]]])
+
     def test_canonical_14_op_pool_matches_contract(self) -> None:
         assert RAND_AUGMENT_OPS == (
             "Identity",

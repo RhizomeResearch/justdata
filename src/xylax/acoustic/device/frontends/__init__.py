@@ -10,7 +10,7 @@ import jax
 
 from xylax.acoustic.configs import _reject_ast_frontend_norm, _to_plain_dict
 from xylax.acoustic.device.compat.efficientat import efficientat_logmel
-from xylax.acoustic.device.frontends.ast import ast_kaldi_fbank
+from xylax.acoustic.device.frontends.ast import ast_kaldi_fbank, beats_fbank
 from xylax.acoustic.device.frontends.kaldi import kaldi_fbank
 from xylax.acoustic.device.frontends.log import compress_log, logmel
 from xylax.acoustic.device.frontends.mel import (
@@ -41,6 +41,8 @@ from xylax.core.protocols import OpScope
 DEVICE_FRONTENDS: dict[str, Callable[..., jax.Array]] = {
     "raw_waveform": raw_waveform,
     "ast_kaldi_fbank": ast_kaldi_fbank,
+    "beats_fbank": beats_fbank,
+    "whisper_logmel": logmel,
     "stft_magnitude": stft_magnitude,
     "mel_power": mel_power,
     "logmel": logmel,

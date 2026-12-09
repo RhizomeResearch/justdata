@@ -1,6 +1,8 @@
 import ast
+from copy import deepcopy
 from dataclasses import fields, replace
 from pathlib import Path
+import pickle
 
 import pytest
 
@@ -142,6 +144,34 @@ def test_audio_preset_rejects_non_empty_eval_views():
 
     with pytest.raises(ValueError, match=r"eval_views.*segment\.eval_mode"):
         replace(preset, eval_views={"mode": "multi_crop"})
+
+
+def test_nested_recipe_values_are_detached_and_frozen_across_copies():
+    base = AudioPreset.from_preset("ast_speechcommands_16k_1s_fbank128")
+    data = base.to_dict()
+    copied = AudioPreset.from_dict(data)
+    data["train_augment"]["ast"]["freqm"] = 0
+    for spec in (
+        copied,
+        base.replace(),
+        pickle.loads(pickle.dumps(base)),
+        deepcopy(base),
+    ):
+        with pytest.raises(TypeError):
+            spec.train_augment["ast"]["freqm"] = 0
+        assert spec.train_augment["ast"]["freqm"] == 48
+        assert spec == base
+
+
+def test_duration_override_matches_waveform_window_and_declared_shape():
+    base = AudioPreset.from_preset("audio_default_16k_waveform")
+    for spec in (
+        base.replace(input_duration=0.25),
+        base.replace(segment=base.segment.replace(clip_duration=0.25)),
+    ):
+        assert spec.input_duration == spec.segment.clip_duration == 0.25
+        assert configs.expected_audio_static_shape(spec) == (4000,)
+        assert spec.compile("eval").device_schema["waveform"].shape == (None, 4000)
 
 
 def test_builtin_audio_presets_rebuild_with_empty_eval_views():

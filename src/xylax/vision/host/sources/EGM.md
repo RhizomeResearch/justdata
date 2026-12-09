@@ -9,9 +9,14 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
 
 ## Interface
 
+- `[dense_files.py]` pairs local Cityscapes, ADE20K and KITTI Road files and joins COCO 2017 panoptic annotations by
+  image ID via `from_records`. `xylax.vision.datasets` exports the builders lazily. Dataset paths are resolved by the
+  normal bounded tabular source.
+
 - `[__init__.py:__all__]` — Exports 13 catalog symbols lazily via PEP 562 `[__init__.py:__getattr__]` so importing one
   source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, `torch`, or `huggingface_hub`) into
   `sys.modules`.
+
 - `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
   URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
   `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
@@ -20,6 +25,7 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   outside `[1, cap]`) and checks in-memory `images` once with `validate_image_dimensions` (they never reach decode), so
   bad caps or oversized arrays fail in the main process rather than on a worker's first read; `is_path_backed` reports
   whether records come from `image_paths` rather than in-memory `images`.
+
 - `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
   verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
   scanning each split via `xylax.sources.from_folder(layout="unlabeled", extensions=sorted(_IMAGE_EXTENSIONS))` and
@@ -28,6 +34,7 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   main process via `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The
   empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported
   as empty.
+
 - `[shift.py:ShiftRecordSource]`, `[shift.py:load_shift_splits]`, `[shift.py:load_shift_uri]` — SHIFT discrete-release
   loader (`shift:<view>?annotations=<csv>&download=<bool>&revision=<rev>`, root `source_cache_dir(data_dir, "shift")`
   laid out like the Hub repo). `det_2d.json` is always required and `img.zip` unless `images=False` (Python API only);
@@ -43,8 +50,8 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   mapped metadata part), so a pickled source carries only paths and part metadata, whatever the split size. Exports the
   class constants `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}`, the Hub repository
   `SHIFT_REPO_ID` (downloads and the missing-file `hf download` hint), the COCO compressed-RLE decoder
-  `[shift.py:decode_coco_rle_counts]` behind `det_insseg_2d` masks, and the `ShiftView` (declared in `_shift_views.py`
-  so the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI
+  `[shift.py:decode_coco_rle_counts]` behind `det_insseg_2d` masks, and the `ShiftView` (declared in `_catalog.py` so
+  the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI
   `annotations=` lists and `download=` flags go through `xylax.core.sources` `parse_uri_list` / `parse_uri_bool`.
 
 ## Invariants
@@ -111,5 +118,5 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
 ## Verification
 
 - Run:
-  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_vision_shift_source.py tests/test_import_firewall.py`
+  `uv run pytest tests/test_vision_zenodo_sources.py tests/test_vision_wilds_sources.py tests/test_vision_shift_source.py tests/test_dense_dataset_presets.py tests/test_import_firewall.py`
 - Live (network, ~51 MB): `uv run pytest -o addopts= -m live_sources tests/sources/test_live_sources.py -k shift`

@@ -11,8 +11,8 @@ Benchmarks the core v2.0 modality matrix across both ``cold_disk`` (OS page-cach
 evicted reads via ``posix_fadvise``) and ``warm_cache`` (materialized Arrow IPC
 ``CachePolicy`` mmap reads):
 - ``imagenet_classification``: ImageNet-224 classification (no-RA baseline)
-- ``imagenet_rsb_a2``: ImageNet-224 RSB A2 with locked host CPU Pillow RA/TA +
-  JAX Mixup/CutMix/RandomErasing
+- ``imagenet_rsb_a2``: ImageNet-224 RSB A2 with host CPU Pillow RandAugment,
+  repeated views, and JAX Mixup/CutMix
 - ``dinov2_10crop``: DINOv2 10-crop SSL with JAX 9x9 separable ``GaussianBlur``
 - ``dcase_32k_efficientat``: DCASE 32 kHz acoustic with JAX ``Precision.HIGHEST``
   EfficientAT STFT/LogMel + SpecAugment

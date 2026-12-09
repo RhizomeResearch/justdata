@@ -27,9 +27,8 @@ primitive one authoritative backend across a strict one-way H2D boundary:
 - **Pure NumPy (`np.float64`):** Recorded dense geometry coordinate math (fields, boxes, camera matrices), compact
   `int16` semantic/panoptic/instance index maps, compositing, and FFT DST-I Poisson seamless cloning.
 - **Pure JAX (`xylax.vision.device`):** Post-H2D `uint8 -> float32 / 255.0` scaling, pointwise photometrics, DINOv2
-  asymmetric multi-crop transforms (including unconditional 2-pass separable `9×9` `GaussianBlur`), channel
-  normalization, `NHWC -> NCHW`, `RandomErasing`, zero-collective `[D, B_local]` `Mixup`/`CutMix`, and late
-  `ExpandTargetIndexMapOp`.
+  asymmetric multi-crop transforms (including 2-pass separable `9×9` `GaussianBlur`), channel normalization,
+  `NHWC -> NCHW`, `RandomErasing`, zero-collective `[D, B_local]` `Mixup`/`CutMix`, and late `ExpandTargetIndexMapOp`.
 
 ______________________________________________________________________
 
@@ -129,6 +128,8 @@ input throughput.
   `TranslateY`) and the 31-bin magnitude scale (`B = 30`: `RandAugment` takes a continuous `magnitude` in `[0, 30]` plus
   optional Gaussian `magnitude_std` noise, the noisy level clipped to `[0, 30]`, while `TrivialAugment` and
   `TrivialAugmentWide` draw an integer bin `m ~ U{0..30}`) in `[0, 255]` `uint8` image space between sequential layers.
+- RSB sets `timm_increasing=True`: its 0–10 scale, increasing posterize/solarize, relative translations, `Invert` and
+  `SolarizeAdd` follow timm. Its spatial image operations use bicubic interpolation.
 - Configured via frozen `RandAugmentConfig` and `TrivialAugmentConfig` (`wide=True` for `TrivialAugmentWide`,
   `wide=False` for `TrivialAugment`) on `VisionClassificationSpec` or `VisionPairedSegmentationSpec`.
 - On `VisionPairedSegmentationSpec`, affine ops (`Rotate`, `ShearX`, `ShearY`, `TranslateX`, `TranslateY`) warp the
@@ -179,7 +180,8 @@ mode when `augment_type="color_jitter"` (the `imagenet_resnet` preset uses
 `brightness=contrast=saturation=0.4, hue=0.1`). Setting `color_jitter` with any other `augment_type` raises `ValueError`
 instead of being ignored. Normalization uses `normalization_params=(mean, std)` in `[0, 1]` units; `IMAGENET_MEAN`,
 `IMAGENET_STD`, and `IMAGENET_NORM` (the `(mean, std)` pair) are exported from `xylax.vision`, and
-`normalization_mode="per_image"` standardizes each image instead.
+`normalization_mode="per_image"` uses the variance floor of the generic per-image transform. `"sample_std"` uses the
+channel sample standard deviation over spatial pixels (RxRx1); constant channels become zero.
 
 To look at augmentations, set `normalize_image=False` and `permute_image=False` so device outputs stay `[0, 1]` NHWC
 images, and disable Mixup/CutMix (`mixup_alpha=0.0, cutmix_alpha=0.0`). This is how
@@ -195,36 +197,35 @@ ______________________________________________________________________
 
 ## 4. How to choose a preset
 
-Import `xylax.vision` to register all **20 built-in vision presets** and **5 explicit exact-key aliases**
-(`cifar10 -> cifar`, `imagenet -> _default`, `imagenette -> _default`, `stanford_dogs -> _default`,
-`zenodo -> _default`). Customize any preset with `Spec.from_preset(...).replace(...)` and record `spec.preset_hash()`
-(`xylax.preset.v1:` SHA-256) in experiment metadata:
+Import `xylax.vision` to register the [vision catalog](presets.md#classification-and-image-encoders) and its two aliases
+(`cifar10 -> cifar`, `imagenet -> _default`). Customize any preset with `Spec.from_preset(...).replace(...)` and record
+`spec.preset_hash()` (`xylax.preset.v1:` SHA-256) in experiment metadata:
 
-| Use case                                   | Preset & Spec Class                                                                                                             |
-| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
-| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                                              |
-| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                                                |
-| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                                      |
-| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                                        |
-| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                                       |
-| Embeddings or pseudo-labels, no labels     | Any classification preset with `.replace(labeled=False)` ([below](#unlabeled-data-and-embeddings)).                             |
-| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).                               |
-| Non-recorded paired segmentation           | `VisionPairedSegmentationSpec.from_preset("kitti_road")`.                                                                       |
-| Recorded semantic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(semantic=...)` (`a3` lighter, `a1` large scale jitter).                 |
-| Recorded panoptic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(panoptic=...)`.                                                         |
-| Multi-task driving scenes (SHIFT)          | A `segmentation_a*` preset plus `instances`, `depth`, `flow`, and `camera` families ([§12](#target-families-and-batch-schema)). |
+| Use case                                   | Preset & Spec Class                                                                                             |
+| :----------------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
+| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                              |
+| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                                |
+| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                      |
+| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                        |
+| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                       |
+| Embeddings or pseudo-labels, no labels     | Any classification preset with `.replace(labeled=False)` ([below](#unlabeled-data-and-embeddings)).             |
+| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).               |
+| Non-recorded paired segmentation           | `VisionPairedSegmentationSpec.from_preset("kitti_road")`.                                                       |
+| Recorded semantic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(semantic=...)` (`a3` lighter, `a1` large scale jitter). |
+| Recorded panoptic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(panoptic=...)`.                                         |
+| Multi-task driving scenes (SHIFT)          | `shift_detection` or `shift_multitask` ([§12](#target-families-and-batch-schema)).                              |
 
-Two preset families need specializing before training:
+When adapting presets to another dataset:
 
 - **Classification label count:** `VisionClassificationSpec.compile()` raises `ValueError` when `num_classes` is `None`
-  and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. Every CIFAR
-  and ImageNet preset enables Mixup/CutMix and label smoothing, so call `.replace(num_classes=...)` on them (not needed
-  with `labeled=False`).
+  and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. The strong
+  CIFAR and ImageNet presets already declare their dataset's class count. Override it for a different vocabulary, or use
+  `transfer_224` to keep sparse labels.
 - **Dense target families:** the `segmentation_a*` presets are dataset-agnostic `VisionDenseSpec` recipes with no target
   family, so they load images and geometry only. Add the dataset's label contract as one or more families, such as
   `.replace(semantic=SemanticTargetConfig(class_values=...))` ([§15](#15-generic-segmentation-augmentation-presets)).
 
-See [docs/presets.md](presets.md) for the complete table of all 20 vision presets and defaults.
+See [docs/presets.md](presets.md) for the complete table of all 35 vision presets and defaults.
 
 ______________________________________________________________________
 
@@ -382,23 +383,23 @@ ______________________________________________________________________
 - **CIFAR (`cifar`, `cifar100`):** 32 px inputs, `random_pad(padding=4)`, horizontal flip, host CPU Pillow
   TrivialAugmentWide, CIFAR-10 / CIFAR-100 normalization, `NCHW` layout, Mixup 0.8 / CutMix 1.0, RandomErasing 0.25.
 - **ImageNet (`_default`, `imagenet_resnet`, `imagenet_a1`/`a2`/`a3`):** ImageNet mean/std normalization, deterministic
-  evaluation views (`val_resize_size="auto"` -> 256 px for `_default`/`imagenet_resnet`, `None` for A1/A2, `236` with
-  `train_image_size=160` for FixRes A3), host CPU Pillow RandAugment (or device ColorJitter for `imagenet_resnet`),
-  optional Repeated Augmentation via `.replace(num_repeats=3)`, and device Mixup/CutMix.
+  evaluation views (`val_resize_size="auto"` -> 256 px for `_default`/`imagenet_resnet`, `235` for A1/A2/A3, with
+  `train_image_size=160` for A3), host CPU Pillow RandAugment (or device ColorJitter for `imagenet_resnet`), three
+  repeats for A1/A2, and device Mixup/CutMix.
 - **DINOv2 (`dinov2`):** Host extracts stacked `uint8` `global_crops` (`[B, 2, 224, 224, 3]`) and `local_crops`
   (`[B, 8, 98, 98, 3]`, $7 \times 14$ for ViT-\*/14 patch alignment); device applies asymmetric `ColorJitter` (with
   per-crop random permutation of active brightness/contrast/saturation/hue ops matching `torchvision`),
-  `RandomGrayscale`, unconditional 2-pass separable `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at
-  threshold `0.5`, ImageNet normalization, `NCHW`, and stratified rectangular `IBOTBlockMaskOp` (`IBOTMaskingConfig`,
-  `patch_size=14`, `mask_probability=0.5`, `mask_ratio_min_max=(0.1, 0.5)`) emitting `ibot_masks` (`bool[B, 2, 16, 16]`)
-  and `ibot_mask_weights` (`float32[B, 2, 16, 16]`, zeroed on padded rows; pass `ibot_masking=None` to opt out).
+  `RandomGrayscale`, 2-pass separable `9×9` `GaussianBlur` (`sigma in [0.1, 2.0]`), `Solarize` at threshold `0.5`,
+  ImageNet normalization, `NCHW`, and stratified rectangular `IBOTBlockMaskOp` (`IBOTMaskingConfig`, `patch_size=14`,
+  `mask_probability=0.5`, `mask_ratio_min_max=(0.1, 0.5)`) emitting `ibot_masks` (`bool[B, 2, 16, 16]`) and
+  `ibot_mask_weights` (`float32[B, 2, 16, 16]`, zeroed on padded rows; pass `ibot_masking=None` to opt out).
   `global_blur_probs=(1.0, 0.1)` and `local_blur_prob=0.5` apply blur with probability `p`, matching the intended
   BYOL/DINO/DINOv2 design rather than the inverted `keep_p = 1 - p` bug in `facebookresearch/dinov2`
   (`dinov2/data/transforms.py`); pass `.replace(global_blur_probs=(0.0, 0.9))` only if bug-for-bug parity is explicitly
   required. In `mode="eval"` it emits no crops or iBOT masks: a single `image` (`[B, 224, 224, 3]` on host) resized on
   the shorter side to `int(224 / 0.875) = 256` px and center-cropped, then normalized without photometric augmentation.
 - **WILDS (`wilds:*` and `wilds:*_strong`):** Benchmark-faithful defaults (`camelyon17` 96 px, `fmow` 224 px, `iwildcam`
-  448 px, `rxrx1` 256 px with `random_rot90_hflip` and `normalization_mode="per_image"`) plus opt-in `_strong` recipes
+  448 px, `rxrx1` 256 px with `random_rot90_hflip` and `normalization_mode="sample_std"`) plus opt-in `_strong` recipes
   with Mixup/CutMix disabled by default.
 
 ______________________________________________________________________
@@ -425,12 +426,9 @@ ______________________________________________________________________
 
 - `tests/test_golden_poisson.py` provides **3 golden tests** comparing pure-NumPy `np.float64`
   `xylax.vision.host.poisson.seamless_clone` against pinned `opencv-python-headless==5.0.0.93`
-  `cv2.seamlessClone(NORMAL_CLONE)` (part of the 26-test golden suite in [docs/golden_tests.md](golden_tests.md)).
-- `tests/test_vision_preset_contracts.py` pins the `spec.preset_hash()` of all 20 built-in vision presets and validates
-  the 16 classification/SSL presets and 5 aliases (`xylax.preset.v1:` hex format, distinctness, round-trip hash
-  stability, normalization, and deterministic eval contracts). The behavior of the 4 segmentation presets (paired
-  `kitti_road` and the recorded dense `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
-  `tests/test_segmentation_presets.py`.
+  `cv2.seamlessClone(NORMAL_CLONE)` (part of the 30-test golden suite in [docs/golden_tests.md](golden_tests.md)).
+- `tests/test_vision_preset_contracts.py` pins all vision preset hashes and exercises classification and SSL contracts.
+  `tests/test_dense_dataset_presets.py` loads official-format segmentation fixtures through the public source builders.
 - `tests/test_dense_numerical_parity.py` pins `VisionDenseSpec` semantic and panoptic batches (images, geometry records,
   masks, validity, and packed targets in train and eval) against the frozen
   `tests/fixtures/dense_v2_record_reference.npz`; `tests/test_dense_families.py` checks the instance, depth, flow, and

@@ -75,13 +75,13 @@ RECIPES: dict[str, Recipe] = {
         ("train", "test"),
         "Hub, 142 MB",
     ),
-    # 28 px grayscale digits decode to RGB; the 32 px CIFAR recipe pads them up.
+    # 28 px grayscale digits decode to RGB; keep their native size without horizontal flips.
     "mnist": Recipe(
-        uri("hf:ylecun/mnist"), "cifar10", 10, ("train", "test"), "Hub, 18 MB"
+        uri("hf:ylecun/mnist"), "grayscale_28", 10, ("train", "test"), "Hub, 18 MB"
     ),
     "fashion_mnist": Recipe(
         uri("hf:zalando-datasets/fashion_mnist"),
-        "cifar10",
+        "grayscale_28",
         10,
         ("train", "test"),
         "Hub, 36 MB",
@@ -96,20 +96,20 @@ RECIPES: dict[str, Recipe] = {
     ),
     "oxford_pets": Recipe(
         hf("timm/oxford-iiit-pet", metadata_columns=["label_cat_dog"]),
-        "_default",
+        "transfer_224",
         37,
         ("train", "test"),
         "Hub, 790 MB",
     ),
     "food101": Recipe(
         uri("hf:ethz/food101"),
-        "_default",
+        "transfer_224",
         101,
         ("train", "validation"),
         "Hub, 5.1 GB",
     ),
     "imagenette": Recipe(
-        folder, "imagenette", 10, ("train", "val"), "manual: fast.ai tarball, 341 MB"
+        folder, "transfer_224", 10, ("train", "val"), "manual: fast.ai tarball, 341 MB"
     ),
     "imagenet": Recipe(
         folder,
@@ -120,7 +120,7 @@ RECIPES: dict[str, Recipe] = {
     ),
     "imagenet16": Recipe(
         uri("zenodo:8027520?file=imagenet16.zip"),
-        "zenodo",
+        "transfer_224",
         16,
         ("train", "val"),
         "Zenodo, auto-download",

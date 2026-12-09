@@ -21,6 +21,12 @@ from xylax.vision.device.masking import (
 
 
 class TestIBOTMaskingValidation:
+    def test_patch_alignment_only_applies_to_active_local_crops(self):
+        preset = VisionDINOv2Spec.from_preset("ibot_vitb16")
+        with pytest.raises(ValueError, match="local_crop_size must be divisible"):
+            preset.replace(local_crop_size=98)
+        assert preset.replace(n_local_crops=0, local_crop_size=98).n_local_crops == 0
+
     def test_config_roundtrip_and_invalid_bounds(self) -> None:
         cfg = IBOTMaskingConfig()
         assert IBOTMaskingConfig.from_json(cfg.to_json()) == cfg

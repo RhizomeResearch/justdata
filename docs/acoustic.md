@@ -142,7 +142,7 @@ flowchart TD
   `ValueError` on over-budget input instead of truncating it. `max_samples` on the acoustic decoders, transforms,
   helpers, and sources may only lower this budget; a larger value raises `ValueError`.
 - **Resampling (`xylax.acoustic.host.resampling`):** `AudioPreprocessConfig.resampler` accepts
-  `Literal["soxr", "identity"] = "soxr"`. All 27 built-in presets use GIL-releasing `soxr` (`libsoxr`) and handle
+  `Literal["soxr", "identity"] = "soxr"`. All 34 built-in presets use GIL-releasing `soxr` (`libsoxr`) and handle
   multichannel `[T, C]` waveforms directly. The `soxr` quality is the `ResampleQuality` alias (`"QQ"`, `"LQ"`, `"MQ"`,
   `"HQ"`, `"VHQ"`, default `"HQ"`); `resample_waveform`, `resample_sample`, and `ResampleAudioTransform` reject any
   other value with `ValueError` before resampling, including equal-rate and empty inputs.
@@ -209,9 +209,9 @@ flowchart TD
   (reloading directly into post-frontend normalization, spectrogram augmentation, layout conversion, `Patchout`, and
   batch mixing; multi-host jobs build `"device_frontend"` caches on node-local SSD or reuse pre-materialized ones).
 
-[`plot_frontends.py`](../examples/acoustic/plot_frontends.py) runs one clip through the frontend of each model family
-and through MFCC and PCEN variants of a generic preset. Each preset keeps its own sample rate, clip length, mel scale,
-and normalization, so the panels differ in size and value range:
+[`plot_frontends.py`](../examples/acoustic/plot_frontends.py) runs one clip through EfficientAT, AST, CED and PANNs
+frontends and through MFCC and PCEN variants of a generic preset. Each preset keeps its own sample rate, clip length,
+mel scale, and normalization, so the panels differ in size and value range:
 
 ![One bird-call clip through the EfficientAT, AST, CED, PANNs, MFCC, and PCEN frontends](assets/acoustic-frontends.jpg)
 
@@ -219,23 +219,24 @@ ______________________________________________________________________
 
 ## 4. Choosing a preset and loading data
 
-All 27 built-in acoustic presets are registered when importing `xylax.acoustic` (see [docs/presets.md](presets.md) for
+All 34 built-in acoustic presets are registered when importing `xylax.acoustic` (see [docs/presets.md](presets.md) for
 the complete catalog and frontend parameters):
 
 | Use case                                              | Presets                                                                                                                                   |
 | :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
 | EfficientAT or DyMN 32 kHz log-mel checkpoints        | `efficientat_32k_10s_logmel128`, `dymn_32k_10s_logmel128`, or `dcase2025_task1_{efficientat,dymn}_32k_1s` (+ EfficientAT-only 10 s pads). |
-| PaSST 32 kHz 128-mel checkpoints with Patchout        | `passt_32k_10s_logmel128` or `dcase2025_task1_passt_32k_1s` (+ 10 s zero/repeat pad variants).                                            |
+| PaSST encoders (model-side token Patchout)            | `passt_32k_10s_logmel128` or `dcase2025_task1_passt_32k_1s` (+ 10 s zero/repeat pad variants).                                            |
 | AST 16 kHz Kaldi fbank checkpoints (`YuanGongND/ast`) | `ast_audioset_16k_10s_fbank128`, `ast_esc50_16k_5s_fbank128`, `ast_speechcommands_16k_1s_fbank128`.                                       |
 | CED 16 kHz 64-mel Hugging Face checkpoints            | `ced_{tiny,mini,small,base}_16k_logmel64`, `dcase2025_task1_ced_16k_1s`.                                                                  |
 | PANNs Cnn14 16/32 kHz 64-mel (`slaney`) checkpoints   | `panns_cnn14_16k_10s_logmel64`, `panns_cnn14_32k_10s_logmel64`.                                                                           |
+| Whisper and BEATs encoders                            | `whisper_16k_30s_logmel80`, `whisper_16k_30s_logmel128`, `beats_16k_10s_fbank128`.                                                        |
 | Generic waveform or log-mel experiments               | `audio_default_16k_waveform`, `audio_default_32k_logmel64`, `audio_default_32k_logmel128`, `audioset_*`, `dcase2025_task1_native_44k_1s`. |
 
 Inspect a preset and load a `PipelineBundle`:
 
 ```python
 import xylax
-import xylax.acoustic  # registers all 27 acoustic presets and URI source loaders
+import xylax.acoustic  # registers all 34 acoustic presets and URI source loaders
 from xylax.acoustic import AudioPreset
 from xylax.core import LoaderOptions
 
@@ -458,14 +459,15 @@ produce verified sources, while unverified ones (for example `wrap(...)` with an
 
 ### Dataset catalog (`DATASET_REGISTRY`)
 
-`xylax.acoustic` also registers four `DatasetInfo` entries in `xylax.core.DATASET_REGISTRY`:
+`xylax.acoustic` also registers five `DatasetInfo` entries in `xylax.core.DATASET_REGISTRY`:
 
-| Name              | Task type                           | Default preset                  |
-| :---------------- | :---------------------------------- | :------------------------------ |
-| `esc50`           | `audio_classification_single_label` | `audio_default_32k_logmel128`   |
-| `speech_commands` | `audio_classification_single_label` | `audio_default_16k_waveform`    |
-| `audioset`        | `audio_classification_multi_label`  | `audioset_32k_10s_logmel128`    |
-| `dcase2025_task1` | `audio_classification_single_label` | `dcase2025_task1_native_44k_1s` |
+| Name              | Task type                           | Default preset                     |
+| :---------------- | :---------------------------------- | :--------------------------------- |
+| `urbansound8k`    | `audio_classification_single_label` | `urbansound8k_32k_4s_logmel128`    |
+| `esc50`           | `audio_classification_single_label` | `esc50_32k_5s_logmel128`           |
+| `speech_commands` | `audio_classification_single_label` | `speechcommands35_16k_1s_waveform` |
+| `audioset`        | `audio_classification_multi_label`  | `audioset_32k_10s_logmel128`       |
+| `dcase2025_task1` | `audio_classification_single_label` | `dcase2025_task1_native_44k_1s`    |
 
 The registry is a metadata catalog, and `xylax.load()` never reads it. Names resolve only through registered URI source
 loaders. `"dcase2025_task1"` loads because it is also a source-loader name. `"esc50"`, `"speech_commands"`, and
@@ -506,10 +508,9 @@ ______________________________________________________________________
 
 ## 7. Golden compatibility tests
 
-All 23 acoustic golden tests (17 frontend + 6 fixture-policy, covering `AST`, `EfficientAT / DyMN`, `PaSST`,
-`CED Hugging Face`, and `PANNs Cnn14`) run in pure JAX (`Precision.HIGHEST`) against the unmodified external-oracle
-fixtures under `tests/acoustic/golden/`. See [docs/golden_tests.md](golden_tests.md) for the opt-in
-`uv sync --extra golden` workflow and 26-test report guard.
+The acoustic golden suite covers AST, EfficientAT/DyMN, PaSST, Hugging Face CED, PANNs Cnn14, Whisper and BEATs. It
+checks frontend values against external oracles. See [golden_tests.md](golden_tests.md) for reproduction commands and
+the 30-test report guard.
 
 ______________________________________________________________________
 

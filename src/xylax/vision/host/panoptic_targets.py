@@ -11,6 +11,7 @@ import numpy as np
 
 from xylax.core.protocols import ArraySpec, BatchSchema
 from xylax.core.specs import _require_bool, _require_literal
+from xylax.vision.annotations import coco_segments_table
 from xylax.vision.host._targets import (
     _class_values,
     _packed_target_schema,
@@ -686,9 +687,12 @@ class PanopticTargetConfig(_TargetFamilyConfig):
     def prepare(
         self, sample: Mapping[str, Any], image_hw: tuple[int, int]
     ) -> dict[str, Any]:
+        segments = sample["segments"]
+        if isinstance(segments, (list, tuple)):
+            segments = coco_segments_table(segments)
         return _prepared_panoptic(
             decode_mask_payload(sample["panoptic_mask"], dtype="panoptic"),
-            sample["segments"],
+            segments,
             image_hw,
             self.class_values,
             self.void_value,

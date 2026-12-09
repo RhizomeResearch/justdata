@@ -163,8 +163,10 @@ def _normalize_mean_std_hwc(
     return (img - mean_arr) / std_arr
 
 
-def _normalize_per_image_hwc(image: jax.Array) -> jax.Array:
-    """Per-image per-channel standardization with ``1 / sqrt(H * W)`` std floor."""
+def _normalize_per_image_hwc(
+    image: jax.Array, *, sample_std: bool = False
+) -> jax.Array:
+    """Per-channel standardization over spatial pixels."""
     img = jnp.asarray(image, dtype=jnp.float32)
     if img.ndim != 3:
         raise ValueError(f"Expected 3D [H, W, C] image, got shape {img.shape}.")
@@ -173,6 +175,13 @@ def _normalize_per_image_hwc(image: jax.Array) -> jax.Array:
     )
     mean = jnp.mean(img, axis=(0, 1), keepdims=True)
     centered = img - mean
+    if sample_std:
+        variance = jnp.sum(centered * centered, axis=(0, 1), keepdims=True) / max(
+            img.shape[0] * img.shape[1] - 1, 1
+        )
+        return jnp.where(
+            is_constant, 0.0, centered / jnp.sqrt(jnp.where(is_constant, 1.0, variance))
+        )
     variance = jnp.mean(centered * centered, axis=(0, 1), keepdims=True)
     std = jnp.sqrt(variance)
     num_pixels = jnp.maximum(jnp.float32(img.shape[0] * img.shape[1]), jnp.float32(1.0))
@@ -296,7 +305,7 @@ class NormalizeImage:
         if self.normalization_mode not in get_args(NormalizationMode):
             raise ValueError(
                 f"Unsupported `normalization_mode`: {self.normalization_mode!r}. "
-                "Expected 'mean_std' or 'per_image'."
+                f"Expected one of {get_args(NormalizationMode)}."
             )
         if self.normalization_mode == "mean_std":
             if self.mean is None or self.std is None:
@@ -339,6 +348,11 @@ class NormalizeImage:
                 continue
             if self.normalization_mode == "per_image":
                 out[img_key] = normalize_per_image(batch[img_key])
+            elif self.normalization_mode == "sample_std":
+                out[img_key] = _apply_hwc_kernel(
+                    lambda x: _normalize_per_image_hwc(x, sample_std=True),
+                    batch[img_key],
+                )
             else:
                 assert self.mean is not None and self.std is not None
                 out[img_key] = normalize_mean_std(batch[img_key], self.mean, self.std)

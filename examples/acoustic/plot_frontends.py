@@ -1,4 +1,4 @@
-"""Plot one clip through every model family's acoustic frontend.
+"""Plot one clip through four model frontends, MFCC and PCEN.
 
 Each row loads the same clip with ``xylax.load`` under a built-in preset (EfficientAT,
 AST, CED, PANNs) or a generic preset whose ``FrontendConfig`` is swapped for MFCC or PCEN,

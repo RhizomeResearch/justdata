@@ -152,14 +152,17 @@ def resize_short_side_uint8(
     target_size: int,
     *,
     interpolation: InterpolationMode = "bilinear",
+    torchvision_coordinates: bool = False,
 ) -> tuple[np.ndarray, float]:
     """Resize ``uint8 [H, W, 3]`` so the shorter side equals ``target_size``."""
     arr = np.ascontiguousarray(image, dtype=np.uint8)
     h, w = int(arr.shape[0]), int(arr.shape[1])
     min_side = float(min(h, w))
     scale = float(target_size) / min_side
-    new_h = max(1, int(round(h * scale)))
-    new_w = max(1, int(round(w * scale)))
+    if torchvision_coordinates:
+        new_h, new_w = h * target_size // min(h, w), w * target_size // min(h, w)
+    else:
+        new_h, new_w = max(1, round(h * scale)), max(1, round(w * scale))
     if new_h == h and new_w == w:
         return arr, scale
     resized = resize_rgb_uint8(arr, (new_h, new_w), interpolation=interpolation)
@@ -169,6 +172,8 @@ def resize_short_side_uint8(
 def center_crop_uint8(
     image: np.ndarray,
     crop_size: int | tuple[int, int],
+    *,
+    torchvision_coordinates: bool = False,
 ) -> np.ndarray:
     """Center-crop a ``uint8 [H, W, 3]`` array to ``crop_size``."""
     crop_h, crop_w = _normalize_size(crop_size)
@@ -177,8 +182,8 @@ def center_crop_uint8(
         raise ValueError(
             f"Cannot center-crop ({crop_h}, {crop_w}) from image of shape ({h}, {w})."
         )
-    top = (h - crop_h) // 2
-    left = (w - crop_w) // 2
+    top = round((h - crop_h) / 2) if torchvision_coordinates else (h - crop_h) // 2
+    left = round((w - crop_w) / 2) if torchvision_coordinates else (w - crop_w) // 2
     return np.ascontiguousarray(image[top : top + crop_h, left : left + crop_w])
 
 
@@ -518,6 +523,7 @@ class EvalCropTransform:
     val_resize_size: int | Literal["auto"] | None = "auto"
     interpolation: InterpolationMode = "bilinear"
     image_key: str = "image"
+    torchvision_coordinates: bool = False
 
     def __post_init__(self) -> None:
         resolved = resolve_eval_resize_size(self.image_size, self.val_resize_size)
@@ -551,9 +557,16 @@ class EvalCropTransform:
         resize_size = self.resolved_resize_size
         if resize_size is not None:
             resized, _ = resize_short_side_uint8(
-                image, resize_size, interpolation=self.interpolation
+                image,
+                resize_size,
+                interpolation=self.interpolation,
+                torchvision_coordinates=self.torchvision_coordinates,
             )
-            out_img = center_crop_uint8(resized, self.image_size)
+            out_img = center_crop_uint8(
+                resized,
+                self.image_size,
+                torchvision_coordinates=self.torchvision_coordinates,
+            )
         else:
             out_img = resize_rgb_uint8(
                 image, self.image_size, interpolation=self.interpolation

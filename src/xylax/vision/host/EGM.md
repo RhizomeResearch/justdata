@@ -107,11 +107,19 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
 
 ## Invariants
 
+- Single-view classification eval uses torchvision floor sizing of the long edge and rounded half-offsets. The RSB
+  increasing RA policy uses the timm 0–10 scale; the default native policy retains its 31 bins.
+
+- Semantic encoding runs once during family preparation, before nearest-neighbor geometry replay or a host-preprocessed
+  cache. COCO segment rows are converted to columns at the same boundary.
+
 - **Strict Import Firewall**: No module under `src/xylax/vision/host/` may import `jax`, `jaxlib`, `scipy`,
   `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain`. The package facades (PEP 562) and `geometry`
   and the target-family modules, which `../specs.py` imports eagerly, keep Pillow/OpenCV lazy.
+
 - **Picklable Stateless `HostTransform`s**: Every host transform is a frozen dataclass returning owned, contiguous NumPy
   arrays and using only the passed record-addressed `np.random.Generator` (never global RNG state).
+
 - **Decompression Bomb & Strict Mask PNG Validation**: `decode.py` inspects encoded byte size and image headers before
   pixel allocation (`<= 256 MiB`, `<= 32,768` per axis, `<= 64,000,000` pixels). `decode_mask_png` validates the 16-byte
   PNG signature and IHDR header to accept only 8-bit or 16-bit grayscale masks without lossy conversion; `"auto"` keeps
@@ -121,6 +129,7 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   Pillow mode, because the ICO, ICNS, and JPEG 2000 plugins settle their mode only while loading;
   `[decode.py:_pil_to_rgb_uint8]` validates an already-decoded PIL image's dimensions against the caps before RGB
   conversion.
+
 - **Mask Payload Acceptance**: `[decode.py:decode_mask_payload]` (`"auto"`) decodes PNG bytes, paths, and
   `{bytes, path}` mappings via single-channel `decode_mask_png`; PIL images must be grayscale `L`/`I;16`/`I;16B`/
   `I;16L`/`I`; `[H, W]` or `[H, W, 1]` arrays are squeezed to 2-D, bool arrays cast to `uint8`, and non-integer arrays
@@ -128,12 +137,15 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   `[decode.py:decode_panoptic_mask_payload]` decodes 8-bit RGB/RGBA PNGs, RGB/RGBA PIL images, and `uint8[H, W, 3|4]`
   arrays via `decode_panoptic_rgb`, casts 8/16-bit grayscale PNGs, grayscale PIL images, and integer arrays to `int64`,
   and raises `ValueError` for any other PIL mode (`P` included), bool array, or non-integer array.
+
 - **Crop Placement**: `[crops.py:_eval_view_crop_boxes]` places `multi_crop` views as one center crop at `num_crops=1`,
   4 corners + center at `num_crops=5`, otherwise `np.linspace`-spaced crops in one row (column) when only `W` (`H`)
   exceeds the crop size, else a `ceil(sqrt(num_crops))`-column grid read row-major and truncated to `num_crops`.
   `[crops.py:DINOv2MultiCropTransform]` (default `global_crop_size=224`, `local_crop_size=98`) resizes each sampled
   RandomResizedCrop box to the crop size in a single Pillow `resize(..., box=...)` call.
+
 - **Recorded-Geometry Safety**:
+
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
     (`_assert_non_recorded_sample`: a `geometry`, `panoptic_mask`, or `segments` key, since every recorded replay emits
     `geometry`), and optionally synchronizes masks with nearest-neighbor resampling (`apply_to_mask=True`) only for
@@ -206,6 +218,7 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
     `[H, W, 3]` image, a non-negative `uint8`/`uint16`/`int16`/`int32`/`int64` `[H, W]` `panoptic_mask` of the image
     size, an optional boolean `annotation_valid_mask` of that size, and `segments` holding exactly `segment_ids`,
     `category_ids`, `is_crowd`, `valid_mask` (or those plus both `area` and `bbox`) as equal-length 1-D arrays.
+
 - **Non-Recorded Paired Segmentation**: `[geometry.py:PairedSegmentationCropTransform]` modes: `"none"` resizes to the
   `image_size` square without RNG; `random_resized` and `random_resized_hvflip` crop one shared box; `random_pad` first
   resizes to the square when either padded side is shorter than `image_size`, pads the image with `pad_mode` and the
@@ -215,6 +228,7 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   `random_resized_hvflip` adds a shared `vertical_flip_probability` draw.
   `[geometry.py:PairedSegmentationEvalTransform]` with `patch_align=True` and no `eval_canvas` stores the resolved
   patch-aligned square back into `eval_canvas`.
+
 - **Non-Mutating Numerical Primitives**: `poisson.py` solves 2D Dirichlet Poisson systems in pure-NumPy `float64` DST-I
   (`ERODE_ITERATIONS = 3`) without mutating caller masks; `filters.py` `gaussian_blur_hwc` (`cv2.filter2D`) and
   `correlate_hwc` (2D `rfft`) pre-pad with reflect-101 `reflect_pad_hwc` and keep spatial size, `depthwise_hwc` is an

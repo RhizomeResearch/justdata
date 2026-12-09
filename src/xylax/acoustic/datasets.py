@@ -26,13 +26,19 @@ _ACOUSTIC_DATASETS: tuple[DatasetInfo, ...] = (
         "esc50",
         "acoustic",
         AUDIO_CLASSIFICATION_SINGLE_LABEL,
-        "audio_default_32k_logmel128",
+        "esc50_32k_5s_logmel128",
+    ),
+    DatasetInfo(
+        "urbansound8k",
+        "acoustic",
+        AUDIO_CLASSIFICATION_SINGLE_LABEL,
+        "urbansound8k_32k_4s_logmel128",
     ),
     DatasetInfo(
         "speech_commands",
         "acoustic",
         AUDIO_CLASSIFICATION_SINGLE_LABEL,
-        "audio_default_16k_waveform",
+        "speechcommands35_16k_1s_waveform",
     ),
     DatasetInfo(
         "audioset",

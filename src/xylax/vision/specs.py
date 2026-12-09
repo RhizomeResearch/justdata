@@ -68,7 +68,7 @@ AugmentType = Literal[
     "trivial_augment_wide",
     "color_jitter",
 ]
-NormalizationMode = Literal["mean_std", "per_image"]
+NormalizationMode = Literal["mean_std", "per_image", "sample_std"]
 EvalViewMode = Literal["center_crop", "resize_crop", "multi_crop"]
 
 _VALID_CROP_TYPES: frozenset[str] = frozenset(get_args(CropType))
@@ -269,6 +269,7 @@ class RandAugmentConfig(_SerializableConfig):
     enhance_max: float = 0.9
     posterize_max_bits: int = 4
     exclude_ops: tuple[str, ...] = ()
+    timm_increasing: bool = False
 
     def validate(self) -> Self:
         object.__setattr__(
@@ -277,13 +278,19 @@ class RandAugmentConfig(_SerializableConfig):
         object.__setattr__(
             self,
             "magnitude",
-            _require_float("magnitude", self.magnitude, minimum=0.0, maximum=30.0),
+            _require_float(
+                "magnitude",
+                self.magnitude,
+                minimum=0.0,
+                maximum=10.0 if self.timm_increasing else 30.0,
+            ),
         )
         object.__setattr__(
             self,
             "magnitude_std",
             _require_float("magnitude_std", self.magnitude_std, minimum=0.0),
         )
+        _require_bool("timm_increasing", self.timm_increasing)
         if self.prob_to_apply is not None:
             object.__setattr__(
                 self,
@@ -434,8 +441,10 @@ class IBOTMaskingConfig(_SerializableConfig):
     max_num_patches: int | None = None
     min_aspect: float = 0.3
     max_aspect: float | None = None
+    independent_crops: bool = False
 
     def validate(self) -> Self:
+        _require_bool("independent_crops", self.independent_crops)
         object.__setattr__(
             self, "patch_size", _require_int("patch_size", self.patch_size, minimum=1)
         )
@@ -633,6 +642,7 @@ def _build_auto_augment_op(
             enhance_max=ra.enhance_max,
             posterize_max_bits=ra.posterize_max_bits,
             exclude_ops=ra.exclude_ops,
+            timm_increasing=ra.timm_increasing,
             apply_to_mask=apply_to_mask,
             mask_fill_value=mask_fill_value,
         )
@@ -1198,6 +1208,7 @@ class VisionClassificationSpec(_VisionSpecMixin):
                     preprocess_ops.append(
                         EvalCropTransform(
                             image_size=self.image_size,
+                            torchvision_coordinates=True,
                             val_resize_size=self.val_resize_size,
                             interpolation=self.interpolation,
                         )
@@ -1391,6 +1402,10 @@ class VisionDINOv2Spec(_VisionSpecMixin):
                     f"ibot_masking.max_num_patches ({ibot.max_num_patches}) exceeds "
                     f"total patches ({grid * grid}) on a {grid}x{grid} patch grid."
                 )
+            if self.n_local_crops and self.local_crop_size % ibot.patch_size:
+                raise ValueError(
+                    "local_crop_size must be divisible by ibot_masking.patch_size when local crops are active"
+                )
         object.__setattr__(self, "ibot_masking", ibot)
         self._validate_normalization()
         return self
@@ -1498,6 +1513,7 @@ class VisionDINOv2Spec(_VisionSpecMixin):
                 preprocess_ops.append(
                     EvalCropTransform(
                         image_size=self.global_crop_size,
+                        torchvision_coordinates=True,
                         val_resize_size="auto",
                         interpolation=self.interpolation,
                     )

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 
 import numpy as np
 
 from xylax.core.specs import _require_bool
+from xylax.vision.annotations import cityscapes_train_ids, kitti_road_labels
 from xylax.vision.host._targets import (
     _MAX_INT16_TARGETS,
     _class_values,
@@ -19,6 +20,7 @@ from xylax.vision.host.decode import (
     PngMaskDecodeMode,
     _normalize_mask_dtype,
     decode_mask_payload,
+    decode_rgb_payload,
 )
 from xylax.vision.host.geometry import _CATEGORICAL_DTYPES, FamilySchema
 
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 
 # Mask dtypes small enough to check and pack through a per-value lookup table.
 _LOOKUP_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16))
+SemanticMaskEncoding = Literal["class_ids", "cityscapes_label_ids", "kitti_road_rgb"]
 
 
 def _class_contract(
@@ -263,15 +266,19 @@ class SemanticTargetConfig(_TargetFamilyConfig):
         "class_values",
         "ignore_value",
         "mask_dtype",
+        "encoding",
     )
 
     class_values: tuple[int, ...]
     ignore_value: int = 255
     expand_masks: bool = True
     mask_dtype: PngMaskDecodeMode = "auto"
+    encoding: SemanticMaskEncoding = "class_ids"
 
     def validate(self) -> Self:
         values = _class_contract(tuple(self.class_values), self.ignore_value)
+        if self.encoding not in get_args(SemanticMaskEncoding):
+            raise ValueError(f"Unknown semantic mask encoding: {self.encoding!r}")
         _require_bool("expand_masks", self.expand_masks)
         object.__setattr__(self, "class_values", values)
         # Stored as the mode string so np.uint8 / np.uint16 hash like "uint8" /
@@ -294,7 +301,12 @@ class SemanticTargetConfig(_TargetFamilyConfig):
     ) -> dict[str, Any]:
         if sample.get("mask") is None:
             return {}
-        mask = decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
+        if self.encoding == "kitti_road_rgb":
+            mask = kitti_road_labels(decode_rgb_payload(sample["mask"]))
+        else:
+            mask = decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
+            if self.encoding == "cityscapes_label_ids":
+                mask = cityscapes_train_ids(mask)
         if mask.shape != image_hw:
             raise ValueError(f"image/mask size mismatch: {image_hw} vs {mask.shape}")
         _assert_declared_labels(mask, self.class_values, self.ignore_value)

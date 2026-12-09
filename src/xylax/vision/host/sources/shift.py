@@ -45,7 +45,14 @@ from xylax.core.sources import (
     split_uri_options,
     stream_sha256_entries,
 )
-from xylax.vision.host.sources._shift_views import ShiftView
+from xylax.vision.host.sources._catalog import (
+    SHIFT_INSTANCE_CLASS_NAMES,
+    SHIFT_INSTANCE_CLASS_VALUES,
+    SHIFT_SEMANTIC_CLASS_NAMES,
+    SHIFT_SEMANTIC_CLASS_VALUES,
+    ShiftView,
+    TrainValSplit,
+)
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -54,48 +61,9 @@ if TYPE_CHECKING:
     from xylax.sources.tabular import TabularRecordSource
 
 ShiftAnnotation = Literal["semseg", "depth", "flow", "det_3d", "det_insseg_2d"]
-ShiftSplit = Literal["train", "val"]
+ShiftSplit = TrainValSplit
 
 SHIFT_REPO_ID = "RhizomeResearch/SHIFT"
-SHIFT_SEMANTIC_CLASS_NAMES: tuple[str, ...] = (
-    "unlabeled",
-    "building",
-    "fence",
-    "other",
-    "pedestrian",
-    "pole",
-    "road line",
-    "road",
-    "sidewalk",
-    "vegetation",
-    "vehicle",
-    "wall",
-    "traffic sign",
-    "sky",
-    "ground",
-    "bridge",
-    "rail track",
-    "guard rail",
-    "traffic light",
-    "static",
-    "dynamic",
-    "water",
-    "terrain",
-)
-SHIFT_SEMANTIC_CLASS_VALUES: tuple[int, ...] = tuple(
-    range(len(SHIFT_SEMANTIC_CLASS_NAMES))
-)
-SHIFT_INSTANCE_CLASS_NAMES: tuple[str, ...] = (
-    "pedestrian",
-    "car",
-    "truck",
-    "bus",
-    "motorcycle",
-    "bicycle",
-)
-SHIFT_INSTANCE_CLASS_VALUES: tuple[int, ...] = tuple(
-    range(len(SHIFT_INSTANCE_CLASS_NAMES))
-)
 
 _SHIFT_PREFIX = "shift:"
 _URI_OPTIONS = ("annotations", "download", "revision")

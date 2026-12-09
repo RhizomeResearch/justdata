@@ -3,10 +3,10 @@
 Golden tests compare `xylax` with pinned external reference implementations. They certify numerical compatibility that
 ordinary shape and smoke tests cannot establish.
 
-In v2.0, all five certified acoustic frontend families run in pure JAX (`xylax.acoustic.device.frontends` and
+In v2.0, the certified acoustic frontend families run in pure JAX (`xylax.acoustic.device.frontends` and
 `xylax.acoustic.device.compat`) with `precision=jax.lax.Precision.HIGHEST` on spectrum-by-mel and DCT matmuls to prevent
-Ampere/TPU TF32 drift, and are verified against the **unmodified** external-oracle `.npz`/`.json` fixtures and
-tolerances under `tests/acoustic/golden/`. Vision Poisson seamless cloning runs in pure NumPy `np.float64`
+Ampere/TPU TF32 drift, and are verified against the pinned external-oracle `.npz`/`.json` fixtures and tolerances under
+`tests/acoustic/golden/`. Vision Poisson seamless cloning runs in pure NumPy `np.float64`
 (`xylax.vision.host.poisson.seamless_clone`) and is verified against pinned `opencv-python-headless`.
 
 The certified frontend parameters are listed in [presets.md](presets.md#acoustic-frontend-contracts), and the modality
@@ -48,14 +48,15 @@ uv run python tests/acoustic/golden/generate_corpus.py
 
 ## Acoustic certification index
 
-| Family                | Frontend status | Logits status | External authority                                                                   |
-| :-------------------- | :-------------- | :------------ | :----------------------------------------------------------------------------------- |
-| AST                   | Frontend Golden | Declared      | YuanGongND/ast + Torchaudio Kaldi fbank                                              |
-| EfficientAT / DyMN    | Frontend Golden | Declared      | fschmid56/EfficientAT `AugmentMelSTFT`                                               |
-| PaSST                 | Frontend Golden | Declared      | kkoutini/PaSST `AugmentMelSTFT`, evaluation without Patchout                         |
-| CED Hugging Face      | Frontend Golden | Declared      | `mispeech/ced-base` `CedFeatureExtractor`                                            |
-| CED ONNX/Kaldi helper | Declared        | Declared      | Deferred because its non-centered frontend disagrees with the Hugging Face extractor |
-| PANNs Cnn14 16/32 kHz | Frontend Golden | Declared      | qiuqiangkong/audioset_tagging_cnn + TorchLibrosa                                     |
+| Family                | Frontend status | Logits status | External authority                                                                          |
+| :-------------------- | :-------------- | :------------ | :------------------------------------------------------------------------------------------ |
+| Whisper / BEATs       | Frontend Golden | Declared      | OpenAI Whisper mel assets / Torch STFT; Microsoft BEATs preprocessing with TorchAudio Kaldi |
+| AST                   | Frontend Golden | Declared      | YuanGongND/ast + Torchaudio Kaldi fbank                                                     |
+| EfficientAT / DyMN    | Frontend Golden | Declared      | fschmid56/EfficientAT `AugmentMelSTFT`                                                      |
+| PaSST                 | Frontend Golden | Declared      | kkoutini/PaSST `AugmentMelSTFT`, evaluation without Patchout                                |
+| CED Hugging Face      | Frontend Golden | Declared      | `mispeech/ced-base` `CedFeatureExtractor`                                                   |
+| CED ONNX/Kaldi helper | Declared        | Declared      | Deferred because its non-centered frontend disagrees with the Hugging Face extractor        |
+| PANNs Cnn14 16/32 kHz | Frontend Golden | Declared      | qiuqiangkong/audioset_tagging_cnn + TorchLibrosa                                            |
 
 Logits remain Declared because this repository does not redistribute checkpoints or checkpoint-derived output fixtures.
 The golden tests never download weights.
@@ -79,20 +80,20 @@ Default development and CI remain completely independent of `torch` and the gold
 uv run pytest
 ```
 
-Install and run the optional 26-test golden suite, then restore the zero-`torch` development environment:
+Install and run the optional 30-test golden suite, then restore the zero-`torch` development environment:
 
 ```bash
 uv sync --extra golden
 uv run pytest -o addopts= -m golden --junitxml=golden.xml
-uv run python tests/acoustic/golden/check_report.py golden.xml --expected 26
+uv run python tests/acoustic/golden/check_report.py golden.xml --expected 30
 uv sync
 ```
 
-The report guard requires **exactly 26 tests and zero skips**:
+The report guard requires **exactly 30 tests and zero skips**:
 
-- **23 acoustic golden tests**: 17 frontend tests across
-  `tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py` plus 6 fixture-policy tests in
-  `tests/acoustic/test_golden_fixture_policy.py`
+- **27 acoustic golden tests**: 20 frontend tests across
+  `tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py` and
+  `tests/acoustic/test_encoder_inputs.py`, plus 7 fixture-policy tests in `tests/acoustic/test_golden_fixture_policy.py`
 - **3 vision Poisson seamless cloning golden tests** (`tests/test_golden_poisson.py`)
 
 The GitLab `golden` job is manual because of dependency cost, but it is not allowed to fail and is required before PyPI
@@ -105,11 +106,9 @@ tag publication.
   sizes (passing `mask.copy()` because OpenCV 5 mutates the mask array in-place). OpenCV solves in `float32` and `xylax`
   in `float64`, and both truncate toward zero, so the test allows at most 1 `uint8` level of difference on fewer than
   0.1% of pixels.
-- Vision preset contracts live in `tests/test_vision_preset_contracts.py` (validating the 16 classification/SSL vision
-  presets and 5 aliases for `xylax.preset.v1:` hex format, distinctness, round-trip hash stability, normalization, and
-  deterministic eval contracts) and in `tests/test_presets.py` / `tests/test_segmentation_presets.py` (covering the 4
-  segmentation presets: paired `kitti_road` and the recorded dense `segmentation_a1`, `segmentation_a2`, and
-  `segmentation_a3`); no vision preset currently claims a golden certification level.
+- Vision preset contracts live in `tests/test_vision_preset_contracts.py`, `tests/test_dense_dataset_presets.py` and
+  `tests/test_segmentation_presets.py`. These cover config hashes, alias resolution, SSL outputs and dense target
+  encodings; vision model logits are not certified.
 - Deterministic v1.7.0-vs-v2.0 numerical parity (`float32` scale/norm, `float64` geometry & Welford stats, Pillow
   `center_crop`, dense replay/restoration, and `2.0.0` corruptions) is verified in the default non-golden suite by
   `tests/test_v1_numerical_parity.py` against `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.

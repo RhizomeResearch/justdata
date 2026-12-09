@@ -322,7 +322,7 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
         image_size=32,
         permute_image=False,
     )
-    assert spec.normalization_mode == "per_image"
+    assert spec.normalization_mode == "sample_std"
     assert spec.normalization_params is None
 
     bundle = xylax.load(
@@ -336,9 +336,23 @@ def test_v2_wilds_rxrx1_per_image_normalization_end_to_end():
     images = np.asarray(batch["image"])
     assert images.shape == (4, 32, 32, 3)
     means = images.mean(axis=(1, 2))
-    stds = images.std(axis=(1, 2))
+    stds = images.std(axis=(1, 2), ddof=1)
     np.testing.assert_allclose(means, np.zeros_like(means), atol=1e-5)
     np.testing.assert_allclose(stds, np.ones_like(stds), atol=1e-3)
+
+
+def test_rxrx1_preserves_contrast_in_low_variance_channels():
+    import jax
+    import numpy as np
+
+    from xylax.vision.device.normalize import NormalizeImage
+
+    image = np.full((1, 2, 2, 3), 0.5, dtype=np.float32)
+    image[0, 0, 0, 0] += 1 / 256
+    # Three low pixels and one high pixel: sample std = half the difference.
+    actual = jax.jit(NormalizeImage(normalization_mode="sample_std"))({"image": image})
+    np.testing.assert_allclose(actual["image"][0, :, :, 0], [[1.5, -0.5], [-0.5, -0.5]])
+    np.testing.assert_array_equal(actual["image"][..., 1:], 0)
 
 
 def test_v2_dinov2_spec_train_eval_and_zero_local_crops():

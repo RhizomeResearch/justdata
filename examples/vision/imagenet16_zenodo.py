@@ -82,7 +82,7 @@ def main() -> None:
     parser.add_argument("--no-show", action="store_true")
     args = parser.parse_args()
 
-    spec = VisionClassificationSpec.from_preset("zenodo").replace(
+    spec = VisionClassificationSpec.from_preset("transfer_224").replace(
         num_classes=NUM_CLASSES
     )
     train_bundle = xylax.load(

@@ -3,7 +3,7 @@
 ## Overview
 
 Acoustic modality package providing the canonical acoustic sample schema, JAX-free declarative `AudioPreset`
-specifications, dataset and preset registrations (27 built-in model-family and generic presets), DCASE 2025 Task 1
+specifications, dataset and preset registrations (34 built-in model-family and generic presets), DCASE 2025 Task 1
 source/target builders and metrics, split-guarded feature statistics, waveform/spectrogram corruption bundles, and a
 strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 
@@ -21,7 +21,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
   - `[configs.py:AudioPreset]` (`PipelineSpec` subclass) compiling host preprocessing/augmentation/segmentation and lazy
     device stages with `supported_cutpoints=("host_preprocessed", "host_ready", "device_frontend")`. Full plans prepend
     `xylax.core.specs.SelectInputKeys` over the canonical audio input keys (plus AST mix keys for `ast_kaldi_fbank`) and
-    require one of `waveform`, `audio`, or `path`.
+    require one of `waveform`, `audio`, or `path`. Tag lists become fixed-width before host batching. The nested recipe
+    mappings are immutable, picklable and reusable between `.replace()` calls. Overriding just `input_duration` also
+    changes `segment.clip_duration`.
   - Core config dataclasses `[configs.py:AudioPreprocessConfig]`, `[configs.py:SegmentStrategyConfig]`,
     `[configs.py:STFTConfig]`, `[configs.py:MelConfig]`, `[configs.py:LogCompressionConfig]`,
     `[configs.py:FeatureNormConfig]`, `[configs.py:FrontendConfig]`, `[configs.py:LabelTransformConfig]`. Hash-only
@@ -66,8 +68,8 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
     `"lufs"`.
 - **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`AUDIO_CLASSIFICATION_SINGLE_LABEL`,
   `AUDIO_CLASSIFICATION_MULTI_LABEL`, `AUDIO_EVENT_DETECTION`, `AUDIO_RETRIEVAL`, `AUDIO_TEXT_PAIR`,
-  `AUDIO_SELF_SUPERVISED`), 4 `DatasetInfo` registrations (`esc50`, `speech_commands`, `audioset`, `dcase2025_task1`),
-  lazy `dcase2025:` / `dcase2025_task1` URI source loaders, and a call to
+  `AUDIO_SELF_SUPERVISED`), 5 `DatasetInfo` registrations (`urbansound8k`, `esc50`, `speech_commands`, `audioset`,
+  `dcase2025_task1`), lazy `dcase2025:` / `dcase2025_task1` URI source loaders, and a call to
   `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:` catalog loaders. The removed
   `hf_audio:` and `local_audio:` prefixes fail in `xylax.core.sources.get_source_loader` with replacement guidance.
 - **Model-Family Frontends & Presets (`presets.py`)**:
@@ -77,8 +79,9 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
     re-exported from `schema.py` (`AST_MIX_LABEL`, `AST_MIX_LAMBDA`, `AST_MIX_WAVEFORM`), and 20 preset factory
     functions (`ast_*`, `ced_*`, `dcase2025_task1_*`, `dymn_*`, `efficientat_*`, `panns_cnn14_*`, `passt_*`) re-exported
     from `xylax.acoustic`.
-  - Registers 27 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
-    native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, and AST recipes.
+  - Registers 34 built-in `AudioPreset`s in `PRESET_REGISTRY` spanning generic 16k/32k, AudioSet, DCASE 2025 Task 1
+    native 44k, EfficientAT/DyMN, PaSST, CED, PANNs CNN14, AST, full-duration environmental and keyword datasets, BEATs,
+    and Whisper recipes. For model boundaries see `docs/presets.md`.
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
   - `[dcase2025.py:make_source_dataset]` (defaults `split="dev_train_25"`, `allow_stats=True`) and
     `[dcase2025.py:make_target_dataset]` (defaults `split="dev_test"`, `allow_stats=False`), plus re-exported host DCASE
@@ -143,7 +146,7 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 ## Side Effects
 
 - Importing `xylax.acoustic` mutates `DATASET_REGISTRY`, `PRESET_REGISTRY`, and `xylax.core.sources` to register
-  built-in acoustic datasets, 27 presets, and URI source loaders.
+  built-in acoustic datasets, 34 presets, and URI source loaders.
 - Executing `make_source_dataset`, `make_target_dataset`, `compute_feature_stats`, or `create_audio_corruption_datasets`
   lazily imports `xylax.jax` and may materialize Arrow caches on disk.
 

@@ -12,7 +12,7 @@ behind every page are indexed in [examples/README.md](../examples/README.md).
 | [datasets.md](datasets.md)               | Recipes for CIFAR, ImageNet, WILDS, SHIFT, Speech Commands, ESC-50, AudioSet, and more.                                           |
 | [vision.md](vision.md)                   | Image classification, DINOv2, dense targets (segmentation, instances, depth, flow, camera), augmentations, and image corruptions. |
 | [acoustic.md](acoustic.md)               | Audio decoding, frontends, augmentations, model presets, and audio corruptions.                                                   |
-| [presets.md](presets.md)                 | The catalog of 47 presets, preset hashes, frontend contracts, and `ExecutedConfig`.                                               |
+| [presets.md](presets.md)                 | The catalog of 69 presets, preset hashes, frontend contracts, and `ExecutedConfig`.                                               |
 | [inventory.md](inventory.md)             | Content-pinned inventories, stage caches, metadata sidecars, and mid-epoch replay.                                                |
 | [dcase2025.md](dcase2025.md)             | DCASE 2025 Task 1 builders, manifest format, split safety, and per-device statistics.                                             |
 | [extending.md](extending.md)             | Custom URI schemes, corruptions, and acoustic frontends; dataset statistics.                                                      |

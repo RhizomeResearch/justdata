@@ -18,7 +18,7 @@ Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md)
   `[normalize.py:permute_nhwc_to_nchw]`, `[normalize.py:IMAGENET_MEAN]`, `[normalize.py:IMAGENET_STD]`,
   `[normalize.py:IMAGENET_NORM]`, `[../specs.py:NormalizationMode]`, `[../specs.py:PadMode]` — Deterministic
   `[0, 255] -> [0, 1]` float32 scaling (with optional unquantized `CONSTANT` border-value restoration via
-  `source_valid_mask`), `mean_std` / `per_image` channel standardization, and trailing
+  `source_valid_mask`), `mean_std`, `per_image`, or RxRx1 `sample_std` channel standardization, and trailing
   `[..., H, W, C] -> [..., C, H, W]` transposition.
 - `[photometric.py:ColorJitterOp]`, `[photometric.py:RandomGrayscaleOp]`, `[photometric.py:SolarizeOp]`,
   `[photometric.py:GaussianBlur9x9Op]`, `[photometric.py:DINOv2PhotometricOp]`,
@@ -79,10 +79,11 @@ Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md)
   `label_mode='single_label'` activates one-hot, smoothing, BCE, or mixing.
   `[pipelines.py:build_classification_device_stage]` adds neither op with `labeled=False` and raises `ValueError` when
   Mixup/CutMix would be active, since `MixupCutMixOp` silently skips image mixing on label-free batches.
-  `[masking.py:IBOTBlockMaskOp]` (`scope="per_batch"`) stratifies target ratios across valid global crops per shard via
-  `jax.vmap` with zero cross-device collectives under `mixing_scope="per_device"`, always zeroes `ibot_masks` and
-  `ibot_mask_weights` on `padding_mask == False` rows without letting padded rows steal masked slots, and skips silently
-  when `global_crops` is absent.
+  `[masking.py:IBOTBlockMaskOp]` (default `scope="per_batch"`; `independent_crops=True` uses per-record keys for
+  original iBOT) stratifies target ratios across valid global crops per shard via `jax.vmap` with zero cross-device
+  collectives under `mixing_scope="per_device"`, always zeroes `ibot_masks` and `ibot_mask_weights` on
+  `padding_mask == False` rows without letting padded rows steal masked slots, and skips silently when `global_crops` is
+  absent.
 - **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_dense_device_stage]` appends one
   `[targets.py:ExpandTargetIndexMapOp]` per target family whose `index_map` is `(leaf, capacity)` (semantic
   `target_index_map` when `expand_masks=True`, panoptic `target_index_map` when `emit_targets=True`, instances

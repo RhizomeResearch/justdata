@@ -441,7 +441,7 @@ def test_wilds_registry_and_presets_contracts() -> None:
 
     rxrx = VisionClassificationSpec.from_preset("wilds:rxrx1")
     assert rxrx.image_size == 256
-    assert rxrx.normalization_mode == "per_image"
+    assert rxrx.normalization_mode == "sample_std"
     assert rxrx.crop_type == "random_rot90_hflip"
 
     base = VisionClassificationSpec.from_preset("wilds:fmow")

@@ -10,6 +10,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 ## Interface
 
+- `[preprocessing.py:EncodeMultiHotLabels]` densifies variable-width multi-label lists before host stacking, including
+  explicit AST partner labels. Scalar class IDs retain device one-hot and hard-label metadata behavior.
+
 - **Lazy Package Facade (`__init__.py`)**: Lazily re-exports the primary host transforms, functions, constants,
   corruptions, and sources via PEP 562 `__getattr__`, ensuring importing `xylax.acoustic.host` loads zero `jax`,
   `jaxlib`, `scipy`, `tensorflow`, `torch`, `torchcodec`, `librosa`, `grain`, `soundfile`, or `soxr`. The facade
@@ -18,7 +21,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   `AudioWindow`), the segment `VALID_*` sets, `VALID_METADATA_MODES`, `FALLBACK_SAMPLE_RATE`, `resolve_audio_window`,
   `audio_window_frames`, `_signal._EPS`, and selected corruption helpers `DEFAULT_AUDIO_CORRUPTION_VERSION`,
   `corruption_max_input_rank`, `resolve_audio_corruption_version` remain on their defining submodules.
+
 - **Canonical Adapters (`adapters.py`)**:
+
   - 18 schema/metadata key constants (`AUDIO`, `WAVEFORM`, `WAVEFORM_LENGTH`, `SAMPLE_RATE`, `ORIGINAL_SAMPLE_RATE`,
     `LABEL`, `FEATURES`, `DURATION`, `METADATA`, `PATH`, `FILENAME`, `DATASET`, `SPLIT`, `EXAMPLE_ID`, `CLIP_ID`,
     `SOURCE_ID`, `START_TIME`, `END_TIME`), `[adapters.py:FALLBACK_SAMPLE_RATE]` (encoded-audio mapping key used only
@@ -33,6 +38,7 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `HostTransform` `[adapters.py:AdaptAcousticRecordTransform]` (alias `[adapters.py:NormalizeAcousticRecord]`). It and
     `PreprocessWaveformTransform` share `[adapters.py:_load_canonical_waveform]`, which applies `layout_hint` only to
     in-memory arrays: decoded bytes/paths are already `[T, C]` and are never transposed.
+
 - **Bounded Decoding (`decoding.py`)**: `[decoding.py:MAX_DECODED_AUDIO_BYTES]` (`256 MiB`),
   `[decoding.py:MAX_DECODED_AUDIO_SAMPLES]` (`67_108_864`), `[decoding.py:SOUNDFILE_EXTENSIONS]`,
   `[decoding.py:AV_EXTENSIONS]`, the `[decoding.py:AudioWindow]` alias (`(start_seconds, end_seconds | None)`),
@@ -41,7 +47,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   `[decoding.py:decode_audio_file]`, `[decoding.py:decode_audio_payload]`), and `HostTransform`
   `[decoding.py:DecodeAudioTransform]`. `decoding.__all__` also lists the private `_MAX_DECODED_AUDIO_BYTES` /
   `_MAX_DECODED_AUDIO_SAMPLES` aliases of the public budget constants; the lazy package facade does not export them.
+
 - **Resampling & Channels (`resampling.py`, `channel.py`)**:
+
   - `[resampling.py:ResampleMethod]` (`xylax.acoustic.configs.ResamplerMode` re-exported: `"soxr"` | `"identity"`),
     `[resampling.py:VALID_RESAMPLE_METHODS]`, `[resampling.py:resample_waveform]`, `[resampling.py:resample_sample]`,
     `[resampling.py:ResampleAudioTransform]`. All three take `quality: ResampleQuality = "HQ"` (keyword-only on the
@@ -52,6 +60,7 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     (`[channel.py:mono_mean]`), `[channel.py:first]` (`[channel.py:mono_left]`), `[channel.py:mono_right]`,
     `[channel.py:index]`, `[channel.py:keep]`, `[channel.py:apply_channel_strategy]`,
     `[channel.py:ChannelSelectTransform]`.
+
 - **Deterministic Preprocessing (`preprocessing.py`)**: `[preprocessing.py:WaveformNormMode]` (re-exported from
   `xylax.acoustic.configs`, whose `WaveformNormalization` adds the host-unsupported `"lufs"`),
   `[preprocessing.py:remove_dc_offset]`, `[preprocessing.py:normalize_waveform]`, `[preprocessing.py:clip_value]`,
@@ -59,7 +68,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
   `path`/window/rate transport keys into `metadata` (a present-but-`None` window bound is recorded as the unbounded
   `0.0`, as in `adapt_acoustic_sample`, so records from one windowed source keep uniform metadata keys), and normalizes
   optional labels to `int64` / `float32`), `[preprocessing.py:make_preprocessing]`.
+
 - **Segmentation & Evaluation Views (`segment.py`, `eval_views.py`)**:
+
   - `[segment.py:DurationPolicy]`, `[segment.py:EvalSegmentMode]`, `[segment.py:PadPosition]`,
     `[segment.py:SegmentPadMode]`, `[segment.py:TrainSegmentMode]`, `VALID_*` sets (`VALID_DURATION_POLICIES`,
     `VALID_EVAL_MODES`, `VALID_PAD_MODES`, `VALID_PAD_POSITIONS`, `VALID_TRAIN_MODES`),
@@ -70,11 +81,14 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[eval_views.py:generate_eval_views]`, `[eval_views.py:AudioEvalViewsTransform]` (aliases
     `[eval_views.py:EvalViewsTransform]`, `[eval_views.py:MultiCropEvalViewsTransform]`),
     `[eval_views.py:make_eval_views]`.
+
 - **Numeric Metadata Encoding (`metadata.py`)**: re-exports `MetadataMode`, `VALID_METADATA_MODES`, `python_value`,
   `stable_int64_hash`, and `numeric_metadata` from `xylax.core.metadata`, and defines
   `[metadata.py:apply_metadata_mode]`, `[metadata.py:MetadataEncoder]`, `[metadata.py:project_acoustic_metadata]`,
   `[metadata.py:EncodeAcousticMetadataTransform]`.
+
 - **Waveform Augmentations (`waveform_augment.py`, `_signal.py`)**:
+
   - Picklable per-sample `HostTransform`s `[waveform_augment.py:RandomGain]`, `[waveform_augment.py:RandomTimeShift]`,
     `[waveform_augment.py:RandomCrop]`, `[waveform_augment.py:AdditiveNoise]`,
     `[waveform_augment.py:PolarityInversion]`, `[waveform_augment.py:RandomClipping]`,
@@ -94,7 +108,9 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
     `[_signal.py:_convolve_channels]`, `[_signal.py:_normalize_noise]`, `[_signal.py:_add_at_snr]`,
     `[_signal.py:_pink_noise]`, `[_signal.py:_colored_noise_from_rng]`, `[_signal.py:_quantize_unit]`,
     `[_signal.py:_mulaw_roundtrip]`, `[_signal.py:_compress_drc_db]`, `[_signal.py:_resize_time]`).
+
 - **Subdirectories**:
+
   - `./sources/EGM.md`: DCASE 2025 Task 1 (`dcase2025:`) `RecordSource` and split-leakage guards (generic sources live
     in `xylax.sources`).
   - `./corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and `AudioCorruptionTransform`.

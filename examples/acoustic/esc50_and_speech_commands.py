@@ -18,19 +18,13 @@ from typing import Any
 import xylax
 import xylax.acoustic  # noqa: F401
 from xylax.acoustic.presets import (
+    SPEECH_COMMANDS_35,
     ast_esc50_16k_5s_fbank128,
     ast_speechcommands_16k_1s_fbank128,
 )
+from xylax.core.filters import filter_by_metadata
 from xylax.core.specs import LoaderOptions
 from xylax.sources import from_hf, from_manifest
-
-# The 35 command words of Speech Commands v0.02, in the dataset's alphabetical order.
-SPEECH_COMMANDS = (
-    "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
-    "forward", "four", "go", "happy", "house", "learn", "left", "marvin", "nine",
-    "no", "off", "on", "one", "right", "seven", "sheila", "six", "stop", "three",
-    "tree", "two", "up", "visual", "wow", "yes", "zero",
-)  # fmt: skip
 
 
 def esc50_sources(root: Path, folds: list[str]) -> list[Any]:
@@ -64,6 +58,7 @@ def main() -> None:
     parser.add_argument("--num-workers", type=int, default=4)
     args = parser.parse_args()
 
+    pre_filter = None
     if args.dataset == "esc50":
         folds = ["1", "2", "3", "4"] if args.mode == "train" else ["5"]
         source: Any = esc50_sources(args.esc50_root, folds)
@@ -73,13 +68,16 @@ def main() -> None:
         source = from_hf(
             "pollen-robotics/speech-commands-v0.02",
             split=split,
-            class_to_index={word: i for i, word in enumerate(SPEECH_COMMANDS)},
+            metadata_columns={"word": "label"},
+            class_to_index={word: i for i, word in enumerate(SPEECH_COMMANDS_35)},
         )
+        pre_filter = filter_by_metadata(word_in=SPEECH_COMMANDS_35)
         spec = ast_speechcommands_16k_1s_fbank128()
 
     bundle = xylax.load(
         source,
         spec,
+        pre_filter=pre_filter,
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode=args.mode,

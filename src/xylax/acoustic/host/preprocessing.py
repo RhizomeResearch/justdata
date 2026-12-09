@@ -42,6 +42,7 @@ from xylax.acoustic.host.resampling import (
     ResampleMethod,
     resample_waveform,
 )
+from xylax.acoustic.schema import AST_MIX_LABEL
 from xylax.core.specs import get_config_field as _get_field
 
 _EPS = 1e-8
@@ -119,6 +120,52 @@ def _normalize_acoustic_label(label: Any) -> Any:
     raise TypeError(
         f"Unsupported acoustic label type {type(label).__name__}; {_LABEL_HINT}."
     )
+
+
+@dataclass(frozen=True)
+class EncodeMultiHotLabels:
+    """Encode variable-length tag lists before Grain stacks records."""
+
+    num_classes: int
+    is_stochastic = False
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None = None
+    ) -> dict[str, Any]:
+        out = dict(sample)
+        for key in (LABEL, AST_MIX_LABEL):
+            if key not in sample:
+                continue
+            labels = np.asarray(sample[key])
+            # Scalar class IDs already batch cleanly; keep the cheaper device
+            # one-hot path and its sparse hard_label / padded-row semantics.
+            if labels.ndim == 0 and labels.dtype.kind in "iu":
+                continue
+            if labels.ndim > 1:
+                raise ValueError(
+                    f"{key} must be a scalar index, tag list, or class vector"
+                )
+            dense_shape = labels.shape == (self.num_classes,)
+            if labels.dtype.kind == "f" or (
+                dense_shape and np.all((labels == 0) | (labels == 1))
+            ):
+                if not dense_shape:
+                    raise ValueError(
+                        f"dense {key} must have {self.num_classes} entries"
+                    )
+                out[key] = labels.astype(np.float32, copy=False)
+            else:
+                indices = labels.reshape(-1)
+                if indices.dtype.kind not in "iu" or np.any(
+                    indices >= self.num_classes
+                ):
+                    raise ValueError(
+                        f"{key} must contain integer class indices below {self.num_classes}"
+                    )
+                dense = np.zeros(self.num_classes, dtype=np.float32)
+                dense[indices[indices >= 0]] = 1.0
+                out[key] = dense
+        return out
 
 
 def remove_dc_offset(audio: Any) -> np.ndarray:

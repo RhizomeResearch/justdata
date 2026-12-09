@@ -24,8 +24,9 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 - **EfficientAT / DyMN / PaSST Frontend (`efficientat.py`)**:
   - `[efficientat.py:efficientat_logmel]`: Computes `0.97`-preemphasized STFT (`frame_length=n_fft`, honoring
     `config.stft.center`), mel projection via `mel_weight_matrix(config)` at `jax.lax.Precision.HIGHEST` (honoring
-    `config.mel.filterbank_impl`, which EfficientAT/PaSST presets set to `"efficientat_kaldi"` and otherwise defaults to
-    `"kaldi_compatible"`), log compression, and optional feature normalization.
+    `config.mel.filterbank_impl`, which EfficientAT/PaSST presets set to `"efficientat_kaldi"` for shared mel-space
+    Kaldi triangles and otherwise defaults to `"kaldi_compatible"`), log compression, and optional feature
+    normalization.
   - `[efficientat.py:EfficientATLogMelOp]`: Deterministic `per_sample` `DeviceOp` tagged with
     `cutpoint="device_frontend"` supporting single-view `[B, T]`/`[B, T, C]` and multi-view `[B, V, T]`/`[B, V, T, C]`
     inputs (treating rank-3 inputs as multi-view `[B, V, T]` only when `has_view_axis=True`).

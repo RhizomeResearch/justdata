@@ -24,17 +24,11 @@ from typing import Any
 
 import xylax
 import xylax.acoustic  # noqa: F401 - registers presets and the dcase2025 URIs
-from xylax.acoustic import AudioPreset, LabelTransformConfig
+from xylax.acoustic import AudioPreset
+from xylax.acoustic.presets import SPEECH_COMMANDS_35
 from xylax.core import LoaderOptions
 from xylax.core.filters import MetadataFilter, filter_by_metadata
 from xylax.sources import from_columns, from_hf, from_manifest
-
-SPEECH_COMMANDS = (
-    "backward", "bed", "bird", "cat", "dog", "down", "eight", "five", "follow",
-    "forward", "four", "go", "happy", "house", "learn", "left", "marvin", "nine",
-    "no", "off", "on", "one", "right", "seven", "sheila", "six", "stop", "three",
-    "tree", "two", "up", "visual", "wow", "yes", "zero",
-)  # fmt: skip
 
 SourceAndFilter = tuple[Any, MetadataFilter | None]
 
@@ -48,7 +42,6 @@ class Recipe:
     preset: str
     splits: tuple[str, ...]
     data: str
-    num_classes: int | None = None  # set for presets without their own label count
 
 
 def need_root(args: argparse.Namespace) -> Path:
@@ -62,10 +55,10 @@ def speech_commands(args: argparse.Namespace, split: str) -> SourceAndFilter:
         "pollen-robotics/speech-commands-v0.02",
         split=split,
         data_dir=args.data_dir,
-        class_to_index={word: i for i, word in enumerate(SPEECH_COMMANDS)},
-        metadata_columns=["speaker_id"],
+        class_to_index={word: i for i, word in enumerate(SPEECH_COMMANDS_35)},
+        metadata_columns={"speaker_id": "speaker_id", "word": "label"},
     )
-    return source, None
+    return source, filter_by_metadata(word_in=SPEECH_COMMANDS_35)
 
 
 def esc50_hub(args: argparse.Namespace, fold: str) -> SourceAndFilter:
@@ -167,17 +160,15 @@ RECIPES: dict[str, Recipe] = {
     ),
     "urbansound8k": Recipe(
         urbansound8k_hub,
-        "audio_default_32k_logmel128",
+        "urbansound8k_32k_4s_logmel128",
         tuple(str(fold) for fold in range(1, 11)),
         "Hub, 7 GB",
-        num_classes=10,
     ),
     "urbansound8k_local": Recipe(
         urbansound8k_local,
-        "audio_default_32k_logmel128",
+        "urbansound8k_32k_4s_logmel128",
         tuple(str(fold) for fold in range(1, 11)),
         "manual: UrbanSound8K/",
-        num_classes=10,
     ),
     "audioset": Recipe(
         audioset,
@@ -204,12 +195,6 @@ def build(name: str, args: argparse.Namespace, split: str) -> Any:
     """Return the ``PipelineBundle`` for ``name``/``split``."""
     recipe = RECIPES[name]
     spec = AudioPreset.from_preset(recipe.preset)
-    if recipe.num_classes is not None:
-        spec = spec.replace(
-            label_transform=LabelTransformConfig(
-                mode="index", num_classes=recipe.num_classes
-            )
-        )
     source, pre_filter = recipe.source(args, split)
     is_uri = isinstance(source, str)
     return xylax.load(

@@ -8,7 +8,7 @@ import pytest
 pytestmark = pytest.mark.golden
 
 GOLDEN_ROOT = Path(__file__).parent / "golden"
-FAMILIES = ("ast", "efficientat", "passt", "ced", "panns")
+FAMILIES = ("ast", "efficientat", "passt", "ced", "panns", "encoder_inputs")
 MAX_FIXTURE_BYTES = 2 * 1024 * 1024
 
 
@@ -19,9 +19,12 @@ def test_certified_family_metadata_and_fixture_budget(family):
 
     assert metadata["schema_version"] == 1
     assert metadata["certification"] == "frontend_golden"
-    assert metadata["source"]["repository"].startswith("https://")
-    assert len(metadata["source"]["revision"]) == 40
-    assert metadata["source"]["license"]
+    sources = metadata["sources"] if "sources" in metadata else [metadata["source"]]
+    assert sources
+    for source in sources:
+        assert source["repository"].startswith("https://")
+        assert len(source["revision"]) == 40
+        assert source["license"]
     assert metadata["tolerance"]["rationale"]
     assert "timestamp" not in metadata
     for fixture in family_root.glob("*.npz"):

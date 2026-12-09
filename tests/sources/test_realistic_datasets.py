@@ -547,8 +547,7 @@ def test_tfds_kept_wav_files_decode_on_the_host(tfds_audio_dir: str) -> None:
 
 def test_audioset_multilabel_jsonl_becomes_multi_hot_targets(tmp_path: Path) -> None:
     rows = []
-    # Host batching needs equal-length label rows; negative entries pad and are ignored.
-    for i, labels in enumerate(([0, 5], [137, -1])):
+    for i, labels in enumerate(([0, 5], [137])):
         name = f"clip{i}.wav"
         _wav(tmp_path / name, seconds=1.0, sample_rate=16000, seed=i)
         rows.append({"path": name, "labels": labels, "ytid": f"-{i}abc"})

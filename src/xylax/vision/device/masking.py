@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 
 from xylax.core.protocols import MixingScope, OpScope
-from xylax.jax.prng import fold_batch_key, require_key
+from xylax.jax.prng import fold_batch_key, require_key, resolve_sample_keys
 from xylax.vision.device.photometric import _validate_probability
 
 _MAX_CONSECUTIVE_FAILURES: int = 10
@@ -457,12 +457,15 @@ class IBOTBlockMaskOp:
     global_key: str = "global_crops"
     masks_key: str = "ibot_masks"
     weights_key: str | None = "ibot_mask_weights"
+    independent_crops: bool = False
     cutpoint: str | None = None
 
     scope: OpScope = "per_batch"
     is_stochastic: bool = True
 
     def __post_init__(self) -> None:
+        if self.independent_crops:
+            object.__setattr__(self, "scope", "per_sample")
         grid_h, grid_w = _validate_grid_size(self.grid_size)
         object.__setattr__(self, "grid_size", (grid_h, grid_w))
         object.__setattr__(
@@ -573,7 +576,35 @@ class IBOTBlockMaskOp:
                 padding_mask=local_padding,
             )
 
-        if self.mixing_scope == "global":
+        if self.independent_crops:
+            sample_keys = resolve_sample_keys(base_key, b_global, type(self).__name__)
+            lo, hi = self.mask_ratio_min_max
+
+            def sample_crop(k: jax.Array) -> jax.Array:
+                gate_key, ratio_key, block_key = jax.random.split(k, 3)
+                ratio = jax.random.uniform(ratio_key, (), minval=lo, maxval=hi)
+                count = jnp.where(
+                    jax.random.bernoulli(gate_key, self.mask_probability),
+                    ratio * total_patches,
+                    0,
+                )
+                return sample_ibot_block_mask(
+                    block_key,
+                    self.grid_size,
+                    count.astype(jnp.int32),
+                    min_num_patches=self.min_num_patches,
+                    max_num_patches=eff_max_p,
+                    min_aspect=self.min_aspect,
+                    max_aspect=hi_asp,
+                    max_proposals=proposals,
+                )
+
+            masks = jax.vmap(
+                lambda k: jax.vmap(sample_crop)(jax.random.split(k, n_global))
+            )(sample_keys)
+            if padding_mask is not None:
+                masks &= padding_mask[:, None, None, None]
+        elif self.mixing_scope == "global":
             shard_key = fold_batch_key(
                 base_key, epoch, view, batch_index, shard_id=0, op_index=0
             )

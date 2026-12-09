@@ -62,6 +62,9 @@ sh tests/doctor/test_package_support.sh                                     # wh
   suites). Run `uv sync` afterward to restore the zero-`torch`/`tensorflow` environment, and clean leftover empty
   namespace-package directories (e.g. `site-packages/tensorflow_datasets/core/`) with
   `find <dir> -type d -empty -delete` so they do not defeat `pytest.importorskip`.
+- **Regenerating acoustic oracles:** To keep the default test environment torch-free while generating fixtures, use
+  `UV_PROJECT_ENVIRONMENT=artifact-staging/preset-oracles uv sync --locked --extra golden --no-install-project --no-default-groups`,
+  then run the fixture generator with `artifact-staging/preset-oracles/bin/python`.
 - **Test speed:** `tests/conftest.py` appends `--xla_backend_optimization_level=0` to `XLA_FLAGS` and sets a session
   `JAX_COMPILATION_CACHE_DIR`; subprocess tests setting `XLA_FLAGS` must append to the inherited value. Run device
   stages under `jax.jit` in tests and avoid needless `num_workers > 0` (~5 s JAX import per Grain worker spawn). Gate

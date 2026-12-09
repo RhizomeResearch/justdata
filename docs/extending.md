@@ -156,7 +156,7 @@ spec = AudioPreset.from_preset("audio_default_16k_waveform").replace(frontend=mf
 ```
 
 - `FrontendConfig.name` is one of `raw_waveform`, `stft_magnitude`, `mel_power`, `logmel`, `mfcc`, `pcen_mel`,
-  `kaldi_fbank`, `ast_kaldi_fbank`, or `efficientat_logmel`.
+  `kaldi_fbank`, `ast_kaldi_fbank`, `beats_fbank`, `whisper_logmel`, or `efficientat_logmel`.
 - `STFTConfig.sample_rate` must match the preset's sample rate; the host stage resamples inputs to it.
 - `LogCompressionConfig.kind` is `log`, `log10`, `db`, or `pcen` (with the PCEN `alpha`, `delta`, `r`, and `smooth_coef`
   parameters).

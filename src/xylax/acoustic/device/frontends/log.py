@@ -102,7 +102,11 @@ def logmel(
 ) -> jax.Array:
     """Compute log/dB/PCEN mel spectrogram with optional configured feature normalization."""
     compression = _get_field(config, "log", None) or {"kind": "log"}
-    features = compress_log(mel_spectrogram(audio, config), compression)
+    mel = mel_spectrogram(audio, config)
+    # OpenAI drops the final centered frame before computing the clip's dB ceiling.
+    if _get_field(config, "name") == "whisper_logmel":
+        mel = mel[:-1]
+    features = compress_log(mel, compression)
     if not apply_norm:
         return features
     return apply_feature_normalization(features, _get_field(config, "norm", None))

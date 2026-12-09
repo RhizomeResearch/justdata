@@ -40,7 +40,7 @@ def _v2_vision_record_source(num_examples: int = 10) -> InMemoryRecordSource:
     return InMemoryRecordSource(records=tuple(records), name="v2_vision_loader")
 
 
-def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> None:
+def test_v2_load_vision_eval_padding_and_seeded_train_reproducibility() -> None:
     source = _v2_vision_record_source(10)
     spec = VisionClassificationSpec(
         image_size=24,
@@ -52,7 +52,7 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
     )
     topo = TopologySpec()
 
-    # Eval mode: partial batch padding_mask & exact worker invariance.
+    # Eval mode: partial batch padding_mask.
     eval_0 = xylax.load(
         source,
         spec,
@@ -61,33 +61,14 @@ def test_v2_load_vision_classification_train_eval_and_worker_invariance() -> Non
         ),
         topology=topo,
     )
-    eval_2 = xylax.load(
-        source,
-        spec,
-        loader_options=LoaderOptions(
-            global_batch_size=4, mode="eval", seed=7, num_workers=2
-        ),
-        topology=topo,
-    )
     assert eval_0.cardinality == 3
-    with eval_0.iter_host() as h0, eval_2.iter_host() as h2:
-        for hb0, hb2 in zip(h0, h2, strict=True):
-            np.testing.assert_array_equal(hb0["image"], hb2["image"])
-            np.testing.assert_array_equal(hb0["label"], hb2["label"])
-
-    with eval_0.iter_ready(prefetch=1) as it0, eval_2.iter_ready(prefetch=1) as it2:
+    with eval_0.iter_ready(prefetch=1) as it0:
         batches_0 = list(it0)
-        batches_2 = list(it2)
     assert len(batches_0) == 3
     assert batches_0[0]["image"].shape == (4, 3, 24, 24)
     np.testing.assert_array_equal(
         np.asarray(batches_0[-1]["padding_mask"]), [True, True, False, False]
     )
-    for b0, b2 in zip(batches_0, batches_2, strict=True):
-        np.testing.assert_allclose(
-            np.asarray(b0["image"]), np.asarray(b2["image"]), atol=1e-6
-        )
-        np.testing.assert_array_equal(np.asarray(b0["label"]), np.asarray(b2["label"]))
 
     # Train mode: seeded reproducibility.
     train_a = xylax.load(

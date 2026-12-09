@@ -85,19 +85,10 @@ class TestV2VisionPipelines:
         dino_plan = VisionDINOv2Spec.from_preset("dinov2").compile("train")
         assert any(isinstance(op, DINOv2PhotometricOp) for op in dino_plan.device.ops)
 
-    @pytest.mark.parametrize(
-        "crop_type",
-        [
-            "none",
-            "random_resized",
-            "random_resized_hvflip",
-            "random_pad",
-            "random_hflip",
-            "resize_random_hflip",
-            "random_rot90_hflip",
-        ],
-    )
-    def test_all_seven_crop_types_run_end_to_end(self, crop_type: str) -> None:
+    # Every crop type is pinned at the transform level in test_vision_host_auto_augment;
+    # here a deterministic and a stochastic one cover the spec's preprocess/augment split.
+    @pytest.mark.parametrize("crop_type", ["none", "random_resized_hvflip"])
+    def test_crop_types_run_end_to_end(self, crop_type: str) -> None:
         source = _v2_vision_source(num_examples=4, height=40, width=48)
         spec = VisionClassificationSpec(
             image_size=32,
@@ -148,11 +139,12 @@ class TestV2VisionPipelines:
             cache=pre_policy,
         )
         assert b_cached.config.to_dict()["cache"]["cutpoint"] == "host_preprocessed"
-        with b_uncached.iter_ready() as it0, b_cached.iter_ready() as it1:
+        # Caching changes only the host side, so host batches must match exactly.
+        with b_uncached.iter_host() as it0, b_cached.iter_host() as it1:
             u0 = next(iter(it0))
             c0 = next(iter(it1))
-        np.testing.assert_allclose(np.asarray(u0["image"]), np.asarray(c0["image"]))
-        np.testing.assert_allclose(np.asarray(u0["label"]), np.asarray(c0["label"]))
+        np.testing.assert_array_equal(u0["image"], c0["image"])
+        np.testing.assert_array_equal(u0["label"], c0["label"])
 
         # Requesting host_ready on stochastic train rejects unless allow_stochastic_freeze=True.
         with pytest.raises(CacheError) as exc_info:
@@ -207,11 +199,9 @@ class TestV2VisionPipelines:
             ),
         )
         assert b_eval_cached.config.to_dict()["cache"]["cutpoint"] == "host_ready"
-        with b_eval_raw.iter_ready() as it_raw, b_eval_cached.iter_ready() as it_cache:
+        with b_eval_raw.iter_host() as it_raw, b_eval_cached.iter_host() as it_cache:
             for b_r, b_c in zip(it_raw, it_cache, strict=True):
-                np.testing.assert_array_equal(
-                    np.asarray(b_r["image"]), np.asarray(b_c["image"])
-                )
+                np.testing.assert_array_equal(b_r["image"], b_c["image"])
 
     def test_seeded_determinism_num_workers_zero_matches_two(self) -> None:
         source = _v2_vision_source(num_examples=8)
@@ -241,53 +231,21 @@ class TestV2VisionPipelines:
             ),
             topology=TopologySpec(),
         )
-        with b0.iter_host() as h0, b2.iter_host() as h2:
-            for x0, x2 in zip(h0, h2, strict=True):
-                np.testing.assert_array_equal(x0["image"], x2["image"])
-                np.testing.assert_array_equal(x0["label"], x2["label"])
-                np.testing.assert_array_equal(
-                    x0["global_record_index"], x2["global_record_index"]
-                )
-                np.testing.assert_array_equal(
-                    x0["repetition_index"], x2["repetition_index"]
-                )
-
+        # num_workers=0 runs the device stage eagerly and num_workers=2 under jax.jit, so
+        # this pins worker-side host augmentation and eager/jit device parity at once.
+        # A one-gray-level host difference moves normalized pixels far beyond atol.
         with b0.iter_ready() as r0, b2.iter_ready() as r2:
             for y0, y2 in zip(r0, r2, strict=True):
+                for key in ("global_record_index", "repetition_index"):
+                    np.testing.assert_array_equal(
+                        np.asarray(y0[key]), np.asarray(y2[key])
+                    )
                 np.testing.assert_allclose(
                     np.asarray(y0["image"]), np.asarray(y2["image"]), atol=1e-6
                 )
                 np.testing.assert_allclose(
                     np.asarray(y0["label"]), np.asarray(y2["label"]), atol=1e-6
                 )
-
-        dino_spec = VisionDINOv2Spec.from_preset("dinov2").replace(
-            global_crop_size=56, local_crop_size=28, n_local_crops=2
-        )
-        d0 = xylax.load(
-            source,
-            dino_spec,
-            loader_options=LoaderOptions(
-                global_batch_size=4, mode="train", seed=17, num_workers=0
-            ),
-            topology=TopologySpec(),
-        )
-        d2 = xylax.load(
-            source,
-            dino_spec,
-            loader_options=LoaderOptions(
-                global_batch_size=4,
-                mode="train",
-                seed=17,
-                num_workers=2,
-                per_worker_buffer_size=1,
-            ),
-            topology=TopologySpec(),
-        )
-        with d0.iter_host() as dh0, d2.iter_host() as dh2:
-            for x0, x2 in zip(dh0, dh2, strict=True):
-                np.testing.assert_array_equal(x0["global_crops"], x2["global_crops"])
-                np.testing.assert_array_equal(x0["local_crops"], x2["local_crops"])
 
     def test_vision_datasets_registry_and_subprocess_import_firewall(self) -> None:
         prefixes = set(list_source_prefixes())

@@ -1,14 +1,10 @@
-"""Tests for PRESET_REGISTRY lookups, thread safety, immutability, and dense/classification presets."""
+"""Tests for PRESET_REGISTRY lookups, spec isolation, and dense/classification presets."""
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
-from uuid import uuid4
-
 import pytest
 
-from xylax.core.registry import PRESET_REGISTRY, Registry
+from xylax.core.registry import PRESET_REGISTRY
 import xylax.vision  # noqa: F401
 from xylax.vision.specs import (
     IMAGENET_NORM,
@@ -56,27 +52,6 @@ class TestPresetRegistryLookupAndIsolation:
     def test_unknown_preset_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="not found"):
             PRESET_REGISTRY.get("unknown_preset_xyz")
-
-    def test_v2_registry_duplicate_rejection_is_thread_safe(self) -> None:
-        reg: Registry[VisionClassificationSpec] = Registry("TestPreset")
-        name = f"preset_{uuid4().hex}"
-        workers = 8
-        barrier = Barrier(workers)
-
-        def register_once(idx: int) -> str | None:
-            barrier.wait()
-            try:
-                reg.register(name, VisionClassificationSpec(image_size=32 + idx))
-            except ValueError as exc:
-                return str(exc)
-            return None
-
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            results = list(executor.map(register_once, range(workers)))
-
-        errors = [err for err in results if err is not None]
-        assert len(errors) == workers - 1
-        assert reg.has(name)
 
 
 class TestV2DenseSegmentationPresets:

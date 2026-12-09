@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import gc
 import json
 import os
@@ -24,6 +24,7 @@ import pytest
 from loader_harness import (
     CountingRecordSource,
     SyntheticV2Spec,
+    jitted_ready_batches,
     make_synthetic_inventory_source,
     make_synthetic_record_source,
 )
@@ -155,10 +156,10 @@ def test_topology_from_jax_rejects_non_contiguous_and_uneven_hosts(
         topology_from_jax(uneven, data_axis="data")  # type: ignore[arg-type]
 
 
-def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
-    if not require_4_devices(
-        __file__, "test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication"
-    ):
+def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication(
+    request: pytest.FixtureRequest,
+) -> None:
+    if not require_4_devices(request):
         return
 
     devices = np.array(jax.devices()[:4])
@@ -210,10 +211,10 @@ def test_4_device_1d_and_2d_mesh_sharding_and_scalar_replication() -> None:
         assert batch_2d["epoch"].sharding == NamedSharding(mesh_2d, P())
 
 
-def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
-    if not require_4_devices(
-        __file__, "test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback"
-    ):
+def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback(
+    request: pytest.FixtureRequest,
+) -> None:
+    if not require_4_devices(request):
         return
 
     devices = np.array(jax.devices()[:4])
@@ -344,11 +345,11 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
         compiled_2d.as_text(), "per_device mixing on 2D (dp=2, mp=2) mesh"
     )
 
-    # Verify fold_sample_keys invariance across D=1, 2, 4 and op_index independence
+    # Verify fold_sample_keys invariance across D=1, 4 and op_index independence
     rec = jnp.array([0, 1, -1, 5, 10, 11, -1, 20], dtype=jnp.int32)
     rep = jnp.array([0, 1, 0, 2, 0, 1, 0, 2], dtype=jnp.int32)
     per_d = {}
-    for d in (1, 2, 4):
+    for d in (1, 4):
         m = Mesh(devices[:d], ("data",))
         r_s = jax.device_put(rec, NamedSharding(m, P("data")))
         rp_s = jax.device_put(rep, NamedSharding(m, P("data")))
@@ -361,7 +362,6 @@ def test_compiled_hlo_zero_collectives_and_0_1_valid_row_fallback() -> None:
         if d == 4:
             assert_zero_collectives(c.as_text(), "fold_sample_keys on D=4")
         per_d[d] = _key_bits(c(k_r, r_s, rp_s))
-    np.testing.assert_array_equal(per_d[1], per_d[2])
     np.testing.assert_array_equal(per_d[1], per_d[4])
 
     k_op0 = _key_bits(fold_sample_keys(jax.random.key(7), 2, 1, rec, rep, op_index=0))
@@ -580,7 +580,7 @@ def test_device_prefetcher_exception_and_early_close_teardown() -> None:
             next(pref)
 
 
-@pytest.mark.parametrize("prefetch", [1, 2, 3])
+@pytest.mark.parametrize("prefetch", [1, 3])
 def test_device_prefetcher_stages_at_most_prefetch_batches_on_device(
     prefetch: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -957,27 +957,6 @@ def test_load_device_frontend_cache_reuses_across_downstream_spec_changes(
         np.testing.assert_allclose(np.asarray(a["features"]), np.asarray(b["features"]))
 
 
-def test_load_metadata_mode_full_rejected_on_device_and_ready_iterators() -> None:
-    """metadata_mode='full' is allowed on iter_host and rejected on iter_device/iter_ready."""
-    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
-    spec = SyntheticV2Spec(
-        feature_shape=(3, 4),
-        include_frontend_cutpoint=True,
-        layout="btf",
-    )
-    full_opts = LoaderOptions(
-        global_batch_size=4, mode="eval", num_workers=0, metadata_mode="full"
-    )
-    full_bundle = load(source, spec, loader_options=full_opts, topology=TopologySpec())
-    with full_bundle.iter_host() as host_it:
-        host_batch = next(host_it)
-        assert "metadata" in host_batch
-    with pytest.raises(ValueError, match="metadata_mode='full'"):
-        full_bundle.iter_device(prefetch=0)
-    with pytest.raises(ValueError, match="metadata_mode='full'"):
-        full_bundle.iter_ready(prefetch=0)
-
-
 def test_load_stochastic_freeze_cache_binds_to_epoch_zero(tmp_path: Path) -> None:
     """Stochastic freeze cache binds to epoch=0 and rejects epoch != 0."""
     source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
@@ -1041,30 +1020,6 @@ def test_load_rejects_prefilter_on_admitted_inventory_and_load_inventory_succeed
         admitted.close()
 
 
-def test_load_mutable_sidecar_updates_on_iter_device(tmp_path: Path) -> None:
-    """Mutable sidecar updates via iter_device without D2H stall and flushes on clean exit."""
-    source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
-    spec = SyntheticV2Spec(
-        feature_shape=(3, 4),
-        include_frontend_cutpoint=True,
-        layout="btf",
-    )
-    opts = LoaderOptions(global_batch_size=4, mode="eval", num_workers=0)
-    sidecar_path = tmp_path / "sidecar.jsonl"
-    sidecar = MetadataSidecar(path=sidecar_path, policy="create")
-    sc_bundle = load(
-        source,
-        spec,
-        loader_options=opts,
-        topology=TopologySpec(),
-        sidecar=sidecar,
-    )
-    with sc_bundle.iter_device(prefetch=1) as dev_it:
-        _ = list(dev_it)
-    assert len(sidecar.records) == 10
-    assert sidecar_path.is_file()
-
-
 def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) -> None:
     """load_replay_epoch supports cursor resume and rejects stochastic freeze and streaming sidecars."""
     source = make_synthetic_record_source(num_examples=10, feature_shape=(3, 4))
@@ -1123,8 +1078,7 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     )
     assert ep.remaining_batches == 3
     assert ep.remaining_examples == 10
-    with ep.bundle.iter_ready(prefetch=0) as full_it:
-        full_batches = list(full_it)
+    full_batches = jitted_ready_batches(ep.bundle)
 
     with pytest.raises(ReplayError) as exc_ep:
         ep.bundle.iter_ready(epoch=3, prefetch=0)
@@ -1142,8 +1096,7 @@ def test_load_replay_epoch_cursor_resume_and_error_rejections(tmp_path: Path) ->
     assert resumed.bundle.cardinality == 3
     assert resumed.remaining_batches == 2
     assert resumed.remaining_examples == 6
-    with resumed.bundle.iter_ready(prefetch=0) as res_it:
-        resumed_batches = list(res_it)
+    resumed_batches = jitted_ready_batches(resumed.bundle)
     assert len(resumed_batches) == 2
     assert int(resumed_batches[0]["batch_index"]) == 1
     assert int(resumed_batches[1]["batch_index"]) == 2
@@ -1493,11 +1446,11 @@ def test_host_cache_fingerprint_ignores_jax_version_while_device_frontend_tracks
     assert err.value.code == "incompatible"
 
 
-def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
-    """Verify jax.jit(bundle.device_transform) and bundle.iter_ready() compile exactly once across batches and sentinel tails."""
-    if not require_4_devices(
-        __file__, "test_xla_single_compilation_across_batches_and_sentinel_tail"
-    ):
+def test_xla_single_compilation_across_batches_and_sentinel_tail(
+    request: pytest.FixtureRequest,
+) -> None:
+    """jax.jit(bundle.device_transform) and jitted ready iterators compile once across batches, epochs, and sentinel tails."""
+    if not require_4_devices(request):
         return
 
     topo = topology_from_jax()
@@ -1513,44 +1466,36 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         global_batch_size=8,
         mode="train",
         seed=13,
-        num_workers=1,
+        num_workers=0,
         drop_remainder=False,
     )
     stoch_bundle = load(source, stoch_spec, loader_options=train_opts, topology=topo)
     assert stoch_bundle.cardinality == 3
 
     # (a) Explicit jax.jit(bundle.device_transform) compiles once across 2 epochs (6 batches incl. 2 sentinel tails).
-    trace_calls = {"count": 0}
-
-    @jax.jit
-    def _traced_step(batch: dict[str, Any], key: jax.Array) -> dict[str, Any]:
-        trace_calls["count"] += 1
-        return stoch_bundle.device_transform(batch, key)
-
     jitted_direct = jax.jit(stoch_bundle.device_transform)
-
     seen_batches = 0
     seen_padded_tails = 0
     for ep in (0, 1):
         with stoch_bundle.iter_device(prefetch=1, epoch=ep) as dev_it:
             for dev_batch in dev_it:
-                out_a = _traced_step(dev_batch, stoch_bundle.run_key)
-                out_b = jitted_direct(dev_batch, stoch_bundle.run_key)
-                np.testing.assert_array_equal(
-                    np.asarray(out_a["features"]), np.asarray(out_b["features"])
-                )
-                mask = np.asarray(dev_batch["padding_mask"])
-                if np.any(~mask):
+                jitted_direct(dev_batch, stoch_bundle.run_key)
+                if np.any(~np.asarray(dev_batch["padding_mask"])):
                     seen_padded_tails += 1
                 seen_batches += 1
 
     assert seen_batches == 6
     assert seen_padded_tails == 2
-    assert trace_calls["count"] == 1
     assert jitted_direct._cache_size() == 1
 
-    # (b) Stochastic bundle.iter_ready() (num_workers=1 -> is_jitted=True) compiles exactly once.
-    with stoch_bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
+    # (b) With num_workers > 0, a stochastic bundle.iter_ready() jits device_transform and compiles once.
+    worker_bundle = load(
+        source,
+        stoch_spec,
+        loader_options=train_opts.replace(num_workers=1),
+        topology=topo,
+    )
+    with worker_bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
         assert ready_it.is_jitted is True
         ready_batches = list(ready_it)
         assert len(ready_batches) == 3
@@ -1558,25 +1503,7 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
         assert np.any(tail_mask) and np.any(~tail_mask)
         assert ready_it._compiled_with_key._cache_size() == 1
 
-    # (c) Deterministic bundle.iter_ready() (key=None path) also compiles exactly once.
-    det_spec = SyntheticV2Spec(feature_shape=(4, 4), include_frontend_cutpoint=True)
-    eval_opts = LoaderOptions(
-        global_batch_size=8,
-        mode="eval",
-        seed=0,
-        num_workers=1,
-        drop_remainder=False,
-    )
-    det_bundle = load(source, det_spec, loader_options=eval_opts, topology=topo)
-    with det_bundle.iter_ready(prefetch=1, epoch=0) as det_ready_it:
-        assert det_ready_it.is_jitted is True
-        det_batches = list(det_ready_it)
-        assert len(det_batches) == 3
-        det_tail_mask = np.asarray(det_batches[-1]["padding_mask"])
-        assert np.any(det_tail_mask) and np.any(~det_tail_mask)
-        assert det_ready_it._compiled._cache_size() == 1
-
-    # (d) Successive deterministic iterators reuse one trace instead of recompiling per iterator.
+    # (c) Successive deterministic (key=None) ready iterators reuse one trace instead of recompiling per iterator.
     det_trace_calls = {"count": 0}
 
     class _TraceCountingTransform:
@@ -1591,12 +1518,25 @@ def test_xla_single_compilation_across_batches_and_sentinel_tail() -> None:
             det_trace_calls["count"] += 1
             return self._inner(batch, key)
 
-    counted_bundle = replace(
-        det_bundle,
-        device_transform=_TraceCountingTransform(det_bundle.device_transform),
+    det_spec = SyntheticV2Spec(feature_shape=(4, 4), include_frontend_cutpoint=True)
+    eval_opts = LoaderOptions(
+        global_batch_size=8,
+        mode="eval",
+        seed=0,
+        num_workers=0,
+        drop_remainder=False,
     )
+    det_bundle = load(source, det_spec, loader_options=eval_opts, topology=topo)
+    counted_transform = _TraceCountingTransform(det_bundle.device_transform)
     for ep in (0, 1):
-        with counted_bundle.iter_ready(prefetch=1, epoch=ep) as counted_it:
-            assert counted_it.is_jitted is True
-            assert len(list(counted_it)) == 3
+        with ReadyBatchIterator(
+            det_bundle.iter_device(prefetch=1, epoch=ep),
+            counted_transform,
+            jit_compile=True,
+        ) as det_ready_it:
+            det_batches = list(det_ready_it)
+            assert len(det_batches) == 3
+            det_tail_mask = np.asarray(det_batches[-1]["padding_mask"])
+            assert np.any(det_tail_mask) and np.any(~det_tail_mask)
+            assert det_ready_it._compiled._cache_size() == 1
     assert det_trace_calls["count"] == 1

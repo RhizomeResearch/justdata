@@ -1,4 +1,4 @@
-"""Thread-safe v2 registries: DATASET_REGISTRY, PRESET_REGISTRY, corruption registries, lazy exports."""
+"""Thread-safe v2 registries: DATASET_REGISTRY, PRESET_REGISTRY, aliases, and lazy exports."""
 
 from __future__ import annotations
 
@@ -14,17 +14,14 @@ import pytest
 from xylax.core.registry import (
     DATASET_REGISTRY,
     PRESET_REGISTRY,
-    VISION_CORRUPTION_REGISTRY,
     DatasetInfo,
     Registry,
-    get_corruption_registry,
     qualified_name,
 )
 import xylax.vision  # noqa: F401
 from xylax.vision.specs import (
     VisionClassificationSpec,
     VisionDenseSpec,
-    VisionPairedSegmentationSpec,
 )
 
 BUILTIN_VISION_DATASETS = (
@@ -107,13 +104,13 @@ class TestGenericRegistryContracts:
 
 
 class TestV2VisionRegistriesAndLazyExports:
-    @pytest.mark.parametrize("dataset", BUILTIN_VISION_DATASETS)
-    def test_builtin_vision_dataset_registered(self, dataset: str) -> None:
-        assert DATASET_REGISTRY.has(dataset)
-        info = DATASET_REGISTRY.get(dataset)
-        assert info.modality == "vision"
-        if info.default_preset is not None:
-            assert PRESET_REGISTRY.has(info.default_preset)
+    def test_builtin_vision_datasets_registered_with_registered_presets(self) -> None:
+        for dataset in BUILTIN_VISION_DATASETS:
+            assert DATASET_REGISTRY.has(dataset), dataset
+            info = DATASET_REGISTRY.get(dataset)
+            assert info.modality == "vision", dataset
+            if info.default_preset is not None:
+                assert PRESET_REGISTRY.has(info.default_preset), dataset
 
     def test_exact_dataset_and_preset_alias_lookup(self) -> None:
         info = DATASET_REGISTRY.get("imagenet")
@@ -124,35 +121,17 @@ class TestV2VisionRegistriesAndLazyExports:
         assert PRESET_REGISTRY.has("imagenet_a3")
         assert DATASET_REGISTRY.get("cifar100").default_preset == "cifar100"
 
-    def test_v2_dataset_and_preset_registries_include_dense_segmentation(self) -> None:
+    def test_dense_segmentation_dataset_and_cross_family_preset_rejection(self) -> None:
         kitti = DATASET_REGISTRY.get("kitti_road")
         assert (kitti.modality, kitti.task_type, kitti.default_preset) == (
             "vision",
             "segmentation",
             "kitti_road",
         )
-        for preset_name, spec_type in (
-            ("kitti_road", VisionPairedSegmentationSpec),
-            ("segmentation_a1", VisionDenseSpec),
-            ("segmentation_a2", VisionDenseSpec),
-            ("segmentation_a3", VisionDenseSpec),
-        ):
-            assert PRESET_REGISTRY.has(preset_name)
-            assert isinstance(spec_type.from_preset(preset_name), spec_type)
-
         with pytest.raises(TypeError, match="VisionDenseSpec"):
             VisionClassificationSpec.from_preset("segmentation_a2")
         with pytest.raises(TypeError, match="VisionPairedSegmentationSpec"):
             VisionDenseSpec.from_preset("kitti_road")
-
-    def test_corruption_registry_lookup(self) -> None:
-        import xylax.vision.host.corruptions  # noqa: F401
-
-        assert get_corruption_registry("vision") is VISION_CORRUPTION_REGISTRY
-        assert VISION_CORRUPTION_REGISTRY.has("gaussian_noise@2.0.0")
-        assert VISION_CORRUPTION_REGISTRY.has("blur@2.0.0")
-        with pytest.raises(ValueError, match="modality"):
-            get_corruption_registry("invalid_modality")
 
     def test_lazy_load_bucketed_eval_export_and_import_firewall(self) -> None:
         proc = subprocess.run(

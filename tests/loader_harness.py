@@ -12,6 +12,7 @@ from xylax.core.protocols import ArraySpec, BatchSchema, PipelineMode
 from xylax.core.specs import HostStage, PipelinePlan, PipelineSpec
 
 if TYPE_CHECKING:
+    from xylax.jax.loader import PipelineBundle
     from xylax.vision.host.semantic_targets import SemanticTargetConfig
 
 
@@ -174,6 +175,21 @@ def preprocessed_plan_json(spec: PipelineSpec, mode: PipelineMode = "eval") -> s
     from xylax.core.cache import describe_upstream_host_plan
 
     return describe_upstream_host_plan(spec.compile(mode), "host_preprocessed")
+
+
+def jitted_ready_batches(bundle: PipelineBundle) -> list[dict[str, Any]]:
+    """Run one epoch through the jitted device transform, as ``iter_ready`` does with workers.
+
+    Eager ``iter_ready`` (``num_workers=0``) compiles every primitive separately, which
+    costs far more than one compile of the whole stage.
+    """
+    # Imported here so JAX-free tests can import this module.
+    from xylax.jax import ReadyBatchIterator
+
+    with ReadyBatchIterator(
+        bundle.iter_device(prefetch=0), bundle.device_transform, run_key=bundle.run_key
+    ) as it:
+        return list(it)
 
 
 def assert_matches_schema(

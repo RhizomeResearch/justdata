@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 from dataclasses import dataclass
+import functools
 import os
 from pathlib import Path
 import subprocess
@@ -75,6 +76,15 @@ def _iter_imported_modules(tree: ast.AST) -> set[str]:
     return modules
 
 
+@functools.cache
+def _src_trees() -> dict[Path, ast.Module]:
+    """Parse every module under ``src/xylax`` once; the static checks only read the trees."""
+    return {
+        path: ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        for path in sorted(SRC_XYLAX_DIR.rglob("*.py"))
+    }
+
+
 def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_xylax() -> None:
     """Zero tensorflow/torch/torchcodec imports anywhere; tensorflow_datasets only lazily in sources/tfds.py."""
     py_files = sorted(SRC_XYLAX_DIR.rglob("*.py"))
@@ -82,7 +92,7 @@ def test_static_ast_zero_tensorflow_torch_torchcodec_across_src_xylax() -> None:
     violations: list[str] = []
     for path in py_files:
         rel = path.relative_to(REPO_ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        tree = _src_trees()[path]
         all_roots = _iter_imported_roots(tree, top_level_only=False)
         top_roots = _iter_imported_roots(tree, top_level_only=True)
         bad = sorted(all_roots & BANNED_REPO_IMPORTS)
@@ -107,7 +117,7 @@ def test_literal_type_aliases_have_a_single_definition() -> None:
     """Shared ``Literal`` aliases are defined once and imported, so allowed values cannot diverge."""
     definitions: dict[str, list[str]] = {}
     for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _src_trees()[path]
         for node in tree.body:
             if not (
                 isinstance(node, ast.Assign)
@@ -143,7 +153,7 @@ def test_ast_recipe_constants_are_declared_once() -> None:
     helper_locations: list[str] = []
     for path in sorted(SRC_XYLAX_DIR.rglob("*.py")):
         rel = path.relative_to(SRC_XYLAX_DIR).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = _src_trees()[path]
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Constant)
@@ -220,10 +230,7 @@ def test_literal_alias_value_sets_are_declared_once() -> None:
     redeclared (as a second alias, an inline ``Literal[...]``, or a string
     set/tuple), and an inline ``Literal[...]`` used more than once needs an alias;
     code uses the alias or ``get_args``."""
-    trees = {
-        path: ast.parse(path.read_text(encoding="utf-8"))
-        for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py"))
-    }
+    trees = _src_trees()
     aliases: dict[frozenset[object], list[str]] = {}
     for path, tree in trees.items():
         for node in tree.body:
@@ -296,7 +303,7 @@ def test_host_cutpoints_are_declared_once() -> None:
     repeats = [
         f"{path.relative_to(REPO_ROOT)}:{node.lineno}"
         for path in sorted((REPO_ROOT / "src" / "xylax").rglob("*.py"))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        for node in ast.walk(_src_trees()[path])
         if isinstance(node, (ast.Set, ast.Tuple, ast.List))
         and _string_collection_members(node) == expected
     ]
@@ -506,7 +513,7 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
         "xylax.acoustic",
     )
     for path in sorted(CORE_DIR.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        tree = _src_trees()[path]
         mods = _iter_imported_modules(tree)
         leaked = sorted(
             m
@@ -525,7 +532,7 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
     )
     sources_imports_core = False
     for path in sorted(sources_dir.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        tree = _src_trees()[path]
         mods = _iter_imported_modules(tree)
         if any(m.startswith("xylax.core.") for m in mods):
             sources_imports_core = True
@@ -543,7 +550,7 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
     forbidden_jax_prefixes = ("xylax.vision", "xylax.acoustic")
     jax_imports_core = False
     for path in sorted(jax_dir.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        tree = _src_trees()[path]
         mods = _iter_imported_modules(tree)
         if any(m == "xylax.core" or m.startswith("xylax.core.") for m in mods):
             jax_imports_core = True
@@ -586,7 +593,7 @@ def test_static_ast_host_firewall() -> None:
         paths_to_check.append(path)
 
     for path in paths_to_check:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=os.fspath(path))
+        tree = _src_trees()[path]
         all_roots = _iter_imported_roots(tree, top_level_only=False)
         forbidden = all_roots & BANNED_HOST_IMPORTS
         assert not forbidden, f"{path} imports banned host modules: {sorted(forbidden)}"
@@ -601,43 +608,45 @@ def test_static_ast_host_firewall() -> None:
             )
 
 
-@pytest.mark.parametrize(
-    "import_stmt",
-    [
-        "import xylax; assert xylax.__version__ == '2.0.0'",
-        "from xylax import admit_inventory, open_inventory; assert callable(admit_inventory) and callable(open_inventory)",
-        (
-            "import xylax.core, xylax.core.protocols, xylax.core.specs, "
-            "xylax.core._storage, xylax.core.inventory, xylax.core.cache, "
-            "xylax.core.replay, xylax.core.engine"
-        ),
-        "import xylax.sources",
-        (
-            "import xylax.sources.arrow, xylax.sources.hf, xylax.sources.mapping, "
-            "xylax.sources.tabular, xylax.sources.tfds, xylax.sources.uris, "
-            "xylax.sources.wrapping"
-        ),
-        "import xylax.vision",
-        "import xylax.vision.pipelines",
-        "import xylax.vision.host",
-        "import xylax.acoustic",
-        "import xylax.acoustic.host",
-    ],
+HOST_IMPORTS = (
+    "import xylax; assert xylax.__version__ == '2.0.0'",
+    "from xylax import admit_inventory, open_inventory; assert callable(admit_inventory) and callable(open_inventory)",
+    (
+        "import xylax.core, xylax.core.protocols, xylax.core.specs, "
+        "xylax.core._storage, xylax.core.inventory, xylax.core.cache, "
+        "xylax.core.replay, xylax.core.engine"
+    ),
+    "import xylax.sources",
+    (
+        "import xylax.sources.arrow, xylax.sources.hf, xylax.sources.mapping, "
+        "xylax.sources.tabular, xylax.sources.tfds, xylax.sources.uris, "
+        "xylax.sources.wrapping"
+    ),
+    "import xylax.vision",
+    "import xylax.vision.pipelines",
+    "import xylax.vision.host",
+    "import xylax.acoustic",
+    "import xylax.acoustic.host",
 )
-def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules(
-    import_stmt: str,
-) -> None:
-    """Importing top-level, core, vision, or acoustic host packages never loads jax/grain/tf/torch."""
+
+
+def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules() -> None:
+    """Importing top-level, core, vision, or acoustic host packages never loads jax/grain/tf/torch.
+
+    ``sys.modules`` only grows, so one interpreter checking after every statement names
+    the first import that leaks, as a fresh interpreter per statement would.
+    """
     code = (
         "import sys\n"
-        f"{import_stmt}\n"
-        "leaked = [\n"
-        "    m for m in (\n"
-        "        'jax', 'jaxlib', 'scipy', 'grain', 'xylax.jax',\n"
-        "        'tensorflow', 'torch', 'torchcodec',\n"
-        "    ) if m in sys.modules\n"
-        "]\n"
-        "assert not leaked, f'Leaked modules into host process: {leaked}'\n"
+        f"for statement in {HOST_IMPORTS!r}:\n"
+        "    exec(statement)\n"
+        "    leaked = [\n"
+        "        m for m in (\n"
+        "            'jax', 'jaxlib', 'scipy', 'grain', 'xylax.jax',\n"
+        "            'tensorflow', 'torch', 'torchcodec',\n"
+        "        ) if m in sys.modules\n"
+        "    ]\n"
+        "    assert not leaked, f'{statement!r} leaked into host process: {leaked}'\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr

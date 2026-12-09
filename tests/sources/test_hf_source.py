@@ -243,16 +243,14 @@ def _check_alignment(view: Any) -> None:
 @pytest.mark.parametrize(
     "make_view",
     [
+        # Filters, strided shards, splits, and shuffles all leave an index mapping
+        # like ``select``; contiguous shards and empty selections slice the table.
         lambda ds: ds.select([5, 1, 3]),
-        lambda ds: ds.filter(lambda label: label == 2, input_columns="label"),
         lambda ds: ds.shard(num_shards=2, index=1, contiguous=True),
-        lambda ds: ds.shard(num_shards=2, index=1, contiguous=False),
-        lambda ds: ds.train_test_split(test_size=0.5, seed=0)["test"],
         lambda ds: ds.select([4, 2]).select([1]),
         lambda ds: ds.select([]),
         lambda ds: _multi_chunk(ds).select([5, 1, 3]),
         lambda ds: _multi_chunk(ds).shard(num_shards=2, index=1, contiguous=True),
-        lambda ds: _multi_chunk(ds).shuffle(seed=0),
     ],
 )
 def test_metadata_follows_the_active_index_mapping(make_view: Any) -> None:

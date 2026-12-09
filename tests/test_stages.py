@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -109,10 +110,12 @@ class TestV2VisionStages:
         rng = np.random.default_rng(7)
         varied = rng.integers(0, 256, size=(2, 16, 16, 3), dtype=np.uint8)
         constant = np.full((1, 16, 16, 3), 17, dtype=np.uint8)
-        stage_per_img = DeviceStage(
-            (
-                ScaleUint8ToFloat32(keys=("image",)),
-                NormalizeImage(normalization_mode="per_image", keys=("image",)),
+        stage_per_img = jax.jit(
+            DeviceStage(
+                (
+                    ScaleUint8ToFloat32(keys=("image",)),
+                    NormalizeImage(normalization_mode="per_image", keys=("image",)),
+                )
             )
         )
         out_varied = stage_per_img({"image": jnp.asarray(varied)})["image"]
@@ -128,16 +131,18 @@ class TestV2VisionStages:
         )
 
         # 5D multi-crop mean_std + NHWC->NCHW.
-        stage_5d = DeviceStage(
-            (
-                ScaleUint8ToFloat32(keys=("image",)),
-                NormalizeImage(
-                    normalization_mode="mean_std",
-                    mean=(0.5, 0.5, 0.5),
-                    std=(0.5, 0.5, 0.5),
-                    keys=("image",),
-                ),
-                PermuteNHWCToNCHW(keys=("image",)),
+        stage_5d = jax.jit(
+            DeviceStage(
+                (
+                    ScaleUint8ToFloat32(keys=("image",)),
+                    NormalizeImage(
+                        normalization_mode="mean_std",
+                        mean=(0.5, 0.5, 0.5),
+                        std=(0.5, 0.5, 0.5),
+                        keys=("image",),
+                    ),
+                    PermuteNHWCToNCHW(keys=("image",)),
+                )
             )
         )
         multi = rng.integers(0, 256, size=(2, 5, 16, 16, 3), dtype=np.uint8)

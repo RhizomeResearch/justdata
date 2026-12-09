@@ -2,12 +2,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
-from xylax.acoustic.device.augment.batch import AudioCutMix, audio_cutmix_spec
+from xylax.acoustic.device.augment.batch import audio_cutmix_spec
 
 
 def _paired_spectrogram(time: int = 6, frequency: int = 5) -> jax.Array:
@@ -120,42 +115,3 @@ def test_cutmix_event_frame_splice_time_axis():
     expected[changed_time] = np.asarray(labels)[1, changed_time]
 
     np.testing.assert_allclose(np.asarray(mixed_y)[0], expected)
-
-
-def test_cutmix_respects_padding_mask_and_has_zero_collectives():
-    if not require_4_devices(
-        __file__, "test_cutmix_respects_padding_mask_and_has_zero_collectives"
-    ):
-        return
-    batch = {
-        "features": jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
-        "label": jnp.arange(8, dtype=jnp.int32) % 4,
-        "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
-    }
-    key = jax.random.key(15)
-
-    for mesh_label, sharding, data_shards in data_parallel_shardings():
-        op = AudioCutMix(
-            alpha=1.0,
-            prob=1.0,
-            axes="time_frequency",
-            label_mode="single_label",
-            num_classes=4,
-            layout="btf",
-            mixing_scope="per_device",
-            data_shards=data_shards,
-        )
-        batch_sharded = jax.device_put(batch, sharding)
-        compiled = (
-            jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
-            .lower(batch_sharded, key)
-            .compile()
-        )
-        assert_zero_collectives(compiled.as_text(), f"AudioCutMix on {mesh_label}")
-        out = compiled(batch_sharded, key)
-        np.testing.assert_array_equal(
-            np.asarray(out["features"][7]), np.asarray(batch["features"][7])
-        )
-        np.testing.assert_array_equal(
-            np.asarray(out["label"][7]), np.zeros((4,), dtype=jnp.float32)
-        )

@@ -16,13 +16,8 @@ parity continuously without TensorFlow installed.
 
 from __future__ import annotations
 
-import ast
-import importlib.util
 import math
-import os
 from pathlib import Path
-import subprocess
-import sys
 from typing import Any
 
 import jax
@@ -65,7 +60,6 @@ from xylax.vision.host.geometry import (
 )
 from xylax.vision.host.semantic_targets import SemanticTargetConfig
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "v1_7_reference.npz"
 MAX_FIXTURE_BYTES = 2 * 1024 * 1024
 # The frozen geometry records are version 2, which also carried this label contract
@@ -155,7 +149,7 @@ def _red_over_blue(image: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
-# 1. Fixture contract & zero-TensorFlow guarantees
+# 1. Fixture contract
 # ---------------------------------------------------------------------------
 
 
@@ -174,41 +168,6 @@ def test_reference_fixture_metadata_and_size_budget(ref: dict[str, np.ndarray]) 
     assert ref["input_dense_scores"].dtype == np.float32
     assert ref["input_welford_batch"].shape == (4, 16, 8)
     assert ref["input_welford_batch"].dtype == np.float64
-
-
-def test_parity_suite_has_zero_tensorflow_imports() -> None:
-    source = Path(__file__).read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=os.fspath(Path(__file__)))
-    imported_roots: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported_roots.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            imported_roots.add(node.module.split(".")[0])
-    assert "tensorflow" not in imported_roots
-    assert "tensorflow_datasets" not in imported_roots
-
-    # Host vision modules tested here never load TensorFlow in a fresh process.
-    probe = (
-        "import sys\n"
-        "import xylax.vision.host.crops\n"
-        "import xylax.vision.host.geometry\n"
-        "import xylax.vision.host.corruptions\n"
-        "assert 'tensorflow' not in sys.modules, 'tensorflow leaked into host vision import'\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", probe],
-        cwd=os.fspath(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-    # Once TensorFlow is removed from the environment, confirm it is absent in-process.
-    if importlib.util.find_spec("tensorflow") is None:
-        assert "tensorflow" not in sys.modules
 
 
 # ---------------------------------------------------------------------------

@@ -72,3 +72,5 @@ def test_vision_and_acoustic_register_presets_datasets_and_corruptions_cleanly()
     assert VISION_CORRUPTION_REGISTRY.has("gaussian_noise@2.0.0")
     assert VISION_CORRUPTION_REGISTRY.has("blur@2.0.0")
     assert ACOUSTIC_CORRUPTION_REGISTRY.has("additive_white_noise")
+    with pytest.raises(ValueError, match="modality"):
+        get_corruption_registry("invalid_modality")

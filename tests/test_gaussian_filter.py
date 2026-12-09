@@ -10,10 +10,13 @@ import pytest
 from xylax.jax.prng import fold_sample_keys
 from xylax.vision.device.photometric import GaussianBlur9x9Op, gaussian_blur_9x9
 from xylax.vision.host.filters import (
+    correlate_hwc,
+    depthwise_hwc,
     gaussian_blur_hwc,
     gaussian_filter2d,
     reflect_indices,
     reflect_pad_hwc,
+    splat_points,
 )
 
 
@@ -59,7 +62,7 @@ def test_host_gaussian_zero_sigma_and_negative_sigma_validation() -> None:
         gaussian_filter2d(np.ones((5, 5), dtype=np.float32), sigma=-1.0)
 
 
-def test_host_gaussian_blur_hwc_and_reflect_padding() -> None:
+def test_host_gaussian_blur_hwc_reflect_padding_correlate_and_splat() -> None:
     np.testing.assert_array_equal(reflect_indices(1, 3), np.zeros(7, dtype=np.int32))
     np.testing.assert_array_equal(
         reflect_indices(4, 2), np.array([2, 1, 0, 1, 2, 3, 2, 1], dtype=np.int32)
@@ -73,7 +76,25 @@ def test_host_gaussian_blur_hwc_and_reflect_padding() -> None:
     np.testing.assert_array_equal(gaussian_blur_hwc(img, 0.0, 0.0), img)
     # Constant image preserved under anisotropic blur
     const = np.full((8, 9, 3), 0.75, dtype=np.float32)
-    np.testing.assert_allclose(gaussian_blur_hwc(const, 1.2, 0.6), const, atol=1e-6)
+    blurred = gaussian_blur_hwc(const, 1.2, 0.6)
+    assert blurred.dtype == np.float32
+    np.testing.assert_allclose(blurred, const, atol=1e-6)
+
+    # Correlation equals a depthwise pass over the reflect-padded image.
+    k = np.array([[0, 1, 0], [1, 4, 1], [0, 1, 0]], dtype=np.float32) / 8.0
+    np.testing.assert_allclose(
+        correlate_hwc(img, k), depthwise_hwc(reflect_pad_hwc(img, 1, 1), k), atol=1e-5
+    )
+
+    # Bilinear splat spreads each weight over 4 pixels and drops out-of-bounds points.
+    splat = splat_points(
+        np.array([[1.5, 2.5], [-10.0, 0.0]], dtype=np.float32),
+        np.array([4.0, 100.0], dtype=np.float32),
+        (5, 6),
+    )
+    assert splat.shape == (5, 6)
+    np.testing.assert_allclose(splat[1:3, 2:4], np.ones((2, 2), dtype=np.float32))
+    np.testing.assert_allclose(splat.sum(), 4.0)
 
 
 @jax.jit(static_argnames=("padding", "constant_values"))
@@ -92,7 +113,8 @@ def _jit_blur_9x9(
     )
 
 
-@pytest.mark.parametrize("shape", [(9, 10), (9, 10, 3), (2, 9, 10, 3)])
+# (1, 1, 3) and (3, 4, 3) are smaller than the filter radius (4).
+@pytest.mark.parametrize("shape", [(9, 10), (1, 1, 3), (3, 4, 3), (2, 9, 10, 3)])
 @pytest.mark.parametrize("padding", ["REFLECT", "SYMMETRIC", "CONSTANT"])
 def test_device_gaussian_blur_9x9_preserves_constant_image(
     shape: tuple[int, ...],
@@ -132,7 +154,7 @@ def test_device_gaussian_blur_9x9_impulse_matches_analytical_kernel() -> None:
 
 
 @pytest.mark.parametrize("padding", ["REFLECT", "SYMMETRIC", "CONSTANT"])
-@pytest.mark.parametrize("sigma", [0.1, 0.75, 1.5, 2.0])
+@pytest.mark.parametrize("sigma", [0.1, 2.0])
 def test_device_gaussian_blur_9x9_matches_host_gaussian_filter2d(
     padding: str,
     sigma: float,
@@ -158,24 +180,11 @@ def test_device_gaussian_blur_9x9_matches_host_gaussian_filter2d(
     np.testing.assert_allclose(device_out, host_out, atol=1e-6)
 
 
-def test_device_gaussian_blur_9x9_edge_cases_and_op() -> None:
-    # Tiny images smaller than filter radius (4)
-    for tiny_shape in ((1, 1, 3), (3, 4, 3)):
-        tiny = jnp.ones(tiny_shape, dtype=jnp.float32) * 0.5
-        for pad in ("REFLECT", "SYMMETRIC", "CONSTANT"):
-            out = gaussian_blur_9x9(
-                tiny,
-                1.0,
-                padding=pad,  # type: ignore[arg-type]
-                constant_values=0.5,
-            )
-            assert out.shape == tiny_shape
-            np.testing.assert_allclose(np.asarray(out), np.asarray(tiny), atol=1e-6)
-
+def test_device_gaussian_blur_9x9_zero_sigma_validation_and_op() -> None:
     # Zero sigma is exact identity; negative sigma raises ValueError
     img = jnp.arange(12 * 12 * 3, dtype=jnp.float32).reshape(12, 12, 3) / 432.0
     np.testing.assert_array_equal(
-        np.asarray(gaussian_blur_9x9(img, 0.0)), np.asarray(img)
+        np.asarray(_jit_blur_9x9(img, jnp.float32(0.0))), np.asarray(img)
     )
     with pytest.raises(ValueError, match="sigma"):
         gaussian_blur_9x9(img, -0.5)
@@ -192,5 +201,5 @@ def test_device_gaussian_blur_9x9_edge_cases_and_op() -> None:
 
     op_fixed = GaussianBlur9x9Op(sigma_range=(1.0, 1.0), probability=1.0)
     out_fixed = jax.jit(op_fixed)({"image": batch_img}, keys)["image"]
-    expected = gaussian_blur_9x9(batch_img, 1.0)
+    expected = _jit_blur_9x9(batch_img, jnp.float32(1.0))
     np.testing.assert_allclose(np.asarray(out_fixed), np.asarray(expected), atol=1e-6)

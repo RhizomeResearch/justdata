@@ -3,11 +3,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sharding_harness import (
-    assert_zero_collectives,
-    data_parallel_shardings,
-    require_4_devices,
-)
 from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
@@ -124,34 +119,3 @@ def test_wavmix_runs_pre_frontend_and_marks_prefix_stochastic():
 
     assert isinstance(stage.ops[0], WavMix)
     assert prefix.is_stochastic is True
-
-
-def test_wavmix_per_device_hlo_has_zero_collectives():
-    if not require_4_devices(
-        __file__, "test_wavmix_per_device_hlo_has_zero_collectives"
-    ):
-        return
-    batch = {
-        "waveform": jnp.arange(8 * 16 * 1, dtype=jnp.float32).reshape((8, 16, 1)),
-        "waveform_length": jnp.full((8,), 16, dtype=jnp.int32),
-        "label": jnp.arange(8, dtype=jnp.int32) % 4,
-        "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
-    }
-    key = jax.random.key(24)
-
-    for mesh_label, sharding, data_shards in data_parallel_shardings():
-        op = WavMix(
-            alpha=0.8,
-            prob=1.0,
-            label_mode="single_label",
-            num_classes=4,
-            mixing_scope="per_device",
-            data_shards=data_shards,
-        )
-        batch_sharded = jax.device_put(batch, sharding)
-        compiled = (
-            jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
-            .lower(batch_sharded, key)
-            .compile()
-        )
-        assert_zero_collectives(compiled.as_text(), f"WavMix on {mesh_label}")

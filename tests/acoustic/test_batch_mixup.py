@@ -28,7 +28,11 @@ from xylax.acoustic.device.augment.batch import (
     WavMix,
     audio_mixup,
 )
-from xylax.acoustic.device.compat.ast import ASTMixWaveformsOp
+from xylax.acoustic.device.compat.ast import (
+    AST_MIX_LABEL,
+    AST_MIX_WAVEFORM,
+    ASTMixWaveformsOp,
+)
 from xylax.acoustic.device.labels import PrepareAudioLabelsOp
 from xylax.acoustic.device.pipelines import build_acoustic_device_stage
 from xylax.acoustic.presets import ast_audioset_16k_10s_fbank128
@@ -248,34 +252,105 @@ def test_mixup_handles_zero_and_one_valid_rows_without_nan(mask_values):
     np.testing.assert_allclose(np.asarray(mixed_x), np.asarray(x), atol=1e-6)
 
 
-def test_mixup_per_device_hlo_has_zero_collectives():
-    if not require_4_devices(
-        __file__, "test_mixup_per_device_hlo_has_zero_collectives"
-    ):
+# The padded row (index 7) self-pairs, so mixing leaves it as it was.
+def _assert_cutmix_padded_row(out, batch, label):
+    np.testing.assert_array_equal(
+        np.asarray(out["features"][7]), np.asarray(batch["features"][7]), err_msg=label
+    )
+    np.testing.assert_array_equal(
+        np.asarray(out["label"][7]), np.zeros((4,), dtype=np.float32), err_msg=label
+    )
+
+
+def _assert_mixstyle_padded_row(out, batch, label):
+    assert np.all(np.isfinite(np.asarray(out["features"]))), label
+    np.testing.assert_allclose(
+        np.asarray(out["features"][7]),
+        np.asarray(batch["features"][7]),
+        atol=1e-5,
+        err_msg=label,
+    )
+
+
+def test_per_device_batch_mixers_have_zero_collectives_and_keep_padded_rows(
+    request: pytest.FixtureRequest,
+):
+    # One 4-device subprocess compiles every per-device mixer on both meshes.
+    if not require_4_devices(request):
         return
-    batch = {
+    labels = jnp.arange(8, dtype=jnp.int32) % 4
+    padding_mask = jnp.asarray([True] * 7 + [False], dtype=jnp.bool_)
+    features = {
         "features": jnp.arange(8 * 6 * 5, dtype=jnp.float32).reshape((8, 6, 5)),
-        "label": jnp.arange(8, dtype=jnp.int32) % 4,
-        "padding_mask": jnp.asarray([True] * 7 + [False], dtype=jnp.bool_),
+        "label": labels,
+        "padding_mask": padding_mask,
     }
+    waveform = jnp.arange(8 * 16 * 1, dtype=jnp.float32).reshape((8, 16, 1))
+    waveforms = {
+        "waveform": waveform,
+        "waveform_length": jnp.full((8,), 16, dtype=jnp.int32),
+        "label": labels,
+        "padding_mask": padding_mask,
+    }
+    # Without AST_MIX_LAMBDA the explicit partner path samples its own Beta weights.
+    ast_partner = {
+        **waveforms,
+        AST_MIX_WAVEFORM: -waveform,
+        AST_MIX_LABEL: (labels + 1) % 4,
+    }
+    single_label = {"label_mode": "single_label", "num_classes": 4}
+    cases = (
+        ("AudioMixup", AudioMixup, {"alpha": 0.8, **single_label}, features, None),
+        (
+            "AudioCutMix",
+            AudioCutMix,
+            {"alpha": 1.0, "axes": "time_frequency", "layout": "btf", **single_label},
+            features,
+            _assert_cutmix_padded_row,
+        ),
+        (
+            "BatchMixStyle",
+            BatchMixStyle,
+            {"alpha": 0.4, "mix": "frequency", "layout": "btf"},
+            {"features": features["features"], "padding_mask": padding_mask},
+            _assert_mixstyle_padded_row,
+        ),
+        ("WavMix", WavMix, {"alpha": 0.8, **single_label}, waveforms, None),
+        (
+            "ASTMixWaveformsOp shard-local path",
+            ASTMixWaveformsOp,
+            {"mixup_prob": 1.0, "alpha": 10.0, **single_label},
+            waveforms,
+            None,
+        ),
+        (
+            "ASTMixWaveformsOp explicit partner path",
+            ASTMixWaveformsOp,
+            {"mixup_prob": 1.0, "alpha": 10.0, **single_label},
+            ast_partner,
+            None,
+        ),
+    )
     key = jax.random.key(10)
 
     for mesh_label, sharding, data_shards in data_parallel_shardings():
-        op = AudioMixup(
-            alpha=0.8,
-            prob=1.0,
-            label_mode="single_label",
-            num_classes=4,
-            mixing_scope="per_device",
-            data_shards=data_shards,
-        )
-        batch_sharded = jax.device_put(batch, sharding)
-        compiled = (
-            jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
-            .lower(batch_sharded, key)
-            .compile()
-        )
-        assert_zero_collectives(compiled.as_text(), f"AudioMixup on {mesh_label}")
+        for name, op_type, kwargs, batch, check_padded_row in cases:
+            label = f"{name} on {mesh_label}"
+            op = op_type(
+                **kwargs,
+                **({} if op_type is ASTMixWaveformsOp else {"prob": 1.0}),
+                mixing_scope="per_device",
+                data_shards=data_shards,
+            )
+            batch_sharded = jax.device_put(batch, sharding)
+            compiled = (
+                jax.jit(op, in_shardings=(sharding, None), out_shardings=sharding)
+                .lower(batch_sharded, key)
+                .compile()
+            )
+            assert_zero_collectives(compiled.as_text(), label)
+            if check_padded_row is not None:
+                check_padded_row(compiled(batch_sharded, key), batch, label)
 
 
 @pytest.mark.parametrize(

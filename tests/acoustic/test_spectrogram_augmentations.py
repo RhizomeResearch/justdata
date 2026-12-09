@@ -3,10 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from augmentation_harness import (
-    assert_device_stage_different_key_changes_output,
-    assert_device_stage_same_key_same_output,
-)
+from augmentation_harness import assert_device_stage_different_key_changes_output
 from xylax.acoustic.configs import (
     AudioPreprocessConfig,
     AudioPreset,
@@ -89,22 +86,6 @@ def test_time_mask_masks_only_time_axis():
         changed,
         np.broadcast_to(changed_time[:, np.newaxis], changed.shape),
     )
-
-
-def test_mask_same_key_same_output_and_different_key_changes_output():
-    stage = DeviceStage(
-        (
-            FrequencyMaskOp(
-                max_width=4,
-                fill_value="zero",
-                layout="tf",
-            ),
-        )
-    )
-    batch = {FEATURES: jnp.ones((4, 8, 10), dtype=jnp.float32)}
-
-    assert_device_stage_same_key_same_output(stage, batch, seed=41)
-    assert_device_stage_different_key_changes_output(stage, batch, seed=41)
 
 
 def test_eval_mode_disables_spectrogram_augmentations():
@@ -285,20 +266,18 @@ def test_random_eq_rejects_invalid_gain_scale(kwargs, match):
         random_eq(jnp.ones((5, 12)), key=jax.random.key(0), **kwargs)
 
 
-def test_mixstyle_same_shape():
-    x = jnp.arange(2 * 4 * 3, dtype=jnp.float32).reshape((2, 4, 3))
+@pytest.mark.parametrize(
+    ("layout", "shape"), [("btf", (2, 4, 3)), ("btfc", (4, 6, 5, 2))]
+)
+def test_mixstyle_preserves_shape(layout, shape):
+    x = jax.ShapeDtypeStruct(shape, jnp.float32)
 
-    y = mixstyle(x, key=jax.random.key(5), alpha=0.4, layout="btf")
+    y = jax.eval_shape(
+        lambda value: mixstyle(value, key=jax.random.key(5), alpha=0.4, layout=layout),
+        x,
+    )
 
-    assert y.shape == x.shape
-
-
-def test_mixstyle_preserves_batch_size():
-    x = jnp.ones((4, 6, 5, 2), dtype=jnp.float32)
-
-    y = mixstyle(x, key=jax.random.key(6), alpha=0.4, layout="btfc")
-
-    assert y.shape[0] == x.shape[0]
+    assert y.shape == shape
 
 
 def test_frequency_mixstyle_stats_axes():
@@ -316,8 +295,8 @@ def test_frequency_mixstyle_stats_axes():
     assert not np.allclose(per_frequency_mean[:, 0], per_frequency_mean[:, 1])
 
 
-@pytest.mark.parametrize("batch_size", [1, 3])
-def test_device_spectrogram_stage_maps_rows_deterministically(batch_size):
+def test_device_spectrogram_stage_maps_rows_deterministically():
+    batch_size = 3
     features = jnp.ones((batch_size, 12, 8), dtype=jnp.float32)
     mask = jnp.asarray([True] * batch_size, dtype=jnp.bool_)
     batch = {
@@ -349,10 +328,28 @@ def test_device_spectrogram_stage_maps_rows_deterministically(batch_size):
         np.asarray(batch[METADATA]["sample_id"]),
     )
     assert np.any(np.asarray(first[FEATURES]) != np.asarray(features))
-    if batch_size == 3:
-        assert not np.array_equal(
-            np.asarray(first[FEATURES][0]), np.asarray(first[FEATURES][1])
-        )
+    assert not np.array_equal(
+        np.asarray(first[FEATURES][0]), np.asarray(first[FEATURES][1])
+    )
+    assert_device_stage_different_key_changes_output(stage, batch, seed=41)
+
+
+def test_device_stage_folds_numpy_int64_record_indices_like_jit():
+    # Eager calls split 64-bit NumPy record indices on the host; jit sees int32 arrays.
+    batch = {
+        FEATURES: np.ones((2, 12, 8), dtype=np.float32),
+        "epoch": np.int32(1),
+        "global_record_index": np.asarray([3, 7], dtype=np.int64),
+    }
+    stage = DeviceStage((FrequencyMaskOp(max_width=6, fill_value="zero", layout="tf"),))
+    key = jax.random.key(43)
+
+    eager = stage(batch, key)
+    jitted = jax.jit(stage)(batch, key)
+
+    np.testing.assert_array_equal(
+        np.asarray(eager[FEATURES]), np.asarray(jitted[FEATURES])
+    )
 
 
 def test_device_spectrogram_stage_preserves_padded_rows():
@@ -428,10 +425,12 @@ def test_device_patchout_preserves_metadata_and_records_per_row_debug_data():
 
 
 @pytest.mark.parametrize(
-    ("layout", "shape"),
-    [("tf", (3, 12, 8)), ("tfc", (3, 12, 8, 1)), ("cft", (3, 1, 8, 12))],
+    ("layout", "shape", "with_patchout"),
+    [
+        ("tf", (3, 12, 8), False),
+        ("cft", (3, 1, 8, 12), True),
+    ],
 )
-@pytest.mark.parametrize("with_patchout", [False, True])
 def test_device_stage_composes_spec_and_batch_ops_under_jit(
     layout, shape, with_patchout
 ):

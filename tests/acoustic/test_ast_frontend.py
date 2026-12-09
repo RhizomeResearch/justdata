@@ -26,30 +26,15 @@ from xylax.acoustic.host.segment import (
 from xylax.acoustic.presets import ast_esc50_16k_5s_fbank128, ast_frontend
 
 
-def test_ast_kaldi_fbank_raw_frame_counts():
-    frontend = ast_frontend()
+@pytest.mark.parametrize(
+    ("num_samples", "num_frames"), [(160000, 998), (80000, 498), (16000, 98)]
+)
+def test_ast_kaldi_fbank_raw_frame_counts(num_samples, num_frames):
+    waveform = jax.ShapeDtypeStruct((num_samples, 1), jnp.float32)
 
-    assert ast_kaldi_fbank(
-        jnp.zeros((160000, 1), dtype=jnp.float32), frontend
-    ).shape == (
-        998,
-        128,
-        1,
-    )
-    assert ast_kaldi_fbank(
-        jnp.zeros((80000, 1), dtype=jnp.float32), frontend
-    ).shape == (
-        498,
-        128,
-        1,
-    )
-    assert ast_kaldi_fbank(
-        jnp.zeros((16000, 1), dtype=jnp.float32), frontend
-    ).shape == (
-        98,
-        128,
-        1,
-    )
+    fbank = jax.eval_shape(lambda x: ast_kaldi_fbank(x, ast_frontend()), waveform)
+
+    assert fbank.shape == (num_frames, 128, 1)
 
 
 def test_ast_kaldi_fbank_waveform_length_masks_dc_and_trailing_frames():

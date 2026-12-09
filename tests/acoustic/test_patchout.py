@@ -126,13 +126,10 @@ def test_patchout_metadata_not_recorded_without_debug():
     assert result[FEATURES].shape == (1, 6, 7, 2)
 
 
-@pytest.mark.parametrize(
-    ("size", "count"),
-    [(0, 0), (8, -2), (8, 0), (8, 20), (128, 4), (512, 257), (512, 1000)],
-)
+# Negative and over-size counts clamp to "drop nothing" and "drop everything".
+@pytest.mark.parametrize(("size", "count"), [(8, -2), (8, 20), (128, 4)])
 @pytest.mark.parametrize("axis", [0, 1])
-@pytest.mark.parametrize("jitted", [False, True])
-def test_drop_axis_matches_sorted_argsort_selection(size, count, axis, jitted):
+def test_drop_axis_matches_sorted_argsort_selection(size, count, axis):
     shape = (size, 3) if axis == 0 else (3, size)
     x = jnp.arange(size * 3, dtype=jnp.int32).reshape(shape)
     key = jax.random.key(31)
@@ -151,12 +148,12 @@ def test_drop_axis_matches_sorted_argsort_selection(size, count, axis, jitted):
         kept = np.sort(perm[clamped:])
         expected = np.take(np.asarray(x), kept, axis=axis)
 
-    fn = (
-        jax.jit(lambda arr: _drop_axis(arr, axis=axis, count=count, key=key))
-        if jitted
-        else (lambda arr: _drop_axis(arr, axis=axis, count=count, key=key))
-    )
-    actual, actual_dropped = fn(x)
+    def drop(arr):
+        return _drop_axis(arr, axis=axis, count=count, key=key)
 
-    np.testing.assert_array_equal(np.asarray(actual), expected)
-    np.testing.assert_array_equal(np.asarray(actual_dropped), expected_dropped)
+    for mode, fn in (("eager", drop), ("jit", jax.jit(drop))):
+        actual, actual_dropped = fn(x)
+        np.testing.assert_array_equal(np.asarray(actual), expected, err_msg=mode)
+        np.testing.assert_array_equal(
+            np.asarray(actual_dropped), expected_dropped, err_msg=mode
+        )

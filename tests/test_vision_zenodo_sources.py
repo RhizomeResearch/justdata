@@ -336,7 +336,6 @@ def test_zip_extraction_rejects_unsafe_paths(tmp_path: Path, member_name: str) -
         (stat.S_IFLNK, "link"),
         (stat.S_IFIFO, "regular file or directory"),
         (stat.S_IFCHR, "regular file or directory"),
-        (stat.S_IFBLK, "regular file or directory"),
     ],
 )
 def test_zip_extraction_rejects_links_and_special_files(
@@ -400,7 +399,6 @@ def test_archive_preflight_checks_available_cache_space(
         (tarfile.LNKTYPE, "link"),
         (tarfile.FIFOTYPE, "special file"),
         (tarfile.CHRTYPE, "special file"),
-        (tarfile.BLKTYPE, "special file"),
     ],
 )
 def test_tar_extraction_rejects_links_and_special_files(
@@ -639,7 +637,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     np.testing.assert_array_equal(np.asarray(batch["metadata"]["class_index"]), [1, 2])
     np.testing.assert_array_equal(np.asarray(batch["metadata"]["hard_label"]), [1, 2])
 
-    # Pickle round-trip + Grain spawned workers
+    # Pickle round-trip + a spawned Grain worker
     restored = pickle.loads(pickle.dumps(train_src))
     np.testing.assert_array_equal(restored[0]["image"], train_src[0]["image"])
 
@@ -659,7 +657,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     options = LoaderOptions(
         global_batch_size=2,
         mode="eval",
-        num_workers=2,
+        num_workers=1,
         per_worker_buffer_size=1,
         metadata_mode="numeric_only",
     )

@@ -204,9 +204,7 @@ class TestIBOTBlockMaskOpAndEndToEnd:
     def test_op_outputs_weights_opt_out_and_missing_key(self) -> None:
         op = IBOTBlockMaskOp(grid_size=(16, 16), data_shards=1)
         batch = {
-            "global_crops": jax.numpy.zeros(
-                (4, 2, 3, 224, 224), dtype=jax.numpy.float32
-            ),
+            "global_crops": jax.numpy.zeros((4, 2, 3, 8, 8), dtype=jax.numpy.float32),
             "padding_mask": jax.numpy.asarray([True, True, True, False]),
             "epoch": jax.numpy.int32(0),
             "view": jax.numpy.int32(0),
@@ -235,16 +233,14 @@ class TestIBOTBlockMaskOpAndEndToEnd:
     def test_per_device_sharding_matches_shard_local_execution(self) -> None:
         key = jax.random.key(19)
         local_batch = {
-            "global_crops": jax.numpy.zeros((4, 2, 3, 56, 56), dtype=jax.numpy.float32),
+            "global_crops": jax.numpy.zeros((4, 2, 1, 1, 1), dtype=jax.numpy.float32),
             "padding_mask": jax.numpy.ones((4,), dtype=jax.numpy.bool_),
             "epoch": jax.numpy.int32(1),
             "view": jax.numpy.int32(0),
             "batch_index": jax.numpy.int32(3),
         }
         global_batch = {
-            "global_crops": jax.numpy.zeros(
-                (16, 2, 3, 56, 56), dtype=jax.numpy.float32
-            ),
+            "global_crops": jax.numpy.zeros((16, 2, 1, 1, 1), dtype=jax.numpy.float32),
             "padding_mask": jax.numpy.ones((16,), dtype=jax.numpy.bool_),
             "epoch": jax.numpy.int32(1),
             "view": jax.numpy.int32(0),
@@ -308,12 +304,6 @@ class TestIBOTBlockMaskOpAndEndToEnd:
             )
 
     def test_dinov2_preset_end_to_end_shapes_and_schemas(self) -> None:
-        rng = np.random.default_rng(7)
-        records = tuple(
-            {"image": rng.integers(0, 256, size=(240, 240, 3), dtype=np.uint8)}
-            for _ in range(3)
-        )
-        source = InMemoryRecordSource(records=records, name="dinov2-ibot-e2e")
         spec = VisionDINOv2Spec.from_preset("dinov2")
         plan = spec.compile("train")
         assert plan.device_schema["global_crops"].shape == (None, 2, 3, 224, 224)
@@ -323,9 +313,19 @@ class TestIBOTBlockMaskOpAndEndToEnd:
         assert plan.device_schema["ibot_mask_weights"].shape == (None, 2, 16, 16)
         assert plan.device_schema["ibot_mask_weights"].dtype == "float32"
 
+        # Iterate a downsized preset: 56 px global crops give a 4x4 patch grid.
+        small_spec = spec.replace(
+            global_crop_size=56, local_crop_size=28, n_local_crops=2
+        )
+        rng = np.random.default_rng(7)
+        records = tuple(
+            {"image": rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8)}
+            for _ in range(3)
+        )
+        source = InMemoryRecordSource(records=records, name="dinov2-ibot-e2e")
         bundle = xylax.load(
             source,
-            spec,
+            small_spec,
             loader_options=LoaderOptions(
                 global_batch_size=4,
                 mode="train",
@@ -335,12 +335,13 @@ class TestIBOTBlockMaskOpAndEndToEnd:
             ),
             topology=TopologySpec(),
         )
-        with bundle.iter_ready() as batches:
-            batch = next(iter(batches))
-        assert batch["global_crops"].shape == (4, 2, 3, 224, 224)
-        assert batch["local_crops"].shape == (4, 8, 3, 98, 98)
-        assert batch["ibot_masks"].shape == (4, 2, 16, 16)
-        assert batch["ibot_mask_weights"].shape == (4, 2, 16, 16)
+        # Jit the stage as a training loop would; eager dispatch compiles every primitive.
+        with bundle.iter_device() as batches:
+            batch = jax.jit(bundle.device_transform)(next(batches), bundle.run_key)
+        assert batch["global_crops"].shape == (4, 2, 3, 56, 56)
+        assert batch["local_crops"].shape == (4, 2, 3, 28, 28)
+        assert batch["ibot_masks"].shape == (4, 2, 4, 4)
+        assert batch["ibot_mask_weights"].shape == (4, 2, 4, 4)
         # 4th row is padded (only 3 real records).
         assert not np.asarray(batch["ibot_masks"][3]).any()
         np.testing.assert_array_equal(np.asarray(batch["ibot_mask_weights"][3]), 0.0)

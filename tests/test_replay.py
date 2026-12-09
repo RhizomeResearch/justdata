@@ -15,6 +15,7 @@ from loader_harness import (
     CountingRecordSource,
     InMemoryRecordSource,
     SyntheticV2Spec,
+    jitted_ready_batches,
     make_synthetic_record_source,
 )
 import xylax
@@ -274,8 +275,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     assert full.bundle.cardinality == full.state.total_batches == 4
     assert full.remaining_batches == 4
     assert full.remaining_examples == 10
-    with full.bundle.iter_ready() as it:
-        expected = list(it)
+    expected = jitted_ready_batches(full.bundle)
     assert len(expected) == 4
     assert len(counting.read_indices) == 10
     assert [int(batch["batch_index"]) for batch in expected] == [0, 1, 2, 3]
@@ -297,8 +297,7 @@ def test_load_replay_epoch_o1_cursor_resume_matches_full_epoch() -> None:
     assert resumed.remaining_examples == 4
     assert resumed.state == saved
 
-    with resumed.bundle.iter_ready() as it:
-        actual = list(it)
+    actual = jitted_ready_batches(resumed.bundle)
     # O(1) seek must only read the 4 remaining real records, never the 6 skipped ones.
     assert len(counting.read_indices) == 4
     assert [int(batch["batch_index"]) for batch in actual] == [2, 3]

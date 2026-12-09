@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import pytest
 
@@ -114,30 +115,13 @@ def test_scale_policy_rejects_ambiguous_or_invalid_ranges(config: dict) -> None:
         DenseGeometryConfig(**config)
 
 
-@pytest.mark.parametrize("name", PRESETS)
-def test_preset_hash_and_resize_range_override(name: str) -> None:
-    spec = VisionDenseSpec.from_preset(name)
-    assert len(spec.preset_hash()) == 64
-    overridden = spec.replace(
-        geometry=spec.geometry.replace(
-            train_scale_range=None, train_resize_range=(256, 512)
-        ),
-        semantic=SemanticTargetConfig(class_values=(0, 1)),
-    )
-    assert overridden.geometry.train_resize_range == (256, 512)
-    assert overridden.geometry.train_scale_range is None
-    assert overridden.preset_hash() != spec.preset_hash()
-
-
 def test_invalid_photometric_config_fails_upfront() -> None:
     with pytest.raises(ValueError):
         PhotometricDistortionConfig(hue=float("inf"))
 
 
-@pytest.mark.parametrize(
-    "preset_name", ("segmentation_a1", "segmentation_a2", "segmentation_a3")
-)
-def test_v2_segmentation_presets_contract_specialization_and_determinism(
+@pytest.mark.parametrize("preset_name", PRESETS)
+def test_segmentation_presets_pin_their_recipe_and_specialize_by_family(
     preset_name: str,
 ) -> None:
     scale_range, has_photo = PRESETS[preset_name]
@@ -152,6 +136,7 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
     assert (preset.photometric is not None) is has_photo
     assert preset.normalization_params == IMAGENET_NORM
     assert preset.permute_image is True
+    assert len(preset.preset_hash()) == 64
 
     # The dataset-agnostic recipe compiles to image and geometry only until a
     # target family specializes it.
@@ -159,65 +144,20 @@ def test_v2_segmentation_presets_contract_specialization_and_determinism(
         isinstance(op, ExpandTargetIndexMapOp)
         for op in preset.compile("train").device.ops
     )
-
     specialized = preset.replace(
         geometry=preset.geometry.replace(
-            train_crop_size=32, eval_long_side=32, patch_size=16
+            train_scale_range=None, train_resize_range=(256, 512)
         ),
         semantic=SEMANTIC,
-        eval_canvas=(32, 32),
     )
+    assert specialized.geometry.train_scale_range is None
     assert VisionDenseSpec.from_json(specialized.to_json()) == specialized
-    assert len(specialized.preset_hash()) == 64
-
-    image = (
-        (np.arange(16 * 24 * 3, dtype=np.uint32) * 3 % 256)
-        .astype(np.uint8)
-        .reshape(16, 24, 3)
-    )
-    mask = np.zeros((16, 24), dtype=np.uint8)
-    mask[:, 8:16] = 1
-    mask[:, 16:22] = 2
-    mask[:, 22:] = 255
-    source = InMemoryRecordSource(
-        records=(
-            {"image": image, "mask": mask, "metadata": {"example_id": "s0"}},
-            {"image": image, "mask": mask, "metadata": {"example_id": "s1"}},
-        ),
-        name=f"v2-seg-preset-{preset_name}",
-    )
-
-    for mode in ("train", "eval"):
-        opts = LoaderOptions(
-            global_batch_size=2,
-            mode=mode,  # type: ignore[arg-type]
-            seed=11,
-            num_workers=0,
-        )
-        b1 = xylax.load(
-            source, specialized, loader_options=opts, topology=TopologySpec()
-        )
-        b2 = xylax.load(
-            source, specialized, loader_options=opts, topology=TopologySpec()
-        )
-        with b1.iter_ready() as it1, b2.iter_ready() as it2:
-            out1 = next(iter(it1))
-            out2 = next(iter(it2))
-        assert out1["image"].shape == (2, 3, 32, 32)
-        sem1, sem2 = out1["semantic"], out2["semantic"]
-        assert sem1["masks"].shape == (2, 3, 32, 32)
-        assert sem1["target_index_map"].shape == (2, 32, 32)
-        np.testing.assert_array_equal(
-            np.asarray(out1["image"]), np.asarray(out2["image"])
-        )
-        np.testing.assert_array_equal(
-            np.asarray(sem1["pixel_valid_mask"]), np.asarray(sem2["pixel_valid_mask"])
-        )
-        np.testing.assert_array_equal(
-            np.asarray(sem1["masks"]), np.asarray(sem2["masks"])
-        )
-        if mode == "eval":
-            assert not bool(np.any(np.asarray(out1["geometry"]["horizontal_flip"])))
+    assert specialized.preset_hash() != preset.preset_hash()
+    assert [
+        op.targets_key
+        for op in specialized.compile("train").device.ops
+        if isinstance(op, ExpandTargetIndexMapOp)
+    ] == ["semantic"]
 
 
 @pytest.mark.parametrize("use_photometric", [False, True])
@@ -254,12 +194,15 @@ def test_v2_constant_pad_restores_exact_fractional_pad_value_with_and_without_ph
         ),
         topology=TopologySpec(),
     )
-    with bundle.iter_ready() as it:
-        batch = next(iter(it))
+    with bundle.iter_device() as it:
+        batch = jax.jit(bundle.device_transform)(next(it), bundle.run_key)
     out_img = np.asarray(batch["image"][0])
     support = np.asarray(batch["source_valid_mask"][0])
     assert np.any(support)
     assert np.any(~support)
+    # Photometry recolours the valid pixels but must leave the padding exact.
+    recoloured = not np.allclose(out_img[support], 200.0 / 255.0, atol=1e-6)
+    assert recoloured is use_photometric
     expected = np.asarray(fractional_pad, dtype=np.float32) / 255.0
     np.testing.assert_allclose(
         out_img[~support],

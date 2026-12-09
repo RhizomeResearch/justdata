@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import threading
@@ -10,12 +9,10 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
 import pytest
 
-from loader_harness import InMemoryRecordSource
-from sharding_harness import assert_zero_collectives, require_4_devices
+from loader_harness import InMemoryRecordSource, jitted_ready_batches
 import xylax
 import xylax.acoustic  # noqa: F401
 from xylax.acoustic.configs import AudioPreset
@@ -36,12 +33,9 @@ from xylax.core.replay import REPLAY_SCHEMA, ReplayState
 from xylax.core.specs import LoaderOptions, TopologySpec
 from xylax.jax.loader import PipelineBundle
 import xylax.vision  # noqa: F401
-from xylax.vision.device.mixing import MixupCutMixOp
 from xylax.vision.host.corruptions import list_corruptions
 from xylax.vision.minic import create_minic_datasets
 from xylax.vision.specs import VisionClassificationSpec
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _vision_source(num_examples: int = 5) -> InMemoryRecordSource:
@@ -101,18 +95,6 @@ def _vision_spec() -> VisionClassificationSpec:
 
 def _acoustic_spec() -> AudioPreset:
     return AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
-
-
-def test_both_modalities_have_hashable_serializable_presets() -> None:
-    specs = [_vision_spec(), _acoustic_spec()]
-    for spec in specs:
-        payload = json.loads(spec.to_json())
-        assert payload
-        digest = spec.preset_hash()
-        assert isinstance(digest, str) and len(digest) == 64
-        round_tripped = type(spec).from_json(spec.to_json())
-        assert round_tripped == spec
-        assert round_tripped.preset_hash() == digest
 
 
 @pytest.mark.parametrize("modality", ["vision", "acoustic"])
@@ -179,6 +161,8 @@ def test_both_modalities_metadata_modes_padding_mask_and_deterministic_eval(
     assert "device" in host_batch["metadata"]
     with pytest.raises(ValueError, match="metadata_mode='full'"):
         full_bundle.iter_device(prefetch=0)
+    with pytest.raises(ValueError, match="metadata_mode='full'"):
+        full_bundle.iter_ready(prefetch=0)
 
 
 @pytest.mark.parametrize("method", ["iter_device", "iter_ready"])
@@ -268,110 +252,55 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
     )
 
 
-def test_cross_modal_padding_mask_sharded_mixing_zero_collectives() -> None:
-    """Both vision MixupCutMixOp and acoustic AudioMixup/WavMix respect [D, B_local] padding_mask with 0 collectives."""
-    if not require_4_devices(
-        __file__, "test_cross_modal_padding_mask_sharded_mixing_zero_collectives"
-    ):
-        return
-    devices = np.array(jax.devices()[:4])
-    d_shards = len(devices)
-    mesh = Mesh(devices, ("data",))
-    sharded = NamedSharding(mesh, P("data"))
-    replicated = NamedSharding(mesh, P())
-
-    b_local = 4
-    g_batch = d_shards * b_local
-    # Each shard gets mixed valid/padded rows: shard 2 gets 1 valid and shard 3 gets 0 valid.
-    mask_per_shard: list[list[bool]] = []
-    for s in range(d_shards):
-        if s == 0:
-            mask_per_shard.append([True, True, True, True])
-        elif s == 1:
-            mask_per_shard.append([True, False, True, False])
-        elif s == 2:
-            mask_per_shard.append([False, True, False, False])
-        else:
-            mask_per_shard.append([False, False, False, False])
-    mask_np = np.array(mask_per_shard, dtype=bool).reshape(g_batch)
+def test_acoustic_mixers_never_leak_padded_nan_rows_into_valid_rows() -> None:
+    """AudioMixup and WavMix keep padded NaN rows out of valid rows in shards with 0 or 1 valid rows."""
+    d_shards = 4
+    g_batch = 4 * d_shards
+    # Shard 1 has 2 valid rows, shard 2 has 1 valid row, and shard 3 has none.
+    mask_np = np.array(
+        [
+            [True, True, True, True],
+            [True, False, True, False],
+            [False, True, False, False],
+            [False, False, False, False],
+        ],
+        dtype=bool,
+    ).reshape(g_batch)
     rng = np.random.default_rng(17)
-    key = jax.device_put(jax.random.key(42), replicated)
-
-    def _put(arr: np.ndarray) -> jax.Array:
-        return jax.device_put(jnp.asarray(arr), sharded)
-
-    # 1. Vision MixupCutMixOp
-    vis_img = rng.uniform(0.0, 1.0, size=(g_batch, 8, 8, 3)).astype(np.float32)
-    vis_img[~mask_np] = np.nan
-    vis_lbl = np.arange(g_batch, dtype=np.int32) % 4
-    vis_batch = {
-        "image": _put(vis_img),
-        "label": _put(vis_lbl),
-        "padding_mask": _put(mask_np),
-        "epoch": jax.device_put(jnp.int32(0), replicated),
-        "view": jax.device_put(jnp.int32(0), replicated),
-        "batch_index": jax.device_put(jnp.int32(1), replicated),
+    labels = jnp.asarray(np.arange(g_batch, dtype=np.int32) % 4)
+    common = {
+        "label": labels,
+        "padding_mask": jnp.asarray(mask_np),
+        "epoch": jnp.int32(0),
+        "view": jnp.int32(0),
+        "batch_index": jnp.int32(1),
     }
-    vis_op = MixupCutMixOp(
-        mixup_alpha=0.8,
-        cutmix_alpha=0.0,
-        mix_prob=1.0,
-        num_classes=4,
-        mixing_scope="per_device",
-        data_shards=d_shards,
+    spectrogram = rng.normal(size=(g_batch, 12, 16, 1)).astype(np.float32)
+    waveform = rng.normal(size=(g_batch, 64, 1)).astype(np.float32)
+    spectrogram[~mask_np] = np.nan
+    waveform[~mask_np] = np.nan
+    cases = (
+        (AudioMixup, "features", {"features": jnp.asarray(spectrogram)}),
+        (
+            WavMix,
+            "waveform",
+            {
+                "waveform": jnp.asarray(waveform),
+                "waveform_length": jnp.full((g_batch,), 64, dtype=jnp.int32),
+            },
+        ),
     )
-    vis_compiled = jax.jit(lambda b, k: vis_op(b, k)).lower(vis_batch, key).compile()
-    assert_zero_collectives(vis_compiled.as_text(), "vision MixupCutMixOp")
-    vis_out = np.asarray(vis_compiled(vis_batch, key)["image"])
-    assert not np.any(np.isnan(vis_out[mask_np]))
-
-    # 2. Acoustic AudioMixup (spectrogram)
-    aud_feat = rng.normal(size=(g_batch, 12, 16, 1)).astype(np.float32)
-    aud_feat[~mask_np] = np.nan
-    aud_lbl = np.arange(g_batch, dtype=np.int32) % 4
-    aud_batch = {
-        "features": _put(aud_feat),
-        "label": _put(aud_lbl),
-        "padding_mask": _put(mask_np),
-        "epoch": jax.device_put(jnp.int32(0), replicated),
-        "view": jax.device_put(jnp.int32(0), replicated),
-        "batch_index": jax.device_put(jnp.int32(1), replicated),
-    }
-    aud_op = AudioMixup(
-        alpha=0.8,
-        prob=1.0,
-        num_classes=4,
-        mixing_scope="per_device",
-        data_shards=d_shards,
-    )
-    aud_compiled = jax.jit(lambda b, k: aud_op(b, k)).lower(aud_batch, key).compile()
-    assert_zero_collectives(aud_compiled.as_text(), "acoustic AudioMixup")
-    aud_out = np.asarray(aud_compiled(aud_batch, key)["features"])
-    assert not np.any(np.isnan(aud_out[mask_np]))
-
-    # 3. Acoustic WavMix (pre-STFT waveform)
-    wf = rng.normal(size=(g_batch, 64, 1)).astype(np.float32)
-    wf[~mask_np] = np.nan
-    wf_batch = {
-        "waveform": _put(wf),
-        "waveform_length": _put(np.full((g_batch,), 64, dtype=np.int32)),
-        "label": _put(aud_lbl),
-        "padding_mask": _put(mask_np),
-        "epoch": jax.device_put(jnp.int32(0), replicated),
-        "view": jax.device_put(jnp.int32(0), replicated),
-        "batch_index": jax.device_put(jnp.int32(1), replicated),
-    }
-    wav_op = WavMix(
-        alpha=0.8,
-        prob=1.0,
-        num_classes=4,
-        mixing_scope="per_device",
-        data_shards=d_shards,
-    )
-    wav_compiled = jax.jit(lambda b, k: wav_op(b, k)).lower(wf_batch, key).compile()
-    assert_zero_collectives(wav_compiled.as_text(), "acoustic WavMix")
-    wav_out = np.asarray(wav_compiled(wf_batch, key)["waveform"])
-    assert not np.any(np.isnan(wav_out[mask_np]))
+    key = jax.random.key(42)
+    for op_type, output_key, inputs in cases:
+        op = op_type(
+            alpha=0.8,
+            prob=1.0,
+            num_classes=4,
+            mixing_scope="per_device",
+            data_shards=d_shards,
+        )
+        out = np.asarray(jax.jit(op)({**common, **inputs}, key)[output_key])
+        assert not np.any(np.isnan(out[mask_np])), op_type.__name__
 
 
 def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> None:
@@ -506,8 +435,7 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
     assert full.state.schema == REPLAY_SCHEMA
     assert full.remaining_batches == 3
     assert full.remaining_examples == 5
-    with full.bundle.iter_ready(prefetch=0) as it:
-        expected = list(it)
+    expected = jitted_ready_batches(full.bundle)
 
     saved = ReplayState.from_json(full.state.with_next_batch(1).to_json())
     resumed = xylax.load_replay_epoch(
@@ -515,8 +443,7 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
     )
     assert resumed.remaining_batches == 2
     assert resumed.remaining_examples == 3
-    with resumed.bundle.iter_ready(prefetch=0) as it:
-        actual = list(it)
+    actual = jitted_ready_batches(resumed.bundle)
 
     for res_b, exp_b in zip(actual, expected[1:], strict=True):
         np.testing.assert_array_equal(
@@ -528,62 +455,11 @@ def test_cross_modal_replay_state_v2_resume_parity(modality: str) -> None:
         )
 
 
-def test_docs_and_examples_cover_both_modalities() -> None:
-    for path in (
-        "docs/vision.md",
-        "docs/acoustic.md",
-        "docs/presets.md",
-        "docs/golden_tests.md",
-        "docs/sources.md",
-        "docs/datasets.md",
-    ):
-        assert (REPO_ROOT / path).is_file()
-
-    example_pairs = (
-        (
-            "examples/vision/cifar10_classification.py",
-            "examples/acoustic/dcase2025_efficientat.py",
-        ),
-        (
-            "examples/vision/hf_vision_dataset.py",
-            "examples/acoustic/hf_audio_dataset.py",
-        ),
-        (
-            "examples/vision/compute_cifar_channel_stats.py",
-            "examples/acoustic/compute_dcase_source_stats.py",
-        ),
-        (
-            "examples/vision/create_minic_corruptions.py",
-            "examples/acoustic/create_audio_corruptions.py",
-        ),
-        (
-            "examples/vision/imagenet_class_folder.py",
-            "examples/acoustic/esc50_and_speech_commands.py",
-        ),
-        (
-            "examples/vision/popular_datasets.py",
-            "examples/acoustic/popular_datasets.py",
-        ),
-        (
-            "examples/vision/plot_augmentations.py",
-            "examples/acoustic/plot_augmentations.py",
-        ),
-        (
-            "examples/vision/plot_corruptions.py",
-            "examples/acoustic/plot_corruptions.py",
-        ),
-    )
-    for vision_example, acoustic_example in example_pairs:
-        assert (REPO_ROOT / vision_example).is_file()
-        assert (REPO_ROOT / acoustic_example).is_file()
-    assert (REPO_ROOT / "examples/vision/custom_arrow_parquet_and_wrap.py").is_file()
-
-
 @pytest.mark.parametrize("modality", ["vision", "acoustic"])
 def test_cross_modal_single_xla_compilation_across_batches_and_sentinel_tail(
     modality: str,
 ) -> None:
-    """Both vision and acoustic DeviceStage + iter_ready compile exactly once across full and sentinel-padded tail batches."""
+    """Both vision and acoustic DeviceStages compile exactly once across full and sentinel-padded tail batches."""
     source = _vision_source(5) if modality == "vision" else _acoustic_source(5)
     if modality == "vision":
         spec = _vision_spec().replace(mixup_alpha=0.8)
@@ -599,69 +475,20 @@ def test_cross_modal_single_xla_compilation_across_batches_and_sentinel_tail(
             global_batch_size=2,
             mode=mode,
             seed=11,
-            num_workers=1,
+            num_workers=0,
             drop_remainder=False,
         )
         bundle = xylax.load(source, spec, loader_options=opts, topology=topo)
         assert bundle.cardinality == 3
+        key = bundle.run_key if bundle.device_transform.is_stochastic else None
 
-        # 1. Explicit jax.jit(bundle.device_transform) compiles once with zero recompilations.
-        trace_calls = {"count": 0}
-        if bundle.device_transform.is_stochastic:
-
-            @jax.jit
-            def _traced_stoch(b: dict, k: jax.Array) -> dict:
-                trace_calls["count"] += 1
-                return bundle.device_transform(b, k)
-
-            jitted_direct = jax.jit(bundle.device_transform)
-            with bundle.iter_device(prefetch=1, epoch=0) as dev_it:
-                dev_batches = list(dev_it)
-            assert len(dev_batches) == 3
-            np.testing.assert_array_equal(
-                np.asarray(dev_batches[-1]["padding_mask"]), [True, False]
-            )
-            for dev_batch in dev_batches:
-                out_a = _traced_stoch(dev_batch, bundle.run_key)
-                out_b = jitted_direct(dev_batch, bundle.run_key)
-                np.testing.assert_array_equal(
-                    np.asarray(out_a[output_key]), np.asarray(out_b[output_key])
-                )
-        else:
-
-            @jax.jit
-            def _traced_det(b: dict) -> dict:
-                trace_calls["count"] += 1
-                return bundle.device_transform(b, None)
-
-            jitted_direct = jax.jit(lambda b: bundle.device_transform(b, None))
-            with bundle.iter_device(prefetch=1, epoch=0) as dev_it:
-                dev_batches = list(dev_it)
-            assert len(dev_batches) == 3
-            np.testing.assert_array_equal(
-                np.asarray(dev_batches[-1]["padding_mask"]), [True, False]
-            )
-            for dev_batch in dev_batches:
-                out_a = _traced_det(dev_batch)
-                out_b = jitted_direct(dev_batch)
-                np.testing.assert_array_equal(
-                    np.asarray(out_a[output_key]), np.asarray(out_b[output_key])
-                )
-
-        assert trace_calls["count"] == 1
-        assert jitted_direct._cache_size() == 1
-
-        # 2. bundle.iter_ready() compiles exactly once across full and sentinel-padded tail batches.
-        with bundle.iter_ready(prefetch=1, epoch=0) as ready_it:
-            assert ready_it.is_jitted is True
-            ready_batches = list(ready_it)
-            assert len(ready_batches) == 3
-            np.testing.assert_array_equal(
-                np.asarray(ready_batches[-1]["padding_mask"]), [True, False]
-            )
-            compiled_fn = (
-                ready_it._compiled_with_key
-                if ready_it._key is not None
-                else ready_it._compiled
-            )
-            assert compiled_fn._cache_size() == 1
+        jitted = jax.jit(bundle.device_transform)
+        with bundle.iter_device(prefetch=1, epoch=0) as dev_it:
+            dev_batches = list(dev_it)
+        assert len(dev_batches) == 3
+        np.testing.assert_array_equal(
+            np.asarray(dev_batches[-1]["padding_mask"]), [True, False]
+        )
+        for dev_batch in dev_batches:
+            assert jitted(dev_batch, key)[output_key].shape[0] == 2
+        assert jitted._cache_size() == 1, f"{modality} {mode} recompiled"

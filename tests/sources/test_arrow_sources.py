@@ -623,7 +623,7 @@ def test_spawned_workers_reopen_handles(shards: list[Path]) -> None:
     assert clone._pool == {} and clone[14]["example_id"] == "id-14"
 
     ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=2, mp_context=ctx) as pool:
+    with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as pool:
         futures = [pool.submit(_read_rows, source, [i, 14 - i]) for i in range(4)]
         results = [f.result() for f in futures]
     assert results == [[f"id-{i}", f"id-{14 - i}"] for i in range(4)]

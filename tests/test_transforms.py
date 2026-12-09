@@ -13,7 +13,7 @@ from xylax.vision.device import (
     IMAGENET_NORM,
     ColorJitterOp,
     DINOv2PhotometricOp,
-    GaussianBlur9x9Op,
+    IBOTBlockMaskOp,
     NormalizeImage,
     PermuteNHWCToNCHW,
     PhotometricDistortionOp,
@@ -35,8 +35,6 @@ from xylax.vision.device import (
     solarize_image,
 )
 from xylax.vision.host.crops import (
-    EvalCropTransform,
-    EvalViewTransform,
     center_crop_uint8,
     resize_rgb_uint8,
     resize_short_side_uint8,
@@ -249,8 +247,9 @@ class TestDevicePhotometricsAndPipelines:
         rand_rgb = rng.uniform(0.0, 1.0, size=(32, 3)).astype(np.float32)
         samples = np.concatenate([corners, rand_rgb], axis=0)
 
-        hsv = rgb_to_hsv(jnp.asarray(samples))
-        reconstructed = np.asarray(hsv_to_rgb(hsv))
+        # Jitted: eager dispatch compiles every primitive separately.
+        hsv = jax.jit(rgb_to_hsv)(jnp.asarray(samples))
+        reconstructed = np.asarray(jax.jit(hsv_to_rgb)(hsv))
         np.testing.assert_allclose(reconstructed, samples, atol=1e-6)
 
         # Analytical brightness, contrast, saturation, hue, solarize
@@ -259,7 +258,7 @@ class TestDevicePhotometricsAndPipelines:
         luma = np.array([0.2989, 0.5870, 0.1140], dtype=np.float32)
 
         np.testing.assert_allclose(
-            np.asarray(adjust_brightness(img_j, 1.25)),
+            np.asarray(jax.jit(adjust_brightness)(img_j, 1.25)),
             np.clip(img * 1.25, 0.0, 1.0),
             atol=1e-6,
         )
@@ -267,25 +266,27 @@ class TestDevicePhotometricsAndPipelines:
         gray = np.sum(img * luma, axis=-1)
         mean_gray = float(gray.mean())
         np.testing.assert_allclose(
-            np.asarray(adjust_contrast(img_j, 0.7)),
+            np.asarray(jax.jit(adjust_contrast)(img_j, 0.7)),
             np.clip(mean_gray + 0.7 * (img - mean_gray), 0.0, 1.0),
             atol=1e-6,
         )
 
         gray_3 = gray[..., None]
         np.testing.assert_allclose(
-            np.asarray(adjust_saturation(img_j, 1.4)),
+            np.asarray(jax.jit(adjust_saturation)(img_j, 1.4)),
             np.clip(gray_3 + 1.4 * (img - gray_3), 0.0, 1.0),
             atol=1e-6,
         )
 
         # Hue shift by 0 is exact identity (within float32 tolerance)
-        np.testing.assert_allclose(np.asarray(adjust_hue(img_j, 0.0)), img, atol=1e-6)
+        np.testing.assert_allclose(
+            np.asarray(jax.jit(adjust_hue)(img_j, 0.0)), img, atol=1e-6
+        )
 
         # Solarize at 0.5 matches analytical formula
         expected_sol = np.where(img < 0.5, img, 1.0 - img)
         np.testing.assert_allclose(
-            np.asarray(solarize_image(img_j, 0.5)), expected_sol, atol=1e-6
+            np.asarray(jax.jit(solarize_image)(img_j, 0.5)), expected_sol, atol=1e-6
         )
 
     def test_color_jitter_grayscale_solarize_and_photometric_distortion_ops(
@@ -309,13 +310,6 @@ class TestDevicePhotometricsAndPipelines:
         cj_on = ColorJitterOp(
             brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1, probability=1.0
         )
-        out_cj1 = np.asarray(jax.jit(cj_on)({"image": imgs}, keys)["image"])
-        out_cj2 = np.asarray(jax.jit(cj_on)({"image": imgs}, keys)["image"])
-        np.testing.assert_array_equal(out_cj1, out_cj2)
-        assert np.all((out_cj1 >= 0.0) & (out_cj1 <= 1.0))
-        assert not np.allclose(out_cj1, np.asarray(imgs))
-
-        # ColorJitter randomly permutes active sub-ops (matching torchvision), not fixed B->C->S->H.
         single_img = jnp.broadcast_to(imgs[0:1], (32, 12, 12, 3))
         perm_keys = fold_sample_keys(
             jax.random.key(99), 0, 0, jnp.arange(32, dtype=jnp.int32), op_index=0
@@ -323,6 +317,14 @@ class TestDevicePhotometricsAndPipelines:
         perm_outs = np.asarray(
             jax.jit(cj_on)({"image": single_img}, perm_keys)["image"]
         )
+        perm_again = np.asarray(
+            jax.jit(cj_on)({"image": single_img}, perm_keys)["image"]
+        )
+        np.testing.assert_array_equal(perm_outs, perm_again)
+        assert np.all((perm_outs >= 0.0) & (perm_outs <= 1.0))
+        assert not np.allclose(perm_outs, np.asarray(single_img))
+
+        # ColorJitter randomly permutes active sub-ops (matching torchvision), not fixed B->C->S->H.
 
         def _fixed_order(k: jax.Array) -> jax.Array:
             _, _, k_b, k_c, k_s, k_h = jax.random.split(k, 6)
@@ -412,7 +414,7 @@ class TestDevicePhotometricsAndPipelines:
         # Empty source_valid_mask guard in adjust_contrast produces zero NaNs
         empty_mask = jnp.zeros((12, 12), dtype=jnp.bool_)
         out_empty = np.asarray(
-            adjust_contrast(imgs[0], 1.5, source_valid_mask=empty_mask)
+            jax.jit(adjust_contrast)(imgs[0], 1.5, source_valid_mask=empty_mask)
         )
         np.testing.assert_array_equal(out_empty, np.asarray(imgs[0]))
 
@@ -442,8 +444,8 @@ class TestDevicePhotometricsAndPipelines:
         )
         out = jax.jit(op)({"global_crops": g_crops, "local_crops": l_crops}, keys)
 
-        expected_g0 = gaussian_blur_9x9(g_crops[:, 0], 1.0)
-        expected_g1 = solarize_image(g_crops[:, 1], 0.5)
+        expected_g0 = jax.jit(gaussian_blur_9x9)(g_crops[:, 0], 1.0)
+        expected_g1 = jax.jit(solarize_image)(g_crops[:, 1], 0.5)
         np.testing.assert_allclose(
             np.asarray(out["global_crops"][:, 0]), np.asarray(expected_g0), atol=1e-6
         )
@@ -463,9 +465,18 @@ class TestDevicePhotometricsAndPipelines:
             atol=1e-6,
         )
 
-        # Full DINOv2 DeviceStage (train & eval)
-        dino_train = build_dinov2_device_stage(mode="train", permute_image=True)
-        assert dino_train.is_stochastic
+        # Full DINOv2 train DeviceStage; iBOT masks only when ibot_masking is set.
+        assert not any(
+            isinstance(op, IBOTBlockMaskOp)
+            for op in build_dinov2_device_stage(mode="train").ops
+        )
+        dino_ibot = build_dinov2_device_stage(
+            mode="train",
+            global_crop_size=56,
+            ibot_masking={"patch_size": 14, "mask_probability": 0.5},
+            permute_image=True,
+        )
+        assert dino_ibot.is_stochastic
         batch_u8 = {
             "global_crops": jnp.full((2, 2, 16, 16, 3), 128, dtype=jnp.uint8),
             "local_crops": jnp.full((2, 8, 10, 10, 3), 128, dtype=jnp.uint8),
@@ -473,31 +484,14 @@ class TestDevicePhotometricsAndPipelines:
             "epoch": jnp.int32(0),
             "view": jnp.int32(0),
         }
-        dino_out = jax.jit(dino_train)(batch_u8, jax.random.key(5))
-        assert dino_out["global_crops"].shape == (2, 2, 3, 16, 16)
-        assert dino_out["local_crops"].shape == (2, 8, 3, 10, 10)
-        assert dino_out["global_crops"].dtype == jnp.float32
-        assert "ibot_masks" not in dino_out
-
-        # DINOv2 DeviceStage with iBOT block masking enabled
-        dino_ibot = build_dinov2_device_stage(
-            mode="train",
-            global_crop_size=56,
-            ibot_masking={"patch_size": 14, "mask_probability": 0.5},
-            permute_image=True,
-        )
         ibot_out = jax.jit(dino_ibot)(batch_u8, jax.random.key(5))
+        assert ibot_out["global_crops"].shape == (2, 2, 3, 16, 16)
+        assert ibot_out["local_crops"].shape == (2, 8, 3, 10, 10)
+        assert ibot_out["global_crops"].dtype == jnp.float32
         assert ibot_out["ibot_masks"].shape == (2, 2, 4, 4)
         assert ibot_out["ibot_masks"].dtype == jnp.bool_
         assert ibot_out["ibot_mask_weights"].shape == (2, 2, 4, 4)
         assert ibot_out["ibot_mask_weights"].dtype == jnp.float32
-
-        dino_eval = build_dinov2_device_stage(mode="eval", permute_image=True)
-        assert not dino_eval.is_stochastic
-        eval_out = jax.jit(dino_eval)(
-            {"image": jnp.full((2, 16, 16, 3), 255, dtype=jnp.uint8)}
-        )
-        assert eval_out["image"].shape == (2, 3, 16, 16)
 
         # Classification eval stage with 5D multi-crop + per_image normalization
         cls_eval = build_classification_device_stage(
@@ -525,38 +519,6 @@ class TestDevicePhotometricsAndPipelines:
         np.testing.assert_array_equal(
             np.asarray(eval_mc["metadata"]["hard_label"]), np.array([1, 3])
         )
-
-        # Ensure GaussianBlur9x9Op is wired cleanly in standalone DeviceStage
-        blur_stage = build_classification_device_stage(
-            mode="train",
-            augment_type="color_jitter",
-            color_jitter={
-                "brightness": 0.2,
-                "contrast": 0.2,
-                "saturation": 0.2,
-                "hue": 0.05,
-                "probability": 1.0,
-            },
-            permute_image=False,
-            normalize_image=False,
-        )
-        assert blur_stage.is_stochastic
-        cj_batch = jax.jit(blur_stage)(
-            {
-                "image": jnp.asarray(
-                    rng.integers(0, 256, size=(2, 12, 12, 3), dtype=np.uint8)
-                ),
-                "label": jnp.array([0, 1], dtype=jnp.int32),
-                "global_record_index": jnp.array([0, 1], dtype=jnp.int32),
-                "epoch": jnp.int32(0),
-                "view": jnp.int32(0),
-            },
-            jax.random.key(9),
-        )
-        assert cj_batch["image"].shape == (2, 12, 12, 3)
-        assert float(cj_batch["image"].min()) >= 0.0
-        assert float(cj_batch["image"].max()) <= 1.0
-        assert isinstance(GaussianBlur9x9Op(), GaussianBlur9x9Op)
 
     @pytest.mark.parametrize("mode", ["train", "eval"])
     def test_dinov2_device_stage_rejects_global_probs_not_matching_n_global_crops(
@@ -648,21 +610,3 @@ class TestHostCropsAndResize:
         direct = resize_rgb_uint8(rect, 16, interpolation="bicubic")
         assert direct.shape == (16, 16, 3)
         assert direct.dtype == np.uint8
-
-    def test_eval_crop_and_eval_view_transforms(self) -> None:
-        image = np.zeros((100, 120, 3), dtype=np.uint8)
-        eval_crop = EvalCropTransform(image_size=32, val_resize_size=40)
-        out = eval_crop({"image": image}, rng=None)
-        assert out["image"].shape == (32, 32, 3)
-        assert out["image"].dtype == np.uint8
-
-        multi = EvalViewTransform(
-            image_size=32,
-            mode="multi_crop",
-            resize_size=40,
-            num_crops=5,
-            include_flip=True,
-        )
-        out_multi = multi({"image": image}, rng=None)
-        assert out_multi["image"].shape == (10, 32, 32, 3)
-        assert out_multi["image"].dtype == np.uint8

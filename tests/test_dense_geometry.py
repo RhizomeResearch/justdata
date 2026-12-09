@@ -224,8 +224,10 @@ def test_spatial_geometry_samples_and_replays_without_a_label_contract():
         np.testing.assert_array_equal(view["geometry"][key], record[key])
 
 
-@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int32, np.int64])
-@pytest.mark.parametrize("channel", [False, True])
+@pytest.mark.parametrize(
+    ("dtype", "channel"),
+    [(np.uint8, False), (np.uint16, True), (np.int32, False), (np.int64, True)],
+)
 def test_evaluation_preserves_small_structures_and_separates_ignore_from_padding(
     dtype, channel
 ):
@@ -677,16 +679,18 @@ def test_equal_seed_values_select_the_same_view_for_int32_and_int64():
                 np.testing.assert_array_equal(records[0][key], record[key])
 
 
-@pytest.mark.parametrize("mask_dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize(
-    "seeds",
+    ("seeds", "mask_dtype"),
     [
-        None,
-        np.array([[1, 2], [3, 4], [5, 6]]),
-        [7, -3, np.int32(2**31 - 1)],
-        [[-1, 5], np.array([3, -(2**63)]), np.array([2**31 - 1, -5], np.int32)],
+        (None, np.uint8),
+        (np.array([[1, 2], [3, 4], [5, 6]]), np.uint16),
+        ([7, -3, np.int32(2**31 - 1)], np.uint8),
+        (
+            [[-1, 5], np.array([3, -(2**63)]), np.array([2**31 - 1, -5], np.int32)],
+            np.uint16,
+        ),
     ],
-    ids=["eval", "pairs", "ints", "negative-pairs"],
+    ids=["eval-uint8", "pairs-uint16", "ints-uint8", "negative-pairs-uint16"],
 )
 def test_file_views_match_eager_replay_in_input_order(tmp_path, seeds, mask_dtype):
     rng = np.random.default_rng(11)

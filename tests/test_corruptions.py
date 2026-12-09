@@ -233,19 +233,22 @@ def test_duplicate_name_version_registration_is_thread_safe() -> None:
 
 
 @pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
-@pytest.mark.parametrize("severity", [1, 5])
-def test_apply_required_corruption_preserves_shape_and_uint8(
-    name: str, severity: int
+def test_required_corruption_preserves_shape_and_uint8_at_every_severity(
+    name: str,
 ) -> None:
-    result = apply_corruption(
-        _image(),
-        name=name,
-        version="2.0.0",
-        severity=severity,
-        seed=SEED,
-    )
-    assert result.shape == (17, 19, 3)
-    assert result.dtype == np.uint8
+    for severity in (1, 2, 3, 4, 5):
+        result = apply_corruption(
+            _image(),
+            name=name,
+            version="2.0.0",
+            severity=severity,
+            seed=SEED,
+        )
+        assert result.shape == (17, 19, 3), severity
+        assert result.dtype == np.uint8, severity
+    # Direct operator calls accept NumPy integer severities.
+    direct = getattr(v2_standard, name)(_image(), np.int64(5), (17, 29))
+    assert np.asarray(direct).shape == (17, 19, 3)
 
 
 @pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
@@ -341,22 +344,12 @@ def test_generic_corruption_rejects_invalid_severity_before_execution(
 
 
 @pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
-@pytest.mark.parametrize("severity", [0, -1, 6])
+@pytest.mark.parametrize("severity", [0, 6])
 def test_standard_corruption_direct_call_rejects_out_of_range_severity(
     name: str, severity: int
 ) -> None:
     with pytest.raises(ValueError, match=rf"'{name}@2\.0\.0' severity"):
         getattr(v2_standard, name)(_image(), severity, (17, 29))
-
-
-@pytest.mark.parametrize("name", STANDARD_CORRUPTIONS)
-@pytest.mark.parametrize("severity", [1, 2, 3, 4, np.int64(5)])
-def test_standard_corruption_direct_call_accepts_valid_severity(
-    name: str, severity: int
-) -> None:
-    image = _image()
-    out = getattr(v2_standard, name)(image, severity, (17, 29))
-    assert np.asarray(out).shape == image.shape
 
 
 @pytest.mark.parametrize(

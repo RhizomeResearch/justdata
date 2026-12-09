@@ -41,15 +41,6 @@ from xylax.vision.host.decode import (
     decode_rgb_payload,
     validate_image_bytes,
 )
-from xylax.vision.host.filters import (
-    correlate_hwc,
-    depthwise_hwc,
-    gaussian_blur_hwc,
-    gaussian_filter2d,
-    reflect_indices,
-    reflect_pad_hwc,
-    splat_points,
-)
 
 
 def _patterned_rgb(height: int = 64, width: int = 64) -> np.ndarray:
@@ -521,7 +512,9 @@ class TestHostCropsEvalViewsAndDINOv2:
         arr = _patterned_rgb(64, 80)
         eval_crop = EvalCropTransform(image_size=32, val_resize_size="auto")
         assert not eval_crop.is_stochastic
-        assert eval_crop({"image": arr}, None)["image"].shape == (32, 32, 3)
+        eval_crop_out = eval_crop({"image": arr}, None)["image"]
+        assert eval_crop_out.shape == (32, 32, 3)
+        assert eval_crop_out.dtype == np.uint8
 
         # Single-view center_crop emits [H, W, 3]
         single = EvalViewTransform(
@@ -545,6 +538,7 @@ class TestHostCropsEvalViewsAndDINOv2:
         )
         out_ten = ten_crop({"image": arr}, None)
         assert out_ten["image"].shape == (10, 32, 32, 3)
+        assert out_ten["image"].dtype == np.uint8
         assert out_ten["view_metadata"]["crop_box"].shape == (10, 4)
         assert out_ten["view_metadata"]["flip"].tolist() == [False] * 5 + [True] * 5
         assert len(ten_crop.view_descriptors) == 10
@@ -637,63 +631,6 @@ class TestHostCropsEvalViewsAndDINOv2:
         assert out_a["local_crops"].dtype == np.uint8
         np.testing.assert_array_equal(out_a["global_crops"], out_b["global_crops"])
         np.testing.assert_array_equal(out_a["local_crops"], out_b["local_crops"])
-
-
-class TestHostFilters:
-    def test_reflect_pad_gaussian_blur_correlate_and_splat_match_v1(self) -> None:
-        assert reflect_indices(1, 3).tolist() == [0] * 7
-        assert reflect_indices(4, 2).tolist() == [2, 1, 0, 1, 2, 3, 2, 1]
-
-        img = _patterned_rgb(16, 18).astype(np.float32) / 255.0
-        padded = reflect_pad_hwc(img, 2, 3)
-        assert padded.shape == (20, 24, 3)
-
-        blurred = gaussian_blur_hwc(img, 1.2, 0.8)
-        assert blurred.shape == img.shape and blurred.dtype == np.float32
-        np.testing.assert_allclose(gaussian_blur_hwc(img, 0.0, 0.0), img)
-
-        k = np.array([[0, 1, 0], [1, 4, 1], [0, 1, 0]], dtype=np.float32) / 8.0
-        corr = correlate_hwc(img, k)
-        dw = depthwise_hwc(reflect_pad_hwc(img, 1, 1), k)
-        np.testing.assert_allclose(corr, dw, atol=1e-5)
-
-        splat = splat_points(
-            np.array([[1.5, 2.5], [-10.0, 0.0]], dtype=np.float32),
-            np.array([4.0, 100.0], dtype=np.float32),
-            (5, 6),
-        )
-        assert splat.shape == (5, 6)
-        np.testing.assert_allclose(splat[1:3, 2:4], np.ones((2, 2), dtype=np.float32))
-        np.testing.assert_allclose(splat.sum(), 4.0)
-
-    @pytest.mark.parametrize("shape", [(9, 10), (9, 10, 3), (2, 9, 10, 3)])
-    @pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
-    @pytest.mark.parametrize("padding", ["REFLECT", "SYMMETRIC", "CONSTANT"])
-    def test_gaussian_filter2d_preserves_shape_dtype_and_impulse(
-        self,
-        shape: tuple[int, ...],
-        dtype: type[np.generic],
-        padding: str,
-    ) -> None:
-        arr = np.full(shape, 32, dtype=dtype)
-        out = gaussian_filter2d(arr, 4, 0.8, padding, constant_values=32)  # type: ignore[arg-type]
-        assert out.shape == shape
-        assert out.dtype == dtype
-        np.testing.assert_allclose(out, arr, atol=1 if dtype == np.uint8 else 1e-5)
-
-        impulse = np.zeros((9, 9), dtype=np.float32)
-        impulse[4, 4] = 1.0
-        imp_out = gaussian_filter2d(impulse, 3, 1.0, "CONSTANT")
-        np.testing.assert_allclose(imp_out.sum(), 1.0, atol=1e-6)
-        np.testing.assert_array_equal(imp_out, imp_out.T)
-        np.testing.assert_array_equal(imp_out, imp_out[::-1, ::-1])
-        assert np.count_nonzero(imp_out) == 9
-
-        assert np.isnan(
-            gaussian_filter2d(np.ones((5, 5), dtype=np.float32), sigma=0.0)
-        ).all()
-        with pytest.raises(ValueError, match="sigma_h must be >= 0"):
-            gaussian_filter2d(np.ones((5, 5), dtype=np.float32), sigma=-1.0)
 
 
 @dataclass(frozen=True)

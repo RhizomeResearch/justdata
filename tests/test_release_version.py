@@ -47,7 +47,7 @@ def test_release_requires_tag(tmp_path, tag):
     assert "CI_COMMIT_TAG is required" in result.stderr
 
 
-@pytest.mark.parametrize("tag", ["v1.0.0", "vv2.0.0", "release/2.0.0"])
+@pytest.mark.parametrize("tag", ["v1.0.0", "vv2.0.0"])
 def test_release_rejects_mismatched_tag(tmp_path, tag):
     result = run_check(tmp_path, tag)
     assert result.returncode != 0

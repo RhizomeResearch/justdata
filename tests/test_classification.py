@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loader_harness import jitted_ready_batches
 import xylax.vision  # noqa: F401
 
 
@@ -79,8 +80,7 @@ def test_v2_classification_spec_train_and_eval_end_to_end():
     assert train_bundle.device_schema["label"].shape == (4, 5)
     assert train_bundle.device_schema["label"].dtype == "float32"
 
-    with train_bundle.iter_ready() as it:
-        train_batches = list(it)
+    train_batches = jitted_ready_batches(train_bundle)
     assert len(train_batches) == 1
     assert train_batches[0]["image"].shape == (4, 3, 32, 32)
     assert train_batches[0]["label"].shape == (4, 5)
@@ -360,32 +360,43 @@ def test_v2_dinov2_spec_train_eval_and_zero_local_crops():
         n_global_crops=2,
         n_local_crops=4,
     )
-    for src in (labeled_source, unlabeled_source):
-        bundle = xylax.load(
-            src,
-            spec,
-            loader_options=LoaderOptions(
-                global_batch_size=4,
-                mode="train",
-                seed=7,
-                num_workers=0,
-                drop_remainder=False,
-            ),
-            topology=TopologySpec(),
-        )
-        with bundle.iter_ready() as it:
-            batches = list(it)
-        assert len(batches) == 2
-        assert batches[0]["global_crops"].shape == (4, 2, 3, 56, 56)
-        assert batches[0]["local_crops"].shape == (4, 4, 3, 28, 28)
-        assert batches[0]["ibot_masks"].shape == (4, 2, 4, 4)
-        assert batches[0]["ibot_mask_weights"].shape == (4, 2, 4, 4)
-        assert "image" not in batches[0]
-        assert "label" not in batches[0]
-        np.testing.assert_array_equal(
-            np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
-        )
-        assert not np.asarray(batches[1]["ibot_masks"][1:]).any()
+    train_options = LoaderOptions(
+        global_batch_size=4,
+        mode="train",
+        seed=7,
+        num_workers=0,
+        drop_remainder=False,
+    )
+    # A labeled source runs through the device stage: its label never reaches the batch.
+    bundle = xylax.load(
+        labeled_source, spec, loader_options=train_options, topology=TopologySpec()
+    )
+    batches = jitted_ready_batches(bundle)
+    assert len(batches) == 2
+    assert batches[0]["global_crops"].shape == (4, 2, 3, 56, 56)
+    assert batches[0]["local_crops"].shape == (4, 4, 3, 28, 28)
+    assert batches[0]["ibot_masks"].shape == (4, 2, 4, 4)
+    assert batches[0]["ibot_mask_weights"].shape == (4, 2, 4, 4)
+    assert "image" not in batches[0]
+    assert "label" not in batches[0]
+    np.testing.assert_array_equal(
+        np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
+    )
+    assert not np.asarray(batches[1]["ibot_masks"][1:]).any()
+
+    # Label-free records yield the same host crops (the device stage is label-agnostic).
+    unlabeled_bundle = xylax.load(
+        unlabeled_source, spec, loader_options=train_options, topology=TopologySpec()
+    )
+    with unlabeled_bundle.iter_host() as it:
+        host_batches = list(it)
+    assert len(host_batches) == 2
+    assert host_batches[0]["global_crops"].shape == (4, 2, 56, 56, 3)
+    assert host_batches[0]["local_crops"].shape == (4, 4, 28, 28, 3)
+    assert "label" not in host_batches[0]
+    np.testing.assert_array_equal(
+        host_batches[1]["padding_mask"], [True, False, False, False]
+    )
 
     # n_local_crops=0 omits local_crops cleanly; ibot_masking=None omits iBOT masks.
     no_local = spec.replace(n_local_crops=0, ibot_masking=None)
@@ -589,8 +600,7 @@ def test_v2_event_frames_train_and_partial_eval_end_to_end():
     assert train_bundle.host_schema["label"].dtype == "float32"
     assert train_bundle.device_schema["label"].shape == (4, None, 3)
     assert train_bundle.device_schema["label"].dtype == "float32"
-    with train_bundle.iter_ready() as it:
-        train_batches = list(it)
+    train_batches = jitted_ready_batches(train_bundle)
     assert len(train_batches) == 1
     assert train_batches[0]["image"].shape == (4, 3, 32, 32)
     assert train_batches[0]["label"].shape == (4, 5, 3)
@@ -643,35 +653,30 @@ def test_v2_multi_label_dynamic_num_classes_partial_eval_and_all_padding_batch()
         label_mode="multi_label",
         num_classes=None,
     )
-    for num_workers in (0, 2):
-        bundle = xylax.load(
-            source,
-            spec,
-            loader_options=LoaderOptions(
-                global_batch_size=4,
-                mode="eval",
-                num_workers=num_workers,
-                per_worker_buffer_size=1,
-            ),
-            topology=TopologySpec(),
-        )
-        assert bundle.host_schema["label"].shape == (4, None)
-        assert bundle.device_schema["label"].shape == (4, None)
-        with bundle.iter_ready() as it:
-            batches = list(it)
-        assert len(batches) == 2
-        assert batches[0]["label"].shape == (4, 3)
-        assert batches[1]["label"].shape == (4, 3)
-        np.testing.assert_array_equal(
-            np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
-        )
-        np.testing.assert_array_equal(
-            np.asarray(batches[1]["label"][0]), source[4]["label"]
-        )
-        np.testing.assert_array_equal(
-            np.asarray(batches[1]["label"][1:]),
-            np.zeros((3, 3), dtype=np.float32),
-        )
+    # Worker-side padding of dynamic labels is pinned by the event-frames test.
+    bundle = xylax.load(
+        source,
+        spec,
+        loader_options=LoaderOptions(global_batch_size=4, mode="eval", num_workers=0),
+        topology=TopologySpec(),
+    )
+    assert bundle.host_schema["label"].shape == (4, None)
+    assert bundle.device_schema["label"].shape == (4, None)
+    with bundle.iter_ready() as it:
+        batches = list(it)
+    assert len(batches) == 2
+    assert batches[0]["label"].shape == (4, 3)
+    assert batches[1]["label"].shape == (4, 3)
+    np.testing.assert_array_equal(
+        np.asarray(batches[1]["padding_mask"]), [True, False, False, False]
+    )
+    np.testing.assert_array_equal(
+        np.asarray(batches[1]["label"][0]), source[4]["label"]
+    )
+    np.testing.assert_array_equal(
+        np.asarray(batches[1]["label"][1:]),
+        np.zeros((3, 3), dtype=np.float32),
+    )
 
     # All-padding batches stack cleanly without crashing.
     all_pad = _batch_samples_with_sentinel_reconciliation(

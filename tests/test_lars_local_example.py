@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import runpy
 import stat
-import subprocess
 import sys
 from zipfile import ZipFile, ZipInfo
 
@@ -21,7 +20,8 @@ from xylax.core.metadata import MetadataSidecar
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "vision"
 INVENTORY_EXAMPLE = EXAMPLES / "lars_local_inventory.py"
-build_inventory = runpy.run_path(str(INVENTORY_EXAMPLE))["build_inventory"]
+_INVENTORY_EXAMPLE = runpy.run_path(str(INVENTORY_EXAMPLE))
+build_inventory = _INVENTORY_EXAMPLE["build_inventory"]
 
 
 def _plot_module():
@@ -38,10 +38,12 @@ def _encode_png(array: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def _run_example(images, annotations, output, *arguments):
-    result = subprocess.run(
+def _run_example(monkeypatch, capsys, images, annotations, output, *arguments):
+    """Run the example's command-line entry point and parse the JSON it prints."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
         [
-            sys.executable,
             str(INVENTORY_EXAMPLE),
             "--images-archive",
             str(images),
@@ -53,11 +55,10 @@ def _run_example(images, annotations, output, *arguments):
             "--output-dir",
             str(output),
         ],
-        capture_output=True,
-        text=True,
-        check=True,
     )
-    return json.loads(result.stdout)
+    capsys.readouterr()
+    _INVENTORY_EXAMPLE["main"]()
+    return json.loads(capsys.readouterr().out)
 
 
 def _archives(
@@ -373,10 +374,12 @@ def test_example_rejects_test_targets_and_existing_output(tmp_path):
         build_inventory(images, annotations, "val", output)
 
 
-def test_example_command_loads_a_realistic_validation_view(tmp_path):
+def test_example_command_loads_a_realistic_validation_view(
+    tmp_path, monkeypatch, capsys
+):
     images, annotations = _archives(tmp_path)
     output = tmp_path / "command-output"
-    printed = _run_example(images, annotations, output)
+    printed = _run_example(monkeypatch, capsys, images, annotations, output)
     assert printed["retained"] == 1
     assert printed["first_batch_ids"] == ["lars/v1.0.0/val/val_0001"]
     assert printed["target_shape"][1] == 3
@@ -385,10 +388,14 @@ def test_example_command_loads_a_realistic_validation_view(tmp_path):
     assert (output / "executed_config.json").is_file()
 
 
-def test_example_panoptic_command_preserves_instances_and_crowd(tmp_path):
+def test_example_panoptic_command_preserves_instances_and_crowd(
+    tmp_path, monkeypatch, capsys
+):
     images, annotations = _archives(tmp_path)
     output = tmp_path / "panoptic-output"
-    printed = _run_example(images, annotations, output, "--labels", "panoptic")
+    printed = _run_example(
+        monkeypatch, capsys, images, annotations, output, "--labels", "panoptic"
+    )
     assert printed["labels"] == "panoptic"
     assert printed["present_targets"] == [4]
     assert printed["category_ids"] == [1, 3, 5, 11]

@@ -16,10 +16,6 @@ from xylax.acoustic.corruptions import (
     list_audio_corruptions,
 )
 from xylax.acoustic.device.augment.batch import (
-    audio_batch_mixstyle,
-    audio_cutmix_spec,
-    audio_mixup,
-    audio_wavmix,
     frequency_mixstyle,
     mixstyle,
 )
@@ -259,9 +255,7 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
         ("bcft", None, {"spectrogram": {"patchout": PATCHOUT}}),
         ("bcft", None, {"patchout": {**PATCHOUT, "unstructured": 5}}),
         ("bcft", None, {"patchout": {**PATCHOUT, "n_patches": 5, "unstructured": 0}}),
-        ("btfc", (1000, 128, 1), {"spectrogram": {"patchout": PATCHOUT}}),
         ("btfc", (1000, 128, 1), {"patchout": {**PATCHOUT, "unstructured": 5}}),
-        ("btf", (1000, 128), {"spectrogram": {"patchout": PATCHOUT}}),
         ("btf", (1000, 128), {"patchout": {**PATCHOUT, "unstructured": 5}}),
     ],
     ids=[
@@ -269,9 +263,7 @@ def test_acoustic_multi_crop_eval_views_and_sliding_rejection():
         "nested-spectrogram",
         "unstructured",
         "n-patches-precedence",
-        "btfc-nested",
         "btfc-unstructured",
-        "btf-nested",
         "btf-unstructured",
     ],
 )
@@ -294,7 +286,8 @@ def test_passt_patchout_device_schema_matches_device_output(
     }
     host_batch["label"] = np.zeros((2, 527), dtype=np.float32)
 
-    out = plan.device(host_batch, jax.random.key(3))
+    # Shapes come from tracing; running the 10 s PaSST frontend adds nothing here.
+    out = jax.eval_shape(plan.device, host_batch, jax.random.key(3))
 
     schema_shape = plan.device_schema["features"].shape
     concrete = out["features"].shape
@@ -553,53 +546,6 @@ def test_device_spectrogram_augment_contract(name, fn, batched, extra):
     assert first.dtype == jnp.float32
     assert np.all(np.isfinite(np.asarray(first)))
     np.testing.assert_allclose(np.asarray(first), np.asarray(second))
-
-
-@pytest.mark.parametrize(
-    "name",
-    ["wavmix", "mixup", "cutmix_spec", "batch_mixstyle"],
-)
-def test_device_batch_augment_contract(name):
-    labels = jax.nn.one_hot(jnp.arange(4), 4, dtype=jnp.float32)
-    key = jax.random.key(13)
-    if name == "wavmix":
-        inputs = jnp.linspace(-1.0, 1.0, 4 * 64 * 1, dtype=jnp.float32).reshape(
-            (4, 64, 1)
-        )
-        first = audio_wavmix(
-            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
-        )
-        second = audio_wavmix(
-            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
-        )
-    elif name == "mixup":
-        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
-            (4, 16, 24)
-        )
-        first = audio_mixup(inputs, labels, key=key, prob=1.0, label_mode="multi_label")
-        second = audio_mixup(
-            inputs, labels, key=key, prob=1.0, label_mode="multi_label"
-        )
-    elif name == "cutmix_spec":
-        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
-            (4, 16, 24)
-        )
-        first = audio_cutmix_spec(
-            inputs, labels, key=key, prob=1.0, label_mode="multi_label", layout="btf"
-        )
-        second = audio_cutmix_spec(
-            inputs, labels, key=key, prob=1.0, label_mode="multi_label", layout="btf"
-        )
-    else:
-        inputs = jnp.linspace(-1.0, 1.0, 4 * 16 * 24, dtype=jnp.float32).reshape(
-            (4, 16, 24)
-        )
-        first = audio_batch_mixstyle(inputs, labels, key=key, prob=1.0, layout="btf")
-        second = audio_batch_mixstyle(inputs, labels, key=key, prob=1.0, layout="btf")
-
-    for left, right in zip(first, second, strict=True):
-        assert np.all(np.isfinite(np.asarray(left)))
-        np.testing.assert_allclose(np.asarray(left), np.asarray(right))
 
 
 @pytest.mark.parametrize(

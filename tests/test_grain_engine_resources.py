@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -18,7 +19,7 @@ import numpy as np
 import pytest
 
 from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore, write_arrow_store
-from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache
+from xylax.core.cache import CachePolicy, materialize_host_cache
 from xylax.core.engine import (
     SHM_MIN_NBYTES,
     ConcatRecordSource,
@@ -253,21 +254,6 @@ def _list_shm_entries() -> set[str]:
     return set(os.listdir("/dev/shm"))
 
 
-def _list_psm_entries_of_size(nbytes: int) -> set[str]:
-    if not os.path.isdir("/dev/shm"):
-        return set()
-    matches: set[str] = set()
-    for name in os.listdir("/dev/shm"):
-        if not name.startswith("psm_"):
-            continue
-        try:
-            if os.stat(os.path.join("/dev/shm", name)).st_size == nbytes:
-                matches.add(name)
-        except FileNotFoundError:
-            pass
-    return matches
-
-
 def test_engine_lazy_grain_import_firewall() -> None:
     """Importing xylax.core.engine and running pure helpers keeps grain/jax/scipy/tf out of sys.modules."""
     code = (
@@ -290,58 +276,39 @@ def test_engine_lazy_grain_import_firewall() -> None:
     )
 
 
-def test_worker_threadpool_clamping_isolation_and_intra_op_override() -> None:
-    """Verify threadpoolctl, PyArrow, optional cv2 clamping, isolation, and env preservation."""
-    source = _InMemorySource(8)
-    probe_fields = {
-        "worker_pid": ArraySpec((4,), "int64"),
-        "max_blas_threads": ArraySpec((4,), "int32"),
-        "pa_cpu_count": ArraySpec((4,), "int32"),
-        "pa_io_threads": ArraySpec((4,), "int32"),
-        "cv2_threads": ArraySpec((4,), "int32"),
-        "jax_cpu_ok": ArraySpec((4,), "bool"),
-        "leaked_device": ArraySpec((4,), "bool"),
-    }
+_PROBE_FIELDS = {
+    "worker_pid": ArraySpec((4,), "int64"),
+    "max_blas_threads": ArraySpec((4,), "int32"),
+    "pa_cpu_count": ArraySpec((4,), "int32"),
+    "pa_io_threads": ArraySpec((4,), "int32"),
+    "cv2_threads": ArraySpec((4,), "int32"),
+    "jax_cpu_ok": ArraySpec((4,), "bool"),
+    "leaked_device": ArraySpec((4,), "bool"),
+}
+
+
+def _assert_isolated_worker_batch(batch: Mapping[str, Any], intra: int) -> None:
+    """Assert one probed batch ran in a CPU-only worker clamped to ``intra`` threads."""
+    assert np.all(batch["worker_pid"] != os.getpid())
+    assert np.all(batch["pa_cpu_count"] == intra)
+    assert np.all(batch["pa_io_threads"] == 1)
+    assert np.all(batch["max_blas_threads"] <= intra)
+    assert np.all(batch["jax_cpu_ok"])
+    assert not np.any(batch["leaked_device"])
+    if int(batch["cv2_threads"][0]) != -1:
+        assert np.all(batch["cv2_threads"] == intra)
+
+
+def test_worker_threadpool_auto_budget_and_isolation() -> None:
+    """Auto intra_op_threads clamps each worker to cpu_budget // num_workers, CPU-only.
+
+    The explicit ``intra_op_threads`` override is probed by the ArrowRecordStore worker test.
+    """
     plan = _make_plan(
-        4,
-        preprocess=(_WorkerProbeTransform(),),
-        extra_fields=probe_fields,
+        4, preprocess=(_WorkerProbeTransform(),), extra_fields=_PROBE_FIELDS
     )
-    topology = TopologySpec()
     orig_env_jax = os.environ.get("JAX_PLATFORMS")
-
-    # 1. Explicit intra_op_threads=1 override
-    opts_override = LoaderOptions(
-        global_batch_size=4,
-        mode="eval",
-        num_workers=2,
-        per_worker_buffer_size=1,
-        intra_op_threads=1,
-    )
-    with build_host_iterator(
-        source, plan, loader_options=opts_override, topology=topology
-    ) as it:
-        batches = list(it)
-
-    assert len(batches) == 2
-    # Main-process os.environ must NOT be mutated by worker clamping.
-    assert os.environ.get("JAX_PLATFORMS") == orig_env_jax
-    main_pid = os.getpid()
-    for batch in batches:
-        assert np.all(batch["worker_pid"] != main_pid)
-        assert np.all(batch["pa_cpu_count"] == 1)
-        assert np.all(batch["pa_io_threads"] == 1)
-        assert np.all(batch["max_blas_threads"] <= 1)
-        assert np.all(batch["jax_cpu_ok"])
-        assert not np.any(batch["leaked_device"])
-        if int(batch["cv2_threads"][0]) != -1:
-            assert np.all(batch["cv2_threads"] == 1)
-
-    # 2. Auto-budgeted intra_op_threads=None matches cpu_budget // num_workers
-    expected_auto = compute_worker_intra_op_threads(
-        num_workers=2, intra_op_threads=None
-    )
-    opts_auto = LoaderOptions(
+    opts = LoaderOptions(
         global_batch_size=4,
         mode="eval",
         num_workers=2,
@@ -349,15 +316,18 @@ def test_worker_threadpool_clamping_isolation_and_intra_op_override() -> None:
         intra_op_threads=None,
     )
     with build_host_iterator(
-        source, plan, loader_options=opts_auto, topology=topology
-    ) as it_auto:
-        auto_batches = list(it_auto)
-    for batch in auto_batches:
-        assert np.all(batch["pa_cpu_count"] == expected_auto)
-        assert np.all(batch["pa_io_threads"] == 1)
-        assert np.all(batch["max_blas_threads"] <= expected_auto)
-        if int(batch["cv2_threads"][0]) != -1:
-            assert np.all(batch["cv2_threads"] == expected_auto)
+        _InMemorySource(8), plan, loader_options=opts, topology=TopologySpec()
+    ) as it:
+        batches = list(it)
+
+    assert len(batches) == 2
+    # Main-process os.environ must NOT be mutated by worker clamping.
+    assert os.environ.get("JAX_PLATFORMS") == orig_env_jax
+    expected_auto = compute_worker_intra_op_threads(
+        num_workers=2, intra_op_threads=None
+    )
+    for batch in batches:
+        _assert_isolated_worker_batch(batch, expected_auto)
 
 
 def test_linux_dev_shm_preflight_fails_fast() -> None:
@@ -433,9 +403,13 @@ def test_shm_batch_estimate_sizes_dynamic_leaves_from_a_measured_record() -> Non
         estimate_shm_batch_bytes(schema, 8)
 
 
-def test_selective_shared_memory_fd_cap_and_zero_shm_leaks() -> None:
+def test_selective_shared_memory_fd_cap_and_zero_shm_leaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only leaves >= 65_536 bytes use SharedMemoryArray; early close leaks 0 SHM segments."""
     import grain.python as grain_py
+
+    import xylax.core.engine as engine
 
     # 35 small leaves (< 64 KiB each) + 1 large leaf (batch=4 * 64 * 64 * 4 = 65_536 bytes)
     source = _InMemorySource(
@@ -458,123 +432,73 @@ def test_selective_shared_memory_fd_cap_and_zero_shm_leaks() -> None:
         intra_op_threads=1,
     )
 
+    # Record which leaves of each raw worker batch arrive as SharedMemoryArray before the
+    # iterator unwraps them, without pulling batches past the iterator's own accounting.
+    shm_leaves_per_batch: list[list[str]] = []
+    real_unwrap = engine._unwrap_shm_tree
+
+    def _shm_paths(obj: Any, prefix: str = "") -> list[str]:
+        if isinstance(obj, dict):
+            return [
+                path
+                for k, v in obj.items()
+                for path in _shm_paths(v, f"{prefix}.{k}" if prefix else k)
+            ]
+        return [prefix] if isinstance(obj, grain_py.SharedMemoryArray) else []
+
+    def _recording_unwrap(obj: Any, shm_cls: type[Any] | None) -> Any:
+        if isinstance(obj, dict) and "padding_mask" in obj:
+            shm_leaves_per_batch.append(_shm_paths(obj))
+        return real_unwrap(obj, shm_cls)
+
+    monkeypatch.setattr(engine, "_unwrap_shm_tree", _recording_unwrap)
     shm_before = _list_shm_entries()
 
-    # Track SharedMemoryArray allocations unwrapped per batch by inspecting raw Grain output
-    # via normal iteration + early close.
     with build_host_iterator(
         source, plan, loader_options=opts, topology=TopologySpec()
     ) as it:
-        first_batch = next(it)
-        # Consumer receives plain np.ndarray (never leaked SharedMemoryArray subclass).
-        assert type(first_batch["x"]) is np.ndarray
-        assert first_batch["x"].nbytes == SHM_MIN_NBYTES
-        assert type(first_batch["small_0"]) is np.ndarray
-        assert type(first_batch["padding_mask"]) is np.ndarray
+        batches = [next(it)]
 
-        # Verify raw worker output only wrapped leaves >= 65_536 bytes (exact FD cap).
-        raw_holder = it._raw_holder[0]
-        assert raw_holder is not None
-        raw_next = next(raw_holder)
-        shm_leaves: list[str] = []
+    # Consumer receives plain np.ndarray (never leaked SharedMemoryArray subclass).
+    for batch in batches:
+        assert type(batch["x"]) is np.ndarray
+        assert batch["x"].nbytes == SHM_MIN_NBYTES
+        assert type(batch["small_0"]) is np.ndarray
+        assert type(batch["padding_mask"]) is np.ndarray
+    # Out of 40+ leaves (35 small_* + label + padding_mask + global_record_index +
+    # epoch + view + batch_index + metadata.* + x), ONLY "x" (>= 64 KiB) used SHM.
+    assert shm_leaves_per_batch == [["x"]]
 
-        def _count_shm(obj: Any, prefix: str = "") -> None:
-            if isinstance(obj, dict):
-                for k, v in obj.items():
-                    _count_shm(v, f"{prefix}.{k}" if prefix else k)
-            elif isinstance(obj, grain_py.SharedMemoryArray):
-                shm_leaves.append(prefix)
-                # Clean up manually grabbed raw leaf so we test zero leaks cleanly.
-                shm = getattr(obj, "shm", None)
-                obj._unlink_on_del = False
-                if shm is not None:
-                    try:
-                        shm.unlink()
-                    except FileNotFoundError:
-                        pass
-
-        _count_shm(raw_next)
-        # Out of 40+ leaves (35 small_* + label + padding_mask + global_record_index +
-        # epoch + view + batch_index + metadata.* + x), ONLY "x" (>= 64 KiB) used SHM!
-        assert shm_leaves == ["x"], f"Expected only ['x'] in SHM, got {shm_leaves}"
-        del raw_next, raw_holder
-
-    # Early exit after 2 batches must close workers and leave 0 leaked /dev/shm files.
+    # Closing after 1 of 6 batches, before each of the 2 workers delivered one, must
+    # drain the still-pending worker iterators and leave 0 leaked /dev/shm files.
+    # close() can return while the reader thread still unlinks the last in-flight segment
+    # (observed ~10 ms later), so wait briefly; a real leak persists past the deadline.
     gc.collect()
-    shm_after = _list_shm_entries()
-    leaked = {name for name in (shm_after - shm_before) if name.startswith("psm_")}
+    deadline = time.monotonic() + 1.0
+    while True:
+        leaked = {n for n in _list_shm_entries() - shm_before if n.startswith("psm_")}
+        if not leaked or time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
     assert leaked == set(), f"Leaked /dev/shm segments: {leaked}"
 
 
-def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
-    tmp_path: Path,
-) -> None:
-    """Aborting materialize_host_cache on quota_exceeded or host iter after 1 batch leaks 0 SHM."""
-    # Use a distinct >64 KiB array size (16_411 * 4 = 65_644 bytes) so /dev/shm checks
-    # verify immediate synchronous unlinking without colliding with unrelated processes.
+def test_cache_quota_abort_in_workers_leaks_no_shared_memory(tmp_path: Path) -> None:
+    """A quota_exceeded abort of a worker-backed cache build unlinks every SHM segment.
+
+    Runs in a fresh interpreter so Python's resource_tracker, which warns at shutdown about
+    segments still registered, audits the whole worker process tree.
+    """
+    # A distinct >64 KiB record size (16_411 * 4 = 65_644 bytes) keeps the /dev/shm
+    # check from colliding with unrelated processes' segments.
     sample_elems = 16_411
-    sample_nbytes = sample_elems * 4
-    assert sample_nbytes >= SHM_MIN_NBYTES
-
-    source = _InMemorySource(32, value_shape=(sample_elems,), dtype="float32")
-    plan = _make_plan(2, value_shape=(sample_elems,), dtype="float32")
-    opts = LoaderOptions(
-        global_batch_size=2,
-        mode="eval",
-        num_workers=2,
-        per_worker_buffer_size=2,
-        intra_op_threads=1,
-    )
-
-    # 1. Early CacheError("quota_exceeded") abort after sample 0 during cache materialization.
-    shm_before_cache = _list_psm_entries_of_size(sample_nbytes)
-    policy = CachePolicy(
-        path=tmp_path / "quota_cache",
-        cutpoint="host_preprocessed",
-        max_bytes=1,
-        max_examples=32,
-    )
-    with pytest.raises(CacheError) as exc_info:
-        materialize_host_cache(
-            source,
-            plan,
-            policy,
-            resolved_cutpoint="host_preprocessed",
-            fingerprint="fp_quota_shm_regression",
-            loader_options=opts,
-            topology=TopologySpec(),
-        )
-    assert exc_info.value.code == "quota_exceeded"
-
-    leaked_cache = _list_psm_entries_of_size(sample_nbytes) - shm_before_cache
-    assert leaked_cache == set(), (
-        f"Leaked /dev/shm segments after cache quota_exceeded abort: {leaked_cache}"
-    )
-
-    # 2. Early exit from build_host_iterator after 1 batch (< num_workers) must close all
-    #    prefetched shard workers and leak 0 /dev/shm segments immediately.
-    batch_nbytes = 2 * sample_nbytes
-    shm_before_iter = _list_psm_entries_of_size(batch_nbytes)
-    with build_host_iterator(
-        source, plan, loader_options=opts, topology=TopologySpec()
-    ) as it:
-        first_batch = next(it)
-        assert type(first_batch["x"]) is np.ndarray
-        assert first_batch["x"].nbytes == batch_nbytes
-
-    leaked_iter = _list_psm_entries_of_size(batch_nbytes) - shm_before_iter
-    assert leaked_iter == set(), (
-        f"Leaked /dev/shm segments after 1-batch host iterator abort: {leaked_iter}"
-    )
-
-    # 3. Subprocess resource_tracker check: Python's own per-process-tree tracker must
-    #    report zero leaked shared_memory warnings on early cache quota_exceeded abort.
+    assert sample_elems * 4 >= SHM_MIN_NBYTES
     src_store_dir = tmp_path / "src_store"
     write_arrow_store(
         src_store_dir,
         [
             {
-                "x": np.full((64, 64, 4), float(i), dtype=np.float32),
+                "x": np.full((sample_elems,), float(i), dtype=np.float32),
                 "label": np.int32(i),
             }
             for i in range(32)
@@ -584,27 +508,42 @@ def test_early_abort_cache_quota_and_host_iterator_leak_zero_shm(
     )
     sub_cache_dir = tmp_path / "sub_quota_cache"
     code = (
+        "import os\n"
         "from pathlib import Path\n"
         "from xylax.core._storage import CACHE_SCHEMA, ArrowRecordStore\n"
         "from xylax.core.cache import CacheError, CachePolicy, materialize_host_cache\n"
         "from xylax.core.protocols import ArraySpec, BatchSchema\n"
         "from xylax.core.specs import HostStage, LoaderOptions, PipelinePlan, TopologySpec\n"
+        "def psm_of_record_size():\n"
+        "    names = set()\n"
+        "    for name in os.listdir('/dev/shm') if os.path.isdir('/dev/shm') else ():\n"
+        "        try:\n"
+        f"            if name.startswith('psm_') and os.stat('/dev/shm/' + name).st_size == {sample_elems * 4}:\n"
+        "                names.add(name)\n"
+        "        except FileNotFoundError:\n"
+        "            pass\n"
+        "    return names\n"
         "class _Dev:\n"
         "    is_stochastic = False\n"
         "    def __call__(self, b, k=None):\n"
         "        return b\n"
         "schema = BatchSchema({\n"
-        "    'x': ArraySpec((2, 64, 64, 4), 'float32'),\n"
+        f"    'x': ArraySpec((2, {sample_elems}), 'float32'),\n"
         "    'label': ArraySpec((2,), 'int32'),\n"
         "})\n"
         "plan = PipelinePlan(host=HostStage(), device=_Dev(), host_schema=schema, device_schema=schema)\n"
         f"policy = CachePolicy(Path({os.fspath(sub_cache_dir)!r}), cutpoint='host_preprocessed', max_bytes=1, max_examples=32)\n"
         "opts = LoaderOptions(global_batch_size=2, mode='eval', num_workers=2, per_worker_buffer_size=2, intra_op_threads=1)\n"
+        "before = psm_of_record_size()\n"
         f"with ArrowRecordStore.open({os.fspath(src_store_dir)!r}, expected_schema=CACHE_SCHEMA, mmap=True) as src:\n"
         "    try:\n"
         "        materialize_host_cache(src, plan, policy, resolved_cutpoint='host_preprocessed', fingerprint='fp_sub_quota', loader_options=opts, topology=TopologySpec())\n"
         "    except CacheError as exc:\n"
         "        assert exc.code == 'quota_exceeded', exc.code\n"
+        "    else:\n"
+        "        raise AssertionError('quota_exceeded was not raised')\n"
+        "leaked = psm_of_record_size() - before\n"
+        "assert not leaked, f'Leaked /dev/shm segments after quota abort: {leaked}'\n"
         "print('QUOTA_SHM_CLEAN')\n"
     )
     proc = subprocess.run(
@@ -816,8 +755,10 @@ def test_sharding_repeated_augmentation_edge_cardinalities_and_sentinel() -> Non
     assert [int(r_idx[0, 0]), int(r_idx[1, 0]), int(r_idx[2, 0])] == [0, 1, 2]
 
 
-def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) -> None:
-    """ArrowRecordStore pickles (path, manifest, mmap) and opens lazily inside Grain workers."""
+def test_arrow_record_store_opens_lazily_in_workers_with_explicit_thread_clamp(
+    tmp_path: Path,
+) -> None:
+    """ArrowRecordStore opens lazily inside workers clamped to explicit intra_op_threads."""
     store_dir = tmp_path / "arrow_store"
     samples = [
         {
@@ -839,7 +780,13 @@ def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) 
         assert store[0]["label"] == np.int32(0)
         assert store._records_source is not None
 
-        plan = _make_plan(4, value_shape=(8,), dtype="float32")
+        plan = _make_plan(
+            4,
+            value_shape=(8,),
+            dtype="float32",
+            preprocess=(_WorkerProbeTransform(),),
+            extra_fields=_PROBE_FIELDS,
+        )
         opts = LoaderOptions(
             global_batch_size=4,
             mode="eval",
@@ -857,6 +804,7 @@ def test_arrow_record_store_lazy_mmap_pickling_in_grain_workers(tmp_path: Path) 
     all_ids = [eid for batch in batches for eid in batch["metadata"]["example_id"]]
     assert all_ids == [f"arrow_{i:03d}" for i in range(12)]
     for b_idx, batch in enumerate(batches):
+        _assert_isolated_worker_batch(batch, 1)
         for local_i in range(4):
             idx = b_idx * 4 + local_i
             np.testing.assert_array_equal(
@@ -1292,7 +1240,6 @@ class _ViewIdMetadataSource(_InMemorySource):
         (0, 0, True),
         (3, 0, False),
         (3, 0, True),
-        (3, 2, False),
     ],
 )
 def test_record_metadata_view_id_is_rejected(

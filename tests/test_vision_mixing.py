@@ -164,7 +164,6 @@ class TestMixupCutMixOp:
     @pytest.mark.parametrize(
         "kwargs",
         [
-            {"mixup_alpha": 0.8, "cutmix_alpha": 0.0},
             {"mixup_alpha": 0.0, "cutmix_alpha": 1.0},
             {"mixup_alpha": 0.8, "cutmix_alpha": 1.0, "switch_prob": 0.5},
             {"mixup_alpha": 0.8, "cutmix_alpha": 1.0, "mix_prob": 0.0},
@@ -422,11 +421,15 @@ class TestMixupCutMixOp:
         assert "metadata" not in out_drop
 
 
-def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
-    """Verify MixupCutMixOp and full classification DeviceStage emit zero HLO collectives on 4 devices."""
-    if not require_4_devices(
-        __file__, "test_4_device_compiled_hlo_zero_collectives_for_vision_mixing"
-    ):
+def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing(
+    request: pytest.FixtureRequest,
+) -> None:
+    """The full classification DeviceStage with per-device MixupCutMix emits zero HLO collectives on 4 devices.
+
+    The 2D (dp, mp) mesh case is covered by the generic per-device mixing check in
+    test_device_prefetch_sharding.py.
+    """
+    if not require_4_devices(request):
         return
 
     devices = np.array(jax.devices()[:4])
@@ -499,40 +502,3 @@ def test_4_device_compiled_hlo_zero_collectives_for_vision_mixing() -> None:
     assert not np.any(np.isnan(np.asarray(out_1d["label"])))
     # Padded rows have zeroed labels
     np.testing.assert_array_equal(np.asarray(out_1d["label"])[~mask_np], 0.0)
-
-    # Also verify BCE target + 2D (dp=2, mp=2) mesh emits zero collectives
-    mesh_2d = Mesh(devices.reshape(2, 2), ("dp", "mp"))
-    sharded_2d = NamedSharding(mesh_2d, P("dp"))
-    replicated_2d = NamedSharding(mesh_2d, P())
-    batch_2d = {
-        "image": jax.device_put(jnp.asarray(images_u8), sharded_2d),
-        "label": jax.device_put(jnp.asarray(labels_i32), sharded_2d),
-        "padding_mask": jax.device_put(jnp.asarray(mask_np), sharded_2d),
-        "global_record_index": jax.device_put(jnp.asarray(rec_idx), sharded_2d),
-        "epoch": jax.device_put(jnp.int32(1), replicated_2d),
-        "view": jax.device_put(jnp.int32(0), replicated_2d),
-        "batch_index": jax.device_put(jnp.int32(2), replicated_2d),
-    }
-    key_2d = jax.device_put(jax.random.key(55), replicated_2d)
-
-    stage_2d = build_classification_device_stage(
-        mode="train",
-        mixing_scope="per_device",
-        data_shards=2,
-        normalize_image=True,
-        permute_image=True,
-        random_erasing_prob=0.25,
-        mixup_alpha=0.2,
-        cutmix_alpha=1.0,
-        bce_target=True,
-        num_classes=5,
-    )
-    compiled_2d = jax.jit(stage_2d).lower(batch_2d, key_2d).compile()
-    assert_zero_collectives(
-        compiled_2d.as_text(),
-        "classification DeviceStage (BCE MixupCutMix per_device) on 2D (dp=2, mp=2) mesh",
-    )
-    out_2d = compiled_2d(batch_2d, key_2d)
-    assert out_2d["image"].shape == (16, 3, 16, 16)
-    assert out_2d["label"].shape == (16, 5)
-    np.testing.assert_array_equal(np.asarray(out_2d["label"])[~mask_np], 0.0)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from xylax.acoustic.host.sources.dcase2025 import (
@@ -10,17 +10,7 @@ from xylax.acoustic.host.sources.dcase2025 import (
     allow_stats_on_split,
     assert_stats_allowed,
 )
-from xylax.core.protocols import walk_record_sources
-
-
-def _iter_descriptor_nodes(node: Any) -> Iterator[Mapping[str, Any]]:
-    if not isinstance(node, Mapping):
-        return
-    yield node
-    children = node.get("children", ())
-    if isinstance(children, (list, tuple)):
-        for child in children:
-            yield from _iter_descriptor_nodes(child)
+from xylax.core.protocols import iter_descriptor_nodes, walk_record_sources
 
 
 def _validate_bundle_splits(bundle: Any, *, allow_override: bool) -> None:
@@ -56,7 +46,7 @@ def _validate_bundle_splits(bundle: Any, *, allow_override: bool) -> None:
         for descriptor in raw_descriptors:
             dcase_splits.extend(
                 str(node["split"])
-                for node in _iter_descriptor_nodes(descriptor)
+                for node in iter_descriptor_nodes(descriptor)
                 if node.get("kind") == "dcase2025_task1" and node.get("split")
             )
     if dcase_splits:

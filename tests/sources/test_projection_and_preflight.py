@@ -24,6 +24,7 @@ from xylax.acoustic.host.sources.dcase2025 import SplitLeakageError
 from xylax.acoustic.presets import dcase2025_task1_efficientat_32k_1s
 from xylax.acoustic.stats import compute_feature_stats
 from xylax.core.cache import CachePolicy, describe_upstream_host_plan
+from xylax.core.engine import HostWorkerError
 from xylax.core.filters import MetadataFilter
 from xylax.core.sources import list_source_prefixes
 from xylax.core.specs import LoaderOptions, SelectInputKeys
@@ -356,6 +357,38 @@ def test_pre_filter_is_rejected_on_wrapped_admitted_inventory(tmp_path: Path) ->
             loader_options=_options(),
             pre_filter=pre_filter,
         )
+
+
+class _UnreadableRecords:
+    """Two records whose second read fails, as a missing file would."""
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        if index == 1:
+            raise FileNotFoundError("record 1 is missing")
+        return {"image": _png(index), "label": index}
+
+
+@pytest.mark.parametrize(
+    ("splits", "expected"),
+    [(("val",), "val"), (("train", "val"), "train,val"), (("",), "")],
+)
+def test_worker_errors_name_the_splits_record_sources_report(
+    splits: tuple[str, ...], expected: str
+) -> None:
+    sources = [
+        wrap(_UnreadableRecords(), fingerprint=f"unreadable-{split}", split=split)
+        for split in splits
+    ]
+    bundle = xylax.load(sources, _spec(), loader_options=_options())
+    assert bundle.config.to_dict()["source"]["splits"] == []
+    with pytest.raises(HostWorkerError) as exc_info:
+        with bundle.iter_host() as host_it:
+            list(host_it)
+    assert exc_info.value.stage == "source_getitem"
+    assert exc_info.value.split == expected
 
 
 def test_executed_config_source_section_and_describe() -> None:

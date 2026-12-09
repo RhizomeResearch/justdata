@@ -31,22 +31,23 @@ and `load_replay_epoch` entrypoints.
   otherwise `"<uri>[<i>]"` (`RecordSource` inputs get `""`), and combines several sources into one `ConcatRecordSource`
   carrying those names. `[loader.py:_prepare_source]` builds the canonical `ExecutedConfig["source"]` descriptor
   (`sources`: URIs or `RecordSource` type names; `splits`: requested URI splits, empty for `RecordSource` inputs;
-  `provenance`, `source_digest`, `num_examples`, `is_admitted_inventory`, `descriptors`), into which
-  `[loader.py:_source_descriptor]` merges internal callers' extra fields (e.g. `record_seeds_sha256` for seeded dense
-  files, `eval_bucket_digest` for bucketed eval), raising `ValueError` when one collides with a canonical key.
-  `[loader.py:_merge_backend_versions]` merges `spec.backend_versions()` with the source graph's versions (`ValueError`
-  on a conflicting key) through `collect_backend_versions`. `[loader.py:_load_bundles_for_specs]` resolves the source,
-  `pre_filter`, cache, and worker preflight once for all its specs (one for `_build_bundle`, several for corruption
-  builders), requiring every spec to share one cache prefix, and takes the private `replay`, `plans`, and
-  `extra_source_fields` arguments; its private `lineage` argument lets spectrogram corruption bundles built over a
-  feature cache record the raw source's names, splits, descriptors, `pre_filter`, and backend versions, so DCASE split
-  guards and cache/replay keys still see them, while `provenance` and `source_digest` stay the store's own.
-  `xylax.vision.eval_buckets` reuses `_SourceSetup`, `_prepare_source`, `_bundle_from_setup`, `_compile_full_plan`,
-  `_merge_backend_versions`, and `_validate_load_args` to build every bucket's bundle from one setup;
-  `xylax.acoustic.corruptions` reuses `_SourceSetup`, `_prepare_source`, and `_merge_backend_versions` for its
-  spectrogram base cache and `_load_bundles_for_specs` (as does `xylax.vision.minic`) for corruption bundles.
-  `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest is evaluated once per
-  setup.
+  `provenance`, `source_digest`, `num_examples`, `is_admitted_inventory`, `descriptors`) and the worker-error split
+  label: the requested URI splits, or for `RecordSource` inputs the comma-joined `descriptor_splits` of the descriptor
+  tree, so a failed read in a builder-made source still names its split, into which `[loader.py:_source_descriptor]`
+  merges internal callers' extra fields (e.g. `record_seeds_sha256` for seeded dense files, `eval_bucket_digest` for
+  bucketed eval), raising `ValueError` when one collides with a canonical key. `[loader.py:_merge_backend_versions]`
+  merges `spec.backend_versions()` with the source graph's versions (`ValueError` on a conflicting key) through
+  `collect_backend_versions`. `[loader.py:_load_bundles_for_specs]` resolves the source, `pre_filter`, cache, and worker
+  preflight once for all its specs (one for `_build_bundle`, several for corruption builders), requiring every spec to
+  share one cache prefix, and takes the private `replay`, `plans`, and `extra_source_fields` arguments; its private
+  `lineage` argument lets spectrogram corruption bundles built over a feature cache record the raw source's names,
+  splits, descriptors, `pre_filter`, and backend versions, so DCASE split guards and cache/replay keys still see them,
+  while `provenance` and `source_digest` stay the store's own. `xylax.vision.eval_buckets` reuses `_SourceSetup`,
+  `_prepare_source`, `_bundle_from_setup`, `_compile_full_plan`, `_merge_backend_versions`, and `_validate_load_args` to
+  build every bucket's bundle from one setup; `xylax.acoustic.corruptions` reuses `_SourceSetup`, `_prepare_source`, and
+  `_merge_backend_versions` for its spectrogram base cache and `_load_bundles_for_specs` (as does `xylax.vision.minic`)
+  for corruption bundles. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest
+  is evaluated once per setup.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.

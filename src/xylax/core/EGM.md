@@ -25,12 +25,14 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[protocols.py:ProvenanceMode]`, `[protocols.py:SourceProvenance]`, `[protocols.py:get_source_provenance]`,
   `[protocols.py:dominant_provenance_mode]`, `[protocols.py:ColumnarMetadataSource]`,
   `[protocols.py:walk_record_sources]`, `[protocols.py:release_source_handles]`, `[protocols.py:describe_source_tree]`,
-  `[protocols.py:get_record_keys]`, `[protocols.py:memoize_source_provenance]` — Source provenance (`verified`,
-  `user_fingerprint`, `unverified`; optional `provenance()`, else `source_digest()` where `None` means unverified), a
-  context manager that memoizes `get_source_provenance` per node (by identity, through a `ContextVar`; nested scopes
-  share the outer memo), the optional streaming metadata protocol (`metadata_column_paths`, `iter_metadata_batches`),
-  and duck-typed source-graph helpers over optional `child_sources()`, `release_handles()`, `describe_source()`, and
-  `record_keys()` hooks.
+  `[protocols.py:iter_descriptor_nodes]`, `[protocols.py:descriptor_splits]`, `[protocols.py:get_record_keys]`,
+  `[protocols.py:memoize_source_provenance]` — Source provenance (`verified`, `user_fingerprint`, `unverified`; optional
+  `provenance()`, else `source_digest()` where `None` means unverified), a context manager that memoizes
+  `get_source_provenance` per node (by identity, through a `ContextVar`; nested scopes share the outer memo), the
+  optional streaming metadata protocol (`metadata_column_paths`, `iter_metadata_batches`), and duck-typed source-graph
+  helpers over optional `child_sources()`, `release_handles()`, `describe_source()`, and `record_keys()` hooks.
+  `iter_descriptor_nodes` walks a descriptor tree in pre-order (skipping malformed nodes, since recorded descriptors may
+  come from a saved config), and `descriptor_splits` returns its distinct non-empty `split` values in order.
 - `[specs.py:_SerializableConfig]`, `[specs.py:_WrappedPipelineSpecMixin]`, `[specs.py:HostStage]`,
   `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`, `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]`,
   `[specs.py:coordinate_schema_fields]`, `[specs.py:get_config_field]`, `[specs.py:resolve_pipeline_spec_class]`,

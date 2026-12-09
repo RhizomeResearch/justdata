@@ -215,6 +215,31 @@ def describe_source_tree(source: RecordSource) -> dict[str, Any]:
     return node
 
 
+def iter_descriptor_nodes(node: Any) -> Iterator[Mapping[str, Any]]:
+    """Yield a ``describe_source_tree`` node and its nested ``children`` in pre-order.
+
+    Tolerates malformed nodes, since recorded descriptors may come from a saved config.
+    """
+    if not isinstance(node, Mapping):
+        return
+    yield node
+    children = node.get("children", ())
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            yield from iter_descriptor_nodes(child)
+
+
+def descriptor_splits(node: Any) -> tuple[str, ...]:
+    """Return the distinct non-empty ``split`` values of a descriptor tree, in order."""
+    return tuple(
+        dict.fromkeys(
+            split
+            for child in iter_descriptor_nodes(node)
+            if isinstance(split := child.get("split"), str) and split
+        )
+    )
+
+
 def get_record_keys(source: RecordSource) -> frozenset[str] | None:
     """Return the static top-level keys ``source[idx]`` emits, or ``None`` if unknown."""
     keys_fn = getattr(source, "record_keys", None)
@@ -515,9 +540,11 @@ __all__ = [
     "RecordSource",
     "SourceProvenance",
     "describe_source_tree",
+    "descriptor_splits",
     "dominant_provenance_mode",
     "get_record_keys",
     "get_source_provenance",
+    "iter_descriptor_nodes",
     "memoize_source_provenance",
     "release_source_handles",
     "walk_record_sources",

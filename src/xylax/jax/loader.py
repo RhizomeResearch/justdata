@@ -29,6 +29,7 @@ from xylax.core.protocols import (
     RecordSource,
     SourceProvenance,
     describe_source_tree,
+    descriptor_splits,
     get_record_keys,
     get_source_provenance,
     memoize_source_provenance,
@@ -355,6 +356,7 @@ def _prepare_source(
             pre_filter_digest=pre_filter_digest,
         )
 
+    tree = describe_source_tree(raw_source)
     descriptor: dict[str, Any] = {
         "sources": resolved.labels,
         "splits": resolved.splits,
@@ -362,7 +364,7 @@ def _prepare_source(
         "source_digest": provenance.digest,
         "num_examples": len(raw_source),
         "is_admitted_inventory": has_admitted,
-        "descriptors": [describe_source_tree(raw_source)],
+        "descriptors": [tree],
     }
     return _SourceSetup(
         raw_source=raw_source,
@@ -370,7 +372,9 @@ def _prepare_source(
         provenance=provenance,
         descriptor=descriptor,
         source_name=resolved.name,
-        split_name=resolved.split_name,
+        # RecordSource inputs record no requested split, but the splits they report
+        # still label worker errors.
+        split_name=resolved.split_name or ",".join(descriptor_splits(tree)),
         pre_filter=validated_filter,
         pre_filter_digest=pre_filter_digest,
         source_backend_versions=collect_source_backend_versions(raw_source),

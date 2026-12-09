@@ -99,7 +99,6 @@ def from_wild_time_fmow(
         },
         base_dir=root,
         path_columns=("image",),
-        stat_assets=True,
         metadata_columns=("year", "image_id"),
         dataset_name="wild_time_fmow",
         split=split,

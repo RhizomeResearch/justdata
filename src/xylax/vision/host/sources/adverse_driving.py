@@ -54,7 +54,6 @@ def from_acdc(
         base_dir=root,
         dataset_name="acdc",
         split=split,
-        stat_assets=True,
         path_columns=("image",)
         if split == "test"
         else ("image", "mask", "uncertainty_mask"),
@@ -132,5 +131,4 @@ def from_muses(
         path_columns=paths,
         dataset_name="muses",
         split=split,
-        stat_assets=True,
     )

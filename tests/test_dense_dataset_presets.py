@@ -1,6 +1,7 @@
 """Official annotation files through the public source builders and dense presets."""
 
 import json
+import os
 
 import numpy as np
 from PIL import Image
@@ -81,6 +82,20 @@ def test_official_semantic_masks(
         batch["semantic"]["target_index_map"][0], [expected, expected]
     )
     assert "masks" not in batch["semantic"]
+
+
+def test_release_digest_is_portable_across_copies_and_mtimes(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        _write(root, "leftImg8bit/val/city/f_leftImg8bit.png", np.zeros((2, 4, 3)))
+        _write(root, "gtFine/val/city/f_gtFine_labelIds.png", np.zeros((2, 4)))
+    mask = second / "gtFine/val/city/f_gtFine_labelIds.png"
+    os.utime(mask, ns=(1, 1))
+
+    assert (
+        from_cityscapes(first, split="val").source_digest()
+        == from_cityscapes(second, split="val").source_digest()
+    )
 
 
 def test_official_panoptic_joins_images_and_decodes_rgb_and_crowd(tmp_path):

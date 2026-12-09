@@ -66,7 +66,6 @@ def from_real_iad(
         path_columns=("image", "mask"),
         dataset_name="real_iad",
         split=split,
-        stat_assets=True,
     )
 
 
@@ -115,5 +114,4 @@ def from_polypgen(root: str | Path, *, split: TrainTestSplit) -> TabularRecordSo
         path_columns=("image", "mask"),
         dataset_name="polypgen",
         split=split,
-        stat_assets=True,
     )

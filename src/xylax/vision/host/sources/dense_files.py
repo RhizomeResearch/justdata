@@ -25,7 +25,6 @@ def _paired_source(
         rows,
         base_dir=root,
         path_columns=("image", "mask"),
-        stat_assets=True,
         dataset_name=dataset,
         split=split,
     )
@@ -123,7 +122,6 @@ def from_coco_panoptic(root: str | Path, *, split: str) -> TabularRecordSource:
         rows,
         base_dir=root,
         path_columns=("image", "panoptic_mask"),
-        stat_assets=True,
         metadata_columns=["image_id"],
         dataset_name="coco_panoptic",
         split=split,

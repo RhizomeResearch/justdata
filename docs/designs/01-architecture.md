@@ -1794,9 +1794,10 @@ spawning workers).
     [`src/xylax/acoustic/dcase2025.py`](../../src/xylax/acoustic/dcase2025.py) outside `host/` re-exports those symbols
     (alongside `DCASE2025Task1Adapter`, `dcase2025_task1_adapter`, and the
     `from_dcase2025(root, *, split, manifest=None, ...)` builder) and exposes
-    `make_source_dataset(root, split="dev_train_25", ...)` and `make_target_dataset(root, split="dev_test", ...)`, which
-    load that builder's source via [`xylax.jax.loader.load`](../../src/xylax/jax/loader.py) (preserving all v1.7.0
-    source/target split-safety rules and error types unchanged).
+    `make_source_dataset(source, split="dev_train_25", ...)` and `make_target_dataset(source, split="dev_test", ...)`,
+    which take the dataset directory (read by that builder) or a `RecordSource` reporting exactly `split`, and load it
+    via [`xylax.jax.loader.load`](../../src/xylax/jax/loader.py) (preserving all v1.7.0 source/target split-safety rules
+    and error types unchanged).
   - [`src/xylax/acoustic/configs.py`](../../src/xylax/acoustic/configs.py) serializes every config field into `hash()`
     and `preset_hash()`, so removing a field changes preset hashes: removing
     `AudioPreprocessConfig.cache_after_resample` would change the preset hashes of all 27 built-in acoustic presets and

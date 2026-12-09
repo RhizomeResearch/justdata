@@ -87,10 +87,13 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
   - `[dcase2025.py:make_source_dataset]` (defaults `split="dev_train_25"`, `allow_stats=True`) and
     `[dcase2025.py:make_target_dataset]` (defaults `split="dev_test"`, `allow_stats=False`), plus re-exported host DCASE
-    helpers. Both take the dataset directory first (`root`, with an optional keyword `manifest`) and load
-    `from_dcase2025(root, split=split, manifest=manifest)`, so they serve DCASE only. Neither takes a `mode`: with
-    `loader_options=None` they build `LoaderOptions` in `mode="train"` only for the source builder on `dev_train_25` and
-    in `mode="eval"` otherwise.
+    helpers. Both take `source` first: the dataset directory (with an optional keyword `manifest`), loaded as
+    `from_dcase2025(source, split=split, manifest=manifest)`, or a `RecordSource` loaded as given.
+    `[dcase2025.py:_resolve_dcase_source]` requires a given source's descriptor tree to report exactly `split`
+    (`xylax.core.protocols.descriptor_splits`), since the split guard checks that name, and rejects `manifest` with it
+    (`ValueError`; other types raise `TypeError`). The check and `load` share one `memoize_source_provenance` scope.
+    Neither takes a `mode`: with `loader_options=None` they build `LoaderOptions` in `mode="train"` only for the source
+    builder on `dev_train_25` and in `mode="eval"` otherwise.
   - Pure-NumPy metrics `[evals.py:macro_classwise_accuracy]`, `[evals.py:per_device_accuracy]`,
     `[evals.py:per_scene_accuracy]`, `[evals.py:confusion_matrix]`.
   - Split-guarded `[stats.py:compute_feature_stats]` delegating lazily to `xylax.jax.stats.compute_feature_stats`.

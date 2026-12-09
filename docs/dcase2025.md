@@ -68,7 +68,8 @@ Use `allow_override=True` only when an experimental protocol explicitly permits 
 
 `from_dcase2025(root, *, split, manifest=None)` returns the source of one split. `root` is the dataset directory, and
 `split` is one split name: build one source per split, and pass several sources to `xylax.load` to combine them.
-`make_source_dataset` and `make_target_dataset` take the same `root` and `manifest`.
+`make_source_dataset` and `make_target_dataset` take the same `root` and `manifest`, or a ready source
+([below](#target-datasets-and-metadata-filtering)).
 
 **Finding the manifest:**
 
@@ -167,7 +168,8 @@ layout conversion.
 
 ## Target datasets and metadata filtering
 
-`make_source_dataset` and `make_target_dataset` both return a `PipelineBundle`:
+`make_source_dataset` and `make_target_dataset` both return a `PipelineBundle`. Their first argument is the DCASE
+dataset directory or a ready `RecordSource`:
 
 ```python
 from xylax.acoustic.dcase2025 import make_source_dataset, make_target_dataset
@@ -208,6 +210,21 @@ Key filtering rules:
 - `allow_stats=True` runs `assert_stats_allowed(split, allow_override=allow_override)` before loading. With it,
   `make_source_dataset(split="dev_test")` raises `SplitLeakageError`, and a split name outside `dev_train_25` /
   `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to load a manifest whose rows use other split names.
+- **A ready `RecordSource`** is loaded as given, so the helpers also serve a customised DCASE source
+  (`from_dcase2025(root, split="dev_test", decode_audio=False)`) or other audio data with DCASE-style metadata. Because
+  the split guard checks `split`, the source must report exactly that split, or the call raises `ValueError`; `manifest`
+  cannot be combined with a source.
+
+```python
+from xylax.sources import from_hf
+
+target_bundle = make_target_dataset(
+    from_hf("<org>/<audio-dataset>", split="test"),
+    split="test",
+    allow_stats=False,  # "test" is not a DCASE split name
+    spec="dcase2025_task1_efficientat_32k_1s",
+)
+```
 
 ## Metadata modes and sidecars
 

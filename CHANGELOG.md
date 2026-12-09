@@ -124,9 +124,10 @@ panoptic, instance, depth, flow, and camera targets, a SHIFT driving-dataset sou
 - Sources follow one rule: a URI names data whose location xylax manages under `data_dir`, and a typed
   `from_<dataset>(root, *, split, ...)` builder reads a release you downloaded. DCASE 2025 Task 1 therefore loads
   through `xylax.acoustic.datasets.from_dcase2025(root, *, split, manifest=None)`, and `make_source_dataset` /
-  `make_target_dataset` take the dataset directory as their first argument. The `dcase2025:` and `dcase2025_task1`
-  source names from development builds are removed. `DatasetInfo.builder` records each release's builder, and loading
-  such a dataset by name raises a `ValueError` that names it.
+  `make_target_dataset` take the dataset directory, or a ready `RecordSource` reporting the requested split, as their
+  first argument. The `dcase2025:` and `dcase2025_task1` source names from development builds are removed.
+  `DatasetInfo.builder` records each release's builder, and loading such a dataset by name raises a `ValueError` that
+  names it.
 - The `imagenette`, `stanford_dogs`, and `zenodo` preset aliases from development builds are removed. Use `imagenet` for
   the strong recipe or `transfer_224` for sparse-label transfer. The `zenodo:` source URI remains available.
 

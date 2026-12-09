@@ -653,9 +653,10 @@ flowchart TD
   `split=None` with URIs, or non-`None` `split` with `RecordSource`s, and `TypeError` on any other item type. For URIs,
   `split` may also be a sequence of splits (entries are named `"<uri>[<i>]"` when a catalog loader returns a different
   number of sources than splits requested); several resolved sources become one `ConcatRecordSource` carrying their
-  split names. The DCASE helpers `make_source_dataset(root, split="dev_train_25", ...)` and
-  `make_target_dataset(root, split="dev_test", ...)` take the dataset directory and an optional keyword `manifest`,
-  build their source with `from_dcase2025`, and keep their domain defaults. Resolve shared
+  split names. The DCASE helpers `make_source_dataset(source, split="dev_train_25", ...)` and
+  `make_target_dataset(source, split="dev_test", ...)` keep their domain defaults. `source` is the dataset directory
+  (with an optional keyword `manifest`), read with `from_dcase2025`, or a `RecordSource` loaded as given, which must
+  report exactly `split` in its descriptor tree because the split guard checks that name. Resolve shared
   source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`; `19× -> 1×` for full
   Mini-C). `load_bucketed_eval` likewise prepares its source once and builds each bucket's bundle from that shared
   setup, recording the caller's source and an `eval_bucket_digest` in `ExecutedConfig["source"]`.
@@ -741,8 +742,10 @@ flowchart TD
   `num_workers=1` `CachePolicy` warmup over `mmap=False` mounts. `ExecutedConfig["source"]` records the keys listed in
   Section 2, including `provenance`, `source_digest`, and recursive `descriptors`; `PipelineBundle.describe()` renders
   `[Source]`; and `HostWorkerError` wraps source read failures (`stage="source_getitem"`), keeping the source's own
-  error message (for Arrow shards: shard path, shard index, and local row). Its `path` comes only from the top-level
-  source's `path` attribute (`None` for sharded and composed sources), and, since a failed read carries no sample, its
+  error message (for Arrow shards: shard path, shard index, and local row). Its `split` is the failing record's URI
+  split; for `RecordSource` inputs, which record no requested split, it is the split the source's descriptor tree
+  reports (comma-joined when several sources report different splits). Its `path` comes only from the top-level source's
+  `path` attribute (`None` for sharded and composed sources), and, since a failed read carries no sample, its
   `record_id` is the row index in the iterated source (the filtered `IndexedRecordSource` when a `pre_filter` is set),
   not an `example_id`.
 

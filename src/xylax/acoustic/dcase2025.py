@@ -25,7 +25,13 @@ from xylax.acoustic.host.sources.dcase2025 import (
     simulated_devices,
 )
 from xylax.core.filters import MetadataFilter, filter_by_metadata
-from xylax.core.protocols import PipelineMode
+from xylax.core.protocols import (
+    PipelineMode,
+    RecordSource,
+    describe_source_tree,
+    descriptor_splits,
+    memoize_source_provenance,
+)
 from xylax.core.specs import LoaderOptions, TopologySpec
 
 if TYPE_CHECKING:
@@ -46,8 +52,8 @@ def _resolve_audio_spec(spec: AudioPreset | str) -> AudioPreset:
     )
 
 
-def _default_mode_for_split(split: str, *, source: bool) -> PipelineMode:
-    if source and split == "dev_train_25":
+def _default_mode_for_split(split: str, *, is_source_domain: bool) -> PipelineMode:
+    if is_source_domain and split == "dev_train_25":
         return "train"
     return "eval"
 
@@ -64,9 +70,40 @@ def _compose_domain_filter(
     return domain_filter & pre_filter
 
 
+def _resolve_dcase_source(
+    source: str | os.PathLike[str] | RecordSource,
+    *,
+    split: str,
+    manifest: str | os.PathLike[str] | None,
+) -> RecordSource:
+    """Build the DCASE source for ``split``, or check that a given source is that split."""
+    if isinstance(source, (str, os.PathLike)):
+        return from_dcase2025(source, split=split, manifest=manifest)
+    if not isinstance(source, RecordSource):
+        raise TypeError(
+            "`source` must be the DCASE dataset directory or a RecordSource; "
+            f"got {type(source).__name__}."
+        )
+    if manifest is not None:
+        raise ValueError(
+            "`manifest` locates the manifest under a DCASE dataset directory; it "
+            "cannot be combined with a RecordSource."
+        )
+    # The split-leakage guard checks `split`, so it must be the data's own split.
+    reported = descriptor_splits(describe_source_tree(source))
+    if reported != (split,):
+        found = ", ".join(map(repr, reported)) or "no split"
+        raise ValueError(
+            f"split={split!r} must be the one split the source reports; it reports "
+            f"{found}. Build the source for that split (for example "
+            "from_hf(..., split=...)) and pass the same name as `split`."
+        )
+    return source
+
+
 def _make_dcase_bundle(
     *,
-    root: str | os.PathLike[str],
+    source: str | os.PathLike[str] | RecordSource,
     manifest: str | os.PathLike[str] | None,
     split: str,
     domain: Mapping[str, Any] | None,
@@ -79,7 +116,7 @@ def _make_dcase_bundle(
     cache: CachePolicy | None,
     sidecar: MetadataSidecar | None,
     pre_filter: MetadataFilter | None,
-    source: bool,
+    is_source_domain: bool,
 ) -> PipelineBundle:
     from xylax.jax.loader import load
 
@@ -90,7 +127,7 @@ def _make_dcase_bundle(
     if loader_options is None:
         resolved_options = LoaderOptions(
             global_batch_size=global_batch_size,
-            mode=_default_mode_for_split(split, source=source),
+            mode=_default_mode_for_split(split, is_source_domain=is_source_domain),
         )
     else:
         if not isinstance(loader_options, LoaderOptions):
@@ -101,19 +138,22 @@ def _make_dcase_bundle(
         resolved_options = loader_options
 
     combined_filter = _compose_domain_filter(domain, pre_filter)
-    return load(
-        from_dcase2025(root, split=split, manifest=manifest),
-        resolved_spec,
-        loader_options=resolved_options,
-        topology=topology,
-        cache=cache,
-        sidecar=sidecar,
-        pre_filter=combined_filter,
-    )
+    # One provenance scope, so checking a given source's split and loading it digest
+    # each node once.
+    with memoize_source_provenance():
+        return load(
+            _resolve_dcase_source(source, split=split, manifest=manifest),
+            resolved_spec,
+            loader_options=resolved_options,
+            topology=topology,
+            cache=cache,
+            sidecar=sidecar,
+            pre_filter=combined_filter,
+        )
 
 
 def make_source_dataset(
-    root: str | os.PathLike[str],
+    source: str | os.PathLike[str] | RecordSource,
     split: str = "dev_train_25",
     source_domain: Mapping[str, Any] | None = None,
     spec: AudioPreset | str = "dcase2025_task1_efficientat_32k_1s",
@@ -130,10 +170,11 @@ def make_source_dataset(
 ) -> PipelineBundle:
     """Build a split-safe DCASE 2025 Task 1 source-domain ``PipelineBundle``.
 
-    ``root`` and ``manifest`` locate the data as in ``from_dcase2025``.
+    ``source`` is the DCASE dataset directory (read with ``manifest`` as in
+    ``from_dcase2025``) or a ``RecordSource`` that reports exactly ``split``.
     """
     return _make_dcase_bundle(
-        root=root,
+        source=source,
         manifest=manifest,
         split=split,
         domain=source_domain,
@@ -146,12 +187,12 @@ def make_source_dataset(
         cache=cache,
         sidecar=sidecar,
         pre_filter=pre_filter,
-        source=True,
+        is_source_domain=True,
     )
 
 
 def make_target_dataset(
-    root: str | os.PathLike[str],
+    source: str | os.PathLike[str] | RecordSource,
     split: str = "dev_test",
     target_domain: Mapping[str, Any] | None = None,
     spec: AudioPreset | str = "dcase2025_task1_efficientat_32k_1s",
@@ -168,10 +209,11 @@ def make_target_dataset(
 ) -> PipelineBundle:
     """Build a split-safe DCASE 2025 Task 1 target-domain ``PipelineBundle``.
 
-    ``root`` and ``manifest`` locate the data as in ``from_dcase2025``.
+    ``source`` is the DCASE dataset directory (read with ``manifest`` as in
+    ``from_dcase2025``) or a ``RecordSource`` that reports exactly ``split``.
     """
     return _make_dcase_bundle(
-        root=root,
+        source=source,
         manifest=manifest,
         split=split,
         domain=target_domain,
@@ -184,7 +226,7 @@ def make_target_dataset(
         cache=cache,
         sidecar=sidecar,
         pre_filter=pre_filter,
-        source=False,
+        is_source_domain=False,
     )
 
 

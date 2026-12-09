@@ -244,10 +244,9 @@ class InstanceTargetConfig(_TargetFamilyConfig):
             host["track_ids"] = ArraySpec((None, cap), "int64")
         if self.boxes_3d:
             host["boxes_3d"] = ArraySpec((None, cap, 10), "float32")
-        if not self.masks:
-            return host, {}
-        host["mask_index_map"] = ArraySpec((None, height, width), "int16")
-        return host, {"masks": ArraySpec((None, cap, height, width), "bool")}
+        if self.masks:
+            host["mask_index_map"] = ArraySpec((None, height, width), "int16")
+        return host
 
 
 __all__ = [

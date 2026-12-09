@@ -1682,9 +1682,15 @@ class VisionDenseSpec(_VisionSpecMixin):
             self, height, width, recorded=True
         )
         for family in self.target_families:
-            host_leaves, device_leaves = family.schema(height, width)
-            host_fields[family.name] = BatchSchema(host_leaves)
-            device_fields[family.name] = BatchSchema(host_leaves | device_leaves)
+            leaves = family.schema(height, width)
+            host_fields[family.name] = BatchSchema(leaves)
+            if family.index_map is not None:
+                # The device stage expands exactly these index maps (build_dense_device_stage).
+                _, capacity = family.index_map
+                leaves = leaves | {
+                    "masks": ArraySpec((None, capacity, height, width), "bool")
+                }
+            device_fields[family.name] = BatchSchema(leaves)
         return BatchSchema(host_fields), BatchSchema(device_fields)
 
     def _build_host_stage(

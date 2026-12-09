@@ -501,10 +501,8 @@ def center_dense_crop(
     return checked | {"crop_box": np.concatenate([corner, size]).astype(np.int32)}
 
 
-# Host leaves of one target family, and the device-only leaves added under it.
-FamilySchema = tuple[
-    dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]
-]
+# Host leaves of one target family, under its ``name``.
+FamilySchema = dict[str, ArraySpec | BatchSchema]
 
 
 class TargetFamily(Protocol):
@@ -516,10 +514,9 @@ class TargetFamily(Protocol):
     and returns them keyed by input key (omitting absent optional inputs); it reads
     only the config fields named by ``prepare_fields``, the ones the preprocess
     cache fingerprint hashes. ``replay`` maps prepared inputs through a
-    ``SpatialView`` and packs targets; ``schema`` returns the host leaves and the
-    device-only additions under ``name``; ``index_map`` names the
-    ``(leaf, capacity)`` the device stage expands into boolean ``masks``, or
-    ``None``.
+    ``SpatialView`` and packs targets; ``schema`` returns the host leaves under ``name``;
+    ``index_map`` names the ``(leaf, capacity)`` the device stage expands into a
+    boolean ``masks`` leaf, or ``None``.
     """
 
     name: ClassVar[str]

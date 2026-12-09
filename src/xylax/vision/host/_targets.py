@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import numpy as np
 
-from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.protocols import ArraySpec
 from xylax.core.specs import _require_int, _SerializableConfig
 from xylax.vision.host.geometry import FamilySchema
 
@@ -46,8 +46,8 @@ def _require_target_capacity(name: str, value: object) -> int:
 
 
 def _packed_target_schema(capacity: int, height: int, width: int) -> FamilySchema:
-    """Host leaves shared by packed semantic and panoptic targets, and device ``masks``."""
-    host: dict[str, ArraySpec | BatchSchema] = {
+    """Host leaves shared by packed semantic and panoptic targets."""
+    return {
         "class_ids": ArraySpec((None, capacity), "int32"),
         "class_indices": ArraySpec((None, capacity), "int32"),
         "target_index_map": ArraySpec((None, height, width), "int16"),
@@ -55,7 +55,6 @@ def _packed_target_schema(capacity: int, height: int, width: int) -> FamilySchem
         "num_targets": ArraySpec((None,), "int32"),
         "supervision_valid": ArraySpec((None,), "bool"),
     }
-    return host, {"masks": ArraySpec((None, capacity, height, width), "bool")}
 
 
 def _pad_rows(rows: np.ndarray, capacity: int) -> np.ndarray:

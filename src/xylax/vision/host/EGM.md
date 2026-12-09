@@ -63,11 +63,12 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   re-exported by `[../specs.py]`, not exposed on `vision/host/__init__.py`) and the persisted
   `[geometry.py:_PAD_MODE_CODES]` table.
 - **Dense Target Families (`semantic_targets.py`, `panoptic_targets.py`, `instance_targets.py`, `field_targets.py`)**:
-  Frozen `[_targets.py:_TargetFamilyConfig]`s implementing `[geometry.py:TargetFamily]` (schemas typed
-  `[geometry.py:FamilySchema]`), each writing one batch key named after it: `[semantic_targets.py:SemanticTargetConfig]`
-  (`semantic`), `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`), `[instance_targets.py:InstanceTargetConfig]`
-  (`instances`; overflow alias `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]`
-  (`depth`), `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
+  Frozen `[_targets.py:_TargetFamilyConfig]`s implementing `[geometry.py:TargetFamily]` (host-leaf schemas typed
+  `[geometry.py:FamilySchema]`; `VisionDenseSpec` adds the device `masks` leaf from each family's `index_map`), each
+  writing one batch key named after it: `[semantic_targets.py:SemanticTargetConfig]` (`semantic`),
+  `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`), `[instance_targets.py:InstanceTargetConfig]` (`instances`;
+  overflow alias `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]` (`depth`),
+  `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
     `[semantic_targets.py:semantic_class_map]` (index map back to `int32` class values, `-1` to `ignore_value`);
     semantic and panoptic share packed leaves through `[_targets.py:_packed_target_schema]` and pixel validity through

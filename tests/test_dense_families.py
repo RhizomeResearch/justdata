@@ -477,6 +477,37 @@ def test_all_families_batch_expand_and_restore_through_iter_ready(mode):
                 )
 
 
+@pytest.mark.parametrize("expand", [True, False], ids=["masks", "no-masks"])
+def test_device_masks_leaves_follow_the_families_that_request_them(expand):
+    from xylax.vision.device import ExpandTargetIndexMapOp
+
+    spec = _all_families_spec()
+    spec = spec.replace(
+        semantic=dataclasses.replace(spec.semantic, expand_masks=expand),
+        panoptic=dataclasses.replace(spec.panoptic, emit_targets=expand),
+        instances=dataclasses.replace(spec.instances, masks=expand),
+    )
+    # One slot per semantic class, per panoptic segment (max_targets defaults to
+    # max_segments), and per instance row.
+    capacities = {"semantic": 2, "panoptic": 4, "instances": 3} if expand else {}
+    plan = spec.compile("eval")
+    height, width = spec.eval_canvas
+    for name in ("semantic", "panoptic", "instances", "depth", "flow", "camera"):
+        assert "masks" not in plan.host_schema[name].fields, name
+        masks = plan.device_schema[name].fields.get("masks")
+        if name in capacities:
+            assert masks.shape == (None, capacities[name], height, width), name
+            assert masks.dtype == "bool", name
+        else:
+            assert masks is None, name
+    expanded = {
+        op.targets_key: op.max_targets
+        for op in plan.device.ops
+        if isinstance(op, ExpandTargetIndexMapOp)
+    }
+    assert expanded == capacities
+
+
 def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
     spec = _all_families_spec()
     buckets = jv.load_bucketed_eval(

@@ -1255,9 +1255,9 @@ spawning workers).
       single output batch key), `input_keys`, `required_input_keys`, and `prepare_fields`, plus
       `prepare(sample, image_hw)` (decode and validate the family's original-frame inputs, reading only the config
       fields named in `prepare_fields`), `replay(inputs, view)` (map prepared inputs through the `SpatialView` and pack
-      targets), `schema(height, width)` (the host leaves and the device-only additions under `name`, typed
-      `FamilySchema`), and `index_map` (the `(leaf, capacity)` the device stage expands into boolean `masks`, or
-      `None`). Family names within one transform must be distinct.
+      targets), `schema(height, width)` (the host leaves under `name`, typed `FamilySchema`), and `index_map` (the
+      `(leaf, capacity)` the device stage expands into boolean `masks`, or `None`; the spec's device schema adds that
+      `masks` leaf from it). Family names within one transform must be distinct.
     - `replay_dense_geometry(sample, record, *, targets=())` validates the sample with `validate_dense_sample`, requires
       it at `original_size`, and emits `image: uint8[H, W, 3]`, `geometry`, `source_valid_mask`, the replayed
       `annotation_valid_mask` when supplied, and one key per family holding that family's replayed fields; family input

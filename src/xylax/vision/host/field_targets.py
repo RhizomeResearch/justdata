@@ -41,7 +41,7 @@ def _map_schema(height: int, width: int, *channels: int) -> FamilySchema:
     return {
         "map": ArraySpec((None, height, width, *channels), "float32"),
         "valid_mask": ArraySpec((None, height, width), "bool"),
-    }, {}
+    }
 
 
 @dataclass(frozen=True)
@@ -182,7 +182,7 @@ class CameraTargetConfig(_TargetFamilyConfig):
         }
         if self.extrinsics:
             host["extrinsics"] = ArraySpec((None, 4, 4), "float32")
-        return host, {}
+        return host
 
 
 __all__ = [

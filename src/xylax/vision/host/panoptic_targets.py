@@ -735,15 +735,17 @@ class PanopticTargetConfig(_TargetFamilyConfig):
         }
         if not self.emit_targets:
             host["pixel_valid_mask"] = ArraySpec((None, height, width), "bool")
-            return host, {}
+            return host
         cap = self._target_capacity
-        targets, device = _packed_target_schema(cap, height, width)
-        host |= targets | {
-            "segment_ids": ArraySpec((None, cap), "int64"),
-            "is_thing": ArraySpec((None, cap), "bool"),
-            "num_overflow_things": ArraySpec((None,), "int32"),
-        }
-        return host, device
+        return (
+            host
+            | _packed_target_schema(cap, height, width)
+            | {
+                "segment_ids": ArraySpec((None, cap), "int64"),
+                "is_thing": ArraySpec((None, cap), "bool"),
+                "num_overflow_things": ArraySpec((None,), "int32"),
+            }
+        )
 
 
 __all__ = [

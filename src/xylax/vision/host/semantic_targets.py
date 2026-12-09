@@ -311,8 +311,7 @@ class SemanticTargetConfig(_TargetFamilyConfig):
         return _pack_semantic(mask, self.class_values, pixel_valid)
 
     def schema(self, height: int, width: int) -> FamilySchema:
-        host, device = _packed_target_schema(len(self.class_values), height, width)
-        return host, device if self.expand_masks else {}
+        return _packed_target_schema(len(self.class_values), height, width)
 
 
 __all__ = [

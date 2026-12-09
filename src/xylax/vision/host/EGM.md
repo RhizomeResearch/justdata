@@ -71,13 +71,15 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
     `[semantic_targets.py:semantic_class_map]` (index map back to `int32` class values, `-1` to `ignore_value`);
     semantic and panoptic share packed leaves through `[_targets.py:_packed_target_schema]` and pixel validity through
-    `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid). Each pixel's label ships
-    once: semantic always packs and ships no class map or `pixel_valid_mask` (`expand_masks` gates only the device
-    `masks`), and panoptic ships `pixel_valid_mask` only without `emit_targets`, so `-1` in a packed `target_index_map`
-    is the family's supervision mask and records with and without a mask batch together.
+    `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid). Each pixel's supervision
+    ships once: semantic always packs and ships no class map or `pixel_valid_mask` (`expand_masks` gates only the device
+    `masks`), and panoptic (which always ships its raw `mask` ids) ships `pixel_valid_mask` only without `emit_targets`,
+    so `-1` in a packed `target_index_map` is the family's supervision mask and records with and without a mask batch
+    together.
   - `_targets.py` (no family imports a sibling family) holds the int16 capacity `_MAX_INT16_TARGETS` (`32767`) and
-    `_require_target_capacity`, `_class_values`, `_pad_rows`, and the nested `instances` / `camera` input readers
-    `_nested_inputs` / `_required_field`; config validation uses `xylax.core.specs` `_require_*` validators.
+    `_require_target_capacity`, `_class_values`, `_pad_rows`, the finite-`float32` coercion `_finite_float32`, and the
+    nested `instances` / `camera` input readers `_nested_inputs` / `_required_field`; config validation uses
+    `xylax.core.specs` `_require_*` validators.
   - `[panoptic_targets.py:OverflowPolicy]`, `[panoptic_targets.py:decode_panoptic_rgb]`,
     `[panoptic_targets.py:validate_panoptic_sample]`, `[panoptic_targets.py:panoptic_map_to_semantic]`,
     `[panoptic_targets.py:panoptic_map_to_targets]`.
@@ -236,7 +238,7 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
 - Auto-augment & transforms:
   `uv run pytest tests/test_vision_host_auto_augment.py tests/test_transforms.py tests/test_gaussian_filter.py`
 - Dense/panoptic geometry, targets, and replay:
-  `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py tests/test_replay.py`
+  `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py`
 - Instance, depth, flow, and camera families and the frozen semantic/panoptic oracle:
   `uv run pytest tests/test_dense_families.py tests/test_dense_numerical_parity.py`
 - Compositing and import firewall: `uv run pytest tests/test_compositing.py tests/test_import_firewall.py`

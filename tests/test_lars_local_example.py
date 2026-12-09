@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 from pathlib import Path
 import runpy
@@ -11,10 +10,9 @@ import sys
 from zipfile import ZipFile, ZipInfo
 
 import numpy as np
-from PIL import Image
 import pytest
 
-from loader_harness import encode_jpeg_bytes
+from loader_harness import encode_jpeg_bytes, encode_rgb_png_bytes
 from xylax import open_inventory
 from xylax.core.metadata import MetadataSidecar
 
@@ -27,15 +25,6 @@ build_inventory = _INVENTORY_EXAMPLE["build_inventory"]
 def _plot_module():
     """Load the plotting example lazily; it imports matplotlib."""
     return runpy.run_path(str(EXAMPLES / "lars_segmentation_presets_plot.py"))
-
-
-def _encode_png(array: np.ndarray) -> bytes:
-    buf = io.BytesIO()
-    if array.ndim == 2:
-        Image.fromarray(array, mode="L").save(buf, format="PNG")
-    else:
-        Image.fromarray(array, mode="RGB").save(buf, format="PNG")
-    return buf.getvalue()
 
 
 def _run_example(monkeypatch, capsys, images, annotations, output, *arguments):
@@ -115,8 +104,8 @@ def _archives(
                     f"{split}/images/{image_name}", encode_jpeg_bytes(image, quality=95)
                 )
                 for folder, content in (
-                    ("semantic_masks", _encode_png(encoded_mask)),
-                    ("panoptic_masks", _encode_png(panoptic_rgb)),
+                    ("semantic_masks", encode_rgb_png_bytes(encoded_mask)),
+                    ("panoptic_masks", encode_rgb_png_bytes(panoptic_rgb)),
                 ):
                     name = f"{split}/{folder}/{stem}.png"
                     if name != missing:

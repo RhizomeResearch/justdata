@@ -16,7 +16,7 @@ import pytest
 from loader_harness import (
     InMemoryRecordSource,
     encode_jpeg_bytes,
-    encode_rgb_png_bytes as _encode_png,
+    encode_rgb_png_bytes,
     quaternion_to_matrix,
     semantic_target_config as _semantic,
 )
@@ -67,10 +67,6 @@ def _sample(height=5, width=9, dtype=np.int32):
     return {"image": image, "mask": mask}
 
 
-def _config(**kwargs):
-    return DenseGeometryConfig(**kwargs)
-
-
 def _replay(sample, record, semantic=None):
     return replay_dense_geometry(sample, record, targets=(semantic or _semantic(),))
 
@@ -101,7 +97,7 @@ def _view(result, semantic=None):
 def _geometry(sample, config=None, *, train=False, seed=(5, 13), eval_canvas=None):
     return sample_dense_geometry(
         sample["image"].shape[:2],
-        config or _config(),
+        config or DenseGeometryConfig(),
         is_training=train,
         seed=seed if train else None,
         eval_canvas=eval_canvas,
@@ -110,7 +106,7 @@ def _geometry(sample, config=None, *, train=False, seed=(5, 13), eval_canvas=Non
 
 @pytest.mark.parametrize("shape", [(721, 1920), (1920, 721), (1, 4096)])
 def test_evaluation_long_side_cap_rounds_half_up_and_retains_rectangles(shape):
-    record = sample_dense_geometry(shape, _config(), is_training=False)
+    record = sample_dense_geometry(shape, DenseGeometryConfig(), is_training=False)
     expected = np.maximum(
         1, np.floor(np.asarray(shape, dtype=np.float64) * 1024 / max(shape) + 0.5)
     ).astype(int)
@@ -126,16 +122,20 @@ def test_evaluation_long_side_cap_rounds_half_up_and_retains_rectangles(shape):
 @pytest.mark.parametrize("upscale,expected", [(False, [3, 8]), (True, [5, 12])])
 def test_evaluation_upscale_is_explicit_and_ties_round_up(upscale, expected):
     record = sample_dense_geometry(
-        [3, 8], _config(eval_long_side=12, eval_upscale=upscale), is_training=False
+        [3, 8],
+        DenseGeometryConfig(eval_long_side=12, eval_upscale=upscale),
+        is_training=False,
     )
     np.testing.assert_array_equal(record["resized_size"], expected)
 
 
 def test_fixed_eval_canvas_supports_square_default_and_explicit_rectangles():
-    cfg = _config(eval_long_side=100, patch_size=16)
+    cfg = DenseGeometryConfig(eval_long_side=100, patch_size=16)
     assert resolve_eval_canvas(cfg) == (112, 112)
     assert resolve_eval_canvas(cfg, (64, 128)) == (64, 128)
-    assert train_input_size(_config(train_crop_size=500, patch_size=16)) == (512, 512)
+    assert train_input_size(
+        DenseGeometryConfig(train_crop_size=500, patch_size=16)
+    ) == (512, 512)
 
     # Default fixed_eval_canvas=True pads arbitrary shapes onto the patch-aligned square.
     eval_tx = DenseGeometryTransform(cfg, is_training=False)
@@ -151,7 +151,9 @@ def test_fixed_eval_canvas_supports_square_default_and_explicit_rectangles():
     np.testing.assert_array_equal(tall["geometry"]["post_padding"], [0, 12, 0, 92])
 
     # Explicit rectangular 16:9 canvas fits wider, exact, and taller frames cleanly.
-    rect_cfg = _config(eval_long_side=1024, eval_canvas=(576, 1024), patch_size=16)
+    rect_cfg = DenseGeometryConfig(
+        eval_long_side=1024, eval_canvas=(576, 1024), patch_size=16
+    )
     rec_16_9 = sample_dense_geometry((1080, 1920), rect_cfg, is_training=False)
     np.testing.assert_array_equal(rec_16_9["resized_size"], [576, 1024])
     np.testing.assert_array_equal(rec_16_9["post_padding"], [0, 0, 0, 0])
@@ -241,7 +243,7 @@ def test_evaluation_preserves_small_structures_and_separates_ignore_from_padding
     sample = _sample(dtype=dtype)
     if channel:
         sample["mask"] = sample["mask"][..., None]
-    record = _geometry(sample, _config(patch_size=4))
+    record = _geometry(sample, DenseGeometryConfig(patch_size=4))
     result = _view(_replay(sample, record))
     mask = result["mask"]
     np.testing.assert_array_equal(mask[:5, :9], np.squeeze(sample["mask"]))
@@ -257,7 +259,7 @@ def test_evaluation_preserves_small_structures_and_separates_ignore_from_padding
 @pytest.mark.parametrize("mode", ["CONSTANT", "REFLECT", "SYMMETRIC"])
 def test_training_small_image_uses_independent_rgb_and_mask_padding(mode):
     sample = _sample(1, 3)
-    config = _config(
+    config = DenseGeometryConfig(
         train_crop_size=8,
         train_resize_range=(1, 1),
         patch_size=4,
@@ -297,7 +299,7 @@ def test_training_crop_flip_and_validity_replay_after_numeric_storage(tmp_path):
     annotation = np.ones((11, 19), bool)
     annotation[:, :6] = False
     sample["annotation_valid_mask"] = annotation
-    config = _config(
+    config = DenseGeometryConfig(
         train_crop_size=7,
         train_resize_range=(11, 11),
         patch_size=4,
@@ -333,7 +335,7 @@ def test_training_crop_flip_and_validity_replay_after_numeric_storage(tmp_path):
 
 def test_centered_crop_scales_rounds_offsets_and_clips_the_corner():
     sample = _sample(10, 20)
-    config = _config(
+    config = DenseGeometryConfig(
         train_crop_size=8,
         train_resize_range=(20, 20),
         patch_size=4,
@@ -359,7 +361,9 @@ def test_centered_crop_scales_rounds_offsets_and_clips_the_corner():
             resized[top : top + 8, left : left + 8],
         )
     padded = _geometry(
-        _sample(3, 4), _config(train_crop_size=8, train_resize_range=(3, 3)), train=True
+        _sample(3, 4),
+        DenseGeometryConfig(train_crop_size=8, train_resize_range=(3, 3)),
+        train=True,
     )
     np.testing.assert_array_equal(
         center_dense_crop(padded, (3, 4))["crop_box"], [0, 0, 8, 8]
@@ -374,7 +378,7 @@ def test_centered_crop_scales_rounds_offsets_and_clips_the_corner():
 def test_centering_a_sampled_crop_on_its_own_center_keeps_the_record(shape):
     for seed in range(8):
         record = sample_dense_geometry(
-            shape, _config(), is_training=True, seed=[seed, 29]
+            shape, DenseGeometryConfig(), is_training=True, seed=[seed, 29]
         )
         box = record["crop_box"]
         scale = np.asarray(shape, dtype=np.float64) / record["resized_size"]
@@ -401,12 +405,17 @@ _instances = functools.partial(InstanceTargetConfig, class_values=(0,))
 @pytest.mark.parametrize(
     "build,invalid,error,match",
     [
-        (_config, {"train_resize_range": (12, 3)}, ValueError, "ordered"),
-        (_config, {"patch_size": 0}, ValueError, "positive"),
-        (_config, {"eval_upscale": 1}, ValueError, "booleans"),
-        (_config, {"eval_canvas": (10, 16)}, ValueError, "divisible"),
-        (_config, {"image_pad_mode": "WRAP"}, ValueError, "image_pad_mode"),
-        (_config, {"image_pad_value": (0, float("nan"), 0)}, ValueError, "finite"),
+        (DenseGeometryConfig, {"train_resize_range": (12, 3)}, ValueError, "ordered"),
+        (DenseGeometryConfig, {"patch_size": 0}, ValueError, "positive"),
+        (DenseGeometryConfig, {"eval_upscale": 1}, ValueError, "booleans"),
+        (DenseGeometryConfig, {"eval_canvas": (10, 16)}, ValueError, "divisible"),
+        (DenseGeometryConfig, {"image_pad_mode": "WRAP"}, ValueError, "image_pad_mode"),
+        (
+            DenseGeometryConfig,
+            {"image_pad_value": (0, float("nan"), 0)},
+            ValueError,
+            "finite",
+        ),
         (_semantic, {"class_values": (0, 0)}, ValueError, "unique"),
         (_semantic, {"ignore_value": 1}, ValueError, "distinct"),
         (_panoptic, {"thing_class_values": (3,)}, ValueError, "unique subset"),
@@ -477,7 +486,7 @@ def _reference_bilinear(field, target):
 
 def test_logit_restoration_matches_independent_reference_and_argmax_order():
     record = sample_dense_geometry(
-        [7, 11], _config(eval_long_side=8, patch_size=4), is_training=False
+        [7, 11], DenseGeometryConfig(eval_long_side=8, patch_size=4), is_training=False
     )
     logits = np.random.default_rng(17).normal(size=(2, 2, 3)).astype(np.float32)
     padded = _reference_bilinear(logits, (8, 8))
@@ -502,7 +511,7 @@ def test_logit_restoration_matches_independent_reference_and_argmax_order():
 
 def test_rgb_resize_uses_same_half_pixel_frame_as_categorical_sampling():
     sample = _sample(5, 9)
-    config = _config(eval_long_side=6, patch_size=1, image_antialias=False)
+    config = DenseGeometryConfig(eval_long_side=6, patch_size=1, image_antialias=False)
     result = _view(_replay(sample, _geometry(sample, config)))
     assert result["image"].dtype == np.uint8
     np.testing.assert_allclose(
@@ -521,7 +530,7 @@ def test_default_training_geometry_produces_paired_512_crop_with_int64_seed():
     sample = _sample()
     record = sample_dense_geometry(
         [5, 9],
-        _config(),
+        DenseGeometryConfig(),
         is_training=True,
         seed=np.array([2**40 + 7, 13], dtype=np.int64),
     )
@@ -548,7 +557,7 @@ def test_windowed_versions_resample_the_crop_window_of_the_version_one_view(
         "mask": rng.choice([0, 1, 2, 255], (9, 53)).astype(np.int32),
     }
     for resize in ((20, 45), (9, 12)):
-        config = _config(
+        config = DenseGeometryConfig(
             train_crop_size=16,
             train_resize_range=resize,
             patch_size=1,
@@ -595,7 +604,9 @@ SPATIAL_RECORD_FIELDS = {
 @pytest.mark.parametrize("train", [True, False])
 def test_records_are_version_three_and_carry_no_label_contract(train):
     sample = _sample(11, 19)
-    config = _config(train_crop_size=8, train_resize_range=(11, 15), patch_size=4)
+    config = DenseGeometryConfig(
+        train_crop_size=8, train_resize_range=(11, 15), patch_size=4
+    )
     record = _geometry(sample, config, train=train)
     assert set(record) == SPATIAL_RECORD_FIELDS
     assert record["version"].dtype == np.int32 and int(record["version"]) == 3
@@ -617,7 +628,9 @@ def test_records_are_version_three_and_carry_no_label_contract(train):
 def test_equal_seed_values_select_the_same_view_for_int32_and_int64():
     for seed in ([3, 7], [2**31 - 1, -5]):
         records = [
-            sample_dense_geometry([1080, 1920], _config(), is_training=True, seed=value)
+            sample_dense_geometry(
+                [1080, 1920], DenseGeometryConfig(), is_training=True, seed=value
+            )
             for value in (
                 seed,
                 np.asarray(seed, dtype=np.int32),
@@ -649,13 +662,15 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, seeds, mask_dtyp
         sample = _sample(*shape, dtype=mask_dtype)
         sample["image"] = rng.integers(0, 256, (*shape, 3), np.uint8)
         img_path = tmp_path / f"image-{index}.png"
-        img_path.write_bytes(_encode_png(sample["image"]))
+        img_path.write_bytes(encode_rgb_png_bytes(sample["image"]))
         image_paths.append(img_path)
         msk_path = tmp_path / f"mask-{index}.png"
-        msk_path.write_bytes(_encode_png(sample["mask"]))
+        msk_path.write_bytes(encode_rgb_png_bytes(sample["mask"]))
         mask_paths.append(msk_path)
         samples.append(sample)
-    config = _config(train_crop_size=8, train_resize_range=(5, 12), patch_size=4)
+    config = DenseGeometryConfig(
+        train_crop_size=8, train_resize_range=(5, 12), patch_size=4
+    )
     semantic = _semantic(mask_dtype=mask_dtype)
     training = seeds is not None
     source, transform = dense_views_from_files(
@@ -689,10 +704,10 @@ def test_file_views_match_eager_replay_in_input_order(tmp_path, seeds, mask_dtyp
 
 def _write_mask_pair(tmp_path, encoding):
     image_path = tmp_path / "image.png"
-    image_path.write_bytes(_encode_png(_sample()["image"]))
+    image_path.write_bytes(encode_rgb_png_bytes(_sample()["image"]))
     mask_bytes = {
-        "uint16": _encode_png(np.full((5, 9), 2, dtype=np.uint16)),
-        "rgb": _encode_png(np.ones((5, 9, 3), dtype=np.uint8)),
+        "uint16": encode_rgb_png_bytes(np.full((5, 9), 2, dtype=np.uint16)),
+        "rgb": encode_rgb_png_bytes(np.ones((5, 9, 3), dtype=np.uint8)),
         "jpeg": encode_jpeg_bytes(np.zeros((5, 9), dtype=np.uint8)),
     }[encoding]
     mask_path = tmp_path / "mask.png"
@@ -705,7 +720,7 @@ def test_file_views_reject_masks_that_png_decoding_would_rewrite(tmp_path, encod
     image_path, mask_path = _write_mask_pair(tmp_path, encoding)
     source, transform = dense_views_from_files(
         [image_path],
-        _config(),
+        DenseGeometryConfig(),
         mask_paths=[mask_path],
         targets=(_semantic(mask_dtype="uint8"),),
     )
@@ -719,11 +734,14 @@ def test_file_views_reject_symlinked_files_unless_allowed(tmp_path):
     os.symlink(image_path, link)
     with pytest.raises(ValueError, match="allow_symlinks=True"):
         dense_views_from_files(
-            [link], _config(), mask_paths=[mask_path], targets=(_semantic(),)
+            [link],
+            DenseGeometryConfig(),
+            mask_paths=[mask_path],
+            targets=(_semantic(),),
         )
     source, _ = dense_views_from_files(
         [link],
-        _config(),
+        DenseGeometryConfig(),
         mask_paths=[mask_path],
         targets=(_semantic(),),
         allow_symlinks=True,
@@ -737,7 +755,10 @@ def test_file_views_require_a_target_family_that_reads_masks(tmp_path):
     for targets in ((), (pan,)):
         with pytest.raises(ValueError, match="reads 'mask'"):
             dense_views_from_files(
-                [image_path], _config(), mask_paths=[mask_path], targets=targets
+                [image_path],
+                DenseGeometryConfig(),
+                mask_paths=[mask_path],
+                targets=targets,
             )
 
 
@@ -745,7 +766,10 @@ def test_file_views_require_a_target_family_that_reads_masks(tmp_path):
 def test_file_views_auto_mask_mode_rejects_non_grayscale_png(tmp_path, encoding):
     image_path, mask_path = _write_mask_pair(tmp_path, encoding)
     source, transform = dense_views_from_files(
-        [image_path], _config(), mask_paths=[mask_path], targets=(_semantic(),)
+        [image_path],
+        DenseGeometryConfig(),
+        mask_paths=[mask_path],
+        targets=(_semantic(),),
     )
     with pytest.raises(ValueError, match="8-bit or 16-bit grayscale PNG"):
         transform(source[0], None)
@@ -754,7 +778,10 @@ def test_file_views_auto_mask_mode_rejects_non_grayscale_png(tmp_path, encoding)
 def test_file_views_auto_mask_mode_accepts_16_bit_png(tmp_path):
     image_path, mask_path = _write_mask_pair(tmp_path, "uint16")
     source, transform = dense_views_from_files(
-        [image_path], _config(), mask_paths=[mask_path], targets=(_semantic(),)
+        [image_path],
+        DenseGeometryConfig(),
+        mask_paths=[mask_path],
+        targets=(_semantic(),),
     )
     view = _view(transform(source[0], None))
     assert view["mask"].shape == view["source_valid_mask"].shape
@@ -766,7 +793,7 @@ def test_file_views_auto_mask_mode_accepts_16_bit_png(tmp_path):
 )
 def test_mask_png_decoding_keeps_ids_and_refuses_other_bit_depths(dtype, ids):
     stored = np.array([ids], dtype=dtype)
-    contents = _encode_png(stored)
+    contents = encode_rgb_png_bytes(stored)
     decoded = decode_mask_png(contents, dtype=dtype)
     assert decoded.dtype == dtype
     np.testing.assert_array_equal(decoded, stored)
@@ -790,11 +817,11 @@ def test_read_original_mask_supports_materialized_png_bytes_paths_and_panoptic(
     expected_pan = np.array([[11, 65537], [512, 0]], dtype=np.int64)
 
     p8 = tmp_path / "m8.png"
-    p8.write_bytes(_encode_png(mask8))
+    p8.write_bytes(encode_rgb_png_bytes(mask8))
     p16 = tmp_path / "m16.png"
-    p16.write_bytes(_encode_png(mask16))
+    p16.write_bytes(encode_rgb_png_bytes(mask16))
     p_pan = tmp_path / "pan.png"
-    p_pan.write_bytes(_encode_png(pan_rgb))
+    p_pan.write_bytes(encode_rgb_png_bytes(pan_rgb))
 
     paletted_buf = io.BytesIO()
     Image.fromarray(mask8, mode="L").convert("P").save(paletted_buf, format="PNG")
@@ -803,13 +830,13 @@ def test_read_original_mask_supports_materialized_png_bytes_paths_and_panoptic(
         records=(
             {"mask": mask8},
             {"mask": mask16[..., None]},
-            {"mask": _encode_png(mask8)},
+            {"mask": encode_rgb_png_bytes(mask8)},
             {"mask": p16},
-            {"mask": {"bytes": _encode_png(mask16), "path": None}},
+            {"mask": {"bytes": encode_rgb_png_bytes(mask16), "path": None}},
             {"panoptic_mask": p_pan},
-            {"panoptic_mask": _encode_png(mask16)},
+            {"panoptic_mask": encode_rgb_png_bytes(mask16)},
             {"mask": paletted_buf.getvalue()},
-            {"mask": _encode_png(pan_rgb)},
+            {"mask": encode_rgb_png_bytes(pan_rgb)},
         ),
         name="test-dict-source",
         digest="test-dict-source",
@@ -841,7 +868,9 @@ def test_read_original_mask_supports_materialized_png_bytes_paths_and_panoptic(
 def test_restoration_rejects_crop_unknown_record_and_wrong_frame():
     sample = _sample()
     train = _geometry(
-        sample, _config(train_crop_size=4, train_resize_range=(5, 5)), train=True
+        sample,
+        DenseGeometryConfig(train_crop_size=4, train_resize_range=(5, 5)),
+        train=True,
     )
     evaluation = _geometry(sample)
     logits = np.zeros([2, 2, 3], dtype=np.float32)
@@ -866,7 +895,7 @@ FRAME = (7, 13)
 
 def _spatial_records():
     """Pre-padded, windowed, and flipped training crops plus evaluation canvases."""
-    train = _config(
+    train = DenseGeometryConfig(
         train_crop_size=8,
         train_resize_range=(5, 14),
         horizontal_flip_probability=0.5,
@@ -877,7 +906,9 @@ def _spatial_records():
         for seed in range(12)
     ]
     for long_side, canvas in ((13, None), (10, (12, 16)), (20, (12, 20))):
-        evaluation = _config(eval_long_side=long_side, eval_upscale=True, patch_size=4)
+        evaluation = DenseGeometryConfig(
+            eval_long_side=long_side, eval_upscale=True, patch_size=4
+        )
         records.append(
             sample_dense_geometry(
                 FRAME, evaluation, is_training=False, eval_canvas=canvas
@@ -995,7 +1026,7 @@ def _hand_record():
     """
     sampled = sample_dense_geometry(
         (4, 8),
-        _config(train_crop_size=8, train_resize_range=(8, 8), patch_size=2),
+        DenseGeometryConfig(train_crop_size=8, train_resize_range=(8, 8), patch_size=2),
         is_training=True,
         seed=(0, 0),
     )
@@ -1105,7 +1136,7 @@ def test_restoration_inverts_boxes_camera_annotations_and_flow(train):
     rng = np.random.default_rng(23)
     if train:
         # The crop exceeds the resized frame, so every original box stays visible.
-        config = _config(
+        config = DenseGeometryConfig(
             train_crop_size=16,
             train_resize_range=(5, 8),
             horizontal_flip_probability=1.0,
@@ -1113,7 +1144,7 @@ def test_restoration_inverts_boxes_camera_annotations_and_flow(train):
         )
         record = sample_dense_geometry(FRAME, config, is_training=True, seed=(4, 1))
     else:
-        config = _config(eval_long_side=10, patch_size=4)
+        config = DenseGeometryConfig(eval_long_side=10, patch_size=4)
         record = sample_dense_geometry(
             FRAME, config, is_training=False, eval_canvas=(12, 16)
         )
@@ -1146,7 +1177,9 @@ def test_restoration_inverts_boxes_camera_annotations_and_flow(train):
 
 
 def test_host_transforms_picklable_and_non_recorded_mask_synced_ra_ta():
-    cfg = _config(train_crop_size=8, train_resize_range=(8, 12), patch_size=4)
+    cfg = DenseGeometryConfig(
+        train_crop_size=8, train_resize_range=(8, 12), patch_size=4
+    )
     val_tx = pickle.loads(
         pickle.dumps(
             ValidateDenseSample(targets=(_semantic(),), keep_original_annotations=True)

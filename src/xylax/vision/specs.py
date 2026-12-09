@@ -1593,8 +1593,10 @@ class VisionDenseSpec(_VisionSpecMixin):
     family (``semantic``, ``panoptic``, ``instances``, ``depth``, ``flow``,
     ``camera``; a mapping is coerced to its config), each writing one batch key
     named after it; a spec without families yields image and geometry only.
-    Families travel as compact host leaves, and the device stage expands each
-    family's index map into boolean ``masks`` as its last op. Training samples
+    Families travel as compact host leaves, and the device stage expands the
+    index map of each family that requests masks (semantic ``expand_masks``,
+    panoptic ``emit_targets``, instance ``masks``) into boolean ``masks`` as its
+    last op. Training samples
     the view in ``HostStage.augment``; evaluation replays the fixed
     ``eval_canvas`` (default from ``geometry``) in ``HostStage.preprocess``.
     ``photometric`` or ``color_jitter`` runs on device in training only.

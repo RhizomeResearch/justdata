@@ -41,10 +41,11 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   `_ArchiveFile` / `_LabelFile` descriptors (`[shift.py:_ANNOTATION_FILES]`, `[shift.py:_IMAGES]`). Every part is
   memory-mapped per process (`from_arrow` for label and member parts, a lazily rebuilt `from_arrow_table` over the
   mapped metadata part), so a pickled source carries only paths and part metadata, whatever the split size. Exports the
-  class constants `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView`
-  (declared in `_shift_views.py` so the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`,
-  `ShiftAnnotation` aliases. URI `annotations=` lists and `download=` flags go through `xylax.core.sources`
-  `parse_uri_list` / `parse_uri_bool`.
+  class constants `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}`, the Hub repository
+  `SHIFT_REPO_ID` (downloads and the missing-file `hf download` hint), the COCO compressed-RLE decoder
+  `[shift.py:decode_coco_rle_counts]` behind `det_insseg_2d` masks, and the `ShiftView` (declared in `_shift_views.py`
+  so the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI
+  `annotations=` lists and `download=` flags go through `xylax.core.sources` `parse_uri_list` / `parse_uri_bool`.
 
 ## Invariants
 

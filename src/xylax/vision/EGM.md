@@ -136,4 +136,4 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 - Dense specs, target families, file loading, and bucketed eval:
   `uv run pytest tests/test_segmentation.py tests/test_segmentation_presets.py tests/test_dense_geometry.py tests/test_dense_families.py`
 - Mini-C corruption bundles and modality/firewall contracts:
-  `uv run pytest tests/test_corruptions.py tests/test_modalities.py tests/test_import_firewall.py`
+  `uv run pytest tests/test_loader.py tests/test_corruptions.py tests/test_modalities.py tests/test_import_firewall.py`

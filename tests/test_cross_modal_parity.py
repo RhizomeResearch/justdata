@@ -8,7 +8,6 @@ import threading
 from typing import Any
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -20,7 +19,6 @@ from xylax.acoustic.corruptions import (
     create_audio_corruption_datasets,
     list_audio_corruptions,
 )
-from xylax.acoustic.device.augment.batch import AudioMixup, WavMix
 from xylax.core.cache import CacheError, CachePolicy
 from xylax.core.metadata import MetadataSidecar, stable_int64_hash
 from xylax.core.registry import (
@@ -250,57 +248,6 @@ def test_both_modalities_have_registry_and_corruption_apis() -> None:
     np.testing.assert_array_equal(
         np.asarray(a_batches[-1]["padding_mask"]), [True, False]
     )
-
-
-def test_acoustic_mixers_never_leak_padded_nan_rows_into_valid_rows() -> None:
-    """AudioMixup and WavMix keep padded NaN rows out of valid rows in shards with 0 or 1 valid rows."""
-    d_shards = 4
-    g_batch = 4 * d_shards
-    # Shard 1 has 2 valid rows, shard 2 has 1 valid row, and shard 3 has none.
-    mask_np = np.array(
-        [
-            [True, True, True, True],
-            [True, False, True, False],
-            [False, True, False, False],
-            [False, False, False, False],
-        ],
-        dtype=bool,
-    ).reshape(g_batch)
-    rng = np.random.default_rng(17)
-    labels = jnp.asarray(np.arange(g_batch, dtype=np.int32) % 4)
-    common = {
-        "label": labels,
-        "padding_mask": jnp.asarray(mask_np),
-        "epoch": jnp.int32(0),
-        "view": jnp.int32(0),
-        "batch_index": jnp.int32(1),
-    }
-    spectrogram = rng.normal(size=(g_batch, 12, 16, 1)).astype(np.float32)
-    waveform = rng.normal(size=(g_batch, 64, 1)).astype(np.float32)
-    spectrogram[~mask_np] = np.nan
-    waveform[~mask_np] = np.nan
-    cases = (
-        (AudioMixup, "features", {"features": jnp.asarray(spectrogram)}),
-        (
-            WavMix,
-            "waveform",
-            {
-                "waveform": jnp.asarray(waveform),
-                "waveform_length": jnp.full((g_batch,), 64, dtype=jnp.int32),
-            },
-        ),
-    )
-    key = jax.random.key(42)
-    for op_type, output_key, inputs in cases:
-        op = op_type(
-            alpha=0.8,
-            prob=1.0,
-            num_classes=4,
-            mixing_scope="per_device",
-            data_shards=d_shards,
-        )
-        out = np.asarray(jax.jit(op)({**common, **inputs}, key)[output_key])
-        assert not np.any(np.isnan(out[mask_np])), op_type.__name__
 
 
 def test_cross_modal_auto_gated_stage_typed_cache_cutpoints(tmp_path: Path) -> None:

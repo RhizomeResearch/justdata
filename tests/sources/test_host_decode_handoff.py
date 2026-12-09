@@ -39,10 +39,6 @@ def _rgb(height: int = 6, width: int = 8, value: int = 42) -> np.ndarray:
     return np.full((height, width, 3), value, dtype=np.uint8)
 
 
-def _png_mask(array: np.ndarray) -> bytes:
-    return encode_rgb_png_bytes(array)
-
-
 def _wav_bytes(pcm: np.ndarray, sample_rate: int, *, channels: int = 1) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as out:
@@ -107,7 +103,12 @@ def test_decode_vision_image_emits_2d_masks_for_every_png_mode(
     mode: str, stored: np.ndarray, expected_dtype: type
 ) -> None:
     decode = DecodeVisionImage(mask_key="mask", mask_dtype=mode)  # type: ignore[arg-type]
-    out = decode({"image": encode_rgb_png_bytes(_rgb(1, 3)), "mask": _png_mask(stored)})
+    out = decode(
+        {
+            "image": encode_rgb_png_bytes(_rgb(1, 3)),
+            "mask": encode_rgb_png_bytes(stored),
+        }
+    )
     assert out["mask"].shape == stored.shape
     assert out["mask"].dtype == expected_dtype
     np.testing.assert_array_equal(out["mask"], stored)
@@ -176,7 +177,7 @@ def test_hf_records_stay_undecoded_until_the_host_decode_op() -> None:
                 "image": [{"bytes": png_rgb, "path": "img0.png"}] * 2,
                 "mask": [
                     {
-                        "bytes": _png_mask(np.full((6, 8), 3, np.uint8)),
+                        "bytes": encode_rgb_png_bytes(np.full((6, 8), 3, np.uint8)),
                         "path": "m0.png",
                     },
                     {"bytes": png_rgb, "path": "rgb_mask.png"},
@@ -214,22 +215,18 @@ def _write_pairs(tmp_path: Path, count: int = 2) -> tuple[list[Path], list[Path]
         image_path.write_bytes(encode_rgb_png_bytes(_rgb(12, 16, value=10 * i)))
         mask_path = tmp_path / f"mask{i}.png"
         mask_path.write_bytes(
-            _png_mask(np.full((12, 16), _FILE_CLASS_IDS[i], dtype=np.uint16))
+            encode_rgb_png_bytes(np.full((12, 16), _FILE_CLASS_IDS[i], dtype=np.uint16))
         )
         images.append(image_path)
         masks.append(mask_path)
     return images, masks
 
 
-def _geometry() -> DenseGeometryConfig:
-    return DenseGeometryConfig()
-
-
 def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:
     images, masks = _write_pairs(tmp_path)
     source, transform = dense_views_from_files(
         images,
-        _geometry(),
+        DenseGeometryConfig(),
         mask_paths=masks,
         targets=(_semantic(class_values=_FILE_CLASS_IDS),),
         seeds=[[1, 2], [3, 4]],
@@ -260,7 +257,7 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
         return load_dense_from_files(
             images,
             VisionDenseSpec(
-                geometry=_geometry(),
+                geometry=DenseGeometryConfig(),
                 semantic=_semantic(class_values=_FILE_CLASS_IDS, mask_dtype=mask_dtype),
             ),
             mask_paths=masks,
@@ -305,7 +302,8 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
     bundle = load_dense_from_files(
         images,
         VisionDenseSpec(
-            geometry=_geometry(), semantic=_semantic(class_values=_FILE_CLASS_IDS)
+            geometry=DenseGeometryConfig(),
+            semantic=_semantic(class_values=_FILE_CLASS_IDS),
         ),
         mask_paths=masks,
         seeds=[[1, 2], [3, 4]],

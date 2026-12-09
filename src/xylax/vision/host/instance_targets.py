@@ -14,6 +14,7 @@ from xylax.core.specs import _require_bool, _require_float, _require_literal
 from xylax.vision.host._targets import (
     _MAX_INT16_TARGETS,
     _class_values,
+    _finite_float32,
     _nested_inputs,
     _pad_rows,
     _require_target_capacity,
@@ -23,7 +24,6 @@ from xylax.vision.host._targets import (
 from xylax.vision.host.geometry import (
     _CATEGORICAL_DTYPES,
     FamilySchema,
-    _finite_float32,
 )
 
 if TYPE_CHECKING:

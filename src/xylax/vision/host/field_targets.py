@@ -11,11 +11,12 @@ import numpy as np
 from xylax.core.protocols import ArraySpec, BatchSchema
 from xylax.core.specs import _require_bool, _require_float, _require_literal
 from xylax.vision.host._targets import (
+    _finite_float32,
     _nested_inputs,
     _required_field,
     _TargetFamilyConfig,
 )
-from xylax.vision.host.geometry import FamilySchema, MapInterpolation, _finite_float32
+from xylax.vision.host.geometry import FamilySchema, MapInterpolation
 
 if TYPE_CHECKING:
     from xylax.vision.host.geometry import SpatialView

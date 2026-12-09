@@ -114,8 +114,8 @@ geometry only), so callers specialize them with their dataset's label contract v
 the other families in [vision.md §12](vision.md#target-families-and-batch-schema).
 `tests/test_vision_preset_contracts.py` validates the 16 classification/SSL vision presets and 5 aliases (hex format,
 distinctness, round-trip hash stability, normalization, and deterministic eval contracts) and also pins the
-`preset_hash()` of all 20 vision presets, including the 4 dense segmentation presets (`kitti_road`,
-`segmentation_a1`/`a2`/`a3`), whose recipe contracts are tested in `tests/test_presets.py` and
+`preset_hash()` of all 20 vision presets, including the 4 segmentation presets (paired `kitti_road` and the recorded
+dense `segmentation_a1`/`a2`/`a3`), whose recipe contracts are tested in `tests/test_presets.py` and
 `tests/test_segmentation_presets.py`.
 
 ### Acoustic presets (27 canonical)

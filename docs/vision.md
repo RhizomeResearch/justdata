@@ -428,8 +428,8 @@ ______________________________________________________________________
   `cv2.seamlessClone(NORMAL_CLONE)` (part of the 26-test golden suite in [docs/golden_tests.md](golden_tests.md)).
 - `tests/test_vision_preset_contracts.py` pins the `spec.preset_hash()` of all 20 built-in vision presets and validates
   the 16 classification/SSL presets and 5 aliases (`xylax.preset.v1:` hex format, distinctness, round-trip hash
-  stability, normalization, and deterministic eval contracts). The behavior of the 4 dense segmentation presets
-  (`kitti_road`, `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
+  stability, normalization, and deterministic eval contracts). The behavior of the 4 segmentation presets (paired
+  `kitti_road` and the recorded dense `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
   `tests/test_segmentation_presets.py`.
 - `tests/test_dense_numerical_parity.py` pins `VisionDenseSpec` semantic and panoptic batches (images, geometry records,
   masks, validity, and packed targets in train and eval) against the frozen

@@ -28,7 +28,7 @@ import shutil
 import struct
 import tempfile
 import threading
-from typing import TYPE_CHECKING, Any, BinaryIO, Literal, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast, get_args
 import weakref
 import zipfile
 import zlib
@@ -127,7 +127,7 @@ _CAMERA_TO_CARLA = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]
 _MIRROR_WORLD_Y = np.diag([1.0, -1.0, 1.0, 1.0])
 
 
-def _literal_names(values: Sequence[str], alias: Any, *, item: str) -> tuple[str, ...]:
+def _literal_names(values: Sequence[str], alias: Any, *, item: str) -> tuple[Any, ...]:
     """Check a sequence of ``alias`` values: not a bare string, no repeated value."""
     from xylax.sources._types import validate_literal
 
@@ -748,7 +748,6 @@ def _det_2d_batch(
 def _build_det_2d(spill: _Spill, path: Path, view: str) -> dict[str, Any]:
     attribute_keys: list[str] = []
     seen: set[tuple[str, int]] = set()
-    counts = {"frames": 0, "labels": 0}
 
     def to_batch(rows: list[dict[str, Any]]) -> pa.RecordBatch:
         return _det_2d_batch(rows, attribute_keys)
@@ -806,14 +805,11 @@ def _build_det_2d(spill: _Spill, path: Path, view: str) -> dict[str, Any]:
             SHIFT_INSTANCE_CLASS_NAMES.index(name) for name in categories
         ]
         spill.append(row, to_batch)
-        counts["frames"] += 1
-        counts["labels"] += len(track_ids)
 
     config, fingerprint = _stream_scalabel(path, on_frame)
     return {
         "fingerprint": fingerprint,
         "image_size": _config_image_size(config, path),
-        **counts,
     }
 
 
@@ -859,15 +855,14 @@ def _build_dependent_json(
 ) -> dict[str, Any]:
     import pyarrow as pa
 
-    row = labels_seen = 0
+    row = 0
 
     def to_batch(values: list[list[Any]]) -> pa.RecordBatch:
         return pa.record_batch({column: pa.array(values, pa.list_(value_type))})
 
     def on_frame(frame: Mapping[str, Any]) -> None:
-        nonlocal row, labels_seen
+        nonlocal row
         labels = _matched_labels(frame, row, frames, view, path)
-        labels_seen += len(labels)
         try:
             values = [extract(label) for label in labels]
         except (KeyError, TypeError, ValueError) as exc:
@@ -886,8 +881,6 @@ def _build_dependent_json(
     return {
         "fingerprint": fingerprint,
         "image_size": _config_image_size(config, path),
-        "frames": row,
-        "labels": labels_seen,
     }
 
 
@@ -1019,7 +1012,6 @@ def _build_archive(
     )
     return {
         "fingerprint": fingerprint,
-        "members": len(infos),
         "unlabeled_members": len(by_frame),
     }
 
@@ -1295,9 +1287,9 @@ class ShiftRecordSource:
         self,
         root: str | os.PathLike[str],
         *,
-        split: str,
-        view: str,
-        annotations: Sequence[str] = (),
+        split: ShiftSplit,
+        view: ShiftView,
+        annotations: Sequence[ShiftAnnotation] = (),
         images: bool = True,
         index_dir: str | os.PathLike[str] | None = None,
     ) -> None:
@@ -1307,8 +1299,10 @@ class ShiftRecordSource:
         require_bool(images, name="images")
 
         self._root = Path(root).expanduser().absolute()
-        self._split: str = validate_literal(split, ShiftSplit, name="SHIFT split")
-        self._view: str = validate_literal(view, ShiftView, name="SHIFT view")
+        self._split: ShiftSplit = validate_literal(
+            split, ShiftSplit, name="SHIFT split"
+        )
+        self._view: ShiftView = validate_literal(view, ShiftView, name="SHIFT view")
         self._annotations = _normalize_annotations(annotations)
         self._images = images
         directory = _split_directory(split, view)
@@ -1374,11 +1368,11 @@ class ShiftRecordSource:
         return {**self.__dict__, "_metadata": None}
 
     @property
-    def split(self) -> str:
+    def split(self) -> ShiftSplit:
         return self._split
 
     @property
-    def view(self) -> str:
+    def view(self) -> ShiftView:
         return self._view
 
     @property
@@ -1638,10 +1632,10 @@ def _download(root: Path, paths: Sequence[str], revision: str) -> None:
 
 
 def load_shift_splits(
-    view: str,
-    splits: Sequence[str],
+    view: ShiftView,
+    splits: Sequence[ShiftSplit],
     *,
-    annotations: Sequence[str] = (),
+    annotations: Sequence[ShiftAnnotation] = (),
     images: bool = True,
     root: str | os.PathLike[str] | None = None,
     data_dir: str | os.PathLike[str] | None = None,
@@ -1718,11 +1712,12 @@ def load_shift_uri(
         if "annotations" in options
         else ()
     )
+    # load_shift_splits validates the URI's names at runtime.
     return list(
         load_shift_splits(
-            view,
-            splits,
-            annotations=annotations,
+            cast("ShiftView", view),
+            cast("Sequence[ShiftSplit]", splits),
+            annotations=cast("Sequence[ShiftAnnotation]", annotations),
             data_dir=data_dir,
             download=parse_uri_bool(options.get("download", "false"), key="download"),
             revision=options.get("revision", "main"),

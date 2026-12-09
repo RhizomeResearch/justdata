@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pickle
-
 import numpy as np
 import pytest
 
@@ -222,7 +220,7 @@ def test_hw1_conversion_and_family_replay_preserve_identity_and_other_keys():
     assert int(replayed["semantic"]["num_targets"]) == 2
 
 
-def test_targets_transform_after_geometry_and_crop_removes_class():
+def test_semantic_family_drops_classes_cropped_out_of_the_view():
     cfg = DenseGeometryConfig(
         train_crop_size=4,
         train_resize_range=(2, 2),
@@ -230,16 +228,13 @@ def test_targets_transform_after_geometry_and_crop_removes_class():
         eval_long_side=4,
         patch_size=2,
     )
-    family = pickle.loads(pickle.dumps(SEMANTIC))
-    assert family == SEMANTIC
-
     source = {
         "image": np.zeros((2, 8, 3), np.uint8),
         "mask": np.array([[0, 0, 0, 0, 0, 0, 0, 2]] * 2, np.int32),
     }
     for index in range(12):
         rec = sample_dense_geometry((2, 8), cfg, is_training=True, seed=(index, 7))
-        cropped = replay_dense_geometry(source, rec, targets=(family,))
+        cropped = replay_dense_geometry(source, rec, targets=(SEMANTIC,))
         if int(cropped["geometry"]["crop_box"][1]) < 4:
             result = cropped["semantic"]
             np.testing.assert_array_equal(

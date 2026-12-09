@@ -31,11 +31,14 @@ from xylax.vision.specs import (
 )
 
 PRESETS = ("segmentation_a1", "segmentation_a2", "segmentation_a3")
+SEMANTIC = SemanticTargetConfig(
+    class_values=(0, 1, 2), ignore_value=255, expand_masks=False
+)
 SEMANTIC_COLORS = {
     0: (210, 70, 65),  # obstacle
     1: (45, 115, 210),  # water
     2: (105, 205, 225),  # sky
-    255: (30, 30, 30),  # ignore
+    SEMANTIC.ignore_value: (30, 30, 30),
 }
 
 
@@ -67,11 +70,7 @@ def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
         normalize_image=False, permute_image=False
     )
     if kind == "semantic":
-        spec = base.replace(
-            semantic=SemanticTargetConfig(
-                class_values=(0, 1, 2), ignore_value=255, expand_masks=False
-            )
-        )
+        spec = base.replace(semantic=SEMANTIC)
     else:
         spec = base.replace(
             panoptic=PanopticTargetConfig(
@@ -216,8 +215,8 @@ def plot(semantic_dir: Path, panoptic_dir: Path, output: Path, seed: int) -> Non
                     _semantic_rgb(
                         semantic_class_map(
                             semantic_view["semantic"]["target_index_map"],
-                            class_values=(0, 1, 2),
-                            ignore_value=255,
+                            class_values=SEMANTIC.class_values,
+                            ignore_value=SEMANTIC.ignore_value,
                         )
                     ),
                     _panoptic_rgb(

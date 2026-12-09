@@ -1,4 +1,4 @@
-"""Tests for host CPU Pillow/OpenCV RA/TA, decode guards, crops, eval views, and filters."""
+"""Tests for host CPU Pillow/OpenCV RA/TA, decode guards, crops, and eval views."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from loader_harness import encode_rgb_png_bytes
 from xylax.core.protocols import HostTransform
 from xylax.vision.host.auto_augment import (
     RAND_AUGMENT_OPS,
@@ -57,17 +58,6 @@ def _patterned_rgb(height: int = 64, width: int = 64) -> np.ndarray:
 
 def _rng(seed: int) -> np.random.Generator:
     return np.random.Generator(np.random.PCG64(seed))
-
-
-def _encode_png(array: np.ndarray, *, mode: str | None = None) -> bytes:
-    buf = io.BytesIO()
-    img = (
-        Image.fromarray(array, mode=mode)
-        if mode is not None
-        else Image.fromarray(array)
-    )
-    img.save(buf, format="PNG")
-    return buf.getvalue()
 
 
 class TestRandAugmentPrimitives:
@@ -376,13 +366,13 @@ class TestAutoAugmentTransforms:
 class TestHostDecodeAndGuards:
     def test_decode_mask_png_supports_8bit_and_16bit_grayscale(self) -> None:
         m8 = np.array([[0, 1, 255], [4, 5, 6]], dtype=np.uint8)
-        dec8 = decode_mask_png(_encode_png(m8, mode="L"), dtype=np.uint8)
+        dec8 = decode_mask_png(encode_rgb_png_bytes(m8, mode="L"), dtype=np.uint8)
         assert dec8.shape == (2, 3)
         assert dec8.dtype == np.uint8
         np.testing.assert_array_equal(dec8, m8)
 
         m16 = np.array([[0, 256, 65535], [10, 1024, 4096]], dtype=np.uint16)
-        dec16 = decode_mask_png(_encode_png(m16), dtype=np.uint16)
+        dec16 = decode_mask_png(encode_rgb_png_bytes(m16), dtype=np.uint16)
         assert dec16.shape == (2, 3)
         assert dec16.dtype == np.uint16
         np.testing.assert_array_equal(dec16, m16)
@@ -390,8 +380,10 @@ class TestHostDecodeAndGuards:
     def test_decode_mask_png_rejects_rgb_rgba_paletted_jpeg_and_bit_depth_mismatch(
         self,
     ) -> None:
-        rgb_png = _encode_png(np.zeros((4, 4, 3), dtype=np.uint8), mode="RGB")
-        rgba_png = _encode_png(np.zeros((4, 4, 4), dtype=np.uint8), mode="RGBA")
+        rgb_png = encode_rgb_png_bytes(np.zeros((4, 4, 3), dtype=np.uint8), mode="RGB")
+        rgba_png = encode_rgb_png_bytes(
+            np.zeros((4, 4, 4), dtype=np.uint8), mode="RGBA"
+        )
         paletted_buf = io.BytesIO()
         pal = Image.fromarray(np.zeros((4, 4), dtype=np.uint8), mode="P")
         pal.save(paletted_buf, format="PNG")
@@ -403,8 +395,8 @@ class TestHostDecodeAndGuards:
         )
         jpeg_bytes = jpeg_buf.getvalue()
 
-        gray8_png = _encode_png(np.zeros((4, 4), dtype=np.uint8), mode="L")
-        gray16_png = _encode_png(np.zeros((4, 4), dtype=np.uint16))
+        gray8_png = encode_rgb_png_bytes(np.zeros((4, 4), dtype=np.uint8), mode="L")
+        gray16_png = encode_rgb_png_bytes(np.zeros((4, 4), dtype=np.uint16))
 
         for bad in (rgb_png, rgba_png, pal_png, jpeg_bytes, gray16_png):
             with pytest.raises(ValueError, match="8-bit grayscale PNG"):
@@ -439,7 +431,7 @@ class TestHostDecodeAndGuards:
         np.testing.assert_array_equal(from_bool, np.array([[1, 0]], dtype=np.uint8))
 
     def test_decode_rgb_and_mask_enforce_byte_dim_and_pixel_header_guards(self) -> None:
-        png = _encode_png(np.zeros((8, 10, 3), dtype=np.uint8), mode="RGB")
+        png = encode_rgb_png_bytes(np.zeros((8, 10, 3), dtype=np.uint8), mode="RGB")
         assert validate_image_bytes(png) == (10, 8)
         assert decode_rgb_bytes(png).shape == (8, 10, 3)
 
@@ -460,8 +452,8 @@ class TestHostDecodeAndGuards:
             decode_mask_png(fake_ihdr, dtype=np.uint8)
 
     def test_decode_host_transform_is_picklable_and_normalizes_layouts(self) -> None:
-        png = _encode_png(_patterned_rgb(12, 14), mode="RGB")
-        mask_png = _encode_png(np.full((12, 14), 5, dtype=np.uint8), mode="L")
+        png = encode_rgb_png_bytes(_patterned_rgb(12, 14), mode="RGB")
+        mask_png = encode_rgb_png_bytes(np.full((12, 14), 5, dtype=np.uint8), mode="L")
         dec = pickle.loads(pickle.dumps(DecodeVisionImage(mask_key="mask")))
         assert isinstance(dec, HostTransform) and not dec.is_stochastic
 

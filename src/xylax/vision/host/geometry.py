@@ -81,16 +81,6 @@ def _validate_annotation_valid_mask(
     return np.ascontiguousarray(valid, dtype=np.bool_)
 
 
-def _finite_float32(name: str, arr: np.ndarray) -> np.ndarray:
-    """Return a numeric (non-boolean) all-finite array as contiguous ``float32``."""
-    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.number):
-        raise TypeError(f"{name} must be numeric; got {arr.dtype}")
-    values = np.ascontiguousarray(arr, dtype=np.float32)
-    if not np.all(np.isfinite(values)):
-        raise ValueError(f"{name} must be finite")
-    return values
-
-
 def _validate_canvas(
     eval_canvas: Sequence[int] | None,
     patch_size: int,

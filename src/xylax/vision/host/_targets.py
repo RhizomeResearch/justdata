@@ -77,6 +77,16 @@ def _nested_inputs(
     return value
 
 
+def _finite_float32(name: str, arr: np.ndarray) -> np.ndarray:
+    """Return a numeric (non-boolean) all-finite array as contiguous ``float32``."""
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.number):
+        raise TypeError(f"{name} must be numeric; got {arr.dtype}")
+    values = np.ascontiguousarray(arr, dtype=np.float32)
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{name} must be finite")
+    return values
+
+
 def _required_field(inputs: Mapping[str, object], key: str, field: str) -> np.ndarray:
     """Return the present field ``inputs[field]`` of mapping input ``key`` as an array."""
     value = inputs.get(field)

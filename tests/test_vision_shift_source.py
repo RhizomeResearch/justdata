@@ -678,8 +678,6 @@ def test_label_streaming_is_independent_of_chunk_size(
             (shift_root / DIRECTORY / name).read_bytes()
         ).hexdigest()
         assert source._part_metadata[name]["fingerprint"] == digest
-    assert source._part_metadata["det_3d.json"]["frames"] == 6
-    assert source._part_metadata["det_3d.json"]["labels"] == 7
 
 
 def test_truncated_label_json_raises(

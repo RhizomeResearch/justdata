@@ -744,9 +744,11 @@ Direct host helpers in `xylax.vision.host.geometry`:
   (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes,
   validates, then applies dense geometry; `mask_paths` requires a family that reads `mask`, such as
   `SemanticTargetConfig`, whose `mask_dtype` decodes it) and
-  `xylax.vision.pipelines.load_dense_from_files(image_paths, config, *, mask_paths=None, semantic=None, ..., allow_symlinks=False) -> PipelineBundle`
-  (wrapped bundle builder taking a `DenseGeometryConfig` plus `semantic=` and the other spec fields, or a whole
-  `VisionDenseSpec`). Both reject symlinked image or mask files unless `allow_symlinks=True`.
+  `xylax.vision.pipelines.load_dense_from_files(image_paths, spec, *, mask_paths=None, seeds=None, loader_options=None, ..., allow_symlinks=False) -> PipelineBundle`
+  (bundle builder over a `VisionDenseSpec`; `mask_paths` requires `spec.semantic`, and explicit per-file `seeds` replay
+  training geometry in input order without `cache`). Both reject symlinked image or mask files unless
+  `allow_symlinks=True`. For other families or columns, build a source with `from_columns` / `from_records` and call
+  `xylax.load(source, spec, ...)`.
 
 ### Original-coordinate restoration
 

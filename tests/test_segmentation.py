@@ -515,8 +515,7 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     # Mask-free inference bundle works cleanly without host_schema errors.
     infer_bundle = load_dense_from_files(
         img_paths,
-        cfg,
-        eval_canvas=(32, 32),
+        VisionDenseSpec(geometry=cfg, eval_canvas=(32, 32)),
         topology=TopologySpec(),
     )
     with infer_bundle.iter_ready() as it:
@@ -531,9 +530,10 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
     seeded_a, seeded_b, seeded_c = (
         load_dense_from_files(
             img_paths,
-            cfg,
+            VisionDenseSpec(
+                geometry=cfg, semantic=semantic.replace(emit_targets=False)
+            ),
             mask_paths=mask_paths,
-            semantic=semantic.replace(emit_targets=False),
             seeds=file_seeds,
             topology=TopologySpec(),
         )

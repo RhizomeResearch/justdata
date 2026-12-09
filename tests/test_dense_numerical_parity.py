@@ -895,20 +895,18 @@ def run_dense_files(directory: Path) -> CaseOutputs:
         "resize_range", train_resize_range=(24, 56), eval_long_side=48
     )
     semantic = _semantic_family(labels)
+    spec = VisionDenseSpec(geometry=config, semantic=semantic)
     evaluation = load_dense_from_files(
         image_paths,
-        config,
+        spec.replace(eval_canvas=(32, 48)),
         mask_paths=mask_paths,
-        semantic=semantic,
         loader_options=_loader_options("eval"),
-        eval_canvas=(32, 48),
         topology=TopologySpec(),
     )
     seeded = load_dense_from_files(
         image_paths,
-        config,
+        spec,
         mask_paths=mask_paths,
-        semantic=semantic,
         seeds=np.asarray([[1, 2], [3, 4], [5, 6]], dtype=np.int32),
         loader_options=_loader_options("train"),
         topology=TopologySpec(),

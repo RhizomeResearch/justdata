@@ -30,7 +30,6 @@ from xylax.vision.host.geometry import (
     sample_dense_geometry,
     validate_dense_sample,
 )
-from xylax.vision.pipelines import load_dense_from_files
 from xylax.vision.specs import (
     CameraTargetConfig,
     DenseGeometryConfig,
@@ -622,15 +621,6 @@ def _replay_over_semantic(sample):
             _replay_over_semantic,
             "'semantic' would be overwritten",
             id="overwritten-output",
-        ),
-        pytest.param(
-            lambda _: load_dense_from_files(
-                [],
-                _all_families_spec(),
-                semantic=SemanticTargetConfig(class_values=(1,)),
-            ),
-            "semantic= applies only",
-            id="semantic-with-spec",
         ),
     ],
 )

@@ -70,13 +70,13 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   source plus `ExecutedConfig["source"]["eval_bucket_digest"]`.
 - **Dense File Loader (`pipelines.py`)**: `[pipelines.py:load_dense_from_files]` routes the lazy path source from
   `[host/geometry.py:dense_views_from_files]` and the spec's own plan through `xylax.load`'s bundle builder (so
-  `CachePolicy`, sidecars, and worker preflight apply); `semantic=` combines with a `DenseGeometryConfig` and raises
-  with a `VisionDenseSpec` (set the spec's field instead), and `mask_paths` requires a family reading `mask` (the
-  semantic family, whose `mask_dtype` decodes it). Explicit per-file `seeds` (cache-incompatible) compile a replay plan
-  recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`: the spec's train plan with its geometry op swapped for
-  the seeded `DenseGeometryTransform`, keeping its `SelectInputKeys`, `DecodeVisionImage`, and `ValidateDenseSample`
-  ops, all in `HostStage.preprocess` (empty `augment`, `op_index_offset=0`), with `num_repeats=1`, no view descriptors,
-  and the device stage compiled for `loader_options.mode`. Symlinked files are rejected unless `allow_symlinks=True`.
+  `CachePolicy`, sidecars, and worker preflight apply); it takes only a `VisionDenseSpec`, and `mask_paths` requires a
+  family reading `mask` (the semantic family, whose `mask_dtype` decodes it). Explicit per-file `seeds`
+  (cache-incompatible) compile a replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`: the spec's
+  train plan with its geometry op swapped for the seeded `DenseGeometryTransform`, keeping its `SelectInputKeys`,
+  `DecodeVisionImage`, and `ValidateDenseSample` ops, all in `HostStage.preprocess` (empty `augment`,
+  `op_index_offset=0`), with `num_repeats=1`, no view descriptors, and the device stage compiled for
+  `loader_options.mode`. Symlinked files are rejected unless `allow_symlinks=True`.
 - **Subdirectories**:
   - `./host/EGM.md`: JAX-free CPU decode, crops, Pillow RA/TA auto-augment, recorded dense geometry and target families,
     compositing, Poisson blending, corruptions, and record sources (Zenodo, WILDS, SHIFT).

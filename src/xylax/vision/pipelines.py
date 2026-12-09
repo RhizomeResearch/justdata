@@ -14,50 +14,33 @@ if TYPE_CHECKING:
     from xylax.core.metadata import MetadataSidecar
     from xylax.core.specs import LoaderOptions, TopologySpec
     from xylax.jax.loader import PipelineBundle
-    from xylax.vision.host.geometry import DenseGeometryConfig
-    from xylax.vision.host.semantic_targets import SemanticTargetConfig
-    from xylax.vision.specs import (
-        ColorJitterConfig,
-        PhotometricDistortionConfig,
-        VisionDenseSpec,
-    )
+    from xylax.vision.specs import VisionDenseSpec
 
 
 def load_dense_from_files(
     image_paths: Sequence[str | os.PathLike[str]],
-    config: DenseGeometryConfig | VisionDenseSpec,
+    spec: VisionDenseSpec,
     *,
     mask_paths: Sequence[str | os.PathLike[str]] | None = None,
-    semantic: SemanticTargetConfig | None = None,
     seeds: Sequence[Any] | np.ndarray | None = None,
     loader_options: LoaderOptions | None = None,
-    eval_canvas: tuple[int, int] | None = None,
-    photometric: PhotometricDistortionConfig | None = None,
-    color_jitter: ColorJitterConfig | None = None,
-    keep_original_annotations: bool = False,
-    normalize_image: bool = True,
-    normalization_params: (
-        tuple[tuple[float, float, float], tuple[float, float, float]] | None
-    ) = None,
-    permute_image: bool = True,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     allow_symlinks: bool = False,
 ) -> PipelineBundle:
-    """Load local image (and semantic mask) files into a dense ``PipelineBundle``.
+    """Load local image files, and optional semantic mask files, into a dense ``PipelineBundle``.
 
-    Accepts either a ``DenseGeometryConfig``, combined with ``semantic`` and the other
-    keyword spec fields into a ``VisionDenseSpec``, or a ``VisionDenseSpec`` (whose
-    ``eval_canvas`` an explicit ``eval_canvas`` overrides; the other keyword spec
-    fields then do not apply, and ``semantic`` raises: set it on the spec instead).
-    ``mask_paths`` requires a semantic family, whose
-    ``mask_dtype`` selects the mask decoder and is hashed into cache fingerprints.
-    Files are decoded once, inside ``HostStage.preprocess``. Explicit per-file
-    ``seeds`` replay deterministic training geometry in input order and do not
-    support ``cache``. Symlinked files are rejected unless ``allow_symlinks=True``.
-    All JAX / device imports stay strictly lazy inside this function so importing
-    ``xylax.vision.pipelines`` preserves host firewall isolation.
+    ``mask_paths`` requires ``spec.semantic``, whose ``mask_dtype`` selects the mask
+    decoder and is hashed into cache fingerprints. For other families, or any other
+    column, build a source with ``xylax.sources.from_columns`` / ``from_records`` and
+    call ``xylax.load(source, spec, ...)``. Files are decoded once, inside
+    ``HostStage.preprocess``. Explicit per-file ``seeds`` replay deterministic training
+    geometry in input order and do not support ``cache``. Symlinked files are rejected
+    unless ``allow_symlinks=True``. Without ``loader_options`` the bundle evaluates
+    one file per batch without workers. All JAX / device imports stay strictly lazy
+    inside this function so importing ``xylax.vision.pipelines`` preserves host
+    firewall isolation.
     """
     from dataclasses import replace
 
@@ -71,43 +54,14 @@ def load_dense_from_files(
     from xylax.jax.topology import topology_from_jax
     from xylax.vision.host.decode import DecodeVisionImage
     from xylax.vision.host.geometry import (
-        DenseGeometryConfig,
         DenseGeometryTransform,
         ValidateDenseSample,
         dense_views_from_files,
     )
-    from xylax.vision.specs import IMAGENET_NORM, VisionDenseSpec
+    from xylax.vision.specs import VisionDenseSpec
 
-    if isinstance(config, VisionDenseSpec):
-        if semantic is not None:
-            raise ValueError(
-                "semantic= applies only with a DenseGeometryConfig; pass "
-                "config.replace(semantic=...) for a VisionDenseSpec."
-            )
-        spec = (
-            config.replace(eval_canvas=eval_canvas)
-            if eval_canvas is not None
-            else config
-        )
-    elif isinstance(config, DenseGeometryConfig):
-        spec = VisionDenseSpec(
-            geometry=config,
-            semantic=semantic,
-            eval_canvas=eval_canvas,
-            photometric=photometric,
-            color_jitter=color_jitter,
-            keep_original_annotations=keep_original_annotations,
-            normalize_image=normalize_image,
-            normalization_params=(
-                IMAGENET_NORM if normalization_params is None else normalization_params
-            ),
-            permute_image=permute_image,
-        )
-    else:
-        raise TypeError(
-            "config must be a DenseGeometryConfig or VisionDenseSpec; "
-            f"got {type(config).__name__}."
-        )
+    if not isinstance(spec, VisionDenseSpec):
+        raise TypeError(f"spec must be a VisionDenseSpec; got {type(spec).__name__}.")
 
     source, view_transform = dense_views_from_files(
         image_paths,

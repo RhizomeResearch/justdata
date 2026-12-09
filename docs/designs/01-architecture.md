@@ -1495,14 +1495,11 @@ spawning workers).
     which returns a JAX-free `(TabularRecordSource, DecodeAndDenseGeometryTransform)` pair over undecoded `path` /
     `mask` file paths (built with `from_columns`, `example_id = str(i)`; `mask_paths` requires a family reading `mask`,
     whose `mask_dtype` decodes it), and the fully typed `load_dense_from_files(...) -> PipelineBundle` (including
-    `allow_symlinks`) in [`src/xylax/vision/pipelines.py`](../../src/xylax/vision/pipelines.py), accepting either a
-    `DenseGeometryConfig`, combined with its `semantic`, `photometric`, `color_jitter`, `keep_original_annotations`,
-    `normalize_image`, `normalization_params`, and `permute_image` keywords into a `VisionDenseSpec`, or a
-    `VisionDenseSpec` used as-is apart from `eval_canvas` (those keywords then do not apply, and `semantic=` raises
-    `ValueError`), and exposing a `seeds`-bound direct-bundle path recording `record_seeds_sha256` that rejects `cache`,
-    or any custom `RecordSource`. Generic catalog sources (`hf:` / `from_hf`, `tfds:` / `from_tfds`) live in
-    `xylax.sources` and are specified in [`02-sources.md`](./02-sources.md); the vision-specific catalog sources are
-    [`sources/zenodo.py`](../../src/xylax/vision/host/sources/zenodo.py),
+    `allow_symlinks`) in [`src/xylax/vision/pipelines.py`](../../src/xylax/vision/pipelines.py), taking only a
+    `VisionDenseSpec` (anything else raises `TypeError`), and exposing a `seeds`-bound direct-bundle path recording
+    `record_seeds_sha256` that rejects `cache`, or any custom `RecordSource`. Generic catalog sources (`hf:` /
+    `from_hf`, `tfds:` / `from_tfds`) live in `xylax.sources` and are specified in [`02-sources.md`](./02-sources.md);
+    the vision-specific catalog sources are [`sources/zenodo.py`](../../src/xylax/vision/host/sources/zenodo.py),
     [`sources/wilds.py`](../../src/xylax/vision/host/sources/wilds.py), and
     [`sources/shift.py`](../../src/xylax/vision/host/sources/shift.py), whose contracts follow. Catalog sources cache
     under `source_cache_dir(data_dir, ...)` (rooted at `~/.cache/xylax` when `data_dir=None`): `hf` (the `datasets`

@@ -31,6 +31,7 @@ from xylax.vision.host.geometry import (
     dense_views_from_files,
 )
 from xylax.vision.pipelines import load_dense_from_files
+from xylax.vision.specs import VisionDenseSpec
 
 
 def _rgb(height: int = 6, width: int = 8, value: int = 42) -> np.ndarray:
@@ -247,9 +248,10 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
     def _load(mask_dtype: str, cache_dir: str) -> Any:
         return load_dense_from_files(
             images,
-            _geometry(),
+            VisionDenseSpec(
+                geometry=_geometry(), semantic=_semantic(mask_dtype=mask_dtype)
+            ),
             mask_paths=masks,
-            semantic=_semantic(mask_dtype=mask_dtype),
             loader_options=_eval_options(),
             topology=TopologySpec(),
             cache=CachePolicy(
@@ -282,9 +284,8 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
     images, masks = _write_pairs(tmp_path)
     bundle = load_dense_from_files(
         images,
-        _geometry(),
+        VisionDenseSpec(geometry=_geometry(), semantic=_semantic()),
         mask_paths=masks,
-        semantic=_semantic(),
         seeds=[[1, 2], [3, 4]],
         loader_options=_eval_options(),
         topology=TopologySpec(),

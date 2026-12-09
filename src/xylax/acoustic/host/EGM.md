@@ -111,8 +111,8 @@ per-sample waveform augmentations, 18 audio corruptions (`./corruptions/EGM.md`)
 
 - **Subdirectories**:
 
-  - `./sources/EGM.md`: DCASE 2025 Task 1 (`dcase2025:`) `RecordSource` and split-leakage guards (generic sources live
-    in `xylax.sources`).
+  - `./sources/EGM.md`: DCASE 2025 Task 1 `RecordSource`, its `from_dcase2025` builder, and split-leakage guards
+    (generic sources live in `xylax.sources`).
   - `./corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and `AudioCorruptionTransform`.
 
 ## Invariants

@@ -1,10 +1,13 @@
 # DCASE 2025 Task 1
 
-`xylax.acoustic.dcase2025` provides split-safe dataset builders (`make_source_dataset`, `make_target_dataset`),
-manifest/row parsers, and split-leakage guards (`SplitLeakageError`, `assert_stats_allowed`) for DCASE 2025 Task 1
-acoustic scene classification. All manifest parsing, `DCASE2025RecordSource`, and split-safety symbols are implemented
-JAX-free in `xylax.acoustic.host.sources.dcase2025` and re-exported from `xylax.acoustic.dcase2025` and
-`xylax.acoustic`.
+`xylax.acoustic.dcase2025` provides the `from_dcase2025` source builder, split-safe bundle builders
+(`make_source_dataset`, `make_target_dataset`), manifest/row parsers, and split-leakage guards (`SplitLeakageError`,
+`assert_stats_allowed`) for DCASE 2025 Task 1 acoustic scene classification. All manifest parsing,
+`DCASE2025RecordSource`, and split-safety symbols are implemented JAX-free in `xylax.acoustic.host.sources.dcase2025`
+and re-exported from `xylax.acoustic.dcase2025` and `xylax.acoustic`.
+
+You download and extract DCASE yourself, so it is loaded with a builder that takes the dataset directory, like the other
+[local benchmark releases](datasets.md#local-benchmark-releases). It has no URI.
 
 General acoustic loading is in [acoustic.md](acoustic.md), and statistics outside DCASE in
 [extending.md](extending.md#dataset-statistics). Runnable scripts:
@@ -16,23 +19,22 @@ General acoustic loading is in [acoustic.md](acoustic.md), and statistics outsid
 
 ```python
 import xylax
-import xylax.acoustic  # registers acoustic presets and URI source loaders
+import xylax.acoustic  # registers the acoustic presets
 from xylax.acoustic import AudioPreset
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core import LoaderOptions
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 
 bundle = xylax.load(
-    "dcase2025_task1",
+    from_dcase2025("/path/to/dcase", split="dev_train_25"),
     spec,
-    split="dev_train_25",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="train",
         seed=0,
         metadata_mode="numeric_only",
     ),
-    data_dir="/path/to/dcase",
 )
 
 with bundle.iter_ready(epoch=0) as batches:
@@ -64,22 +66,24 @@ Use `allow_override=True` only when an experimental protocol explicitly permits 
 
 ## Manifest format
 
-Load DCASE data as `dcase2025_task1` with `data_dir`, or as `dcase2025:<path>` for an explicit manifest path (relative
-paths are looked up under `data_dir` first when one is given). `dcase2025_task1:<path>` names and a bare `dcase2025:`
-without `data_dir` raise `ValueError`.
+`from_dcase2025(root, *, split, manifest=None)` returns the source of one split. `root` is the dataset directory, and
+`split` is one split name: build one source per split, and pass several sources to `xylax.load` to combine them.
+`make_source_dataset` and `make_target_dataset` take the same `root` and `manifest`.
 
 **Finding the manifest:**
 
-- A `data_dir` (or `dcase2025:` path) that is a directory resolves to the first existing file among `manifest.csv`,
-  `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`.
-  Otherwise loading raises `ValueError`. Any other file must be named explicitly with `dcase2025:<path>`.
+- Without `manifest`, the builder reads the first existing file in `root` among `manifest.csv`, `metadata.csv`,
+  `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`, `manifest.jsonl`, and `metadata.jsonl`, and raises `ValueError`
+  when there is none. A `root` that is not a directory also raises `ValueError`.
+- `manifest="splits/fold1.csv"` names any other file, relative to `root`. An absolute path reads a manifest kept outside
+  the dataset directory.
 - Manifests are parsed strictly by `xylax.sources.from_manifest`, so ragged rows raise. `.csv` files are always read as
   comma-separated. Use a `.tsv` / `.tab` suffix for tab-separated files, or `.jsonl`.
 
 **Columns:**
 
 - **Audio path:** one of `path`, `audio_path`, `filepath`, `file_path`, or `filename`. Relative paths resolve against
-  the manifest's directory, then `data_dir`.
+  the manifest's directory, then `root`.
 - **Split:** `split`, `subset`, or `partition`. Values must be the requested split names (`dev_train_25`, `dev_test`,
   `eval`).
 - **Scene:** `scene_label`, `scene`, `scene_name`, `class_name`, or a `label` / `target` holding a class name or index,
@@ -107,11 +111,10 @@ Each record's manifest metadata includes `dataset`, `split`, `example_id`, `clip
 `is_known_device`, `city`, `location_id`, `segment_id`, `source_recording_id`, and `fold`. `pre_filter` and `groupby`
 read these fields without decoding audio.
 
-A DCASE manifest (`dcase2025:` or `dcase2025_task1`) in which some rows carry a `split` / `subset` / `partition` value
-and others do not raises `ValueError` naming the first split-less row, because that row would be served to every
-requested split, including both a stats split and a test split. A manifest in which no row has a split value serves
-every row to each requested split. `xylax.sources.from_manifest` likewise rejects manifests that mix rows with and
-without a `split_column` value.
+A DCASE manifest in which some rows carry a `split` / `subset` / `partition` value and others do not raises `ValueError`
+naming the first split-less row, because that row would be served to every requested split, including both a stats split
+and a test split. A manifest in which no row has a split value serves every row to each requested split.
+`xylax.sources.from_manifest` likewise rejects manifests that mix rows with and without a `split_column` value.
 
 ## Source stats for DCASE device A
 
@@ -127,11 +130,11 @@ from xylax.acoustic.stats import compute_feature_stats
 from xylax.core import LoaderOptions
 
 stats_bundle = make_source_dataset(
+    "/path/to/dcase",
     split="dev_train_25",
     source_domain={"device": "A"},
     spec="dcase2025_task1_efficientat_32k_1s",
     loader_options=LoaderOptions(global_batch_size=64, mode="eval"),
-    data_dir="/path/to/dcase",
 )
 
 # Defaults: feature_key="features", axes=("time",), groupby="device", cutpoint="device_frontend"
@@ -145,12 +148,13 @@ stats = compute_feature_stats(
 Why `feature_key="features"` is the default: at `cutpoint="device_frontend"`, every acoustic frontend emits canonical
 `"features"` prior to final `output_key` layout remapping (even for presets whose final model input key is `"inputs"`,
 such as `dcase2025_task1_native_44k_1s`). `compute_feature_stats` validates every split recorded in `bundle.config` via
-`assert_stats_allowed(split, allow_override=allow_override)` (including the `dcase2025_task1` source descriptors, so
-bundles served from a `CachePolicy` cache keep the guard), streams valid (`padding_mask == True`) rows through
-`xylax.jax.etl`, joins string `groupby` keys in the main process via `source.get_record_metadata(idx)` (zero strings
-over worker IPC), and accumulates exact `np.float64` Welford/Chan statistics (returning `np.float32` `mean`/`std`
-arrays). Pass `cutpoint=None` and `feature_key=spec.output_key or "features"` if you instead want statistics after full
-post-frontend normalization and layout conversion.
+`assert_stats_allowed(split, allow_override=allow_override)` (the split of every `DCASE2025RecordSource` in the bundle,
+and of the `dcase2025_task1` source descriptors, so bundles served from a `CachePolicy` cache keep the guard), streams
+valid (`padding_mask == True`) rows through `xylax.jax.etl`, joins string `groupby` keys in the main process via
+`source.get_record_metadata(idx)` (zero strings over worker IPC), and accumulates exact `np.float64` Welford/Chan
+statistics (returning `np.float32` `mean`/`std` arrays). Pass `cutpoint=None` and
+`feature_key=spec.output_key or "features"` if you instead want statistics after full post-frontend normalization and
+layout conversion.
 
 `stats` maps each group value (`"all"` when `groupby=None`) to `{"mean", "std", "count", "axes", "feature_key"}`.
 `count` is the number of reduced positions (clips × frames for `axes=("time",)`).
@@ -170,20 +174,20 @@ from xylax.acoustic.dcase2025 import make_source_dataset, make_target_dataset
 from xylax.core import LoaderOptions, filter_by_metadata
 
 train_bundle = make_source_dataset(
+    "/path/to/dcase",
     split="dev_train_25",
     source_domain={"device": "A"},
     spec="dcase2025_task1_efficientat_32k_1s",
     loader_options=LoaderOptions(global_batch_size=64, mode="train", seed=0),
     pre_filter=filter_by_metadata(city_in=("vienna", "lyon")),
-    data_dir="/path/to/dcase",
 )
 
 target_bundle = make_target_dataset(
+    "/path/to/dcase",
     split="dev_test",
     target_domain={"device": "B"},
     spec="dcase2025_task1_efficientat_32k_1s",
     loader_options=LoaderOptions(global_batch_size=64, mode="eval"),
-    data_dir="/path/to/dcase",
 )
 ```
 
@@ -203,8 +207,7 @@ Key filtering rules:
   verbatim.
 - `allow_stats=True` runs `assert_stats_allowed(split, allow_override=allow_override)` before loading. With it,
   `make_source_dataset(split="dev_test")` raises `SplitLeakageError`, and a split name outside `dev_train_25` /
-  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to build bundles over non-DCASE splits (e.g. an
-  `hf:` `"train"` split).
+  `dev_test` / `eval` raises `ValueError`. Pass `allow_stats=False` to load a manifest whose rows use other split names.
 
 ## Metadata modes and sidecars
 
@@ -216,21 +219,20 @@ immutably via `MetadataSidecar.from_metadata` for multi-host runs):
 ```python
 import xylax
 from xylax.acoustic import AudioPreset
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core import LoaderOptions, MetadataSidecar
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 sidecar = MetadataSidecar(path="dcase_metadata.jsonl", policy="resume")
 
 bundle = xylax.load(
-    "dcase2025_task1",
+    from_dcase2025("/path/to/dcase", split="dev_test"),
     spec,
-    split="dev_test",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="eval",
         metadata_mode="numeric_only",
     ),
-    data_dir="/path/to/dcase",
     sidecar=sidecar,
 )
 ```

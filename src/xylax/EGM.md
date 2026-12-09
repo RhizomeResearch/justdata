@@ -117,7 +117,7 @@ flowchart TD
   registrations, DCASE 2025 builders/metrics, split-guarded stats, and corruption bundles).
   - `./acoustic/host/EGM.md`: JAX-free CPU `soundfile`/`av` decoding, `soxr` resampling, channel selection,
     preprocessing, segmentation, eval views, metadata encoding, and 10 waveform augmentations.
-    - `./acoustic/host/sources/EGM.md`: DCASE 2025 Task 1 (`dcase2025:` / `dcase2025_task1`) `RecordSource` and
+    - `./acoustic/host/sources/EGM.md`: DCASE 2025 Task 1 `RecordSource`, its `from_dcase2025` builder, and
       split-leakage guards.
     - `./acoustic/host/corruptions/EGM.md`: 18 pure-NumPy waveform/spectrogram corruptions and
       `AudioCorruptionTransform`.

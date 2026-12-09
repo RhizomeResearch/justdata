@@ -12,8 +12,12 @@ from xylax.acoustic.configs import (
     SegmentStrategyConfig,
 )
 from xylax.acoustic.host.decoding import AudioDecoder
+from xylax.acoustic.stats import compute_feature_stats
+from xylax.core.cache import CachePolicy
 from xylax.core.filters import filter_by_metadata
 from xylax.core.specs import LoaderOptions
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "dcase2025"
 
 
 def _tiny_preset() -> AudioPreset:
@@ -52,11 +56,12 @@ def test_make_source_dataset_uses_dev_train_25(monkeypatch):
 
     monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
-    result = dcase2025.make_source_dataset(global_batch_size=8)
+    result = dcase2025.make_source_dataset(FIXTURE_DIR, global_batch_size=8)
 
     assert result == "bundle"
-    assert calls["source"] == "dcase2025_task1"
-    assert calls["split"] == "dev_train_25"
+    assert isinstance(calls["source"], dcase2025.DCASE2025RecordSource)
+    assert (calls["source"].split, len(calls["source"])) == ("dev_train_25", 4)
+    assert calls["split"] is None
     assert calls["loader_options"].mode == "train"
     assert calls["loader_options"].global_batch_size == 8
     assert calls["spec"].name == "dcase2025_task1_efficientat_32k_1s"
@@ -66,19 +71,19 @@ def test_make_target_dataset_default_disallows_stats_and_uses_eval(monkeypatch):
     calls = {}
 
     def fake_load(source, spec, *, split=None, loader_options, **kwargs):
-        del source, spec, kwargs
-        calls["split"] = split
+        del split, spec, kwargs
+        calls["split"] = source.split
         calls["mode"] = loader_options.mode
         return "bundle"
 
     monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
-    dcase2025.make_target_dataset()
+    dcase2025.make_target_dataset(FIXTURE_DIR)
 
     assert calls == {"split": "dev_test", "mode": "eval"}
 
     with pytest.raises(dcase2025.SplitLeakageError):
-        dcase2025.make_target_dataset(allow_stats=True)
+        dcase2025.make_target_dataset(FIXTURE_DIR, allow_stats=True)
 
 
 def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
@@ -92,7 +97,7 @@ def test_explicit_loader_options_mode_honored_verbatim(monkeypatch):
     monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
     dcase2025.make_source_dataset(
-        loader_options=LoaderOptions(global_batch_size=4, mode="eval")
+        FIXTURE_DIR, loader_options=LoaderOptions(global_batch_size=4, mode="eval")
     )
     assert calls["mode"] == "eval"
 
@@ -117,7 +122,7 @@ def test_domain_and_caller_pre_filter_compose_with_and(
 
     monkeypatch.setattr("xylax.jax.loader.load", fake_load)
 
-    builder(**{domain_arg: domain, "pre_filter": extra_filter})
+    builder(FIXTURE_DIR, **{domain_arg: domain, "pre_filter": extra_filter})
 
     combined = calls["pre_filter"]
     expected_device = domain["device"]
@@ -167,10 +172,9 @@ def test_domain_filter_skips_rejected_wav_decoding(
         else {"target_domain": {"device": "A"}}
     )
     bundle = builder(
-        dataset="dcase2025_task1",
+        tmp_path,
         split=split,
         spec=_tiny_preset(),
-        data_dir=tmp_path,
         loader_options=LoaderOptions(
             global_batch_size=2,
             mode="eval",
@@ -187,3 +191,32 @@ def test_domain_filter_skips_rejected_wav_decoding(
     assert list(batch["label"]) == [0, 7]
     assert set(decoded_paths) == set(retained_paths)
     assert rejected_path not in decoded_paths
+
+
+def test_stats_guard_recognises_a_builder_made_test_split_cold_and_cached(
+    tmp_path, write_wav_file
+):
+    root = tmp_path / "dataset"
+    (root / "audio").mkdir(parents=True)
+    write_wav_file(
+        root / "audio" / "tram-A.wav", np.arange(8, dtype=np.int16), sample_rate=8000
+    )
+    (root / "manifest.csv").write_text(
+        "path,split,scene_label,device\naudio/tram-A.wav,dev_test,tram,A\n",
+        encoding="utf-8",
+    )
+
+    for _ in ("cold", "cache hit"):
+        bundle = dcase2025.make_target_dataset(
+            root,
+            spec=_tiny_preset(),
+            loader_options=LoaderOptions(
+                global_batch_size=1, mode="eval", num_workers=0, drop_remainder=False
+            ),
+            cache=CachePolicy(
+                tmp_path / "cache", max_bytes=16 * 1024 * 1024, max_examples=16
+            ),
+        )
+        assert bundle.config.to_dict()["source"]["splits"] == []
+        with pytest.raises(dcase2025.SplitLeakageError):
+            compute_feature_stats(bundle)

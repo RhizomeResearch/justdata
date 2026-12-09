@@ -151,12 +151,17 @@ class Registry(Generic[T]):
 
 @dataclass(frozen=True)
 class DatasetInfo:
-    """Immutable dataset metadata registered in ``DATASET_REGISTRY``."""
+    """Immutable dataset metadata registered in ``DATASET_REGISTRY``.
+
+    ``builder`` is the dotted path of the ``from_<dataset>`` function that reads a
+    release the user downloaded; datasets loaded by URI leave it ``None``.
+    """
 
     name: str
     modality: Modality
     task_type: str
     default_preset: str
+    builder: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
@@ -169,6 +174,10 @@ class DatasetInfo:
             raise ValueError("DatasetInfo.task_type must be a non-empty string.")
         if not isinstance(self.default_preset, str) or not self.default_preset:
             raise ValueError("DatasetInfo.default_preset must be a non-empty string.")
+        if self.builder is not None and (
+            not isinstance(self.builder, str) or "." not in self.builder
+        ):
+            raise ValueError("DatasetInfo.builder must be a dotted function path.")
 
 
 PRESET_REGISTRY: Registry[PipelineSpec] = Registry("Preset")

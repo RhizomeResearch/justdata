@@ -38,6 +38,10 @@ comma-separated values. The longest registered prefix wins, and registering the 
 unless `exist_ok=True`. [`custom_uri_scheme.py`](../examples/sources/custom_uri_scheme.py) is a complete scheme that
 renders a toy dataset into the cache on first use.
 
+Register a URI only when your loader decides where the data lives, as above. For files whose location the caller
+chooses, write a plain function that takes the path and returns a source, like the built-in
+`from_<dataset>(root, *, split, ...)` builders. [sources.md](sources.md#choosing-a-source) has the rule.
+
 ## Reuse a dense recipe with a different dataset
 
 When only the layout changes, build records rather than writing another transform. For example, a dataset with

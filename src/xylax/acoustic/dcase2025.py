@@ -15,8 +15,8 @@ from xylax.acoustic.host.sources.dcase2025 import (
     allow_stats_on_split,
     assert_stats_allowed,
     dcase2025_task1_adapter,
+    from_dcase2025,
     known_train_devices,
-    load_dcase2025_task1_splits,
     parse_city_from_row,
     parse_device_from_row,
     parse_scene_from_row,
@@ -66,7 +66,8 @@ def _compose_domain_filter(
 
 def _make_dcase_bundle(
     *,
-    dataset: str,
+    root: str | os.PathLike[str],
+    manifest: str | os.PathLike[str] | None,
     split: str,
     domain: Mapping[str, Any] | None,
     spec: AudioPreset | str,
@@ -74,14 +75,12 @@ def _make_dcase_bundle(
     loader_options: LoaderOptions | None,
     allow_stats: bool,
     allow_override: bool,
-    data_dir: str | os.PathLike[str] | None,
     topology: TopologySpec | None,
     cache: CachePolicy | None,
     sidecar: MetadataSidecar | None,
     pre_filter: MetadataFilter | None,
     source: bool,
 ) -> PipelineBundle:
-    import xylax.acoustic.datasets  # noqa: F401
     from xylax.jax.loader import load
 
     if allow_stats:
@@ -103,11 +102,9 @@ def _make_dcase_bundle(
 
     combined_filter = _compose_domain_filter(domain, pre_filter)
     return load(
-        dataset,
+        from_dcase2025(root, split=split, manifest=manifest),
         resolved_spec,
-        split=split,
         loader_options=resolved_options,
-        data_dir=data_dir,
         topology=topology,
         cache=cache,
         sidecar=sidecar,
@@ -116,24 +113,28 @@ def _make_dcase_bundle(
 
 
 def make_source_dataset(
-    dataset: str = "dcase2025_task1",
+    root: str | os.PathLike[str],
     split: str = "dev_train_25",
     source_domain: Mapping[str, Any] | None = None,
     spec: AudioPreset | str = "dcase2025_task1_efficientat_32k_1s",
     *,
+    manifest: str | os.PathLike[str] | None = None,
     global_batch_size: int = 32,
     loader_options: LoaderOptions | None = None,
     allow_stats: bool = True,
     allow_override: bool = False,
-    data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> PipelineBundle:
-    """Build a split-safe DCASE 2025 Task 1 source-domain ``PipelineBundle``."""
+    """Build a split-safe DCASE 2025 Task 1 source-domain ``PipelineBundle``.
+
+    ``root`` and ``manifest`` locate the data as in ``from_dcase2025``.
+    """
     return _make_dcase_bundle(
-        dataset=dataset,
+        root=root,
+        manifest=manifest,
         split=split,
         domain=source_domain,
         spec=spec,
@@ -141,7 +142,6 @@ def make_source_dataset(
         loader_options=loader_options,
         allow_stats=allow_stats,
         allow_override=allow_override,
-        data_dir=data_dir,
         topology=topology,
         cache=cache,
         sidecar=sidecar,
@@ -151,24 +151,28 @@ def make_source_dataset(
 
 
 def make_target_dataset(
-    dataset: str = "dcase2025_task1",
+    root: str | os.PathLike[str],
     split: str = "dev_test",
     target_domain: Mapping[str, Any] | None = None,
     spec: AudioPreset | str = "dcase2025_task1_efficientat_32k_1s",
     *,
+    manifest: str | os.PathLike[str] | None = None,
     global_batch_size: int = 32,
     loader_options: LoaderOptions | None = None,
     allow_stats: bool = False,
     allow_override: bool = False,
-    data_dir: str | os.PathLike[str] | None = None,
     topology: TopologySpec | None = None,
     cache: CachePolicy | None = None,
     sidecar: MetadataSidecar | None = None,
     pre_filter: MetadataFilter | None = None,
 ) -> PipelineBundle:
-    """Build a split-safe DCASE 2025 Task 1 target-domain ``PipelineBundle``."""
+    """Build a split-safe DCASE 2025 Task 1 target-domain ``PipelineBundle``.
+
+    ``root`` and ``manifest`` locate the data as in ``from_dcase2025``.
+    """
     return _make_dcase_bundle(
-        dataset=dataset,
+        root=root,
+        manifest=manifest,
         split=split,
         domain=target_domain,
         spec=spec,
@@ -176,7 +180,6 @@ def make_target_dataset(
         loader_options=loader_options,
         allow_stats=allow_stats,
         allow_override=allow_override,
-        data_dir=data_dir,
         topology=topology,
         cache=cache,
         sidecar=sidecar,
@@ -194,7 +197,7 @@ __all__ = [
     "assert_stats_allowed",
     "dcase2025_task1_adapter",
     "known_train_devices",
-    "load_dcase2025_task1_splits",
+    "from_dcase2025",
     "make_source_dataset",
     "make_target_dataset",
     "parse_city_from_row",

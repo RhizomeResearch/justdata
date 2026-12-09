@@ -71,8 +71,9 @@ Users adopting `xylax` v2.0.0 for custom or third-party datasets hit six recurri
 - **Unified Hugging Face and generalized TFDS catalogs:** Replace `hf:` + `hf_audio:` with one `from_hf` / `hf:` backend
   and generalize `from_tfds` / `tfds:` as the sole lazy `tensorflow_datasets` module with Python 3.13 `array-record`
   support.
-- **Catalog-only URIs and unified traversal with zero shims:** Restrict generic URIs to split-indexed catalogs, route
-  all combinator walks through one core helper, and delete legacy modality source modules without compatibility shims.
+- **One URI/builder rule and unified traversal with zero shims:** Give a URI only to data whose location xylax or its
+  backend library manages and read every user-located release through a typed builder (Section 6), route all combinator
+  walks through one core helper, and delete legacy modality source modules without compatibility shims.
 - **Ergonomics, observability, and startup efficiency:** Take no `split` (it must be `None`) for `RecordSource`s across
   loader entrypoints, validate required host inputs upfront, resolve shared source setup once across corruption sweeps,
   and keep `PipelineBundle` at zero open OS FDs at rest.
@@ -85,7 +86,7 @@ Users adopting `xylax` v2.0.0 for custom or third-party datasets hit six recurri
   `TFRecord`, or `ParquetIterDataset` in v2.0.0.
 - **Format-specific container builders, heuristic pairing, or local-path URIs:** No built-in `ParquetSource`, standalone
   `[arrayrecord]`/`[bagz]` extras, stem-matching `paired_folders`, or `folder:`/`manifest:`/`arrow:`/ `parquet:` URI
-  prefixes in v2.0.0.
+  prefixes in v2.0.0. No URI, generic or per-dataset, carries a filesystem path.
 - **Direct runtime cloud SDKs or engine-level FUSE staging:** No `gcsfs`/`s3fs`/`boto3`/`obstore` clients or
   block-strided FUSE staging in `xylax.core.engine` in v2.0.0.
 - **PyTorch execution in spawned Grain workers:** No `allow_worker_torch` bypass or PyTorch thread-clamping hooks in
@@ -219,8 +220,9 @@ flowchart TD
   imports `tensorflow` itself: TFDS imports it to restore `Audio` features, and `xylax.sources.tfds` only configures
   that already-imported module through `sys.modules`.
 - **Modality source cleanup:** Legacy modality local, HF, and TFDS source modules are deleted without shims. Vision
-  retains only the `wilds`, `zenodo`, and `shift` catalogs (plus `_shift_views`, which declares `ShiftView` so the
-  dataset catalog lists views without importing the adapter); acoustic retains only `dcase2025` (plus `_dcase`, a
+  retains the `wilds`, `zenodo`, and `shift` catalogs (plus `_catalog`, which declares `ShiftView` and the shared split
+  aliases so the dataset catalog lists views without importing the adapter) and the local release builders of Section 6
+  (`dense_files`, `adverse_driving`, `inspection`, `wild_time`); acoustic retains only `dcase2025` (plus `_dcase`, a
   JAX-free re-export of `DCASE_CLASSES`).
 
 ### 2. Core Protocols, Provenance, Traversal, and Streaming Metadata
@@ -651,10 +653,35 @@ flowchart TD
   `split=None` with URIs, or non-`None` `split` with `RecordSource`s, and `TypeError` on any other item type. For URIs,
   `split` may also be a sequence of splits (entries are named `"<uri>[<i>]"` when a catalog loader returns a different
   number of sources than splits requested); several resolved sources become one `ConcatRecordSource` carrying their
-  split names. Keep DCASE helpers `make_source_dataset` and `make_target_dataset` at their domain-defaulted public
-  signatures. Resolve shared source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`;
-  `19× -> 1×` for full Mini-C). `load_bucketed_eval` likewise prepares its source once and builds each bucket's bundle
-  from that shared setup, recording the caller's source and an `eval_bucket_digest` in `ExecutedConfig["source"]`.
+  split names. The DCASE helpers `make_source_dataset(root, split="dev_train_25", ...)` and
+  `make_target_dataset(root, split="dev_test", ...)` take the dataset directory and an optional keyword `manifest`,
+  build their source with `from_dcase2025`, and keep their domain defaults. Resolve shared
+  source/provenance/filter/cache setup once across multi-spec corruption loops (`N× -> 1×`; `19× -> 1×` for full
+  Mini-C). `load_bucketed_eval` likewise prepares its source once and builds each bucket's bundle from that shared
+  setup, recording the caller's source and an `eval_bucket_digest` in `ExecutedConfig["source"]`.
+- **URI or builder, decided by who places the files:**
+  - **xylax or its backend library places them: URI.**
+    `load("<scheme>:<selector>?<options>", spec, split=..., data_dir=...)` covers `hf:`, `tfds:`, `zenodo:`, `wilds:`,
+    and `shift:`. `data_dir` always names the shared root, with each scheme's data under
+    `source_cache_dir(data_dir, "<scheme>")`, and a URI never contains a path.
+  - **The user places them: builder.** A release the user downloaded or wrote is read by
+    `from_<dataset>(root, *, split, ...)`, which returns one `RecordSource` for one split and is passed to
+    `load(source, spec)` without `split`. `root` is the release directory, every other argument is keyword-only, and
+    `split` is omitted only when the release has a single labelled set (`from_kitti_road(root)`). This covers
+    `from_dcase2025` in `xylax.acoustic.datasets` and `from_cityscapes`, `from_ade20k`, `from_kitti_road`,
+    `from_coco_panoptic`, `from_real_iad`, `from_polypgen`, `from_acdc`, `from_muses`, and `from_wild_time_fmow` in
+    `xylax.vision.datasets`, all exported lazily.
+  - **A URI is a thin parser over a typed function.** The `hf:`, `tfds:`, and `shift:` loaders parse their string and
+    call `from_hf`, `from_tfds`, and `load_shift_splits`, so no behavior is reachable through the string alone.
+    `zenodo:` and `wilds:` predate this rule and still take their URI string (`load_zenodo_imagefolder_splits`,
+    `load_wilds_vision_splits`); a new scheme follows it.
+  - **Dataset behavior lives in the source, not in its name.** Guards and metadata parsing key on the source class and
+    its `describe_source()` descriptor (the DCASE split-leakage guard below), never on a URI prefix. A builder adds a
+    source class only when it needs such behavior (`DCASE2025RecordSource`); the vision builders are thin wrappers over
+    `from_records` / `from_columns` returning `TabularRecordSource`.
+  - **A wrong call names the right one.** `DatasetInfo.builder` records the dotted path of a release's builder, and
+    [`get_source_loader`](../../src/xylax/core/sources.py) raises a `ValueError` naming it when such a dataset is
+    requested by name (`load("acdc", ...)` points at `xylax.vision.datasets.from_acdc`).
 - **Catalog-only generic URI registration:** `xylax.sources.uris.register_builtin_uri_loaders()` registers `hf:` and
   `tfds:` (exported as `HF_PREFIX` and `TFDS_PREFIX`) idempotently without importing optional libraries; importing
   `xylax.sources` or either modality package, and every loader source resolution, invokes it, preserving JAX-free eager
@@ -663,13 +690,9 @@ flowchart TD
   [`get_source_loader`](../../src/xylax/core/sources.py) listing active prefixes and directing local files to
   `xylax.sources` Python builders. Modality domain adapters register their own dataset loaders:
   [`xylax.vision.datasets`](../../src/xylax/vision/datasets.py) registers the `zenodo:`, `wilds:`, and `shift:` catalogs
-  (plus one `DATASET_REGISTRY` entry per SHIFT view, `shift:<view>`), and
-  [`xylax.acoustic.datasets`](../../src/xylax/acoustic/datasets.py) registers `dcase2025:` and the bare
-  `dcase2025_task1` name. `dcase2025:<path>` is the single local-path URI: it names a DCASE manifest file or directory
-  (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`). It stays a domain
-  loader rather than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir`
-  fallback and yields `DCASE2025RecordSource` nodes whose `dcase2025` source labels and `dcase2025_task1` descriptors
-  feed the `SplitLeakageError` guard below. URI loaders share option parsing in
+  (plus one `DATASET_REGISTRY` entry per SHIFT view, `shift:<view>`), while
+  [`xylax.acoustic.datasets`](../../src/xylax/acoustic/datasets.py) registers no prefix of its own: DCASE is a
+  downloaded release, so it is read by `from_dcase2025`. URI loaders share option parsing in
   [`xylax.core.sources`](../../src/xylax/core/sources.py): `split_uri_options` (`hf:`, `shift:`; unknown, duplicate, or
   empty-valued options raise `ValueError`), `parse_uri_bool` (`wilds:`, `shift:`; `1`/`true`/`yes`/`y` or
   `0`/`false`/`no`/`n`, any case), and `parse_uri_list` (`wilds:`, `shift:`; comma-separated names, where empty or
@@ -697,14 +720,21 @@ flowchart TD
     moves each file into place only after its SHA-256 matches the Hub LFS digest. Provenance is `"verified"`, digesting
     the selection, per-part content fingerprints, and a decode-convention version, independent of the root path and of
     whether the run downloaded.
-  - `dcase2025.py` indexes manifests read via `from_manifest` in a `TabularRecordSource` while preserving DCASE split
-    aliases, `data_dir` fallback, `decode_audio=True` via `decode_window`, and `manifest_path=None` structural digests.
-    Manifest-backed digests hash the manifest bytes plus dataset, split, length, and `decode_audio`, not the host-local
-    `data_dir` that fallback paths resolve against. `xylax.acoustic.stats` validates DCASE splits across
-    `ExecutedConfig["source"]["splits"]`, live source traversal, **and** recursive pre-cache
-    `ExecutedConfig["source"]["descriptors"]` so cached pre-built DCASE bundles cannot bypass `SplitLeakageError`. The
-    guard is deliberately conservative: a recorded split bearing a DCASE split name is checked whatever the source, and
-    once any source label contains `dcase2025` every recorded split must be a known DCASE split.
+  - `dcase2025.py` exposes
+    `from_dcase2025(root, *, split, manifest=None, decode_audio=True, max_samples=None, allow_ffmpeg=True) -> DCASE2025RecordSource`.
+    `manifest` is joined to `root` (so an absolute path may live elsewhere); without it, `root` must be a directory
+    holding one of `manifest.csv`, `metadata.csv`, `dcase2025_task1.csv`, `manifest.tsv`, `metadata.tsv`,
+    `manifest.jsonl`, or `metadata.jsonl`, tried in that order. Relative audio paths resolve beside the manifest when
+    that file exists and under `root` otherwise. `split` names exactly one split, and a manifest mixing rows with and
+    without a split value raises `ValueError`. The source indexes the manifest (read via `from_manifest`) in a
+    `TabularRecordSource`, decodes `decode_audio=True` windows via `decode_window`, and keeps `manifest_path=None`
+    structural digests. Manifest-backed digests hash the manifest bytes plus dataset, split, length, and `decode_audio`,
+    not the host-local `root`. `xylax.acoustic.stats` validates DCASE splits across `ExecutedConfig["source"]["splits"]`
+    (empty for a builder-made source), live source traversal, **and** recursive pre-cache
+    `ExecutedConfig["source"]["descriptors"]`, whose `dcase2025_task1` nodes carry the split, so neither a builder-made
+    source nor a cached pre-built DCASE bundle can bypass `SplitLeakageError`. The guard is deliberately conservative: a
+    recorded split bearing a DCASE split name is checked whatever the source, and once any source label contains
+    `dcase2025` every recorded split must be a known DCASE split.
 - **Cloud staging & observability:** `CachePolicy.path`, `MetadataSidecar.path`, and `admit_inventory(snapshot_dir=...)`
   require local storage (e.g., NVMe), never FUSE mounts; this is a documented requirement, not a runtime filesystem
   check. `iter_canonical_records` stays at `B = 1` in v2.0.0; GCS/S3 workflows use one-time NVMe copies or a
@@ -769,8 +799,7 @@ flowchart TD
   `?`/`&`/`#`/`=`/Windows colons.
 - **Reason for Rejection:** `from_arrow`, `from_arrow_table(pq.read_table(...))`, `[hf]` Parquet caching, `tfds:` +
   `wrap(...)`, explicit `from_records`/`from_columns`/`from_manifest`, and catalog-only generic URIs cover these
-  workflows without format bloat or fragile string DSLs; the only local-path URI is the domain-specific
-  `dcase2025:<path>` manifest loader (Section 6).
+  workflows without format bloat or fragile string DSLs; no URI carries a local path (Section 6).
 
 ### Alternative 4: Allowing PyTorch `Dataset` execution inside spawned Grain workers (silently or via `allow_worker_torch`)
 
@@ -823,6 +852,18 @@ flowchart TD
 - **Reason for Rejection:** Importing TensorFlow once in the main process and reading through public TFDS
   (`to_json`/`from_json`, `deserialize_example_np`, split file instructions) and `array_record` APIs keeps workers
   TensorFlow-free and accelerators untouched, and a serialized-spec equality check fails closed if TFDS changes.
+
+### Alternative 9: Per-dataset URI schemes for downloaded releases (`dcase2025:<path>`, `acdc:`, `cityscapes:`)
+
+- **Pros:** One call shape, `load("<scheme>:...", spec, split=...)`, for every named dataset, and a dataset's guards can
+  key on its prefix.
+- **Cons:** The release location must travel either inside the URI, where paths collide with `?`/`&`/`#`/`=`/Windows
+  colons, or through `data_dir`, which then means the dataset folder for these schemes and the shared cache root for
+  every other; selectors such as a Real-IAD category, MUSES task, or Wild-Time years become untyped query strings; and
+  the string form is the only entry point, so editors and type checkers see none of it.
+- **Reason for Rejection:** A typed `from_<dataset>(root, *, split, ...)` builder keeps the path a Python argument,
+  gives `data_dir` one meaning, and type-checks every selector; guards key on the source class and its descriptor; and
+  `DatasetInfo.builder` lets a mistaken `load("<dataset>", ...)` name the builder.
 
 ## Non-Functional Requirements
 

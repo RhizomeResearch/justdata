@@ -8,16 +8,17 @@ from pathlib import Path
 import xylax
 import xylax.acoustic  # noqa: F401
 from xylax.acoustic.configs import AudioPreset
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--data-dir",
+        "--root",
         type=Path,
         default=Path("/path/to/dcase"),
-        help="Path to the local DCASE 2025 Task 1 dataset directory.",
+        help="DCASE 2025 Task 1 dataset directory containing the manifest.",
     )
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=4)
@@ -25,9 +26,8 @@ def main() -> None:
 
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
     bundle = xylax.load(
-        "dcase2025_task1",
+        from_dcase2025(args.root, split="dev_train_25"),
         spec,
-        split="dev_train_25",
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,
             mode="train",
@@ -35,7 +35,6 @@ def main() -> None:
             num_workers=args.num_workers,
             metadata_mode="numeric_only",
         ),
-        data_dir=args.data_dir,
     )
     print(bundle.describe())
     with bundle.iter_ready() as batches:

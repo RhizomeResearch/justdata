@@ -25,6 +25,10 @@ Repository-specific reference for `xylax`.
   `tests/test_import_firewall.py`); zero `tensorflow`, `torch`, or `torchcodec` imports under `src/xylax/`. See
   [src/xylax/EGM.md](src/xylax/EGM.md) and [01-architecture.md](docs/designs/01-architecture.md) §1 before changing
   imports or extras in `pyproject.toml`.
+- **URI or builder:** A URI names only data xylax places under `data_dir` (`hf:`, `tfds:`, `zenodo:`, `wilds:`,
+  `shift:`) and never carries a path. A release the user downloads gets a typed `from_<dataset>(root, *, split, ...)`
+  builder and a `DatasetInfo(..., builder=...)` entry, so loading it by name raises an error naming the builder
+  (`tests/test_registry.py`); see [02-sources.md](docs/designs/02-sources.md) §6 before adding a source.
 - **Single-source `Literal` aliases:** Declare each `Literal` value set once as a type alias and reuse the alias or
   `typing.get_args(alias)`—never repeat its values inline or as a string tuple/set, and alias any `Literal` used twice
   (`tests/test_import_firewall.py`).

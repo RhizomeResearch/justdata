@@ -362,11 +362,11 @@ ______________________________________________________________________
 ## Deterministic epoch replay
 
 `xylax.load_replay_epoch` binds any random-access `RecordSource` with verified or user-fingerprinted provenance
-(including `AdmittedInventory`, `hf:`, `tfds:`, `dcase2025:`, `wilds:`, `zenodo:`, `shift:`, or `xylax.sources`
-builders) to an explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding. In this
-sketch, `spec`, `sharding`, `train_step`, `saved_checkpoint`, and `save_checkpoint` stand for your own spec, device
-sharding, jitted step, and checkpoint I/O; [`equinox_training_loop.py`](../examples/vision/equinox_training_loop.py) is
-a runnable version:
+(including `AdmittedInventory`, `hf:`, `tfds:`, `wilds:`, `zenodo:`, `shift:`, `xylax.sources` builders, or dataset
+builders such as `from_dcase2025`) to an explicit committed-batch cursor in $O(1)$ time via block-interleaved
+global-batch sharding. In this sketch, `spec`, `sharding`, `train_step`, `saved_checkpoint`, and `save_checkpoint` stand
+for your own spec, device sharding, jitted step, and checkpoint I/O;
+[`equinox_training_loop.py`](../examples/vision/equinox_training_loop.py) is a runnable version:
 
 ```python
 import xylax

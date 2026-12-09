@@ -5,13 +5,17 @@
 JAX-, TensorFlow-, and SciPy-free random-access `RecordSource` adapters for vision benchmark catalogs: WILDS
 domain-shift benchmarks (`wilds:`), security-bounded Zenodo ImageFolder archives (`zenodo:`), and the SHIFT driving
 dataset read in place from its Hugging Face archives (`shift:`). Generic local files, manifests, Arrow, Hugging Face
-(`hf:`), and TFDS (`tfds:`) sources live in `xylax.sources`.
+(`hf:`), and TFDS (`tfds:`) sources live in `xylax.sources`. Releases the user downloads (dense image benchmarks,
+Real-IAD, PolypGen, ACDC, MUSES, Wild-Time FMoW) are read by `from_<dataset>(root, *, split, ...)` builders and have no
+URI.
 
 ## Interface
 
 - `[dense_files.py]` pairs local Cityscapes, ADE20K and KITTI Road files and joins COCO 2017 panoptic annotations by
-  image ID via `from_records`. `xylax.vision.datasets` exports the builders lazily. Dataset paths are resolved by the
-  normal bounded tabular source.
+  image ID via `from_records`. `xylax.vision.datasets` exports every `from_<dataset>` builder in this package lazily;
+  each takes the release directory first and keyword-only selectors (`from_kitti_road(root)` has no `split` because only
+  the training set is labelled) and returns a `TabularRecordSource` without defining a source class. Dataset paths are
+  resolved by the normal bounded tabular source.
 
 - `[inspection.py]` reads Real-IAD's per-category split manifests and PolypGen's v3 still/sequence tree. The C6 holdout
   starts at positive seq16 and negative seq14; only the negative-only tree has implicit empty masks.

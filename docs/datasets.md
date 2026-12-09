@@ -115,8 +115,9 @@ an archive from a Zenodo record, extracts it under `<data_dir>/zenodo`, and read
 
 ## Segmentation
 
-The only built-in segmentation catalog is [SHIFT](#driving-scenes-shift). For other datasets, build a source with image
-and mask path columns, from a manifest or from Python lists:
+[SHIFT](#driving-scenes-shift) is the only segmentation dataset xylax downloads. Several releases you download yourself
+have a ready-made builder; see [local benchmark releases](#local-benchmark-releases). For any other dataset, build a
+source with image and mask path columns, from a manifest or from Python lists:
 
 ```python
 from xylax.sources import from_columns
@@ -605,7 +606,7 @@ with bundle.iter_ready() as batches:
 | ESC-50            | `from_hf("ashraq/esc50", ...)` filtered by `fold`, or the CSV manifest      | `ast_esc50_16k_5s_fbank128`          | Hub, 773 MB |
 | UrbanSound8K      | `from_hf("danavery/urbansound8K", ...)` filtered by `fold`, or the CSV      | `urbansound8k_32k_4s_logmel128`      | Hub, 7 GB   |
 | AudioSet          | JSONL manifest with integer label lists                                     | `audioset_32k_10s_logmel128`         | manual      |
-| DCASE 2025 Task 1 | `"dcase2025_task1"` URI                                                     | `dcase2025_task1_efficientat_32k_1s` | manual      |
+| DCASE 2025 Task 1 | `from_dcase2025(root, split=...)`                                           | `dcase2025_task1_efficientat_32k_1s` | manual      |
 | LibriSpeech dummy | `"hf:hf-internal-testing/librispeech_asr_dummy?config=clean"`               | `audio_default_16k_waveform`         | Hub, 9 MB   |
 
 Install `xylax[acoustic,hf]` to read Hub sources. The dataset-specific audio presets carry their own class counts and
@@ -701,5 +702,6 @@ integer label list in the 527-class ontology order:
 
 ### DCASE 2025 Task 1
 
-`import xylax.acoustic` registers the `dcase2025_task1` URI, which reads the development set manifest under `data_dir`.
-[dcase2025.md](dcase2025.md) covers the manifest format, split safety, and per-device statistics.
+`xylax.acoustic.datasets.from_dcase2025(root, split="dev_train_25")` reads the manifest of the development set you
+extracted under `root`. [dcase2025.md](dcase2025.md) covers the manifest format, split safety, and per-device
+statistics.

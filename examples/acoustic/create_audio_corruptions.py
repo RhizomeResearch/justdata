@@ -8,16 +8,17 @@ from pathlib import Path
 import xylax.acoustic  # noqa: F401
 from xylax.acoustic.configs import AudioPreset
 from xylax.acoustic.corruptions import create_audio_corruption_datasets
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core.specs import LoaderOptions
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--data-dir",
+        "--root",
         type=Path,
         default=Path("/path/to/dcase"),
-        help="Path to the local DCASE 2025 Task 1 dataset directory.",
+        help="DCASE 2025 Task 1 dataset directory containing the manifest.",
     )
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--severity", type=int, default=3)
@@ -42,9 +43,8 @@ def main() -> None:
     spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
     corruption_types = ["additive_white_noise", "clipping"]
     corrupted_bundles = create_audio_corruption_datasets(
-        "dcase2025_task1",
+        from_dcase2025(args.root, split="dev_test"),
         spec,
-        split="dev_test",
         corruption_types=corruption_types,
         severity=args.severity,
         loader_options=LoaderOptions(
@@ -55,7 +55,6 @@ def main() -> None:
             metadata_mode="numeric_only",
         ),
         corruption_domain=args.domain,
-        data_dir=args.data_dir,
         cache_dir=args.cache_dir,
     )
     for name, bundle in zip(corruption_types, corrupted_bundles, strict=True):

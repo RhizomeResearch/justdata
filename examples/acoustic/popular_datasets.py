@@ -23,8 +23,9 @@ from pathlib import Path
 from typing import Any
 
 import xylax
-import xylax.acoustic  # noqa: F401 - registers presets and the dcase2025 URIs
+import xylax.acoustic  # noqa: F401 - registers the presets
 from xylax.acoustic import AudioPreset
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.acoustic.presets import SPEECH_COMMANDS_35
 from xylax.core import LoaderOptions
 from xylax.core.filters import MetadataFilter, filter_by_metadata
@@ -133,8 +134,7 @@ def audioset(args: argparse.Namespace, split: str) -> SourceAndFilter:
 
 
 def dcase2025(args: argparse.Namespace, split: str) -> SourceAndFilter:
-    need_root(args)  # the dcase2025_task1 URI reads the manifest under --root
-    return "dcase2025_task1", None
+    return from_dcase2025(need_root(args), split=split), None
 
 
 def librispeech_dummy(args: argparse.Namespace, split: str) -> SourceAndFilter:
@@ -202,7 +202,7 @@ def build(name: str, args: argparse.Namespace, split: str) -> Any:
         spec,
         # URIs name catalog datasets and need split=; RecordSources are one split.
         split=split if is_uri else None,
-        data_dir=args.root if name == "dcase2025" else args.data_dir,
+        data_dir=args.data_dir,
         pre_filter=pre_filter,
         loader_options=LoaderOptions(
             global_batch_size=args.batch_size,

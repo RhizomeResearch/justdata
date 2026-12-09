@@ -58,12 +58,7 @@ def test_acoustic_datasets_presets_and_source_loaders_registered():
         assert info.modality == "acoustic"
         assert isinstance(PRESET_REGISTRY.get(info.default_preset), AudioPreset)
 
-    for uri in (
-        "hf:unit/ds",
-        "tfds:speech_commands",
-        "dcase2025:manifest.csv",
-        "dcase2025_task1",
-    ):
+    for uri in ("hf:unit/ds", "tfds:speech_commands"):
         assert callable(get_source_loader(uri))
 
 

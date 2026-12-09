@@ -40,18 +40,21 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
     `event_frames` labels become `float32`, integer scalars `np.int64`, and other floating arrays `float32`; records
     without `label` pass through.
 - **Dataset & Source Registration (`datasets.py`)**: Registers built-in `DatasetInfo` entries (`cifar10`, `cifar100`,
-  `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `cityscapes`, `ade20k`, `coco_panoptic`, `wilds:camelyon17`,
-  `wilds:fmow`, `wilds:iwildcam`, `wilds:rxrx1`, and `task_type="dense"` `shift:<view>` per `ShiftView`, default preset
-  `shift_detection`) in `DATASET_REGISTRY` (the `shift:` views come from `host/sources/_catalog.py:ShiftView`),
-  registers lazy `zenodo:`, `wilds:`, and `shift:` URI source loaders (each adapter imports only when its prefix
-  resolves) into `xylax.core.sources`, and calls `xylax.sources.uris.register_builtin_uri_loaders()` for the shared
-  `hf:` / `tfds:` catalog loaders (column renaming uses `xylax.sources.from_hf(..., columns=...)`, not URI query
-  options).
+  `imagenet`, `imagenette`, `stanford_dogs`, `kitti_road`, `cityscapes`, `ade20k`, `coco_panoptic`, `acdc`, `muses`,
+  `polypgen`, `real_iad`, `wild_time_fmow`, `wilds:camelyon17`, `wilds:fmow`, `wilds:iwildcam`, `wilds:rxrx1`, and
+  `task_type="dense"` `shift:<view>` per `ShiftView`, default preset `shift_detection`) in `DATASET_REGISTRY` (the
+  `shift:` views come from `host/sources/_catalog.py:ShiftView`), registers lazy `zenodo:`, `wilds:`, and `shift:` URI
+  source loaders (each adapter imports only when its prefix resolves) into `xylax.core.sources`, and calls
+  `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:` catalog loaders (column renaming
+  uses `xylax.sources.from_hf(..., columns=...)`, not URI query options).
 - **Preset Registration (`presets.py`)**: Groups registrations by classification, SSL, WILDS and dense targets.
   `imagenet` and `cifar10` are the two preset aliases. See `docs/presets.md` for the canonical names and references.
   Official semantic ID conversions and COCO `segments_info` adaptation live in `annotations.py`.
-- **Local benchmark builders (`datasets.py`)**: Lazy `from_real_iad`, `from_polypgen`, `from_acdc`, `from_muses` and
-  `from_wild_time_fmow` return ordinary tabular sources. Wild-Time uses the `wilds:fmow` transform with distinct
+- **Local benchmark builders (`datasets.py`)**: Lazy `from_cityscapes`, `from_ade20k`, `from_kitti_road`,
+  `from_coco_panoptic`, `from_real_iad`, `from_polypgen`, `from_acdc`, `from_muses` and `from_wild_time_fmow` return
+  ordinary tabular sources. These releases are downloaded by the user, so they have a builder and no URI:
+  `[datasets.py:_release]` registers each with `DatasetInfo.builder`, and loading one by name fails in
+  `xylax.core.sources.get_source_loader` naming the builder. Wild-Time uses the `wilds:fmow` transform with distinct
   temporal membership. Binary foreground thresholds and independent uncertainty levels are serialized only when
   configured. The Real-IAD and PolypGen whole-frame presets fit the long edge to the same size in both modes, including
   when the source image is smaller than the canvas.

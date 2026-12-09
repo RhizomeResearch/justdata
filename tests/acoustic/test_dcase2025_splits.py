@@ -5,7 +5,7 @@ import pytest
 from xylax.acoustic.dcase2025 import (
     SplitLeakageError,
     assert_stats_allowed,
-    load_dcase2025_task1_splits,
+    from_dcase2025,
 )
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "dcase2025"
@@ -31,10 +31,9 @@ def test_override_stats_emits_warning():
 
 
 def test_dcase_split_cardinality_fixture():
-    train, dev_test, eval_ds = load_dcase2025_task1_splits(
-        "dcase2025_task1",
-        ["dev_train_25", "dev_test", "eval"],
-        FIXTURE_DIR,
+    train, dev_test, eval_ds = (
+        from_dcase2025(FIXTURE_DIR, split=split)
+        for split in ("dev_train_25", "dev_test", "eval")
     )
 
     assert len(train) == 4
@@ -42,19 +41,34 @@ def test_dcase_split_cardinality_fixture():
     assert len(eval_ds) == 2
 
 
-def test_dcase_task1_name_with_trailing_path_is_rejected():
-    with pytest.raises(ValueError, match="dcase2025:<path>"):
-        load_dcase2025_task1_splits(
-            "dcase2025_task1:/elsewhere.csv", ["dev_test"], FIXTURE_DIR
-        )
+def test_root_must_be_the_dataset_directory(tmp_path):
+    with pytest.raises(ValueError, match=r"not a directory.*manifest="):
+        from_dcase2025(FIXTURE_DIR / "manifest.csv", split="eval")
+    with pytest.raises(ValueError, match=r"No DCASE manifest found.*manifest="):
+        from_dcase2025(tmp_path, split="eval")
 
 
-def test_empty_dcase_manifest_path_requires_data_dir(tmp_path, monkeypatch):
-    (tmp_path / "manifest.csv").write_bytes((FIXTURE_DIR / "manifest.csv").read_bytes())
-    monkeypatch.chdir(tmp_path)
+def test_split_names_exactly_one_split():
+    with pytest.raises(ValueError, match="one non-empty split name"):
+        from_dcase2025(FIXTURE_DIR, split=["dev_train_25", "eval"])
 
-    with pytest.raises(ValueError, match="requires a manifest path or data_dir"):
-        load_dcase2025_task1_splits("dcase2025:", ["eval"])
+
+def test_manifest_kept_elsewhere_resolves_audio_beside_it_then_under_root(tmp_path):
+    root = tmp_path / "dataset"
+    splits = tmp_path / "splits"
+    for directory in (root / "audio", splits / "audio"):
+        directory.mkdir(parents=True)
+    (splits / "audio" / "airport-paris-loc1-0000-a.wav").touch()
+    _write_dcase_manifest(splits / "fold1.csv", ["eval", "eval"])
+
+    source = from_dcase2025(
+        root, split="eval", manifest=splits / "fold1.csv", decode_audio=False
+    )
+
+    assert [source.get_record_metadata(i)["path"] for i in range(2)] == [
+        str(splits / "audio" / "airport-paris-loc1-0000-a.wav"),
+        str(root / "audio" / "airport-paris-loc1-0001-a.wav"),
+    ]
 
 
 def _write_dcase_manifest(path: Path, splits: list[str]) -> None:
@@ -70,9 +84,7 @@ def test_dcase_manifest_mixing_labelled_and_unlabelled_splits_is_rejected(tmp_pa
     _write_dcase_manifest(tmp_path / "manifest.csv", ["dev_train_25", ""])
 
     with pytest.raises(ValueError, match=r"split value.*data row 2 "):
-        load_dcase2025_task1_splits(
-            "dcase2025:manifest.csv", ["dev_train_25"], tmp_path, decode_audio=False
-        )
+        from_dcase2025(tmp_path, split="dev_train_25", decode_audio=False)
 
 
 def test_dcase_manifest_without_split_column_serves_every_requested_split(tmp_path):
@@ -83,8 +95,9 @@ def test_dcase_manifest_without_split_column_serves_every_requested_split(tmp_pa
         encoding="utf-8",
     )
 
-    sources = load_dcase2025_task1_splits(
-        "dcase2025:manifest.csv", ["dev_train_25", "eval"], tmp_path, decode_audio=False
-    )
+    sources = [
+        from_dcase2025(tmp_path, split=split, decode_audio=False)
+        for split in ("dev_train_25", "eval")
+    ]
 
     assert [len(src) for src in sources] == [2, 2]

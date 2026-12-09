@@ -235,7 +235,7 @@ certification (`golden`) behind optional extras, and retire v1 structural debt.
   environment with zero `tensorflow`, `torch`, or `torchcodec`.
 - **When:** In the zero-`torch` runtime environment, the user builds a single-host eval-mode `stats_bundle` over the
   `"dev_train_25"` training split
-  (`make_source_dataset(split="dev_train_25", ..., loader_options=LoaderOptions(global_batch_size=..., mode="eval"))`)
+  (`make_source_dataset(root, split="dev_train_25", ..., loader_options=LoaderOptions(global_batch_size=..., mode="eval"))`)
   and computes training-only feature statistics via
   `xylax.acoustic.stats.compute_feature_stats(stats_bundle, groupby="device")` (enforcing DCASE 2025 split-leakage
   checks), caches deterministic preprocessing or frontends via `CachePolicy`, trains with host `soundfile`/`soxr`
@@ -339,7 +339,7 @@ eagerly, staying JAX- and SciPy-free like the rest of the host packages:
   configs, aliases, and validation bounds from
   `vision/host/{geometry,semantic_targets,panoptic_targets,instance_targets,field_targets}.py`, which keep Pillow/OpenCV
   lazy and import zero JAX/SciPy, and `vision/datasets.py` lists the `shift:<view>` catalog entries from
-  `vision/host/sources/_shift_views.py` without importing the SHIFT adapter); device modules (`vision/device/*`,
+  `vision/host/sources/_catalog.py` without importing the SHIFT adapter); device modules (`vision/device/*`,
   `acoustic/device/*`) are imported lazily only inside `spec.compile()` in the main process.
 
 ```text
@@ -753,11 +753,14 @@ Key ergonomics and safety rules:
   `ACOUSTIC_CORRUPTION_REGISTRY`, exposed by `Modality` through the public `CORRUPTION_REGISTRIES` mapping /
   `get_corruption_registry(modality)`, which raises `ValueError` for an unknown modality; corruption version contracts
   live in the modality corruption registries). [`src/xylax/core/sources.py`](../../src/xylax/core/sources.py) retains
-  the longest-prefix URI resolver and exports `list_source_prefixes`. Six prefixes are registered: `"zenodo:"` and
-  `"wilds:"` by `xylax.vision`, `"dcase2025:"` and `"dcase2025_task1"` by `xylax.acoustic`, and the catalog-only `"hf:"`
-  and `"tfds:"` by [`xylax.sources.uris`](../../src/xylax/sources/uris.py) ([`02-sources.md`](./02-sources.md)). The
-  pre-2.0 `"hf_audio:"` and `"local_audio:"` prefixes are not registered; looking one up raises a `ValueError` pointing
-  callers at `hf:` and the `xylax.sources` builders. Global string adapter registration (`core/adapters.py`) is retired;
+  the longest-prefix URI resolver and exports `list_source_prefixes`. Five prefixes are registered: `"zenodo:"`,
+  `"wilds:"`, and `"shift:"` by `xylax.vision`, and the catalog-only `"hf:"` and `"tfds:"` by
+  [`xylax.sources.uris`](../../src/xylax/sources/uris.py). `xylax.acoustic` registers none of its own. A URI names only
+  data whose location xylax manages under `data_dir`; a release the user downloaded is read by a typed
+  `from_<dataset>(root, *, split, ...)` builder, recorded in `DatasetInfo.builder` so that requesting such a dataset by
+  name raises a `ValueError` naming it ([`02-sources.md`](./02-sources.md) §6). The pre-2.0 `"hf_audio:"` and
+  `"local_audio:"` prefixes are not registered; looking one up raises a `ValueError` pointing callers at `hf:` and the
+  `xylax.sources` builders. Global string adapter registration (`core/adapters.py`) is retired;
   `InventorySource.adapter` accepts `Callable[[dict], dict] | None` only, and each `RecordSource` emits canonical
   records directly.
 
@@ -770,7 +773,7 @@ modality-neutral `RecordSource` and `HostTransform` protocols rather than pre-1.
 
 Every built-in v2.0 source is $O(1)$ random-access indexable: Hugging Face `datasets.load_dataset(..., cache_dir=...)`
 caches locally as uncompressed memory-mapped Arrow IPC (`ds_hf[i]` does not decompress Parquet row groups), while
-`zenodo:`, `wilds:` (for datasets exposing on-disk image paths), `dcase2025:`, and the `xylax.sources` local table,
+`zenodo:`, `wilds:` (for datasets exposing on-disk image paths), `from_dcase2025`, and the `xylax.sources` local table,
 manifest, and Arrow IPC builders ([`02-sources.md`](./02-sources.md)) build deterministic local tables at startup, and
 `AdmittedInventory` v2 / `CachePolicy` / `ArrayRecord` are natively indexed. Arrow-backed `RecordSource`s omit open
 `pyarrow.memory_map` handles from their pickled state and open per-worker memory-mapped readers lazily on first worker
@@ -780,14 +783,14 @@ spawning workers).
 - **Single `RecordSource` protocol:** Every source implements `__len__`, `__getitem__(index)`,
   `source_digest() -> str | None` (the SHA-256 hex digest of the canonical snapshot manifest for `AdmittedInventory`;
   the manifest `fingerprint` of an `ArrowRecordStore`, or the SHA-256 of its `manifest.json` when that is empty; for
-  `dcase2025:`, the manifest file's SHA-256 with dataset, split, length, and `decode_audio`; and child digests for
-  `ConcatRecordSource` / `IndexedRecordSource`, which are `None` when any child is unverified), and main-process-only
-  `get_record_metadata(index) -> Mapping[str, Any]`. The three-mode provenance contract (`SourceProvenance` with
-  `ProvenanceMode` `"verified"` / `"user_fingerprint"` / `"unverified"`), the optional `provenance()`,
-  `child_sources()`, `describe_source()`, `record_keys()`, `release_handles()`, and `backend_versions()` hooks, the
-  `ColumnarMetadataSource` streaming-metadata protocol, and the digests of the `xylax.sources` leaves are specified in
-  [`02-sources.md`](./02-sources.md). Multi-split or multi-source calls (`split: str | Sequence[str]` or a sequence of
-  sources) compose via an index-offset `ConcatRecordSource`, while filtered views wrap an index map in
+  `DCASE2025RecordSource`, the manifest file's SHA-256 with dataset, split, length, and `decode_audio`; and child
+  digests for `ConcatRecordSource` / `IndexedRecordSource`, which are `None` when any child is unverified), and
+  main-process-only `get_record_metadata(index) -> Mapping[str, Any]`. The three-mode provenance contract
+  (`SourceProvenance` with `ProvenanceMode` `"verified"` / `"user_fingerprint"` / `"unverified"`), the optional
+  `provenance()`, `child_sources()`, `describe_source()`, `record_keys()`, `release_handles()`, and `backend_versions()`
+  hooks, the `ColumnarMetadataSource` streaming-metadata protocol, and the digests of the `xylax.sources` leaves are
+  specified in [`02-sources.md`](./02-sources.md). Multi-split or multi-source calls (`split: str | Sequence[str]` or a
+  sequence of sources) compose via an index-offset `ConcatRecordSource`, while filtered views wrap an index map in
   `IndexedRecordSource`; their digests are kind-tagged canonical-JSON SHA-256 digests over each child's digest, length,
   and split name when split names are set (concat) or over the child digest, `pre_filter` digest, and selected count
   (indexed).
@@ -1662,9 +1665,9 @@ spawning workers).
     alone counts against the budget (a windowed PyAV decode also discards at most `MAX_DECODED_AUDIO_SAMPLES` pre-roll
     samples). Callers may lower the budget through `max_samples` on `AudioDecoder`, `DecodeAudioTransform`,
     `PreprocessWaveformTransform`, `AdaptAcousticRecordTransform`, the `decode_audio_*` / `decode_wav_*` helpers, and
-    the `dcase2025:` source, never raise it. `AudioPreset` builds its `PreprocessWaveformTransform` through
-    `from_config`, which forwards neither `max_samples` nor `allow_ffmpeg` (`AudioPreprocessConfig` has no such fields),
-    so preset pipelines decode at the default budget with ffmpeg allowed; a lower budget needs a hand-built transform.
+    `from_dcase2025`, never raise it. `AudioPreset` builds its `PreprocessWaveformTransform` through `from_config`,
+    which forwards neither `max_samples` nor `allow_ffmpeg` (`AudioPreprocessConfig` has no such fields), so preset
+    pipelines decode at the default budget with ffmpeg allowed; a lower budget needs a hand-built transform.
     `AudioPreset.backend_versions()` reports installed `"soundfile"`, `"soxr"`, and `"av"` through import-free
     `importlib.metadata`.
   - `PreprocessWaveformTransform` (in `HostStage.preprocess`) decodes only the record's `[start_time, end_time)` window
@@ -1789,9 +1792,11 @@ spawning workers).
   - [`src/xylax/acoustic/host/sources/dcase2025.py`](../../src/xylax/acoustic/host/sources/dcase2025.py) keeps DCASE
     2025 record sources, manifest parsers, `SplitLeakageError`, and `assert_stats_allowed` strictly JAX-free, while
     [`src/xylax/acoustic/dcase2025.py`](../../src/xylax/acoustic/dcase2025.py) outside `host/` re-exports those symbols
-    (alongside `DCASE2025Task1Adapter`, `dcase2025_task1_adapter`, and `load_dcase2025_task1_splits`) and exposes
-    `make_source_dataset` and `make_target_dataset` via [`xylax.jax.loader.load`](../../src/xylax/jax/loader.py)
-    (preserving all v1.7.0 source/target split-safety rules and error types unchanged).
+    (alongside `DCASE2025Task1Adapter`, `dcase2025_task1_adapter`, and the
+    `from_dcase2025(root, *, split, manifest=None, ...)` builder) and exposes
+    `make_source_dataset(root, split="dev_train_25", ...)` and `make_target_dataset(root, split="dev_test", ...)`, which
+    load that builder's source via [`xylax.jax.loader.load`](../../src/xylax/jax/loader.py) (preserving all v1.7.0
+    source/target split-safety rules and error types unchanged).
   - [`src/xylax/acoustic/configs.py`](../../src/xylax/acoustic/configs.py) serializes every config field into `hash()`
     and `preset_hash()`, so removing a field changes preset hashes: removing
     `AudioPreprocessConfig.cache_after_resample` would change the preset hashes of all 27 built-in acoustic presets and

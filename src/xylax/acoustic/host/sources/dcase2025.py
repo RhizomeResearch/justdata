@@ -430,78 +430,55 @@ def dcase2025_task1_adapter(
     return _ADAPTER(sample, rng=rng)
 
 
-def _resolve_manifest_path(
-    dataset_name: str,
-    data_dir: str | os.PathLike[str] | None,
-) -> Path:
-    if dataset_name.startswith("dcase2025:"):
-        spec = dataset_name[len("dcase2025:") :]
-        if spec:
-            path = Path(spec).expanduser()
-            if not path.is_absolute() and data_dir is not None:
-                candidate = Path(data_dir).expanduser() / path
-                if candidate.exists() or not path.exists():
-                    path = candidate
-        elif data_dir is not None:
-            path = Path(data_dir).expanduser()
-        else:
-            raise ValueError("dcase2025: requires a manifest path or data_dir.")
-    elif dataset_name != "dcase2025_task1":
+# Manifest names tried, in order, when ``from_dcase2025`` is given no ``manifest``.
+_MANIFEST_NAMES: tuple[str, ...] = (
+    "manifest.csv",
+    "metadata.csv",
+    "dcase2025_task1.csv",
+    "manifest.tsv",
+    "metadata.tsv",
+    "manifest.jsonl",
+    "metadata.jsonl",
+)
+
+
+def _resolve_manifest_path(root: Path, manifest: str | os.PathLike[str] | None) -> Path:
+    if manifest is not None:
+        # Joining an absolute path replaces root, so a manifest may live elsewhere.
+        return root / Path(manifest).expanduser()
+    if not root.is_dir():
         raise ValueError(
-            f"Unsupported DCASE 2025 source name {dataset_name!r}; use "
-            "'dcase2025:<path>' for a manifest path or 'dcase2025_task1' with "
-            "data_dir."
+            f"DCASE root {root} is not a directory; pass the dataset directory as "
+            "root and name a manifest file with manifest=..."
         )
-    elif data_dir is not None:
-        path = Path(data_dir).expanduser()
-    else:
-        raise ValueError(
-            "dcase2025_task1 loading requires data_dir or a dcase2025: manifest path."
-        )
-
-    if path.is_dir():
-        for name in (
-            "manifest.csv",
-            "metadata.csv",
-            "dcase2025_task1.csv",
-            "manifest.tsv",
-            "metadata.tsv",
-            "manifest.jsonl",
-            "metadata.jsonl",
-        ):
-            candidate = path / name
-            if candidate.exists():
-                return candidate
-        raise ValueError(f"No DCASE manifest found in {path}.")
-    return path
+    for name in _MANIFEST_NAMES:
+        candidate = root / name
+        if candidate.exists():
+            return candidate
+    raise ValueError(
+        f"No DCASE manifest found in {root} (tried {', '.join(_MANIFEST_NAMES)}); "
+        "name one with manifest=..."
+    )
 
 
-def _resolve_manifest_audio_path(
-    value: str,
-    manifest_path: Path,
-    data_dir: str | os.PathLike[str] | None,
-) -> str:
-    """Resolve an audio path against the manifest directory, falling back to ``data_dir``."""
+def _resolve_manifest_audio_path(value: str, manifest_path: Path, root: Path) -> str:
+    """Resolve an audio path against the manifest directory, falling back to ``root``."""
     path = Path(value).expanduser()
     if path.is_absolute():
         return os.fspath(path)
     manifest_relative = manifest_path.parent / path
-    if manifest_relative.exists() or data_dir is None:
+    if manifest_relative.exists():
         return os.fspath(manifest_relative)
-    return os.fspath(Path(data_dir).expanduser() / path)
+    return os.fspath(root / path)
 
 
-def _resolve_audio_path(
-    row: Mapping[str, Any],
-    manifest_path: Path,
-    data_dir: str | os.PathLike[str] | None,
-) -> str:
+def _resolve_audio_path(row: Mapping[str, Any], manifest_path: Path, root: Path) -> str:
     value = _row_value(row, PATH, "audio_path", "filepath", "file_path", FILENAME)
     if value is None:
         raise ValueError(
             "DCASE manifest rows must contain a path, audio_path, or filename."
         )
-    return _resolve_manifest_audio_path(value, manifest_path, data_dir)
+    return _resolve_manifest_audio_path(value, manifest_path, root)
 
 
 def _float_value(value: str | None) -> float:
@@ -509,12 +486,9 @@ def _float_value(value: str | None) -> float:
 
 
 def _record(
-    row: Mapping[str, Any],
-    manifest_path: Path,
-    split: str,
-    data_dir: str | os.PathLike[str] | None,
+    row: Mapping[str, Any], manifest_path: Path, split: str, root: Path
 ) -> dict[str, Any]:
-    audio_path = _resolve_audio_path(row, manifest_path, data_dir)
+    audio_path = _resolve_audio_path(row, manifest_path, root)
     filename = _row_value(row, FILENAME, "filename") or Path(audio_path).name
     scene_label = parse_scene_from_row(row)
     scene_id = _scene_id(scene_label)
@@ -791,39 +765,46 @@ def _require_uniform_split_values(
         )
 
 
-def load_dcase2025_task1_splits(
-    dataset_name: str,
-    splits: Sequence[str],
-    data_dir: str | os.PathLike[str] | None = None,
+def from_dcase2025(
+    root: str | os.PathLike[str],
     *,
+    split: str,
+    manifest: str | os.PathLike[str] | None = None,
     decode_audio: bool = True,
     max_samples: int | None = None,
     allow_ffmpeg: bool = True,
-) -> list[DCASE2025RecordSource]:
-    """Load DCASE 2025 Task 1 manifest splits as deterministic ``DCASE2025RecordSource``s."""
-    manifest_path = _resolve_manifest_path(dataset_name, data_dir)
+) -> DCASE2025RecordSource:
+    """Load one split of a DCASE 2025 Task 1 manifest as a ``DCASE2025RecordSource``.
+
+    ``root`` is the dataset directory. Its manifest is the first of
+    ``_MANIFEST_NAMES`` found there, unless ``manifest`` names a file (relative to
+    ``root``, or absolute for a manifest kept elsewhere). Relative audio paths resolve
+    against the manifest's directory, then ``root``. Rows without a split value are
+    served to every split; a manifest must give all of its rows a split value or none.
+    """
+    if not isinstance(split, str) or not split:
+        raise ValueError(
+            f"split must be one non-empty split name; got {split!r}. Build one "
+            "source per split and pass several sources to load() to combine them."
+        )
+    root = Path(root).expanduser()
+    manifest_path = _resolve_manifest_path(root, manifest)
     rows = _read_manifest_rows(manifest_path)
     row_splits = [_row_value(row, *_SPLIT_COLUMNS) for row in rows]
     _require_uniform_split_values(row_splits, manifest_path)
-    sources: list[DCASE2025RecordSource] = []
-    for split in splits:
-        split_rows = [
-            row
-            for row, row_split in zip(rows, row_splits, strict=True)
-            if (row_split or split) == split
-        ]
-        records = [_record(row, manifest_path, split, data_dir) for row in split_rows]
-        sources.append(
-            DCASE2025RecordSource(
-                records,
-                split=split,
-                manifest_path=manifest_path,
-                decode_audio=decode_audio,
-                max_samples=max_samples,
-                allow_ffmpeg=allow_ffmpeg,
-            )
-        )
-    return sources
+    records = [
+        _record(row, manifest_path, split, root)
+        for row, row_split in zip(rows, row_splits, strict=True)
+        if (row_split or split) == split
+    ]
+    return DCASE2025RecordSource(
+        records,
+        split=split,
+        manifest_path=manifest_path,
+        decode_audio=decode_audio,
+        max_samples=max_samples,
+        allow_ffmpeg=allow_ffmpeg,
+    )
 
 
 __all__ = [
@@ -834,8 +815,8 @@ __all__ = [
     "allow_stats_on_split",
     "assert_stats_allowed",
     "dcase2025_task1_adapter",
+    "from_dcase2025",
     "known_train_devices",
-    "load_dcase2025_task1_splits",
     "parse_city_from_row",
     "parse_device_from_row",
     "parse_scene_from_row",

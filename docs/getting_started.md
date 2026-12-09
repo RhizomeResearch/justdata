@@ -11,7 +11,8 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
 ```
 
 - **Source:** where records come from. Either a catalog URI with `split=` (`"hf:uoft-cs/cifar10"`, `"wilds:fmow"`,
-  `"dcase2025_task1"`) or a `RecordSource` built by `xylax.sources` (`from_folder`, `from_manifest`, `from_hf`, ...).
+  `"shift:front"`) for data xylax downloads, or a `RecordSource` built from files you provide: `xylax.sources` builders
+  (`from_folder`, `from_manifest`, `from_hf`, ...) and dataset builders such as `from_cityscapes` or `from_dcase2025`.
   Sources emit undecoded paths and bytes; see [sources.md](sources.md).
 - **Spec:** what to do with each record. A frozen `PipelineSpec` dataclass, usually a built-in preset customized with
   `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`, `VisionPairedSegmentationSpec`, or
@@ -24,8 +25,8 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
 - **`PipelineBundle`:** an immutable compiled pipeline that holds no OS resources. Its iterators own the workers and
   close them when the `with` block exits.
 
-Import `xylax.vision` or `xylax.acoustic` before resolving their presets or catalog URIs (`zenodo:`, `wilds:`, `shift:`,
-`dcase2025:`, `dcase2025_task1`). The `hf:` and `tfds:` catalogs are always registered.
+Import `xylax.vision` or `xylax.acoustic` before resolving their presets, and `xylax.vision` before its catalog URIs
+(`zenodo:`, `wilds:`, `shift:`). The `hf:` and `tfds:` catalogs are always registered.
 
 ## Host and device stages
 

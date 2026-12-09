@@ -15,10 +15,10 @@ from xylax.core.specs import LoaderOptions
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--data-dir",
+        "--root",
         type=Path,
         default=Path("/path/to/dcase"),
-        help="Path to the local DCASE 2025 Task 1 dataset directory.",
+        help="DCASE 2025 Task 1 dataset directory containing the manifest.",
     )
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=4)
@@ -30,6 +30,7 @@ def main() -> None:
     # make_source_dataset defaults to mode="train" on "dev_train_25", so pass an explicit
     # eval-mode LoaderOptions to build a deterministic stats bundle without tail drops.
     stats_bundle = make_source_dataset(
+        args.root,
         split="dev_train_25",
         source_domain={"device": "A"},
         spec=spec,
@@ -39,7 +40,6 @@ def main() -> None:
             num_workers=args.num_workers,
             metadata_mode="numeric_only",
         ),
-        data_dir=args.data_dir,
     )
     # compute_feature_stats defaults to feature_key="features" and cutpoint="device_frontend",
     # capturing canonical frontend outputs before final output_key layout remapping.

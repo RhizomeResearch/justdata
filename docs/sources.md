@@ -16,29 +16,39 @@ use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 ## Choosing a Source
 
-| Data you have                                                   | Use                                                                  | Extra     |
-| --------------------------------------------------------------- | -------------------------------------------------------------------- | --------- |
-| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                                       | none      |
-| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`                        | none      |
-| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                            | none      |
-| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`             | none      |
-| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                          | none      |
-| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                                  | `[hf]`    |
-| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                              | `[tfds]`¹ |
-| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                                 | none      |
-| Content-pinned, validated snapshot of any source                | `xylax.admit_inventory(...)` + `xylax.load_inventory(...)`           | none      |
-| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"shift:..."`, `"dcase2025:..."` URIs | modality² |
+| Data you have                                                          | Use                                                        | Extra     |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------- | --------- |
+| `<root>/<split>/<class>/<file>` or a flat folder of media files        | `from_folder(root, split=...)`                             | none      |
+| CSV / TSV / JSONL manifest with paths, labels, windows                 | `from_manifest(path, split=..., columns=...)`              | none      |
+| Python dicts or column lists (paired images/masks, ...)                | `from_records(...)` / `from_columns(...)`                  | none      |
+| A `pyarrow.Table` (for example a small Parquet file)                   | `from_arrow_table(pq.read_table(path), fingerprint=...)`   | none      |
+| Uncompressed Arrow IPC shards on local disk                            | `from_arrow(paths_or_glob)`                                | none      |
+| A Hugging Face Hub repository or open `datasets.Dataset`               | `"hf:<repo>"` URI or `from_hf(...)`                        | `[hf]`    |
+| A prepared TFDS dataset (ArrayRecord)                                  | `"tfds:<name>"` URI or `from_tfds(...)`                    | `[tfds]`¹ |
+| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`         | `wrap(obj, keys=... or adapter=...)`                       | none      |
+| Content-pinned, validated snapshot of any source                       | `xylax.admit_inventory(...)` + `xylax.load_inventory(...)` | none      |
+| Benchmark catalogs                                                     | `"zenodo:..."`, `"wilds:..."`, `"shift:..."` URIs          | modality² |
+| A benchmark release you downloaded (Cityscapes, ACDC, DCASE 2025, ...) | `from_<dataset>(root, split=...)`                          | modality  |
 
 ¹ `[tfds-audio]` for datasets with `Audio` features; see [`from_tfds`](#from_tfds).
 
 ² `shift:` downloads (`download=true`) also need `[hf]`; see [datasets.md](datasets.md#driving-scenes-shift).
 
-URIs name **catalog datasets**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
-`zenodo:`, `wilds:`, `shift:` (after `import xylax.vision`), and `dcase2025:` / `dcase2025_task1` (after
-`import xylax.acoustic`). Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no
-local-path URIs (`folder:`, `manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and
-`local_audio:` prefixes are gone and raise `ValueError` pointing here. Use the Python builders for local data and for
-column renames.
+**URI or builder?** It depends on who chooses where the files live:
+
+- **xylax chooses: use a URI.** A URI names a dataset that xylax downloads, or that a library lays out, under
+  `<data_dir>/<scheme>/`: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs `zenodo:`,
+  `wilds:` and `shift:` (after `import xylax.vision`). Pass `split=` and, optionally, `data_dir=` to `xylax.load`.
+  `hf:`, `tfds:` and `shift:` also have a typed function with the same behavior (`from_hf`, `from_tfds`,
+  `load_shift_splits`).
+- **You choose: use a builder.** Files you wrote or extracted are read by a Python function that takes their location:
+  the generic builders above for your own data, and `from_<dataset>(root, *, split, ...)` for a benchmark release you
+  downloaded. Those live in `xylax.vision.datasets` ([list](datasets.md#local-benchmark-releases)) and
+  `xylax.acoustic.datasets` ([DCASE 2025](dcase2025.md)). Pass the source to `xylax.load` without `split=`.
+
+A URI never contains a path, so there are no `folder:`, `manifest:` or `arrow:` prefixes, and no column query options.
+Loading a downloaded release by its dataset name (`xylax.load("acdc", ...)`) raises a `ValueError` that names its
+builder. The pre-2.0 `hf_audio:` and `local_audio:` prefixes are gone and raise `ValueError` pointing here.
 
 ## Loading a Source
 

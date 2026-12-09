@@ -49,7 +49,9 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
   `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]`, `[registry.py:Modality]` — Thread-safe
-  exact-key registries with explicit aliases and modality-scoped corruption registry lookup.
+  exact-key registries with explicit aliases and modality-scoped corruption registry lookup. `DatasetInfo.builder` is
+  the dotted path of the `from_<dataset>(root, ...)` function for a release the user downloads, and `None` for datasets
+  reached by URI.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
   `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]`, `[sources.py:parse_uri_bool]`,
@@ -62,7 +64,8 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   repeated entries, leaving vocabulary checks to the caller; `stream_sha256_entries` hashes length-prefixed canonical
   JSON entries in `O(1)` RAM). The removed pre-2.0 prefixes in `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`,
   `local_audio:`) are never registered; `get_source_loader` only names them in its lookup `ValueError` hint, pointing
-  callers at `hf:` and the `xylax.sources` builders.
+  callers at `hf:` and the `xylax.sources` builders. A name registered in `DATASET_REGISTRY` with a
+  `DatasetInfo.builder` raises a `ValueError` naming that builder instead, since such a dataset has no URI.
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
   `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
   `[executed_config.py:normalize_backend_versions]` — Frozen canonical JSON execution snapshot (`from_dict`, which

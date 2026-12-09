@@ -15,6 +15,7 @@ import numpy as np
 
 from xylax.core.executed_config import canonical_config_json
 from xylax.core.protocols import RecordSource
+from xylax.core.registry import DATASET_REGISTRY
 
 
 class SourceLoader(Protocol):
@@ -85,6 +86,15 @@ def get_source_loader(dataset_name: str) -> SourceLoader:
     ):
         if dataset_name.startswith(prefix):
             return loader
+
+    if DATASET_REGISTRY.has(dataset_name):
+        builder = DATASET_REGISTRY.get(dataset_name).builder
+        if builder is not None:
+            raise ValueError(
+                f"'{dataset_name}' is read from a release you downloaded, not by URI: "
+                f"build a source with {builder}(root, ...) and pass it to load() "
+                "without split."
+            )
 
     available = sorted(prefix for prefix, _ in prefix_loaders)
     removed = next(

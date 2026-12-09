@@ -49,7 +49,7 @@ pure-JAX `DeviceStage` (running on CPU/GPU/TPU):
 
 ```mermaid
 flowchart TD
-    Source["RecordSource<br/>hf: / tfds: / xylax.sources builders / dcase2025: / dcase2025_task1 / AdmittedInventory"]
+    Source["RecordSource<br/>hf: / tfds: / xylax.sources builders / from_dcase2025 / AdmittedInventory"]
 
     subgraph Host["HostStage: xylax.acoustic.host"]
         subgraph Preprocess["host_preprocess"]
@@ -236,24 +236,23 @@ Inspect a preset and load a `PipelineBundle`:
 
 ```python
 import xylax
-import xylax.acoustic  # registers all 34 acoustic presets and URI source loaders
+import xylax.acoustic  # registers all 34 acoustic presets
 from xylax.acoustic import AudioPreset
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core import LoaderOptions
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 print(spec.preset_hash())  # 64-char SHA-256 hex of "xylax.preset.v1:" + canonical JSON
 
 bundle = xylax.load(
-    "dcase2025_task1",
+    from_dcase2025("/path/to/dcase", split="dev_train_25"),
     spec,
-    split="dev_train_25",
     loader_options=LoaderOptions(
         global_batch_size=64,
         mode="train",
         seed=0,
         metadata_mode="numeric_only",
     ),
-    data_dir="/path/to/dcase",
 )
 
 with bundle.iter_ready(epoch=0) as batches:
@@ -448,10 +447,10 @@ bundle = xylax.load(
 `examples/acoustic/esc50_and_speech_commands.py` loads ESC-50 folds with `from_manifest(..., split_column="fold")` and
 Speech Commands with `from_hf`.
 
-- **`dcase2025:<path>` and `dcase2025_task1`:** DCASE 2025 Task 1 manifests. See
-  [docs/dcase2025.md](dcase2025.md#manifest-format) for discovery rules and columns.
+- **`from_dcase2025(root, *, split, manifest=None)`:** the DCASE 2025 Task 1 release you downloaded, from
+  `xylax.acoustic.datasets`. See [docs/dcase2025.md](dcase2025.md#manifest-format) for discovery rules and columns.
 
-`from_manifest` and the DCASE loaders both reject manifests that mix rows with and without a split value. The removed
+`from_manifest` and `from_dcase2025` both reject manifests that mix rows with and without a split value. The removed
 `hf_audio:` and `local_audio:` prefixes raise `ValueError` that points at `hf:` and the `xylax.sources` builders.
 `CachePolicy`, `load_replay_epoch`, and spectrogram corruption caching need a source with a digest: the builders above
 produce verified sources, while unverified ones (for example `wrap(...)` with an `adapter` and no `fingerprint`) raise
@@ -469,10 +468,10 @@ produce verified sources, while unverified ones (for example `wrap(...)` with an
 | `audioset`        | `audio_classification_multi_label`  | `audioset_32k_10s_logmel128`       |
 | `dcase2025_task1` | `audio_classification_single_label` | `dcase2025_task1_native_44k_1s`    |
 
-The registry is a metadata catalog, and `xylax.load()` never reads it. Names resolve only through registered URI source
-loaders. `"dcase2025_task1"` loads because it is also a source-loader name. `"esc50"`, `"speech_commands"`, and
-`"audioset"` raise `ValueError`, so load those through `hf:` or a `xylax.sources` builder (`from_hf`, `from_folder`,
-`from_manifest`).
+The registry is a metadata catalog: `xylax.load()` resolves names only through registered URI source loaders, so none of
+these names load. `"dcase2025_task1"` carries `builder="xylax.acoustic.datasets.from_dcase2025"`, and loading it by name
+raises a `ValueError` that points there. Load `"esc50"`, `"speech_commands"`, and `"audioset"` through `hf:` or a
+`xylax.sources` builder (`from_hf`, `from_folder`, `from_manifest`).
 
 ______________________________________________________________________
 
@@ -587,17 +586,16 @@ import xylax
 import xylax.acoustic
 from xylax.acoustic import AudioPreset
 from xylax.acoustic.corruptions import create_audio_corruption_datasets
+from xylax.acoustic.datasets import from_dcase2025
 from xylax.core import LoaderOptions
 
 spec = AudioPreset.from_preset("dcase2025_task1_efficientat_32k_1s")
 bundles = create_audio_corruption_datasets(
-    "dcase2025_task1",
+    from_dcase2025("/path/to/dcase", split="dev_test"),
     spec,
-    split="dev_test",
     corruption_types=["additive_white_noise", "clipping"],
     severity=3,
     loader_options=LoaderOptions(global_batch_size=64, mode="eval", seed=0),
-    data_dir="/path/to/dcase",
 )
 ```
 

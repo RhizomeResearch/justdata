@@ -1,6 +1,6 @@
 import pytest
 
-from xylax.acoustic.dcase2025 import load_dcase2025_task1_splits
+from xylax.acoustic.dcase2025 import from_dcase2025
 
 
 def _manifest_row(*, clip_id="clip-a", label=1):
@@ -22,8 +22,9 @@ def test_manifest_formats_preserve_records_and_empty_splits(
     manifest = tmp_path / f"manifest{suffix}"
     write_local_manifest(manifest, [_manifest_row()])
 
-    dataset, empty = load_dcase2025_task1_splits(
-        f"dcase2025:{manifest}", ["eval", "absent"]
+    dataset, empty = (
+        from_dcase2025(tmp_path, split=split, manifest=manifest)
+        for split in ("eval", "absent")
     )
     meta = dataset.get_record_metadata(0)
 
@@ -39,7 +40,7 @@ def test_manifest_discovery_prefers_csv_over_jsonl(tmp_path, write_local_manifes
     write_local_manifest(tmp_path / "manifest.jsonl", [_manifest_row(clip_id="jsonl")])
     write_local_manifest(tmp_path / "metadata.csv", [_manifest_row(clip_id="csv")])
 
-    dcase = load_dcase2025_task1_splits("dcase2025:", ["eval"], tmp_path)[0]
+    dcase = from_dcase2025(tmp_path, split="eval")
 
     assert dcase.get_record_metadata(0)["clip_id"] == "csv"
 
@@ -47,6 +48,6 @@ def test_manifest_discovery_prefers_csv_over_jsonl(tmp_path, write_local_manifes
 def test_manifest_ids_keep_leading_zeros(tmp_path, write_local_manifest):
     write_local_manifest(tmp_path / "manifest.csv", [_manifest_row(clip_id="0007")])
 
-    dcase = load_dcase2025_task1_splits("dcase2025:", ["eval"], tmp_path)[0]
+    dcase = from_dcase2025(tmp_path, split="eval")
 
     assert dcase.get_record_metadata(0)["clip_id"] == "0007"

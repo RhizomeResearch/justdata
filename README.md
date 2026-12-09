@@ -44,9 +44,9 @@ ______________________________________________________________________
 
 ## Quickstart
 
-A pipeline combines a **source** (a catalog URI or a `xylax.sources` builder), a **spec** (usually a built-in preset
-tuned with `.replace(...)`), and **`LoaderOptions`** (batch size, mode, seed, workers). `xylax.load` compiles them into
-a `PipelineBundle` whose iterators yield JAX batches:
+A pipeline combines a **source** (a catalog URI or a Python builder such as `xylax.sources.from_folder`), a **spec**
+(usually a built-in preset tuned with `.replace(...)`), and **`LoaderOptions`** (batch size, mode, seed, workers).
+`xylax.load` compiles them into a `PipelineBundle` whose iterators yield JAX batches:
 
 ```python
 import xylax

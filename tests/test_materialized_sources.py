@@ -12,7 +12,7 @@ import pytest
 
 from xylax.acoustic.host.sources.dcase2025 import (
     DCASE2025RecordSource,
-    load_dcase2025_task1_splits,
+    from_dcase2025,
 )
 from xylax.core.protocols import RecordSource
 from xylax.sources import from_columns
@@ -30,9 +30,7 @@ def _png_bytes(pixel: int, *, shape: tuple[int, int] = (8, 10)) -> bytes:
 
 @pytest.mark.parametrize("split", ["dev_train_25", "dev_test", "eval", "absent"])
 def test_dcase_record_source_loads_fixture_splits_deterministically(split: str) -> None:
-    (src,) = load_dcase2025_task1_splits(
-        "dcase2025_task1", [split], DCASE_FIXTURE, decode_audio=False
-    )
+    src = from_dcase2025(DCASE_FIXTURE, split=split, decode_audio=False)
     assert isinstance(src, DCASE2025RecordSource)
     assert isinstance(src, RecordSource)
     assert len(src.source_digest()) == 64
@@ -45,9 +43,7 @@ def test_dcase_record_source_loads_fixture_splits_deterministically(split: str) 
 
 
 def test_dcase_undecoded_records_carry_path_window_label_and_metadata() -> None:
-    (src,) = load_dcase2025_task1_splits(
-        "dcase2025_task1", ["dev_train_25"], DCASE_FIXTURE, decode_audio=False
-    )
+    src = from_dcase2025(DCASE_FIXTURE, split="dev_train_25", decode_audio=False)
     record = src[0]
     meta = src.get_record_metadata(0)
 
@@ -68,8 +64,8 @@ def test_dcase_undecoded_records_carry_path_window_label_and_metadata() -> None:
 def test_dcase_digest_hashes_manifest_bytes_or_index(tmp_path: Path) -> None:
     manifest = tmp_path / "manifest.csv"
     manifest.write_bytes((DCASE_FIXTURE / "manifest.csv").read_bytes())
-    (src,) = load_dcase2025_task1_splits(
-        "dcase2025:manifest.csv", ["dev_test"], tmp_path, decode_audio=False
+    src = from_dcase2025(
+        tmp_path, split="dev_test", manifest="manifest.csv", decode_audio=False
     )
     before = src.source_digest()
     assert src.describe_source()["kind"] == "dcase2025_task1"

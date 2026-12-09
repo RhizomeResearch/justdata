@@ -56,21 +56,29 @@ __getattr__, __dir__ = bind_lazy_exports(
     submodule_exports=_BUILDERS,
 )
 
+
+def _release(name: str, task_type: str, default_preset: str) -> DatasetInfo:
+    """A release the user downloads, read by the ``from_<name>`` builder."""
+    return DatasetInfo(
+        name, "vision", task_type, default_preset, builder=f"{__name__}.from_{name}"
+    )
+
+
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cifar10", "vision", "classification", "cifar"),
     DatasetInfo("cifar100", "vision", "classification", "cifar100"),
     DatasetInfo("imagenet", "vision", "classification", "_default"),
     DatasetInfo("imagenette", "vision", "classification", "transfer_224"),
     DatasetInfo("stanford_dogs", "vision", "classification", "transfer_224"),
-    DatasetInfo("kitti_road", "vision", "segmentation", "kitti_road_semantic"),
-    DatasetInfo("cityscapes", "vision", "segmentation", "cityscapes_semantic"),
-    DatasetInfo("ade20k", "vision", "segmentation", "ade20k_semantic"),
-    DatasetInfo("coco_panoptic", "vision", "panoptic", "coco_panoptic_lsj"),
-    DatasetInfo("acdc", "vision", "segmentation", "acdc_semantic"),
-    DatasetInfo("muses", "vision", "segmentation", "muses_semantic"),
-    DatasetInfo("polypgen", "vision", "segmentation", "polypgen_semantic"),
-    DatasetInfo("real_iad", "vision", "segmentation", "real_iad_anomaly"),
-    DatasetInfo("wild_time_fmow", "vision", "classification", "wilds:fmow"),
+    _release("kitti_road", "segmentation", "kitti_road_semantic"),
+    _release("cityscapes", "segmentation", "cityscapes_semantic"),
+    _release("ade20k", "segmentation", "ade20k_semantic"),
+    _release("coco_panoptic", "panoptic", "coco_panoptic_lsj"),
+    _release("acdc", "segmentation", "acdc_semantic"),
+    _release("muses", "segmentation", "muses_semantic"),
+    _release("polypgen", "segmentation", "polypgen_semantic"),
+    _release("real_iad", "segmentation", "real_iad_anomaly"),
+    _release("wild_time_fmow", "classification", "wilds:fmow"),
     DatasetInfo("wilds:camelyon17", "vision", "classification", "wilds:camelyon17"),
     DatasetInfo("wilds:fmow", "vision", "classification", "wilds:fmow"),
     DatasetInfo("wilds:iwildcam", "vision", "classification", "wilds:iwildcam"),

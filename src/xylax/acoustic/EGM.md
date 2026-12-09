@@ -69,9 +69,11 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 - **Dataset & Source Registration (`datasets.py`)**: Task-kind constants (`AUDIO_CLASSIFICATION_SINGLE_LABEL`,
   `AUDIO_CLASSIFICATION_MULTI_LABEL`, `AUDIO_EVENT_DETECTION`, `AUDIO_RETRIEVAL`, `AUDIO_TEXT_PAIR`,
   `AUDIO_SELF_SUPERVISED`), 5 `DatasetInfo` registrations (`urbansound8k`, `esc50`, `speech_commands`, `audioset`,
-  `dcase2025_task1`), lazy `dcase2025:` / `dcase2025_task1` URI source loaders, and a call to
-  `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:` catalog loaders. The removed
-  `hf_audio:` and `local_audio:` prefixes fail in `xylax.core.sources.get_source_loader` with replacement guidance.
+  `dcase2025_task1`, whose `builder` names `from_dcase2025`), the lazy `from_dcase2025` export, and a call to
+  `xylax.sources.uris.register_builtin_uri_loaders()` for the shared `hf:` / `tfds:` catalog loaders. No acoustic URI
+  prefix is registered: DCASE is a release the user downloads, so `load("dcase2025_task1", ...)` fails in
+  `xylax.core.sources.get_source_loader` with a `ValueError` naming the builder. The removed `hf_audio:` and
+  `local_audio:` prefixes fail in `xylax.core.sources.get_source_loader` with replacement guidance.
 - **Model-Family Frontends & Presets (`presets.py`)**:
   - 5 frontend config builders (`[presets.py:ast_frontend]`, `[presets.py:ced_frontend]`,
     `[presets.py:efficientat_frontend]`, `[presets.py:panns_frontend]`, `[presets.py:passt_frontend]`), metadata
@@ -85,8 +87,10 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 - **DCASE 2025 Builders, Metrics & Stats (`dcase2025.py`, `evals.py`, `stats.py`)**:
   - `[dcase2025.py:make_source_dataset]` (defaults `split="dev_train_25"`, `allow_stats=True`) and
     `[dcase2025.py:make_target_dataset]` (defaults `split="dev_test"`, `allow_stats=False`), plus re-exported host DCASE
-    helpers. Neither takes a `mode`: with `loader_options=None` they build `LoaderOptions` in `mode="train"` only for
-    the source builder on `dev_train_25` and in `mode="eval"` otherwise.
+    helpers. Both take the dataset directory first (`root`, with an optional keyword `manifest`) and load
+    `from_dcase2025(root, split=split, manifest=manifest)`, so they serve DCASE only. Neither takes a `mode`: with
+    `loader_options=None` they build `LoaderOptions` in `mode="train"` only for the source builder on `dev_train_25` and
+    in `mode="eval"` otherwise.
   - Pure-NumPy metrics `[evals.py:macro_classwise_accuracy]`, `[evals.py:per_device_accuracy]`,
     `[evals.py:per_scene_accuracy]`, `[evals.py:confusion_matrix]`.
   - Split-guarded `[stats.py:compute_feature_stats]` delegating lazily to `xylax.jax.stats.compute_feature_stats`.
@@ -146,7 +150,7 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 ## Side Effects
 
 - Importing `xylax.acoustic` mutates `DATASET_REGISTRY`, `PRESET_REGISTRY`, and `xylax.core.sources` to register
-  built-in acoustic datasets, 34 presets, and URI source loaders.
+  built-in acoustic datasets, 34 presets, and the shared `hf:` / `tfds:` URI source loaders.
 - Executing `make_source_dataset`, `make_target_dataset`, `compute_feature_stats`, or `create_audio_corruption_datasets`
   lazily imports `xylax.jax` and may materialize Arrow caches on disk.
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+import importlib
+import re
 import subprocess
 import sys
 from threading import Barrier
@@ -18,6 +20,7 @@ from xylax.core.registry import (
     Registry,
     qualified_name,
 )
+from xylax.core.sources import get_source_loader
 import xylax.vision  # noqa: F401
 from xylax.vision.specs import (
     VisionClassificationSpec,
@@ -111,6 +114,24 @@ class TestV2VisionRegistriesAndLazyExports:
             assert info.modality == "vision", dataset
             if info.default_preset is not None:
                 assert PRESET_REGISTRY.has(info.default_preset), dataset
+
+    def test_release_builders_resolve_and_are_named_by_the_uri_lookup_error(
+        self,
+    ) -> None:
+        import xylax.acoustic  # noqa: F401
+
+        releases = {
+            name: info.builder
+            for name in DATASET_REGISTRY.list()
+            if (info := DATASET_REGISTRY.get(name)).builder is not None
+        }
+        assert {"acdc", "cityscapes", "dcase2025_task1"} <= set(releases)
+        for name, builder in releases.items():
+            module, _, function = builder.rpartition(".")
+            assert callable(getattr(importlib.import_module(module), function)), name
+            with pytest.raises(ValueError, match=re.escape(builder)):
+                get_source_loader(name)
+        assert DATASET_REGISTRY.get("wilds:fmow").builder is None
 
     def test_exact_dataset_and_preset_alias_lookup(self) -> None:
         info = DATASET_REGISTRY.get("imagenet")

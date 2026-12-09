@@ -672,14 +672,18 @@ flowchart TD
     `from_dcase2025` in `xylax.acoustic.datasets` and `from_cityscapes`, `from_ade20k`, `from_kitti_road`,
     `from_coco_panoptic`, `from_real_iad`, `from_polypgen`, `from_acdc`, `from_muses`, and `from_wild_time_fmow` in
     `xylax.vision.datasets`, all exported lazily.
-  - **A URI is a thin parser over a typed function.** The `hf:`, `tfds:`, and `shift:` loaders parse their string and
-    call `from_hf`, `from_tfds`, and `load_shift_splits`, so no behavior is reachable through the string alone.
-    `zenodo:` and `wilds:` predate this rule and still take their URI string (`load_zenodo_imagefolder_splits`,
-    `load_wilds_vision_splits`); a new scheme follows it.
+  - **A URI is a thin parser over a typed function.** Each loader parses its string (with the shared `split_uri_options`
+    / `parse_uri_bool` / `parse_uri_list`) and calls a typed function: `hf:` calls `from_hf`, `tfds:` `from_tfds`,
+    `shift:` `load_shift_splits`, `zenodo:`
+    `load_zenodo_imagefolder_splits(record_id, splits, *, archive, data_dir=None)`, and `wilds:`
+    `load_wilds_vision_splits(name, splits, *, split_scheme="official", version=None, download=False, unlabeled=False, source_metadata=(), data_dir=None)`.
+    No behavior is reachable through the string alone, and the typed function validates its own arguments, so string and
+    Python callers get the same checks.
   - **Dataset behavior lives in the source, not in its name.** Guards and metadata parsing key on the source class and
     its `describe_source()` descriptor (the DCASE split-leakage guard below), never on a URI prefix. A builder adds a
     source class only when it needs such behavior (`DCASE2025RecordSource`); the vision builders are thin wrappers over
-    `from_records` / `from_columns` returning `TabularRecordSource`.
+    `from_records` / `from_columns` returning `TabularRecordSource` with the portable default digest
+    (`stat_assets=False`).
   - **A wrong call names the right one.** `DatasetInfo.builder` records the dotted path of a release's builder, and
     [`get_source_loader`](../../src/xylax/core/sources.py) raises a `ValueError` naming it when such a dataset is
     requested by name (`load("acdc", ...)` points at `xylax.vision.datasets.from_acdc`).
@@ -699,13 +703,17 @@ flowchart TD
   `0`/`false`/`no`/`n`, any case), and `parse_uri_list` (`wilds:`, `shift:`; comma-separated names, where empty or
   repeated names raise `ValueError`).
 - **Domain adapter rebasing & cached split-leakage guard:**
-  - `zenodo.py` keeps all archive security guards and scans each split via `from_folder(..., layout="unlabeled")`,
-    taking the class from the first directory under the split and ignoring files directly under a split directory (the
-    v1.7 ImageFolder rule), while preserving direct `source[idx]["image"]` decoding and archive metadata/digests. It
-    remains an in-memory exception to the streaming goals: building a split header-validates every image in the main
-    process and holds per-record metadata and an `O(N)` digest payload in memory.
-  - `wilds.py` keeps main-process `torch`/`wilds`/`pandas` isolation, `full_idxs` alignment, split guards, and nested
-    dicts while adding `provenance()`, `describe_source()`, and `record_keys()`.
+  - `zenodo.py` keeps all archive security guards (record ID and archive name are validated by the typed loader, before
+    any request) and records the canonical `zenodo:<record_id>?file=<archive>` URI rebuilt from its arguments as the
+    dataset name, so a typed call and its URI share digests. It scans each split via
+    `from_folder(..., layout="unlabeled")`, taking the class from the first directory under the split and ignoring files
+    directly under a split directory (the v1.7 ImageFolder rule), while preserving direct `source[idx]["image"]`
+    decoding and archive metadata/digests. It remains an in-memory exception to the streaming goals: building a split
+    header-validates every image in the main process and holds per-record metadata and an `O(N)` digest payload in
+    memory.
+  - `wilds.py` validates its typed arguments (supported dataset, non-empty `split_scheme` and `version`, `bool` flags, a
+    field-name sequence for `source_metadata`) and keeps main-process `torch`/`wilds`/`pandas` isolation, `full_idxs`
+    alignment, split guards, and nested dicts while adding `provenance()`, `describe_source()`, and `record_keys()`.
   - `shift.py` reads the SHIFT discrete release in place through `shift:` URIs or `load_shift_splits(...)` (URI, root
     layout, selected files, record keys, frame exclusion, and missing-file errors are specified in the `shift:` source
     contract of [01-architecture.md §6.1](./01-architecture.md#61-vision-xylaxvisionhost--xylaxvisiondevice)). Each

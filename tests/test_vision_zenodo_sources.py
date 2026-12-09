@@ -124,16 +124,13 @@ def _write_tar(path: Path, members: list[tuple[tarfile.TarInfo, bytes | None]]) 
 
 
 def test_zenodo_source_parses_generic_imagefolder_spec() -> None:
-    spec = host_zenodo._parse_zenodo_spec(DATASET)
-
-    assert spec.record_id == "123"
-    assert spec.filename == "tiny.zip"
+    assert host_zenodo._parse_zenodo_uri(DATASET) == (123, "tiny.zip")
 
     with pytest.raises(ValueError, match="requires"):
-        host_zenodo._parse_zenodo_spec("zenodo:123")
+        host_zenodo._parse_zenodo_uri("zenodo:123")
 
-    with pytest.raises(ValueError, match="Unsupported Zenodo option"):
-        host_zenodo._parse_zenodo_spec("zenodo:123?file=tiny.zip&root=data")
+    with pytest.raises(ValueError, match="Unsupported zenodo: option"):
+        host_zenodo._parse_zenodo_uri("zenodo:123?file=tiny.zip&root=data")
 
 
 @pytest.mark.parametrize(
@@ -151,10 +148,14 @@ def test_zenodo_source_parses_generic_imagefolder_spec() -> None:
     ],
 )
 def test_zenodo_source_rejects_unsafe_record_ids_and_filenames(
-    dataset_name: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dataset_name: str
 ) -> None:
+    def no_network(record_id: str) -> None:
+        raise AssertionError(f"validation must precede the fetch of {record_id}")
+
+    monkeypatch.setattr(host_zenodo, "_fetch_zenodo_record", no_network)
     with pytest.raises(ValueError, match="record id|filename"):
-        host_zenodo._parse_zenodo_spec(dataset_name)
+        host_zenodo.load_zenodo_uri(dataset_name, ["train"], data_dir=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -516,14 +517,14 @@ def test_zenodo_registry_and_missing_file_or_empty_split_errors(
         lambda record_id: {"files": [{"key": "other.zip"}]},
     )
     with pytest.raises(ValueError, match="does not contain file"):
-        host_zenodo.load_zenodo_imagefolder_splits(
+        host_zenodo.load_zenodo_uri(
             DATASET, ["train"], data_dir=tmp_path / "cache-missing"
         )
 
     archive_path, checksum = _write_tiny_imagefolder_zip(tmp_path)
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
     with pytest.raises(ValueError, match="split 'empty' has no images"):
-        host_zenodo.load_zenodo_imagefolder_splits(
+        host_zenodo.load_zenodo_uri(
             DATASET, ["empty"], data_dir=tmp_path / "cache-empty"
         )
 
@@ -552,8 +553,45 @@ def test_zenodo_split_without_class_images_has_no_images(
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
 
     with pytest.raises(ValueError, match=f"split '{split}' has no images"):
+        host_zenodo.load_zenodo_uri(DATASET, [split], data_dir=tmp_path / "cache")
+
+
+def test_typed_zenodo_loader_matches_the_uri(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    archive_path, checksum = _write_tiny_imagefolder_zip(tmp_path)
+    _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
+
+    (typed,) = host_zenodo.load_zenodo_imagefolder_splits(
+        123, ["val"], archive="tiny.zip", data_dir=tmp_path / "cache"
+    )
+    (from_uri,) = host_zenodo.load_zenodo_uri(
+        DATASET, ["val"], data_dir=tmp_path / "cache"
+    )
+
+    assert typed.source_digest() == from_uri.source_digest()
+    assert typed.get_record_metadata(0)["dataset"] == DATASET
+
+
+@pytest.mark.parametrize(
+    ("record_id", "archive", "message"),
+    [
+        (0, "tiny.zip", "record id"),
+        (True, "tiny.zip", "record id"),
+        ("123", "tiny.zip", "record id"),
+        (123, "", "archive file name"),
+        (123, "../tiny.zip", "filename"),
+    ],
+)
+def test_typed_zenodo_loader_rejects_bad_record_ids_and_archives(
+    tmp_path: Path, record_id: object, archive: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
         host_zenodo.load_zenodo_imagefolder_splits(
-            DATASET, [split], data_dir=tmp_path / "cache"
+            record_id,  # type: ignore[arg-type]
+            ["val"],
+            archive=archive,
+            data_dir=tmp_path,
         )
 
 
@@ -582,7 +620,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     _install_v2_tiny_zenodo_record(monkeypatch, archive_path, checksum)
 
     data_dir = tmp_path / "cache"
-    train_src, val_src = host_zenodo.load_zenodo_imagefolder_splits(
+    train_src, val_src = host_zenodo.load_zenodo_uri(
         DATASET, ["train", "val"], data_dir=data_dir
     )
     assert isinstance(train_src, RecordSource)
@@ -591,9 +629,7 @@ def test_v2_zenodo_record_source_loads_splits_pickles_and_runs_in_grain_workers(
     assert len(val_src) == 2
 
     # Archive-wide class vocabulary matches separate loads
-    (val_only,) = host_zenodo.load_zenodo_imagefolder_splits(
-        DATASET, ["val"], data_dir=data_dir
-    )
+    (val_only,) = host_zenodo.load_zenodo_uri(DATASET, ["val"], data_dir=data_dir)
     assert [int(train_src[i]["label"]) for i in range(len(train_src))] == [0, 1, 2]
     assert [int(val_src[i]["label"]) for i in range(len(val_src))] == [1, 2]
     assert [int(val_only[i]["label"]) for i in range(len(val_only))] == [1, 2]

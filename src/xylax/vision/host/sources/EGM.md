@@ -14,8 +14,10 @@ URI.
 - `[dense_files.py]` pairs local Cityscapes, ADE20K and KITTI Road files and joins COCO 2017 panoptic annotations by
   image ID via `from_records`. `xylax.vision.datasets` exports every `from_<dataset>` builder in this package lazily;
   each takes the release directory first and keyword-only selectors (`from_kitti_road(root)` has no `split` because only
-  the training set is labelled) and returns a `TabularRecordSource` without defining a source class. Dataset paths are
-  resolved by the normal bounded tabular source.
+  the training set is labelled) and returns a `TabularRecordSource` without defining a source class. They keep the
+  portable default digest (`stat_assets=False`): root-relative paths and record values, so copies of a release at
+  different paths or with different mtimes share cache entries, and an in-place file edit needs a new cache path.
+  Dataset paths are resolved by the normal bounded tabular source.
 
 - `[inspection.py]` reads Real-IAD's per-category split manifests and PolypGen's v3 still/sequence tree. The C6 holdout
   starts at positive seq16 and negative seq14; only the negative-only tree has implicit empty masks.
@@ -32,8 +34,11 @@ URI.
   source adapter never pulls optional extras (Pillow, OpenCV, `wilds`, `torch`, or `huggingface_hub`) into
   `sys.modules`.
 
-- `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]` — Main-process WILDS loader (`wilds:`
-  URIs) extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
+- `[wilds.py:WILDSVisionRecordSource]`, `[wilds.py:load_wilds_vision_splits]`, `[wilds.py:load_wilds_uri]` —
+  Main-process WILDS loader (typed
+  `name, splits, *, split_scheme, version, download, unlabeled, source_metadata, data_dir`; `load_wilds_uri` parses
+  `wilds:` URIs with `xylax.core.sources.split_uri_options` / `parse_uri_bool` / `parse_uri_list` and calls it)
+  extracting pure path/metadata/label tables (or in-memory `uint8` arrays for synthetic sources) into a
   `wilds`-/`torch`-/`pandas`-free `RecordSource` exposing `provenance()` (`"verified"`), `describe_source()`, and
   `record_keys()` (`{"image", "metadata"}` plus `"label"` on labeled splits). Its constructor validates
   `max_bytes`/`max_dim`/`max_pixels` overrides eagerly via `xylax.vision.host.decode._resolve_limits` (`ValueError`
@@ -41,14 +46,15 @@ URI.
   bad caps or oversized arrays fail in the main process rather than on a worker's first read; `is_path_backed` reports
   whether records come from `image_paths` rather than in-memory `images`.
 
-- `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` — HTTPS downloader, checksum
-  verifier, preflighted ZIP/TAR extractor, and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`,
-  scanning each split via `xylax.sources.from_folder(layout="unlabeled", extensions=sorted(_IMAGE_EXTENSIONS))` and
-  taking the class from the first path component under the split (files directly under a split directory are ignored, as
-  in v1.7 and torchvision's ImageFolder) against the archive-wide vocabulary and header-validating every image in the
-  main process via `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The
-  empty-split check ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported
-  as empty.
+- `[zenodo.py:ZenodoImageFolderRecordSource]`, `[zenodo.py:load_zenodo_imagefolder_splits]` (typed
+  `record_id, splits, *, archive, data_dir`), `[zenodo.py:load_zenodo_uri]` (parses `zenodo:` URIs via
+  `[zenodo.py:_parse_zenodo_uri]` and calls it) — HTTPS downloader, checksum verifier, preflighted ZIP/TAR extractor,
+  and validated ImageFolder `RecordSource` for `zenodo:<id>?file=<name>`, scanning each split via
+  `xylax.sources.from_folder(layout="unlabeled", extensions=sorted(_IMAGE_EXTENSIONS))` and taking the class from the
+  first path component under the split (files directly under a split directory are ignored, as in v1.7 and torchvision's
+  ImageFolder) against the archive-wide vocabulary and header-validating every image in the main process via
+  `[zenodo.py:_validate_image_file]`; per-record metadata is kept as an in-memory tuple of dicts. The empty-split check
+  ignores dot-prefixed paths, as `from_folder` does, so a split holding only hidden images is reported as empty.
 
 - `[shift.py:ShiftRecordSource]`, `[shift.py:load_shift_splits]`, `[shift.py:load_shift_uri]` — SHIFT discrete-release
   loader (`shift:<view>?annotations=<csv>&download=<bool>&revision=<rev>`, root `source_cache_dir(data_dir, "shift")`
@@ -73,21 +79,22 @@ URI.
 
 - **Host Import Firewall & Lazy Optional Extras**: All modules obey Ruff `TID251` (zero `jax`, `jaxlib`, `scipy`) and
   contain zero `tensorflow`, `tensorflow_datasets`, `torch`, `torchcodec`, or `grain` imports.
-- **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_parse_wilds_spec]` (via
-  `[wilds.py:_parse_wilds_source_metadata]`) restricts support to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, forbids
-  target-equivalent `fmow` `source_metadata` (`category`, `y`), and restricts `source_metadata` to `fmow`
-  `('location_id', 'timestamp')`; `[wilds.py:_validate_wilds_splits]` rejects mixing labeled and unlabeled splits or
-  passing `?unlabeled=true` with labeled splits. After `wilds.get_dataset`, `[wilds.py:_prepare_fmow_source_metadata]`
-  (only when `source_metadata` is requested) requires a 1-D integer `dataset.full_idxs` whose length matches the public
-  dataset and whose entries are unique and within `[0, len(dataset.metadata))`, and `[wilds.py:_fmow_timestamp]`
-  requires ISO-8601 timestamps with an explicit UTC designator or timezone offset. `wilds`/`torch`/`pandas` stay
-  strictly out of `WILDSVisionRecordSource` instances passed to Grain workers.
+- **WILDS Worker Isolation & Domain-Shift Rules**: `[wilds.py:_wilds_spec]` (via
+  `[wilds.py:_validate_wilds_source_metadata]`, which also rejects a bare string and repeated fields) restricts support
+  to `{'camelyon17', 'fmow', 'iwildcam', 'rxrx1'}`, forbids target-equivalent `fmow` `source_metadata` (`category`,
+  `y`), and restricts `source_metadata` to `fmow` `('location_id', 'timestamp')`; `[wilds.py:_validate_wilds_splits]`
+  rejects mixing labeled and unlabeled splits or passing `unlabeled=True` with labeled splits. After
+  `wilds.get_dataset`, `[wilds.py:_prepare_fmow_source_metadata]` (only when `source_metadata` is requested) requires a
+  1-D integer `dataset.full_idxs` whose length matches the public dataset and whose entries are unique and within
+  `[0, len(dataset.metadata))`, and `[wilds.py:_fmow_timestamp]` requires ISO-8601 timestamps with an explicit UTC
+  designator or timezone offset. `wilds`/`torch`/`pandas` stay strictly out of `WILDSVisionRecordSource` instances
+  passed to Grain workers.
 - **WILDS Image Path Resolution**: `[wilds.py:_wilds_disk_path_candidates]` resolves each image to the first existing
   candidate among `dataset.image_paths[i]`; for FMoW `<root>/rgb_img_<r>.png` then `<_data_dir>/images/rgb_img_<r>.png`
   with `r = dataset.full_idxs[i]` (`r = i` without `full_idxs`); then `_input_array[i]` as given, then (iWildCam)
   `<_data_dir>/train/<entry>` and `<_data_dir>/images/<entry>`, then `<_data_dir>/<entry>`. No existing candidate raises
   `FileNotFoundError` listing the paths tried.
-- **Untrusted Zenodo Archive & Image Security Bounds**: `[zenodo.py:_parse_zenodo_spec]`,
+- **Untrusted Zenodo Archive & Image Security Bounds**: `[zenodo.py:_zenodo_spec]`,
   `[zenodo.py:_validate_zenodo_download_url]`, `[zenodo.py:_download_file]`, `[zenodo.py:_preflight_zip]`,
   `[zenodo.py:_preflight_tar]`, and `[zenodo.py:_validate_image_file]` enforce numeric record IDs, basename-only
   `?file=` names, `https://zenodo.org` origin only (port `None`/`443`, no credentials), transfer timeouts (`60 s` socket

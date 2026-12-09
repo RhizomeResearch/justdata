@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 import time
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 import urllib.request
 import zipfile
 
@@ -26,13 +26,13 @@ from xylax.core.executed_config import canonical_config_sha256
 from xylax.core.sources import (
     normalize_record_index,
     source_cache_dir,
-    strip_uri_prefix,
+    split_uri_options,
 )
 from xylax.sources.tabular import from_folder
 from xylax.vision.host import decode as _decode
 
 _ZENODO_PREFIX = "zenodo:"
-_ZENODO_QUERY_PARAMS = {"file"}
+_ZENODO_QUERY_PARAMS = ("file",)
 _ZENODO_ORIGIN = "zenodo.org"
 _ZENODO_NETWORK_TIMEOUT_SECONDS = 60
 _ZENODO_DOWNLOAD_TIMEOUT_SECONDS = 60 * 60
@@ -55,6 +55,11 @@ class _ZenodoImageFolderSpec:
     record_id: str
     filename: str
 
+    @property
+    def uri(self) -> str:
+        """The canonical ``zenodo:`` URI, recorded as the dataset name in metadata and digests."""
+        return f"{_ZENODO_PREFIX}{self.record_id}?{urlencode({'file': self.filename})}"
+
 
 def _validate_zenodo_filename(filename: str) -> None:
     posix_path = PurePosixPath(filename)
@@ -76,29 +81,29 @@ def _validate_zenodo_filename(filename: str) -> None:
         )
 
 
-def _parse_zenodo_spec(dataset_name: str) -> _ZenodoImageFolderSpec:
-    raw = strip_uri_prefix(dataset_name, _ZENODO_PREFIX, allow_empty=True)
-    record_id, sep, query = raw.partition("?")
+def _zenodo_spec(record_id: int, archive: str) -> _ZenodoImageFolderSpec:
+    if isinstance(record_id, bool) or not isinstance(record_id, int) or record_id < 1:
+        raise ValueError(
+            f"Zenodo record id must be a positive integer; got {record_id!r}."
+        )
+    if not isinstance(archive, str) or not archive:
+        raise ValueError("Zenodo source requires an archive file name.")
+    _validate_zenodo_filename(archive)
+    return _ZenodoImageFolderSpec(record_id=str(record_id), filename=archive)
+
+
+def _parse_zenodo_uri(uri: str) -> tuple[int, str]:
+    """Return the record ID and archive name of ``zenodo:<record_id>?file=<archive>``."""
+    record_id, options = split_uri_options(
+        uri, _ZENODO_PREFIX, allowed=_ZENODO_QUERY_PARAMS
+    )
     if not re.fullmatch(r"[1-9][0-9]*", record_id):
-        raise ValueError("Zenodo record id must be a positive integer.")
-
-    values: dict[str, str] = {}
-    for key, value in parse_qsl(query if sep else "", keep_blank_values=True):
-        if key not in _ZENODO_QUERY_PARAMS:
-            allowed = ", ".join(sorted(_ZENODO_QUERY_PARAMS))
-            raise ValueError(
-                f"Unsupported Zenodo option {key!r}. Supported options: {allowed}."
-            )
-        if key in values:
-            raise ValueError(f"Duplicate Zenodo option {key!r}.")
-        values[key] = value
-
-    filename = values.get("file", "")
-    if not filename:
-        raise ValueError("Zenodo source requires ?file=<archive-name>.")
-    _validate_zenodo_filename(filename)
-
-    return _ZenodoImageFolderSpec(record_id=record_id, filename=filename)
+        raise ValueError(
+            f"Zenodo record id must be a positive integer; got {record_id!r}."
+        )
+    if "file" not in options:
+        raise ValueError("A zenodo: URI requires ?file=<archive-name>.")
+    return int(record_id), options["file"]
 
 
 def _zenodo_record_dir(
@@ -674,12 +679,18 @@ class ZenodoImageFolderRecordSource:
 
 
 def load_zenodo_imagefolder_splits(
-    dataset_name: str,
+    record_id: int,
     splits: Sequence[str],
+    *,
+    archive: str,
     data_dir: str | os.PathLike[str] | None = None,
 ) -> list[ZenodoImageFolderRecordSource]:
-    """Download, verify, extract, and open Zenodo ImageFolder splits as ``RecordSource``s."""
-    spec = _parse_zenodo_spec(dataset_name)
+    """Open ``splits`` of the ImageFolder ``archive`` in Zenodo record ``record_id``.
+
+    The archive is downloaded, checksum-verified, and extracted under
+    ``source_cache_dir(data_dir, "zenodo", record_id)`` on first use.
+    """
+    spec = _zenodo_spec(record_id, archive)
     extract_dir, checksum = _prepare_zenodo_archive(spec, data_dir)
     root = _resolve_imagefolder_root(extract_dir, splits)
     class_to_label = _imagefolder_class_to_label(root)
@@ -688,11 +699,11 @@ def load_zenodo_imagefolder_splits(
             _imagefolder_records(
                 root,
                 [split],
-                dataset_name=dataset_name,
+                dataset_name=spec.uri,
                 spec=spec,
                 class_to_label=class_to_label,
             ),
-            dataset_name=dataset_name,
+            dataset_name=spec.uri,
             record_id=spec.record_id,
             archive_filename=spec.filename,
             split=split,
@@ -702,7 +713,21 @@ def load_zenodo_imagefolder_splits(
     ]
 
 
+def load_zenodo_uri(
+    uri: str,
+    splits: Sequence[str],
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> list[ZenodoImageFolderRecordSource]:
+    """Load ``zenodo:<record_id>?file=<archive>`` splits."""
+    record_id, archive = _parse_zenodo_uri(uri)
+    return load_zenodo_imagefolder_splits(
+        record_id, splits, archive=archive, data_dir=data_dir
+    )
+
+
 __all__ = [
     "ZenodoImageFolderRecordSource",
     "load_zenodo_imagefolder_splits",
+    "load_zenodo_uri",
 ]

@@ -128,6 +128,10 @@ panoptic, instance, depth, flow, and camera targets, a SHIFT driving-dataset sou
   first argument. The `dcase2025:` and `dcase2025_task1` source names from development builds are removed.
   `DatasetInfo.builder` records each release's builder, and loading such a dataset by name raises a `ValueError` that
   names it.
+- `xylax.vision.host.sources.load_zenodo_imagefolder_splits(record_id, splits, *, archive, data_dir=None)` and
+  `load_wilds_vision_splits(name, splits, *, split_scheme="official", version=None, download=False, unlabeled=False, source_metadata=(), data_dir=None)`
+  take typed arguments instead of a URI string, and the `zenodo:` / `wilds:` URIs are parsed into those calls. Both URIs
+  now reject empty options such as `?version=`.
 - The `imagenette`, `stanford_dogs`, and `zenodo` preset aliases from development builds are removed. Use `imagenet` for
   the strong recipe or `transfer_224` for sparse-label transfer. The `zenodo:` source URI remains available.
 

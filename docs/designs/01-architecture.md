@@ -1520,19 +1520,21 @@ spawning workers).
     `label` passes through and fails the `required_input_keys` preflight unless the spec sets `labeled=False`.
   - **`wilds:` source contract:** URIs read `wilds:<name>[?key=value&...]` over the options `download` and `unlabeled`
     (booleans accepting `1`/`true`/`yes`/`y` and `0`/`false`/`no`/`n`, default `false`), `split_scheme` (default
-    `"official"`), `version` (omitted from `wilds.get_dataset` when empty), and `source_metadata`; unknown or duplicate
-    options raise `ValueError`. `amazon`, `civilcomments` (text), `globalwheat` (object detection), `ogb-molpcba`
-    (graph), `poverty` (regression), and `py150` (code/text) are rejected naming their task type, and any other name
-    outside the four supported datasets lists them. Splits ending in `_unlabeled` are unlabeled: labeled and unlabeled
-    splits cannot share one call, `?unlabeled=true` requires unlabeled splits, and any unlabeled split opens the dataset
-    with `unlabeled=True` and emits no `label`. FMoW-only `source_metadata` takes a comma-separated subset of
-    `location_id` (the parent directory of the raw `img_path`) and `timestamp` (ISO-8601 with an explicit UTC designator
-    or offset), rejects empty, duplicate, unknown, and target-equivalent (`category`, `y`) fields, aligns rows through a
-    one-to-one in-range `dataset.full_idxs`, and stores the strings in canonical field order under
-    `metadata["wilds_source"]`. Record metadata holds `dataset`, `split`, `example_id` (`str(wilds_index)`),
-    `wilds_index` (`np.int64`), `split_scheme` and `version` read from the dataset (else the URI values), `wilds` (each
-    `metadata_fields` entry as `np.int64`), and `path`/`filename` for path-backed sources. A dataset exposing any of
-    `image_paths`, `_data_dir`, FMoW `root`, or a path-valued `_input_array` is path-backed: the main process builds
+    `"official"`), `version` (omitted from `wilds.get_dataset` when absent), and `source_metadata`; unknown, duplicate,
+    or empty-valued options raise `ValueError`. The URI parser calls
+    `load_wilds_vision_splits(name, splits, *, split_scheme, version, download, unlabeled, source_metadata, data_dir)`,
+    which applies every rule below to Python callers too. `amazon`, `civilcomments` (text), `globalwheat` (object
+    detection), `ogb-molpcba` (graph), `poverty` (regression), and `py150` (code/text) are rejected naming their task
+    type, and any other name outside the four supported datasets lists them. Splits ending in `_unlabeled` are
+    unlabeled: labeled and unlabeled splits cannot share one call, `unlabeled=true` requires unlabeled splits, and any
+    unlabeled split opens the dataset with `unlabeled=True` and emits no `label`. FMoW-only `source_metadata` takes a
+    comma-separated subset of `location_id` (the parent directory of the raw `img_path`) and `timestamp` (ISO-8601 with
+    an explicit UTC designator or offset), rejects empty, duplicate, unknown, and target-equivalent (`category`, `y`)
+    fields, aligns rows through a one-to-one in-range `dataset.full_idxs`, and stores the strings in canonical field
+    order under `metadata["wilds_source"]`. Record metadata holds `dataset`, `split`, `example_id` (`str(wilds_index)`),
+    `wilds_index` (`np.int64`), `split_scheme` and `version` read from the dataset (else the requested values), `wilds`
+    (each `metadata_fields` entry as `np.int64`), and `path`/`filename` for path-backed sources. A dataset exposing any
+    of `image_paths`, `_data_dir`, FMoW `root`, or a path-valued `_input_array` is path-backed: the main process builds
     path/metadata tables, resolving each record to the first existing candidate image file, and a record with no
     existing candidate raises `FileNotFoundError` naming the dataset, split, WILDS index, and candidates tried, while a
     missing or non-2-D `metadata_array`, or a missing `y_array` for a labeled split, raises `ValueError`. Only a dataset
@@ -1540,10 +1542,12 @@ spawning workers).
     process, so `torch` is never imported in workers. FMoW loading runs under a `pd.to_datetime` pandas compatibility
     shim that rebinds the process-wide `pandas.to_datetime` only for the duration of `wilds.get_dataset`.
   - **`zenodo:` source contract:** URIs read `zenodo:<record_id>?file=<archive>` with `record_id` matching
-    `[1-9][0-9]*`, a required basename-only `file` (no separators, drive, NUL, `.`, or `..`), and no other or duplicate
-    option. The untrusted-archive thresholds, validation rules, and error types are those of v1.7.0. The archive entry
-    is matched by `key` or `filename` in `https://zenodo.org/api/records/<record_id>` and downloads from
-    `links.content`, `links.download`, `links.self` ending in `/content`, or
+    `[1-9][0-9]*`, a required basename-only `file` (no separators, drive, NUL, `.`, or `..`), and no other, duplicate,
+    or empty option. The URI parser calls `load_zenodo_imagefolder_splits(record_id, splits, *, archive, data_dir)`,
+    which validates the record ID and archive name before any request and records the canonical URI as the dataset name.
+    The untrusted-archive thresholds, validation rules, and error types are those of v1.7.0. The archive entry is
+    matched by `key` or `filename` in `https://zenodo.org/api/records/<record_id>` and downloads from `links.content`,
+    `links.download`, `links.self` ending in `/content`, or
     `https://zenodo.org/records/<record_id>/files/<file>?download=1`, in that order, each pinned to `https` host
     `zenodo.org` on port 443 without credentials, under 60 s network and 3600 s total download timeouts. A declared
     `size` must be a non-negative integer of at most 20 GiB; the stream is capped at the declared size (else 20 GiB) and

@@ -26,6 +26,7 @@ import xylax.vision  # noqa: F401
 from xylax.vision.host import decode as _host_decode
 from xylax.vision.host.sources.wilds import (
     WILDSVisionRecordSource,
+    load_wilds_uri,
     load_wilds_vision_splits,
 )
 from xylax.vision.specs import VisionClassificationSpec
@@ -208,7 +209,7 @@ def test_wilds_source_parses_options_and_preserves_metadata(
 ) -> None:
     calls = _install_fake_wilds(monkeypatch)
 
-    (src,) = load_wilds_vision_splits(
+    (src,) = load_wilds_uri(
         "wilds:fmow?split_scheme=time_after_2016&download=true&version=1.1",
         ["train"],
         data_dir="/tmp/wilds-data",
@@ -234,6 +235,51 @@ def test_wilds_source_parses_options_and_preserves_metadata(
     assert "wilds_source" not in sample["metadata"]
 
 
+def test_typed_wilds_loader_matches_the_uri(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _install_fake_wilds(monkeypatch)
+    options = {"split_scheme": "time_after_2016", "download": True, "version": "1.1"}
+
+    (typed,) = load_wilds_vision_splits(
+        "fmow", ["train"], data_dir="/tmp/wilds-data", **options
+    )
+    (from_uri,) = load_wilds_uri(
+        "wilds:fmow?split_scheme=time_after_2016&download=true&version=1.1",
+        ["train"],
+        data_dir="/tmp/wilds-data",
+    )
+
+    assert calls[0] == calls[1]
+    assert typed.source_digest() == from_uri.source_digest()
+    assert typed.get_record_metadata(0) == from_uri.get_record_metadata(0)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"source_metadata": "location_id"}, TypeError, "not a string"),
+        (
+            {"source_metadata": ("location_id", "location_id")},
+            ValueError,
+            "repeats a field",
+        ),
+        ({"download": "true"}, TypeError, "download must be a bool"),
+        ({"unlabeled": 1}, TypeError, "unlabeled must be a bool"),
+        ({"version": ""}, ValueError, "version"),
+        ({"split_scheme": ""}, ValueError, "split_scheme"),
+    ],
+)
+def test_typed_wilds_loader_validates_its_arguments(
+    kwargs: dict[str, object], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        load_wilds_vision_splits("fmow", ["train"], **kwargs)  # type: ignore[arg-type]
+
+
+def test_wilds_uri_rejects_an_empty_option() -> None:
+    with pytest.raises(ValueError, match="option 'version' requires a non-empty value"):
+        load_wilds_uri("wilds:fmow?version=", ["train"])
+
+
 def test_v2_wilds_source_parses_options_and_fmow_source_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -242,7 +288,7 @@ def test_v2_wilds_source_parses_options_and_fmow_source_metadata(
         "wilds:fmow?split_scheme=official&version=1.1&download=false"
         "&source_metadata=timestamp,location_id"
     )
-    train_src, val_src = load_wilds_vision_splits(selector, ["train", "val"])
+    train_src, val_src = load_wilds_uri(selector, ["train", "val"])
     assert isinstance(train_src, WILDSVisionRecordSource)
     assert isinstance(train_src, RecordSource)
     assert len(train_src) == 4
@@ -284,13 +330,13 @@ def test_wilds_fmow_source_metadata_rejects_disallowed_fields(
     field: str, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(f"wilds:fmow?source_metadata={field}", ["train"])
+        load_wilds_uri(f"wilds:fmow?source_metadata={field}", ["train"])
 
 
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ("", "'source_metadata' must be a comma-separated list of non-empty names"),
+        ("", "option 'source_metadata' requires a non-empty value"),
         ("location_id,", "'source_metadata' must be a comma-separated list"),
         (
             "location_id,location_id",
@@ -302,16 +348,14 @@ def test_wilds_fmow_source_metadata_rejects_invalid_lists(
     value: str, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        load_wilds_vision_splits(f"wilds:fmow?source_metadata={value}", ["train"])
+        load_wilds_uri(f"wilds:fmow?source_metadata={value}", ["train"])
 
 
 def test_wilds_source_metadata_validation_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.raises(ValueError, match="only for the 'fmow' dataset"):
-        load_wilds_vision_splits(
-            "wilds:camelyon17?source_metadata=location_id", ["train"]
-        )
+        load_wilds_uri("wilds:camelyon17?source_metadata=location_id", ["train"])
 
     for mapping, message in (
         (np.array([4.0, 1.0, 5.0, 2.0]), "one-dimensional integer"),
@@ -323,15 +367,13 @@ def test_wilds_source_metadata_validation_errors(
         dataset.full_idxs = mapping
         _install_fake_fmow_source(monkeypatch, dataset)
         with pytest.raises(ValueError, match=message):
-            load_wilds_vision_splits(
-                "wilds:fmow?source_metadata=location_id", ["train"]
-            )
+            load_wilds_uri("wilds:fmow?source_metadata=location_id", ["train"])
 
     missing_idxs = FakeFMoWSourceDataset()
     del missing_idxs.full_idxs
     _install_fake_fmow_source(monkeypatch, missing_idxs)
     with pytest.raises(ValueError, match="dataset.full_idxs"):
-        load_wilds_vision_splits("wilds:fmow?source_metadata=location_id", ["train"])
+        load_wilds_uri("wilds:fmow?source_metadata=location_id", ["train"])
 
     for field, column, value, message in (
         ("location_id", "img_path", "image.jpg", "sequence directory"),
@@ -346,13 +388,13 @@ def test_wilds_source_metadata_validation_errors(
         bad_ds.metadata.loc[4, column] = value
         _install_fake_fmow_source(monkeypatch, bad_ds)
         with pytest.raises(ValueError, match=message):
-            load_wilds_vision_splits(f"wilds:fmow?source_metadata={field}", ["train"])
+            load_wilds_uri(f"wilds:fmow?source_metadata={field}", ["train"])
 
     missing_col = FakeFMoWSourceDataset()
     missing_col.metadata = missing_col.metadata.drop(columns=["timestamp"])
     _install_fake_fmow_source(monkeypatch, missing_col)
     with pytest.raises(ValueError, match="missing column.*timestamp"):
-        load_wilds_vision_splits("wilds:fmow?source_metadata=timestamp", ["train"])
+        load_wilds_uri("wilds:fmow?source_metadata=timestamp", ["train"])
 
 
 def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(
@@ -387,9 +429,7 @@ def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(
         types.SimpleNamespace(get_dataset=get_dataset),
     )
 
-    (src,) = load_wilds_vision_splits(
-        "wilds:fmow?split_scheme=time_after_2016", ["train"]
-    )
+    (src,) = load_wilds_uri("wilds:fmow?split_scheme=time_after_2016", ["train"])
     sample = src[0]
 
     assert parsed_formats == [None, "ISO8601"]
@@ -398,7 +438,7 @@ def test_wilds_fmow_source_handles_mixed_iso8601_timestamps(
 
 def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _install_fake_wilds(monkeypatch)
-    (src,) = load_wilds_vision_splits("wilds:camelyon17", ["test_unlabeled"])
+    (src,) = load_wilds_uri("wilds:camelyon17", ["test_unlabeled"])
     sample = src[0]
 
     assert calls[0]["unlabeled"] is True
@@ -423,9 +463,9 @@ def test_wilds_unlabeled_and_modality_guards(monkeypatch: pytest.MonkeyPatch) ->
     assert "label" not in batch
 
     with pytest.raises(ValueError, match=r"separate load\(\) calls"):
-        load_wilds_vision_splits("wilds:camelyon17", ["train", "test_unlabeled"])
+        load_wilds_uri("wilds:camelyon17", ["train", "test_unlabeled"])
     with pytest.raises(ValueError, match="object detection"):
-        load_wilds_vision_splits("wilds:globalwheat", ["train"])
+        load_wilds_uri("wilds:globalwheat", ["train"])
 
 
 def test_wilds_registry_and_presets_contracts() -> None:
@@ -462,7 +502,7 @@ def test_v2_wilds_path_backed_uses_decode_guards_pickles_and_loads(
         types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
     )
 
-    (src,) = load_wilds_vision_splits(
+    (src,) = load_wilds_uri(
         "wilds:camelyon17?split_scheme=official",
         ["train"],
         data_dir=tmp_path / "cache",
@@ -514,9 +554,7 @@ def test_wilds_path_backed_split_rejects_missing_image_file(
     )
 
     with pytest.raises(FileNotFoundError, match="WILDS index 3") as excinfo:
-        load_wilds_vision_splits(
-            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
-        )
+        load_wilds_uri("wilds:camelyon17", ["train"], data_dir=tmp_path / "cache")
     message = str(excinfo.value)
     assert "camelyon17" in message and "'train'" in message
     assert os.fspath(tmp_path / "camelyon" / "patches" / "img_3.png") in message
@@ -546,9 +584,7 @@ def test_wilds_path_backed_split_rejects_missing_label_or_metadata_arrays(
     )
 
     with pytest.raises(ValueError, match=pattern):
-        load_wilds_vision_splits(
-            "wilds:camelyon17", ["train"], data_dir=tmp_path / "cache"
-        )
+        load_wilds_uri("wilds:camelyon17", ["train"], data_dir=tmp_path / "cache")
 
 
 def _write_solid_png(path: Path, value: int) -> None:
@@ -614,9 +650,7 @@ def test_wilds_path_backed_split_resolves_upstream_image_layout(
         types.SimpleNamespace(get_dataset=lambda **kwargs: disk_ds),
     )
 
-    (src,) = load_wilds_vision_splits(
-        dataset_name, [split], data_dir=tmp_path / "cache"
-    )
+    (src,) = load_wilds_uri(dataset_name, [split], data_dir=tmp_path / "cache")
 
     assert src.is_path_backed is True
     assert [
@@ -720,7 +754,7 @@ def test_v2_wilds_in_memory_fmow_source_metadata_numeric_only_vs_full_in_workers
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_fake_fmow_source(monkeypatch)
-    (src,) = load_wilds_vision_splits(
+    (src,) = load_wilds_uri(
         "wilds:fmow?source_metadata=location_id,timestamp",
         ["train"],
     )

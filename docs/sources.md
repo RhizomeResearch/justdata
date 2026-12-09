@@ -38,9 +38,9 @@ use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 - **xylax chooses: use a URI.** A URI names a dataset that xylax downloads, or that a library lays out, under
   `<data_dir>/<scheme>/`: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs `zenodo:`,
-  `wilds:` and `shift:` (after `import xylax.vision`). Pass `split=` and, optionally, `data_dir=` to `xylax.load`.
-  `hf:`, `tfds:` and `shift:` also have a typed function with the same behavior (`from_hf`, `from_tfds`,
-  `load_shift_splits`).
+  `wilds:` and `shift:` (after `import xylax.vision`). Pass `split=` and, optionally, `data_dir=` to `xylax.load`. Every
+  URI has a typed function with the same behavior (`from_hf`, `from_tfds`, and, in `xylax.vision.host.sources`,
+  `load_shift_splits`, `load_zenodo_imagefolder_splits` and `load_wilds_vision_splits`).
 - **You choose: use a builder.** Files you wrote or extracted are read by a Python function that takes their location:
   the generic builders above for your own data, and `from_<dataset>(root, *, split, ...)` for a benchmark release you
   downloaded. Those live in `xylax.vision.datasets` ([list](datasets.md#local-benchmark-releases)) and

@@ -103,9 +103,9 @@ def _load_zenodo_vision_record_sources(
     *,
     data_dir: str | os.PathLike[str] | None = None,
 ) -> list[RecordSource]:
-    from xylax.vision.host.sources.zenodo import load_zenodo_imagefolder_splits
+    from xylax.vision.host.sources.zenodo import load_zenodo_uri
 
-    return list(load_zenodo_imagefolder_splits(dataset_name, splits, data_dir=data_dir))
+    return list(load_zenodo_uri(dataset_name, splits, data_dir=data_dir))
 
 
 @register_source_loader("wilds:")
@@ -115,9 +115,9 @@ def _load_wilds_vision_record_sources(
     *,
     data_dir: str | os.PathLike[str] | None = None,
 ) -> list[RecordSource]:
-    from xylax.vision.host.sources.wilds import load_wilds_vision_splits
+    from xylax.vision.host.sources.wilds import load_wilds_uri
 
-    return list(load_wilds_vision_splits(dataset_name, splits, data_dir=data_dir))
+    return list(load_wilds_uri(dataset_name, splits, data_dir=data_dir))
 
 
 @register_source_loader("shift:")

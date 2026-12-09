@@ -16,7 +16,6 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
-from urllib.parse import parse_qsl
 
 import numpy as np
 
@@ -27,8 +26,9 @@ from xylax.core.sources import (
     parse_uri_bool,
     parse_uri_list,
     source_cache_dir,
-    strip_uri_prefix,
+    split_uri_options,
 )
+from xylax.sources._types import require_bool, require_str
 from xylax.vision.host.decode import (
     _resolve_limits,
     decode_rgb_file,
@@ -51,13 +51,13 @@ _UNSUPPORTED_WILDS_DATASETS = {
     "poverty": "regression",
     "py150": "code/text",
 }
-_WILDS_QUERY_PARAMS = {
+_WILDS_QUERY_PARAMS = (
     "download",
     "source_metadata",
     "split_scheme",
     "unlabeled",
     "version",
-}
+)
 _FMOW_SOURCE_METADATA_FIELDS = ("location_id", "timestamp")
 _FMOW_TARGET_EQUIVALENT_FIELDS = {"category", "y"}
 
@@ -72,19 +72,25 @@ class _WILDSDatasetSpec:
     source_metadata: tuple[str, ...]
 
 
-def _parse_wilds_source_metadata(
-    value: str | None,
+def _validate_wilds_source_metadata(
+    requested: Sequence[str],
     *,
     dataset_name: str,
 ) -> tuple[str, ...]:
-    if value is None:
+    if isinstance(requested, str):
+        raise TypeError(
+            "source_metadata must be a sequence of field names, not a string."
+        )
+    requested = tuple(requested)
+    if not requested:
         return ()
     if dataset_name != "fmow":
         raise ValueError(
             "WILDS source_metadata is supported only for the 'fmow' dataset."
         )
+    if len(set(requested)) != len(requested):
+        raise ValueError(f"WILDS source_metadata repeats a field: {requested!r}.")
 
-    requested = parse_uri_list(value, key="source_metadata")
     target_fields = sorted(set(requested) & _FMOW_TARGET_EQUIVALENT_FIELDS)
     if target_fields:
         raise ValueError(
@@ -106,23 +112,17 @@ def _parse_wilds_source_metadata(
     )
 
 
-def _parse_wilds_spec(dataset_name: str) -> _WILDSDatasetSpec:
-    raw = strip_uri_prefix(dataset_name, _WILDS_PREFIX, allow_empty=True)
-    name, sep, query = raw.partition("?")
-    if not name:
+def _wilds_spec(
+    name: str,
+    *,
+    split_scheme: str,
+    version: str | None,
+    download: bool,
+    unlabeled: bool,
+    source_metadata: Sequence[str],
+) -> _WILDSDatasetSpec:
+    if not isinstance(name, str) or not name:
         raise ValueError("WILDS dataset name cannot be empty.")
-
-    values: dict[str, str] = {}
-    for key, value in parse_qsl(query if sep else "", keep_blank_values=True):
-        if key not in _WILDS_QUERY_PARAMS:
-            allowed = ", ".join(sorted(_WILDS_QUERY_PARAMS))
-            raise ValueError(
-                f"Unsupported WILDS option {key!r}. Supported options: {allowed}."
-            )
-        if key in values:
-            raise ValueError(f"Duplicate WILDS option {key!r}.")
-        values[key] = value
-
     if name not in _SUPPORTED_WILDS_IMAGE_CLASSIFICATION:
         reason = _UNSUPPORTED_WILDS_DATASETS.get(name)
         if reason is not None:
@@ -135,16 +135,17 @@ def _parse_wilds_spec(dataset_name: str) -> _WILDSDatasetSpec:
             f"Unsupported WILDS dataset {name!r}. Supported image classification "
             f"datasets: {supported}."
         )
-
+    require_str(split_scheme, name="split_scheme", allow_empty=False)
+    if version is not None:
+        require_str(version, name="version", allow_empty=False)
     return _WILDSDatasetSpec(
         name=name,
-        split_scheme=values.get("split_scheme", "official"),
-        version=values.get("version") or None,
-        download=parse_uri_bool(values.get("download", "false"), key="download"),
-        unlabeled=parse_uri_bool(values.get("unlabeled", "false"), key="unlabeled"),
-        source_metadata=_parse_wilds_source_metadata(
-            values.get("source_metadata"),
-            dataset_name=name,
+        split_scheme=split_scheme,
+        version=version,
+        download=require_bool(download, name="download"),
+        unlabeled=require_bool(unlabeled, name="unlabeled"),
+        source_metadata=_validate_wilds_source_metadata(
+            source_metadata, dataset_name=name
         ),
     )
 
@@ -162,9 +163,7 @@ def _validate_wilds_splits(splits: Sequence[str], spec: _WILDSDatasetSpec) -> bo
             "load() calls."
         )
     if spec.unlabeled and has_labeled:
-        raise ValueError(
-            "?unlabeled=true can only be used with WILDS unlabeled splits."
-        )
+        raise ValueError("unlabeled=True can only be used with WILDS unlabeled splits.")
     return has_unlabeled
 
 
@@ -769,12 +768,31 @@ def _build_split_record_source(
 
 
 def load_wilds_vision_splits(
-    dataset_name: str,
+    name: str,
     splits: Sequence[str],
+    *,
+    split_scheme: str = "official",
+    version: str | None = None,
+    download: bool = False,
+    unlabeled: bool = False,
+    source_metadata: Sequence[str] = (),
     data_dir: str | os.PathLike[str] | None = None,
 ) -> list[WILDSVisionRecordSource]:
-    """Load WILDS vision splits in the main process into worker-isolated ``RecordSource``s."""
-    spec = _parse_wilds_spec(dataset_name)
+    """Load WILDS vision splits in the main process into worker-isolated ``RecordSource``s.
+
+    ``name`` is ``camelyon17``, ``fmow``, ``iwildcam``, or ``rxrx1``, read from (or,
+    with ``download=True``, downloaded to) ``source_cache_dir(data_dir, "wilds")``.
+    ``version=None`` uses the installed ``wilds`` default, and ``source_metadata``
+    adds FMoW ``location_id`` / ``timestamp`` under ``metadata["wilds_source"]``.
+    """
+    spec = _wilds_spec(
+        name,
+        split_scheme=split_scheme,
+        version=version,
+        download=download,
+        unlabeled=unlabeled,
+        source_metadata=source_metadata,
+    )
     uses_unlabeled = _validate_wilds_splits(splits, spec)
     wilds = _import_wilds()
 
@@ -792,7 +810,7 @@ def load_wilds_vision_splits(
     with _wilds_fmow_datetime_compat(spec.name == "fmow"):
         dataset = wilds.get_dataset(**kwargs)
     include_label = not (spec.unlabeled or uses_unlabeled)
-    source_metadata = _prepare_fmow_source_metadata(
+    source_metadata_values = _prepare_fmow_source_metadata(
         dataset,
         spec.source_metadata,
     )
@@ -802,13 +820,38 @@ def load_wilds_vision_splits(
             split,
             spec=spec,
             include_label=include_label,
-            source_metadata=source_metadata,
+            source_metadata=source_metadata_values,
         )
         for split in splits
     ]
 
 
+def load_wilds_uri(
+    uri: str,
+    splits: Sequence[str],
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> list[WILDSVisionRecordSource]:
+    """Load ``wilds:<name>?download=&split_scheme=&version=&unlabeled=&source_metadata=`` splits."""
+    name, options = split_uri_options(uri, _WILDS_PREFIX, allowed=_WILDS_QUERY_PARAMS)
+    return load_wilds_vision_splits(
+        name,
+        splits,
+        split_scheme=options.get("split_scheme", "official"),
+        version=options.get("version"),
+        download=parse_uri_bool(options.get("download", "false"), key="download"),
+        unlabeled=parse_uri_bool(options.get("unlabeled", "false"), key="unlabeled"),
+        source_metadata=parse_uri_list(
+            options["source_metadata"], key="source_metadata"
+        )
+        if "source_metadata" in options
+        else (),
+        data_dir=data_dir,
+    )
+
+
 __all__ = [
     "WILDSVisionRecordSource",
+    "load_wilds_uri",
     "load_wilds_vision_splits",
 ]

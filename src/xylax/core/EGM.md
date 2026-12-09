@@ -381,11 +381,13 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   takes `_prefetch_ds_iter._buffer` under `_prefetch_ds_iter._lock` and cancels its pending futures, shuts down
   `_prefetch_ds_iter._executor` with `cancel_futures=True`, closes completed shard iterators, `_iterators_in_use`,
   `_exhausted_iterators`, and their `_maybe_nonnative_parent` chains, drains each `_buffer` via `get_nowait()` while
-  releasing leaves through `SharedMemoryArray.unlink_on_del()` / `close_and_unlink_shm()`, and flushes
-  `SharedMemoryArray._del_thread_pool`), set `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus
-  `jax_config.update("jax_platforms", "cpu")` via `sys.modules.get("jax")` in `[engine.py:assert_worker_isolation]`, and
-  clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`,
-  `pa.set_io_thread_count(1)`) thread pools inside worker processes.
+  releasing leaves through `SharedMemoryArray.unlink_on_del()` / `close_and_unlink_shm()`, runs `gc.collect()` to free
+  the last element a Grain prefetch thread still holds in an exception-traceback cycle, and flushes
+  `SharedMemoryArray._del_thread_pool`, so no segment outlives `close()`), set
+  `os.environ.setdefault("JAX_PLATFORMS", "cpu")` plus `jax_config.update("jax_platforms", "cpu")` via
+  `sys.modules.get("jax")` in `[engine.py:assert_worker_isolation]`, and clamp OpenCV (`cv2.setNumThreads`), BLAS/OpenMP
+  (`threadpoolctl.threadpool_limits`), and PyArrow (`pa.set_cpu_count`, `pa.set_io_thread_count(1)`) thread pools inside
+  worker processes.
 - **Locked Disk I/O & Atomic File/Directory Replacement**: `[_storage.py:ArrowRecordWriter]`,
   `[cache.py:materialize_host_cache]`, and `[inventory.py:admit_inventory]` create sibling `.lock` files and
   `.<name>.tmp.<pid>` staging directories, write `records.arrow`, `metadata.arrow`, `manifest.json`, and optional

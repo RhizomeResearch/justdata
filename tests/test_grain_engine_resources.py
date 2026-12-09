@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
-import gc
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -470,16 +468,9 @@ def test_selective_shared_memory_fd_cap_and_zero_shm_leaks(
     assert shm_leaves_per_batch == [["x"]]
 
     # Closing after 1 of 6 batches, before each of the 2 workers delivered one, must
-    # drain the still-pending worker iterators and leave 0 leaked /dev/shm files.
-    # close() can return while the reader thread still unlinks the last in-flight segment
-    # (observed ~10 ms later), so wait briefly; a real leak persists past the deadline.
-    gc.collect()
-    deadline = time.monotonic() + 1.0
-    while True:
-        leaked = {n for n in _list_shm_entries() - shm_before if n.startswith("psm_")}
-        if not leaked or time.monotonic() > deadline:
-            break
-        time.sleep(0.01)
+    # drain the still-pending worker iterators and leave 0 /dev/shm files once close()
+    # returns, without the caller collecting garbage or waiting.
+    leaked = {n for n in _list_shm_entries() - shm_before if n.startswith("psm_")}
     assert leaked == set(), f"Leaked /dev/shm segments: {leaked}"
 
 

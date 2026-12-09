@@ -11,6 +11,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
+import gc
 import hashlib
 import math
 import os
@@ -1594,6 +1595,11 @@ def _finalize_raw_iterator(holder: list[Any], shm_cls: type[Any] | None = None) 
                     _close_child_iterator(child, shm_cls)
         _drain_iterator_buffers(raw, shm_cls)
         del raw
+        if shm_cls is not None:
+            # A Grain prefetch thread that stops on an exception (a worker's StopIteration or
+            # error) leaves an exception -> traceback -> frame cycle; that frame still holds the
+            # last element the thread fetched, whose segment only the cyclic GC releases.
+            gc.collect()
 
     # Flush Grain's 1-thread SharedMemoryArray async unlink pool so /dev/shm cleanup is
     # complete before close() returns.

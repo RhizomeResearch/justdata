@@ -746,11 +746,12 @@ def _bilinear_window(
     """Half-pixel non-antialiased ``float32`` bilinear resampling of an HW or HWC field.
 
     Covers window ``[start, stop)`` of the field resized to ``resized_size``.
+    ``values`` may be ``uint8`` or ``float32``; both give the same ``float32`` result.
     """
     res_h, res_w = int(resized_size[0]), int(resized_size[1])
     window = (int(start[0]), int(start[1]), int(stop[0]), int(stop[1]))
     if window == (0, 0, res_h, res_w):
-        return _cv2_bilinear(values, (res_h, res_w))
+        return _cv2_bilinear(values.astype(np.float32, copy=False), (res_h, res_w))
 
     (y0, y1, dy), (x0, x1, dx) = (
         _bilinear_taps(
@@ -764,7 +765,12 @@ def _bilinear_window(
     channels = (1,) * (values.ndim - 2)
     dy = dy.reshape(-1, 1, *channels)
     dx = dx.reshape(1, -1, *channels)
-    interp_y = values[y0] * (1.0 - dy) + values[y1] * dy
+    # Taps are sorted, so the window reads only this source rectangle; a crop never
+    # touches the rest of the field, and promoting uint8 taps to float32 is exact.
+    top, left = int(y0[0]), int(x0[0])
+    source = values[top : int(y1[-1]) + 1, left : int(x1[-1]) + 1]
+    y0, y1, x0, x1 = y0 - top, y1 - top, x0 - left, x1 - left
+    interp_y = source[y0] * (1.0 - dy) + source[y1] * dy
     return np.ascontiguousarray(interp_y[:, x0] * (1.0 - dx) + interp_y[:, x1] * dx)
 
 
@@ -775,9 +781,7 @@ def _bilinear_window_no_antialias(
     stop: np.ndarray,
 ) -> np.ndarray:
     """Exact half-pixel non-antialiased bilinear resampling over window ``[start, stop)``."""
-    interp = _bilinear_window(
-        image.astype(np.float32, copy=False), resized_size, start, stop
-    )
+    interp = _bilinear_window(image, resized_size, start, stop)
     return np.ascontiguousarray(np.rint(np.clip(interp, 0.0, 255.0)).astype(np.uint8))
 
 

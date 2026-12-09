@@ -138,7 +138,8 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
     the dropped single-channel axis and chunks at OpenCV 5's 128-channel matrix limit (`CV_CN_MAX`).
     `[geometry.py:_bilinear_window_no_antialias]` (`image_antialias=False`) resizes a full window by converting the
     `uint8` image to `float32`, applying `cv2.INTER_LINEAR`, and rounding (`np.rint`, clipped to `[0, 255]`) back to
-    `uint8`; partial windows apply the same half-pixel bilinear grid in NumPy. Both paths live in the `float32` core
+    `uint8`; partial windows apply the same half-pixel bilinear grid in NumPy to the native-dtype source rectangle their
+    taps span (a crop never casts the whole frame; `uint8` taps promote exactly). Both paths live in the `float32` core
     `[geometry.py:_bilinear_window]`, which `SpatialView.float_map` reuses unrounded, so its output never depends on the
     record's window for any channel count.
   - `SpatialView` maps continuous original coordinates as `x' = ax x + bx`, `y' = ay y + by` (`ax < 0` under a flip),

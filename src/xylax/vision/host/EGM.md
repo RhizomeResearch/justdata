@@ -68,9 +68,13 @@ bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo
   (`semantic`), `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`), `[instance_targets.py:InstanceTargetConfig]`
   (`instances`; overflow alias `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]`
   (`depth`), `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
-  - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`; semantic and
-    panoptic share packed leaves through `[_targets.py:_packed_target_schema]` and pixel validity through
-    `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid).
+  - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`,
+    `[semantic_targets.py:semantic_class_map]` (index map back to `int32` class values, `-1` to `ignore_value`);
+    semantic and panoptic share packed leaves through `[_targets.py:_packed_target_schema]` and pixel validity through
+    `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid). Each pixel's label ships
+    once: semantic always packs and ships no class map or `pixel_valid_mask` (`expand_masks` gates only the device
+    `masks`), and panoptic ships `pixel_valid_mask` only without `emit_targets`, so `-1` in a packed `target_index_map`
+    is the family's supervision mask and records with and without a mask batch together.
   - `_targets.py` (no family imports a sibling family) holds the int16 capacity `_MAX_INT16_TARGETS` (`32767`) and
     `_require_target_capacity`, `_class_values`, `_pad_rows`, and the nested `instances` / `camera` input readers
     `_nested_inputs` / `_required_field`; config validation uses `xylax.core.specs` `_require_*` validators.

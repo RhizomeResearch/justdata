@@ -23,6 +23,7 @@ import numpy as np
 from xylax import open_inventory
 from xylax.core.engine import make_host_rng
 import xylax.vision  # noqa: F401 - register vision presets
+from xylax.vision.host import semantic_class_map
 from xylax.vision.specs import (
     PanopticTargetConfig,
     SemanticTargetConfig,
@@ -68,7 +69,7 @@ def _pipeline(kind: str, preset_name: str, panoptic_info: dict[str, Any]):
     if kind == "semantic":
         spec = base.replace(
             semantic=SemanticTargetConfig(
-                class_values=(0, 1, 2), ignore_value=255, emit_targets=False
+                class_values=(0, 1, 2), ignore_value=255, expand_masks=False
             )
         )
     else:
@@ -212,7 +213,13 @@ def plot(semantic_dir: Path, panoptic_dir: Path, output: Path, seed: int) -> Non
                     raise ValueError("Semantic and panoptic views are not aligned")
                 panels = (
                     np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8),
-                    _semantic_rgb(semantic_view["semantic"]["mask"]),
+                    _semantic_rgb(
+                        semantic_class_map(
+                            semantic_view["semantic"]["target_index_map"],
+                            class_values=(0, 1, 2),
+                            ignore_value=255,
+                        )
+                    ),
                     _panoptic_rgb(
                         panoptic_view["panoptic"]["mask"],
                         panoptic_view["panoptic"]["segments"],

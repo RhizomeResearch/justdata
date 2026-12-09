@@ -439,4 +439,4 @@ def test_lars_admitted_inventory_works_with_load_bucketed_eval(tmp_path):
         batch = next(iter(it))
     assert batch["image"].shape == (1, 3, 16, 32)
     assert batch["semantic"]["masks"].shape == (1, 3, 16, 32)
-    assert int(np.sum(np.asarray(batch["semantic"]["pixel_valid_mask"]))) == 20
+    assert int(np.sum(np.asarray(batch["semantic"]["target_index_map"]) >= 0)) == 20

@@ -531,7 +531,7 @@ def test_v2_load_dense_from_files_and_cutpoint_cache(tmp_path):
         load_dense_from_files(
             img_paths,
             VisionDenseSpec(
-                geometry=cfg, semantic=semantic.replace(emit_targets=False)
+                geometry=cfg, semantic=semantic.replace(expand_masks=False)
             ),
             mask_paths=mask_paths,
             seeds=file_seeds,
@@ -669,8 +669,10 @@ def test_v2_dense_spec_replays_semantic_and_panoptic_through_one_view(mode):
     import xylax
     from xylax.core.specs import LoaderOptions, TopologySpec
     from xylax.vision.device import ExpandTargetIndexMapOp
+    from xylax.vision.host import semantic_class_map
 
     spec = _multitask_spec()
+    assert spec.semantic is not None
     plan = spec.compile(mode)
     expand_ops = [
         op for op in plan.device.ops if isinstance(op, ExpandTargetIndexMapOp)
@@ -700,23 +702,56 @@ def test_v2_dense_spec_replays_semantic_and_panoptic_through_one_view(mode):
     height, width = (32, 32) if mode == "train" else (32, 48)
     for batch in host_batches:
         semantic, panoptic = batch["semantic"], batch["panoptic"]
-        assert semantic["mask"].shape == panoptic["mask"].shape == (2, height, width)
+        semantic_index = semantic["target_index_map"]
+        assert semantic_index.shape == panoptic["mask"].shape == (2, height, width)
         # One view: every replayed panoptic segment carries its category in the
         # semantic map, and padding is void in one and ignored in the other.
         category = np.full(panoptic["mask"].shape, _SEMANTIC_IGNORE, np.int64)
         for segment_id, category_id in _PANOPTIC_CATEGORY.items():
             category[panoptic["mask"] == segment_id] = category_id
-        np.testing.assert_array_equal(semantic["mask"], category)
         np.testing.assert_array_equal(
-            semantic["pixel_valid_mask"], panoptic["pixel_valid_mask"]
+            semantic_class_map(
+                semantic_index,
+                class_values=spec.semantic.class_values,
+                ignore_value=_SEMANTIC_IGNORE,
+            ),
+            category,
         )
         np.testing.assert_array_equal(
-            semantic["pixel_valid_mask"],
-            batch["source_valid_mask"] & (semantic["mask"] != _SEMANTIC_IGNORE),
+            semantic_index >= 0, panoptic["target_index_map"] >= 0
+        )
+        np.testing.assert_array_equal(
+            semantic_index >= 0,
+            batch["source_valid_mask"] & (category != _SEMANTIC_IGNORE),
         )
     for batch in ready_batches:
         assert batch["semantic"]["masks"].shape == (2, 3, height, width)
         assert batch["panoptic"]["masks"].shape == (2, 4, height, width)
+
+
+def test_semantic_batches_mix_labelled_and_unlabelled_records():
+    from loader_harness import InMemoryRecordSource
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+
+    labelled, unlabelled = _v2_multitask_records(((24, 36), (24, 36)))
+    unlabelled = {key: value for key, value in unlabelled.items() if key != "mask"}
+    bundle = xylax.load(
+        InMemoryRecordSource(records=(labelled, unlabelled), name="v2-mixed-masks"),
+        _multitask_spec().replace(panoptic=None),
+        loader_options=LoaderOptions(
+            global_batch_size=2, mode="eval", seed=0, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_ready() as it:
+        (batch,) = list(it)
+    semantic = batch["semantic"]
+    assert semantic["target_index_map"].shape == (2, 32, 48)
+    assert (np.asarray(semantic["target_index_map"][0]) >= 0).any()
+    assert np.all(np.asarray(semantic["target_index_map"][1]) == -1)
+    np.testing.assert_array_equal(semantic["supervision_valid"], [True, False])
+    assert not np.asarray(semantic["masks"][1]).any()
 
 
 def test_v2_dense_spec_coerces_geometry_and_family_mappings():
@@ -800,7 +835,7 @@ def test_preprocess_cache_fingerprint_ignores_replay_only_family_settings():
     assert spec.semantic is not None and spec.panoptic is not None
     assert spec.instances is not None and spec.depth is not None
     replay_only = spec.replace(
-        semantic=spec.semantic.replace(emit_targets=False),
+        semantic=spec.semantic.replace(expand_masks=False),
         panoptic=spec.panoptic.replace(
             max_targets=2, overflow_policy="exclude_supervision"
         ),

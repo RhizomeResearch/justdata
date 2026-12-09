@@ -561,7 +561,6 @@ def _pack_panoptic(
         "is_thing": _pad_rows(thing_flags, max_segments),
         "target_index_map": target_index_map,
         "target_valid_mask": target_valid_mask,
-        "pixel_valid_mask": spatial,
         "num_targets": np.asarray(count, dtype=np.int32),
         "num_overflow_things": np.asarray(num_overflow_things, dtype=np.int32),
         "supervision_valid": np.asarray(bool(np.any(spatial)), dtype=np.bool_),
@@ -632,13 +631,14 @@ class PanopticTargetConfig(_TargetFamilyConfig):
     by ``validate_panoptic_sample`` rules with at most ``max_segments`` valid rows.
     Replay emits ``mask: int64`` (nearest-resampled, padded with ``void_value``),
     ``segments`` (visible rows first, with recomputed ``area`` and ``bbox``, padded
-    to ``max_segments``), and ``pixel_valid_mask``. Without ``emit_targets`` that
-    mask covers source-frame, non-void, non-crowd, annotation-valid pixels; with
-    ``emit_targets`` it is the supervised validity of ``panoptic_map_to_targets``
-    (which also drops overflow-excluded pixels), packed next to the target leaves
-    at capacity ``max_targets`` (default ``max_segments``) under
-    ``overflow_policy``; the device stage expands ``target_index_map`` into
-    ``masks: bool[B, capacity, H, W]``.
+    to ``max_segments``). With ``emit_targets`` replay packs the target leaves of
+    ``panoptic_map_to_targets`` at capacity ``max_targets`` (default
+    ``max_segments``) under ``overflow_policy``, where ``-1`` in
+    ``target_index_map`` marks every unsupervised pixel (outside the source frame,
+    void, crowd, annotation-invalid, or overflow-excluded), and the device stage
+    expands it into ``masks: bool[B, capacity, H, W]``. Without ``emit_targets``,
+    replay emits ``pixel_valid_mask`` instead: source-frame, non-void, non-crowd,
+    annotation-valid pixels. Each pixel's validity ships once either way.
     """
 
     name: ClassVar[str] = "panoptic"
@@ -701,12 +701,10 @@ class PanopticTargetConfig(_TargetFamilyConfig):
         table = _valid_sorted_segments(segments)
         category, crowd = _lookup(mask, *table)
         pixel_valid = view.label_valid_mask((mask != self.void_value) & ~crowd)
-        replayed: dict[str, Any] = {
-            "mask": mask,
-            "segments": segments,
-            "pixel_valid_mask": pixel_valid,
-        }
-        if self.emit_targets:
+        replayed: dict[str, Any] = {"mask": mask, "segments": segments}
+        if not self.emit_targets:
+            replayed["pixel_valid_mask"] = pixel_valid
+        else:
             replayed |= _pack_panoptic(
                 mask,
                 table,
@@ -722,7 +720,6 @@ class PanopticTargetConfig(_TargetFamilyConfig):
 
     def schema(self, height: int, width: int) -> FamilySchema:
         rows = self.max_segments
-        pixels = ArraySpec((None, height, width), "bool")
         host: dict[str, ArraySpec | BatchSchema] = {
             "mask": ArraySpec((None, height, width), "int64"),
             "segments": BatchSchema(
@@ -735,9 +732,9 @@ class PanopticTargetConfig(_TargetFamilyConfig):
                     "bbox": ArraySpec((None, rows, 4), "int32"),
                 }
             ),
-            "pixel_valid_mask": pixels,
         }
         if not self.emit_targets:
+            host["pixel_valid_mask"] = ArraySpec((None, height, width), "bool")
             return host, {}
         cap = self._target_capacity
         targets, device = _packed_target_schema(cap, height, width)

@@ -145,6 +145,7 @@ if TYPE_CHECKING:
     from xylax.vision.host.semantic_targets import (
         SemanticTargetConfig as SemanticTargetConfig,
         expand_target_index_map as expand_target_index_map,
+        semantic_class_map as semantic_class_map,
         semantic_map_to_targets as semantic_map_to_targets,
     )
 
@@ -267,6 +268,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
     "semantic_targets": (
         "SemanticTargetConfig",
         "expand_target_index_map",
+        "semantic_class_map",
         "semantic_map_to_targets",
     ),
     "instance_targets": ("InstanceTargetConfig",),

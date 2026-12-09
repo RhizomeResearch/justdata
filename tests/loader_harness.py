@@ -162,11 +162,11 @@ def quaternion_to_matrix(quaternion: Any) -> np.ndarray:
 
 
 def semantic_target_config(**overrides: Any) -> SemanticTargetConfig:
-    """A three-class ``SemanticTargetConfig`` that emits no targets unless overridden."""
+    """A three-class ``SemanticTargetConfig`` expanding no device masks unless overridden."""
     from xylax.vision.host.semantic_targets import SemanticTargetConfig
 
     return SemanticTargetConfig(
-        **({"class_values": (0, 1, 2), "emit_targets": False} | overrides)
+        **({"class_values": (0, 1, 2), "expand_masks": False} | overrides)
     )
 
 

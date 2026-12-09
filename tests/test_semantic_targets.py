@@ -24,6 +24,7 @@ from xylax.vision.host.geometry import (
 from xylax.vision.host.semantic_targets import (
     SemanticTargetConfig,
     expand_target_index_map,
+    semantic_class_map,
     semantic_map_to_targets,
 )
 
@@ -98,8 +99,16 @@ def test_compact_slots_round_trip_noncontiguous_classes_and_disconnected_pixels(
     assert bool(result["supervision_valid"])
 
     valid = available & (labels != 255)
-    np.testing.assert_array_equal(result["pixel_valid_mask"], valid)
-    assert np.all(result["target_index_map"][~valid] == -1)
+    assert "pixel_valid_mask" not in result
+    np.testing.assert_array_equal(result["target_index_map"] >= 0, valid)
+    np.testing.assert_array_equal(
+        semantic_class_map(
+            result["target_index_map"][np.newaxis],
+            class_values=(20, 10, 30),
+            ignore_value=255,
+        )[0],
+        np.where(valid, labels, 255),
+    )
 
     masks = expand_target_index_map(result["target_index_map"], 3)
     np.testing.assert_array_equal(masks[0], (labels == 20) & valid)
@@ -123,7 +132,6 @@ def test_all_ignore_examples_have_no_supervision():
     )
     assert int(targets["num_targets"]) == 0
     assert not bool(targets["supervision_valid"])
-    assert not targets["pixel_valid_mask"].any()
     assert np.all(targets["target_index_map"] == -1)
     assert not expand_target_index_map(targets["target_index_map"], 3).any()
 
@@ -177,6 +185,11 @@ def test_converter_rejects_invalid_mapping_labels_and_validity():
             ignore_value=255,
             pixel_valid_mask=np.ones((3, 2), bool),
         )
+    for index_map in (np.array([[0, 2]], np.int16), np.array([[-2, 0]], np.int16)):
+        with pytest.raises(ValueError, match=r"\[-1, 1\]"):
+            semantic_class_map(index_map, class_values=(0, 1), ignore_value=255)
+    with pytest.raises(TypeError, match="integer dtype"):
+        semantic_class_map(np.zeros((1, 2)), class_values=(0, 1), ignore_value=255)
 
 
 def test_hw1_conversion_and_family_replay_preserve_identity_and_other_keys():
@@ -233,7 +246,7 @@ def test_targets_transform_after_geometry_and_crop_removes_class():
                 result["target_valid_mask"], [True, False, False]
             )
             assert int(result["num_targets"]) == 1
-            assert not np.any(result["mask"] == 2)
+            assert not np.any(result["target_index_map"] == 2)
             break
     else:
         pytest.fail("fixture did not produce a crop excluding the right edge")

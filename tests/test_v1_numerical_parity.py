@@ -58,7 +58,7 @@ from xylax.vision.host.geometry import (
     restore_dense_scores,
     sample_dense_geometry,
 )
-from xylax.vision.host.semantic_targets import SemanticTargetConfig
+from xylax.vision.host.semantic_targets import SemanticTargetConfig, semantic_class_map
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "v1_7_reference.npz"
 MAX_FIXTURE_BYTES = 2 * 1024 * 1024
@@ -547,19 +547,24 @@ def test_replay_dense_geometry_rgb_and_mask_parity(
         "image": ref["input_rgb_image"],
         "mask": ref["input_class_mask"],
     }
-    out = replay_dense_geometry(
-        sample, record, targets=(SEMANTIC.replace(emit_targets=False),)
-    )
+    out = replay_dense_geometry(sample, record, targets=(SEMANTIC,))
 
-    # Exact categorical mask and validity masks.
+    # Exact categorical mask and validity masks; without an annotation mask, the class
+    # map rebuilt from the index map is the replayed mask.
     np.testing.assert_array_equal(
-        out["semantic"]["mask"], ref[f"v1_replay_{replay_tag}_mask"]
+        semantic_class_map(
+            out["semantic"]["target_index_map"],
+            class_values=SEMANTIC.class_values,
+            ignore_value=SEMANTIC.ignore_value,
+        ),
+        ref[f"v1_replay_{replay_tag}_mask"],
     )
     np.testing.assert_array_equal(
         out["source_valid_mask"], ref[f"v1_replay_{replay_tag}_source_valid"]
     )
     np.testing.assert_array_equal(
-        out["semantic"]["pixel_valid_mask"], ref[f"v1_replay_{replay_tag}_pixel_valid"]
+        out["semantic"]["target_index_map"] >= 0,
+        ref[f"v1_replay_{replay_tag}_pixel_valid"],
     )
 
     # RGB parity: max pixel diff <= 1/255 (1.0 in [0, 255]) or PSNR >= 45 dB.

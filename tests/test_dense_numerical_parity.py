@@ -467,31 +467,54 @@ def _panoptic_contract(config: PanopticTargetConfig) -> LabelContract:
     return LabelContract(np.asarray(config.void_value), np.zeros((0,), dtype=np.int32))
 
 
+def _supervised(
+    index_map: np.ndarray, padding_mask: np.ndarray | None = None
+) -> np.ndarray:
+    """Supervised pixels of a packed ``target_index_map``; padded batch rows have none."""
+    valid = np.asarray(index_map) >= 0
+    if padding_mask is not None:
+        valid &= np.asarray(padding_mask, dtype=bool).reshape(-1, 1, 1)
+    return valid
+
+
 def _canonical(tree: Mapping[str, Any]) -> dict[str, np.ndarray]:
     """Canonical outputs of one replayed sample, record, or batch.
 
-    A family emitting targets keeps one ``pixel_valid_mask``, its supervised validity,
-    where the frozen layout kept it next to an equal replay validity; it must
-    reproduce both.
+    A packed family ships each pixel's validity once, as ``target_index_map >= 0``,
+    where the frozen layout kept a replay ``pixel_valid_mask`` and an equal
+    ``supervised_pixel_valid_mask``; it must reproduce both.
     """
     flat = _flatten(tree)
     for family in _TARGET_FAMILIES:
-        if f"{family}/target_index_map" in flat:
-            flat[f"{family}/supervised_pixel_valid_mask"] = flat[
-                f"{family}/pixel_valid_mask"
-            ]
+        index_map = flat.get(f"{family}/target_index_map")
+        if index_map is not None:
+            valid = _supervised(index_map, flat.get("padding_mask"))
+            flat[f"{family}/pixel_valid_mask"] = valid
+            flat[f"{family}/supervised_pixel_valid_mask"] = valid
     return flat
 
 
 def _packed_targets(family: str, targets: Mapping[str, Any]) -> dict[str, np.ndarray]:
-    """Canonical target leaves; their ``pixel_valid_mask`` is the supervised one."""
-    named = _flatten(
-        {family: {k: v for k, v in targets.items() if k != "pixel_valid_mask"}}
-    )
-    named[f"{family}/supervised_pixel_valid_mask"] = np.asarray(
-        targets["pixel_valid_mask"]
+    """Canonical target leaves and the supervised validity of their index map."""
+    named = _flatten({family: targets})
+    named[f"{family}/supervised_pixel_valid_mask"] = _supervised(
+        targets["target_index_map"]
     )
     return named
+
+
+# Semantic leaves that frozen layouts captured without packing never carried.
+_SEMANTIC_PACKED_LEAVES = frozenset(
+    {
+        "class_ids",
+        "class_indices",
+        "target_index_map",
+        "target_valid_mask",
+        "num_targets",
+        "supervision_valid",
+        "supervised_pixel_valid_mask",
+    }
+)
 
 
 def _prefixed(prefix: str, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -611,21 +634,26 @@ def run_semantic_replay(
         sample["annotation_valid_mask"] = build_annotation_valid_mask(height, width)
     maps, fills = build_categorical_fields(image_seed, height, width, categorical)
 
-    # The family packs targets for valid examples only; an invalid (padded)
-    # example's targets pack its replayed class map with no valid pixel.
-    family = _semantic_family(label_set, emit_targets=example_valid)
+    family = _semantic_family(label_set)
     replayed = replay_dense_geometry(sample, record, targets=(family,))
     outputs = _canonical(
         replayed | replay_categorical_fields(replayed["geometry"], maps, fills)
     )
+    if with_mask:
+        # The frozen layout shipped the replayed class map, which the semantic leaves
+        # now carry only as slots; the public SpatialView path reproduces it.
+        outputs["semantic/mask"] = SpatialView(replayed["geometry"]).categorical(
+            sample["mask"], family.ignore_value
+        )
     contract = _semantic_contract(family)
     if example_valid:
         return CaseOutputs(outputs, contract)
+    # Invalid (padded) examples were captured with targets packed from no valid pixel.
     targets = semantic_map_to_targets(
-        replayed["semantic"].get("mask"),
+        None,
         class_values=family.class_values,
         ignore_value=family.ignore_value,
-        pixel_valid_mask=np.zeros_like(replayed["semantic"]["pixel_valid_mask"]),
+        pixel_valid_mask=np.zeros(replayed["source_valid_mask"].shape, dtype=bool),
     )
     return CaseOutputs(outputs | _packed_targets("semantic", targets), contract)
 
@@ -682,12 +710,11 @@ def run_panoptic_replay(
                 emit_targets=True, max_targets=capacity, overflow_policy=policy
             )
             packed = replay_dense_geometry(sample, record, targets=(packing,))
-            # Packing adds the target leaves and narrows pixel_valid_mask to the
-            # supervised pixels.
+            # Packing adds the target leaves; its index map marks supervised pixels.
             targets = {
                 key: value
                 for key, value in packed["panoptic"].items()
-                if key == "pixel_valid_mask" or key not in panoptic
+                if key not in panoptic
             }
         else:
             # The family packs targets for valid examples only; an invalid
@@ -776,7 +803,7 @@ def _segmentation_spec(variant: str) -> VisionDenseSpec:
                 eval_long_side=32,
                 image_pad_value=CONSTANT_FILL,
             ),
-            semantic=_semantic_family(LABELS["uint16"], emit_targets=False),
+            semantic=_semantic_family(LABELS["uint16"], expand_masks=False),
             color_jitter=ColorJitterConfig(
                 brightness=0.3, contrast=0.3, saturation=0.3, hue=0.05
             ),
@@ -1333,12 +1360,47 @@ def _assert_removed_fields_match_contract(
             np.testing.assert_array_equal(row, want, err_msg=f"{case}: {name}")
 
 
+def _assert_class_maps_match_index_maps(
+    case: str, expected: dict[str, np.ndarray], actual: CaseOutputs
+) -> None:
+    """Pop each frozen batch ``semantic/mask`` and check it against its index map.
+
+    Batches no longer ship the replayed class map: supervised pixels must hold their
+    slot's class value and every other real pixel the ignore value, except
+    annotation-invalid pixels, whose class no longer ships.
+    """
+    contract = actual.contract
+    lookup = np.append(contract.class_values, contract.mask_fill_value)
+    for name in sorted(expected):
+        if not name.endswith("semantic/mask") or name in actual.values:
+            continue
+        frozen = expected.pop(name)
+        root = name[: -len("semantic/mask")]
+        derived = lookup[actual.values[f"{root}semantic/target_index_map"]]
+        checked = np.ones(frozen.shape, dtype=bool)
+        for key in ("annotation_valid_mask", "padding_mask"):
+            gate = actual.values.get(f"{root}{key}")
+            if gate is not None:
+                checked &= np.asarray(gate, dtype=bool).reshape(
+                    gate.shape + (1,) * (frozen.ndim - gate.ndim)
+                )
+        assert checked.any(), f"{case}: {name} has no checked pixel"
+        np.testing.assert_array_equal(
+            derived[checked], frozen[checked], err_msg=f"{case}: {name}"
+        )
+        if f"{root}semantic/target_index_map" not in expected:
+            # Captured before semantic batches always carried packed targets.
+            for leaf in _SEMANTIC_PACKED_LEAVES:
+                actual.values.pop(f"{root}semantic/{leaf}", None)
+
+
 def _assert_matches_reference(
     reference: Mapping[str, np.ndarray], case: str, actual: CaseOutputs
 ) -> None:
     expected = _case_reference(reference, case)
     assert expected, f"no frozen outputs for case {case!r}"
     _assert_removed_fields_match_contract(case, expected, actual.contract)
+    _assert_class_maps_match_index_maps(case, expected, actual)
     assert sorted(actual.values) == sorted(expected)
     for name, want in expected.items():
         got = np.asarray(actual.values[name])

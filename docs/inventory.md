@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory() as directory:
         batch = next(iter(batches))
     assert bundle.cardinality == 1
     assert batch["padding_mask"].tolist() == [True, False]
-    assert batch["semantic"]["pixel_valid_mask"].shape == (2, 32, 32)
+    assert batch["semantic"]["target_index_map"].shape == (2, 32, 32)
     assert reopened.report["retained_count"] == 1
 ```
 

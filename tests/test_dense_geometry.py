@@ -48,7 +48,7 @@ from xylax.vision.host.geometry import (
     train_input_size,
 )
 from xylax.vision.host.panoptic_targets import PanopticTargetConfig
-from xylax.vision.host.semantic_targets import SemanticTargetConfig
+from xylax.vision.host.semantic_targets import SemanticTargetConfig, semantic_class_map
 from xylax.vision.specs import (
     CameraTargetConfig,
     DepthTargetConfig,
@@ -78,14 +78,23 @@ def _replay(sample, record, semantic=None):
 VIEW_KEYS = ("image", "mask", "source_valid_mask", "pixel_valid_mask")
 
 
-def _view(result):
-    """The image, the semantic class map, and both validities of one replay."""
-    semantic = result["semantic"]
+def _view(result, semantic=None):
+    """The image, the semantic class map, and both validities of one replay.
+
+    The class map is rebuilt from the index map, so unsupervised pixels read as
+    ``ignore_value``.
+    """
+    semantic = semantic or _semantic()
+    index_map = result["semantic"]["target_index_map"]
     return {
         "image": result["image"],
-        "mask": semantic["mask"],
+        "mask": semantic_class_map(
+            index_map,
+            class_values=semantic.class_values,
+            ignore_value=semantic.ignore_value,
+        ),
         "source_valid_mask": result["source_valid_mask"],
-        "pixel_valid_mask": semantic["pixel_valid_mask"],
+        "pixel_valid_mask": index_map >= 0,
     }
 
 
@@ -236,7 +245,6 @@ def test_evaluation_preserves_small_structures_and_separates_ignore_from_padding
     result = _view(_replay(sample, record))
     mask = result["mask"]
     np.testing.assert_array_equal(mask[:5, :9], np.squeeze(sample["mask"]))
-    assert result["mask"].dtype == sample["mask"].dtype
     assert mask.shape == (8, 12)
     assert np.all(mask[5:, :] == 255) and np.all(mask[:, 9:] == 255)
     support = result["source_valid_mask"]
@@ -277,7 +285,7 @@ def test_nearest_mask_resize_matches_half_pixel_indices_including_large_ids():
     sample["mask"] = np.where(sample["mask"] == 2, np.int64(16777217), sample["mask"])
     config = DenseGeometryConfig(eval_long_side=11, eval_upscale=True, patch_size=1)
     semantic = _semantic(class_values=(0, 1, 16777217))
-    result = _view(_replay(sample, _geometry(sample, config), semantic))
+    result = _view(_replay(sample, _geometry(sample, config), semantic), semantic)
     row = np.minimum(np.floor((np.arange(5) + 0.5) * 3 / 5).astype(int), 2)
     col = np.minimum(np.floor((np.arange(11) + 0.5) * 7 / 11).astype(int), 6)
     expected = sample["mask"][row[:, None], col[None, :]]
@@ -306,11 +314,13 @@ def test_training_crop_flip_and_validity_replay_after_numeric_storage(tmp_path):
         np.testing.assert_array_equal(first[key], replay[key])
     top, left, h, w = record["crop_box"]
     expected_mask = sample["mask"][top : top + h, left : left + w][:, ::-1]
-    np.testing.assert_array_equal(first["mask"][:7, :7], expected_mask)
-    np.testing.assert_array_equal(first["image"][:7, :7, 0], expected_mask)
-    expected_valid = annotation[top : top + h, left : left + w][:, ::-1] & (
-        expected_mask != 255
+    expected_annotation = annotation[top : top + h, left : left + w][:, ::-1]
+    # Annotation-invalid pixels ship no class.
+    np.testing.assert_array_equal(
+        first["mask"][:7, :7], np.where(expected_annotation, expected_mask, 255)
     )
+    np.testing.assert_array_equal(first["image"][:7, :7, 0], expected_mask)
+    expected_valid = expected_annotation & (expected_mask != 255)
     np.testing.assert_array_equal(first["pixel_valid_mask"][:7, :7], expected_valid)
     assert not np.any(first["source_valid_mask"][7:, :])
     assert first["mask"][7, 7] == 255
@@ -345,7 +355,7 @@ def test_centered_crop_scales_rounds_offsets_and_clips_the_corner():
         resized = np.repeat(np.repeat(sample["mask"], 2, 0), 2, 1)
         top, left = corner
         np.testing.assert_array_equal(
-            _replay(sample, centered)["semantic"]["mask"],
+            _view(_replay(sample, centered))["mask"],
             resized[top : top + 8, left : left + 8],
         )
     padded = _geometry(
@@ -378,7 +388,7 @@ def test_all_ignore_and_unlabelled_views_have_no_pixel_supervision():
     sample["mask"] = np.full([5, 9], 255, dtype=np.int32)
     for source in (sample, {"image": sample["image"]}):
         result = _replay(source, _geometry(source))
-        assert not np.any(result["semantic"]["pixel_valid_mask"])
+        assert np.all(result["semantic"]["target_index_map"] == -1)
         assert np.sum(result["source_valid_mask"]) == 45
 
 
@@ -746,9 +756,9 @@ def test_file_views_auto_mask_mode_accepts_16_bit_png(tmp_path):
     source, transform = dense_views_from_files(
         [image_path], _config(), mask_paths=[mask_path], targets=(_semantic(),)
     )
-    view = transform(source[0], None)["semantic"]
-    assert view["mask"].dtype == np.uint16
-    assert view["mask"].ndim == 2
+    view = _view(transform(source[0], None))
+    assert view["mask"].shape == view["source_valid_mask"].shape
+    assert np.all(view["mask"][view["source_valid_mask"]] == 2)
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 
-from xylax.core.protocols import ArraySpec, BatchSchema
 from xylax.core.specs import _require_bool
 from xylax.vision.host._targets import (
     _MAX_INT16_TARGETS,
@@ -130,7 +129,6 @@ def _pack_semantic(
         "class_indices": np.arange(num_slots, dtype=np.int32),
         "target_index_map": target_index_map,
         "target_valid_mask": target_valid,
-        "pixel_valid_mask": pixel_valid,
         "num_targets": np.asarray(int(np.sum(target_valid)), dtype=np.int32),
         "supervision_valid": np.asarray(bool(np.any(target_valid)), dtype=np.bool_),
     }
@@ -176,6 +174,30 @@ def expand_target_index_map(
             masks = masks & valid[:, :, np.newaxis, np.newaxis]
         return np.ascontiguousarray(masks, dtype=np.bool_)
     raise ValueError(f"target_index_map must have rank 2 or 3; got shape {idx.shape}.")
+
+
+def semantic_class_map(
+    target_index_map: Any,
+    *,
+    class_values: Sequence[int],
+    ignore_value: int,
+) -> np.ndarray:
+    """Class value of each pixel of a semantic ``target_index_map``, as ``int32``.
+
+    Accepts ``[H, W]`` or batched ``[B, H, W]`` maps; slot ``i`` becomes
+    ``class_values[i]`` and ``-1`` (unsupervised) becomes ``ignore_value``.
+    """
+    values = _class_contract(class_values, ignore_value)
+    idx = np.asarray(target_index_map)
+    if not np.issubdtype(idx.dtype, np.integer):
+        raise TypeError(f"target_index_map must have integer dtype; got {idx.dtype}.")
+    if idx.size and (int(idx.min()) < -1 or int(idx.max()) >= len(values)):
+        raise ValueError(
+            f"target_index_map values must lie in [-1, {len(values) - 1}] for "
+            f"{len(values)} class_values"
+        )
+    # Index -1 selects the trailing ignore_value.
+    return np.asarray((*values, ignore_value), dtype=np.int32)[idx]
 
 
 def semantic_map_to_targets(
@@ -225,13 +247,13 @@ class SemanticTargetConfig(_TargetFamilyConfig):
     Reads the optional original-frame ``mask`` (grayscale PNG bytes/path or integer
     ``[H, W]``/``[H, W, 1]`` array, decoded through ``decode_mask_payload`` with
     ``mask_dtype``) whose values must be ``class_values`` or ``ignore_value``.
-    Replay emits ``mask`` (nearest-resampled, padded with ``ignore_value``, source
-    dtype) when a mask is present and ``pixel_valid_mask`` (inside the source
-    frame, not ignored, and annotation-valid; all ``False`` without a mask). With
-    ``emit_targets``, replay also packs (as ``semantic_map_to_targets``) ``class_ids``,
-    ``class_indices``, ``target_index_map``, ``target_valid_mask``,
-    ``num_targets``, and ``supervision_valid``, and the device stage expands the
-    index map into ``masks: bool[B, len(class_values), H, W]``.
+    Replay nearest-resamples the mask and packs it (as ``semantic_map_to_targets``)
+    into ``class_ids``, ``class_indices``, ``target_index_map``,
+    ``target_valid_mask``, ``num_targets``, and ``supervision_valid``. Each pixel's
+    label ships once, as its ``target_index_map`` slot: ``-1`` marks pixels outside
+    the source frame, ignored, annotation-invalid, or without a mask, and
+    ``semantic_class_map`` recovers class values. With ``expand_masks`` the device
+    stage expands the index map into ``masks: bool[B, len(class_values), H, W]``.
     """
 
     name: ClassVar[str] = "semantic"
@@ -245,12 +267,12 @@ class SemanticTargetConfig(_TargetFamilyConfig):
 
     class_values: tuple[int, ...]
     ignore_value: int = 255
-    emit_targets: bool = True
+    expand_masks: bool = True
     mask_dtype: PngMaskDecodeMode = "auto"
 
     def validate(self) -> Self:
         values = _class_contract(tuple(self.class_values), self.ignore_value)
-        _require_bool("emit_targets", self.emit_targets)
+        _require_bool("expand_masks", self.expand_masks)
         object.__setattr__(self, "class_values", values)
         # Stored as the mode string so np.uint8 / np.uint16 hash like "uint8" /
         # "uint16" in cache fingerprints.
@@ -263,7 +285,7 @@ class SemanticTargetConfig(_TargetFamilyConfig):
 
     @property
     def index_map(self) -> tuple[str, int] | None:
-        if not self.emit_targets:
+        if not self.expand_masks:
             return None
         return ("target_index_map", len(self.class_values))
 
@@ -279,32 +301,23 @@ class SemanticTargetConfig(_TargetFamilyConfig):
         return {"mask": mask}
 
     def replay(self, inputs: Mapping[str, Any], view: SpatialView) -> dict[str, Any]:
-        replayed: dict[str, Any] = {}
-        if "mask" in inputs:
-            mask = view.categorical(inputs["mask"], self.ignore_value)
-            replayed["mask"] = mask
-            replayed["pixel_valid_mask"] = view.label_valid_mask(
-                mask != np.asarray(self.ignore_value, dtype=mask.dtype)
-            )
-        else:
-            replayed["pixel_valid_mask"] = np.zeros_like(view.source_valid_mask)
-        if self.emit_targets:
-            replayed |= _pack_semantic(
-                replayed.get("mask"), self.class_values, replayed["pixel_valid_mask"]
-            )
-        return replayed
+        if "mask" not in inputs:
+            unlabelled = np.zeros_like(view.source_valid_mask)
+            return _pack_semantic(None, self.class_values, unlabelled)
+        mask = view.categorical(inputs["mask"], self.ignore_value)
+        pixel_valid = view.label_valid_mask(
+            mask != np.asarray(self.ignore_value, dtype=mask.dtype)
+        )
+        return _pack_semantic(mask, self.class_values, pixel_valid)
 
     def schema(self, height: int, width: int) -> FamilySchema:
-        pixels = ArraySpec((None, height, width), "bool")
-        host: dict[str, ArraySpec | BatchSchema] = {"pixel_valid_mask": pixels}
-        if not self.emit_targets:
-            return host, {}
-        targets, device = _packed_target_schema(len(self.class_values), height, width)
-        return host | targets, device
+        host, device = _packed_target_schema(len(self.class_values), height, width)
+        return host, device if self.expand_masks else {}
 
 
 __all__ = [
     "SemanticTargetConfig",
     "expand_target_index_map",
+    "semantic_class_map",
     "semantic_map_to_targets",
 ]

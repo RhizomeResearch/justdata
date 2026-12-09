@@ -593,13 +593,12 @@ def main() -> None:
                 "image_shape": list(first["image"].shape),
                 "labels": args.labels,
                 "preset": args.preset,
-                "mask_shape": list(targets["mask"].shape),
+                "index_map_shape": list(targets["target_index_map"].shape),
                 "target_shape": list(targets["masks"].shape),
                 "category_ids": class_ids.tolist(),
                 "present_targets": np.asarray(targets["num_targets"])[real].tolist(),
                 "valid_pixels": np.sum(
-                    np.asarray(targets["pixel_valid_mask"], dtype=np.int32),
-                    axis=(1, 2),
+                    np.asarray(targets["target_index_map"]) >= 0, axis=(1, 2)
                 )[real].tolist(),
                 "original_sizes": np.asarray(first["geometry"]["original_size"])[
                     real

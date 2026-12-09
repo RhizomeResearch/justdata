@@ -79,7 +79,7 @@ def main() -> None:
     print("expanded masks shape:", tuple(batch["semantic"]["masks"].shape))
     print(
         "valid pixels:",
-        int(np.sum(np.asarray(batch["semantic"]["pixel_valid_mask"], dtype=np.int32))),
+        int(np.sum(np.asarray(batch["semantic"]["target_index_map"]) >= 0)),
     )
 
 

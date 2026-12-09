@@ -95,7 +95,7 @@ def test_fit_scale_has_explicit_anchor_and_preserves_large_ids() -> None:
             ),
         )
         dense, pan = view["semantic"], view["panoptic"]
-        assert dense["mask"].shape == pan["mask"].shape == (4, 4)
+        assert dense["target_index_map"].shape == pan["mask"].shape == (4, 4)
         assert set(np.unique(pan["mask"])) <= {0, 3, 16777217}
         for row in pan["segments"]["segment_ids"][pan["segments"]["valid_mask"]]:
             assert int(row) in (3, 16777217)

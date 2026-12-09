@@ -33,6 +33,7 @@ from xylax.vision.host.panoptic_targets import (
 from xylax.vision.host.semantic_targets import (
     SemanticTargetConfig,
     expand_target_index_map,
+    semantic_class_map,
 )
 
 CONFIG = dict(
@@ -122,7 +123,8 @@ def test_rgb_decode_and_distinct_same_class_instances():
     )
     # The family packs the same targets next to the replayed fields.
     packed = _replay(sample, record, _family())["panoptic"]
-    assert packed.keys() == view.keys() | targets.keys()
+    # Packed, each pixel's validity ships only as the index map.
+    assert packed.keys() == (view.keys() - {"pixel_valid_mask"}) | targets.keys()
     for key, value in targets.items():
         np.testing.assert_array_equal(packed[key], value)
     assert "masks" not in targets
@@ -165,7 +167,7 @@ def test_panoptic_replay_commutes_with_semantic_projection():
     class_map = panoptic_map_to_semantic(
         sample["panoptic_mask"], sample["segments"], **projection
     )
-    semantic_family = SemanticTargetConfig(class_values=(0, 1, 2), emit_targets=False)
+    semantic_family = SemanticTargetConfig(class_values=(0, 1, 2), expand_masks=False)
     geometry = DenseGeometryConfig(
         train_crop_size=4, train_resize_range=(6, 6), patch_size=1
     )
@@ -179,7 +181,11 @@ def test_panoptic_replay_commutes_with_semantic_projection():
             _family(emit_targets=False),
             semantic_family,
         )
-        semantic = view["semantic"]["mask"]
+        semantic = semantic_class_map(
+            view["semantic"]["target_index_map"],
+            class_values=semantic_family.class_values,
+            ignore_value=semantic_family.ignore_value,
+        )
         np.testing.assert_array_equal(
             panoptic_map_to_semantic(
                 view["panoptic"]["mask"], view["panoptic"]["segments"], **projection
@@ -228,8 +234,6 @@ def test_direct_targets_enforce_crowd_and_void_even_with_full_input_validity():
         **CONFIG,
     )
     assert int(targets["num_targets"]) == 4
-    assert not bool(targets["pixel_valid_mask"][0, 4])
-    assert not bool(targets["pixel_valid_mask"][2, 3])
     assert int(targets["target_index_map"][0, 4]) == -1
     assert int(targets["target_index_map"][2, 3]) == -1
     assert 16777217 not in targets["segment_ids"]
@@ -252,7 +256,7 @@ def test_excluding_overflow_keeps_the_largest_things_and_drops_the_rest_from_val
     assert int(targets["num_targets"]) == 5
     np.testing.assert_array_equal(targets["segment_ids"], [0, 101, 102, 103, 104])
     assert int(targets["num_overflow_things"]) == 1
-    valid = targets["pixel_valid_mask"]
+    valid = targets["target_index_map"] >= 0
     assert not valid[5, 9]
     assert int(targets["target_index_map"][5, 9]) == -1
     assert valid.sum() == 59
@@ -268,7 +272,7 @@ def test_merging_overflow_keeps_the_most_instances_and_every_class_mask():
     assert int(targets["num_overflow_things"]) == 2
     masks = expand_target_index_map(targets["target_index_map"], 5)
     np.testing.assert_array_equal(masks[4], np.isin(mask, [103, 104]))
-    assert targets["pixel_valid_mask"].all()
+    assert np.all(targets["target_index_map"] >= 0)
     semantic = panoptic_map_to_semantic(
         mask, segments, semantic_values=(1, 11, 12), max_segments=6, **CROWDED
     )
@@ -299,7 +303,7 @@ def test_target_capacity_ignores_crowd_rows_and_ties_keep_the_lower_segment_id()
         **capacity,
     )
     np.testing.assert_array_equal(targets["segment_ids"], [0, 0, 0, 11])
-    assert not targets["pixel_valid_mask"][:2, 4].any()
+    assert np.all(targets["target_index_map"][:2, 4] == -1)
     with pytest.raises(ValueError, match="overflow_policy"):
         panoptic_map_to_targets(
             sample["panoptic_mask"],

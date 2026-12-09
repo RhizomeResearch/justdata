@@ -84,12 +84,13 @@ Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md)
   `ibot_mask_weights` on `padding_mask == False` rows without letting padded rows steal masked slots, and skips silently
   when `global_crops` is absent.
 - **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_dense_device_stage]` appends one
-  `[targets.py:ExpandTargetIndexMapOp]` per target family whose `index_map` is `(leaf, capacity)` (semantic and panoptic
-  `target_index_map` when `emit_targets=True`, instances `mask_index_map` when `masks=True`; depth, flow, and camera
-  have none), last in `DeviceStage`, so 4D boolean `batch[family]["masks"]` never inflate intermediate HBM, and
-  `[targets.py:ExpandTargetIndexMapOp]` masks `padding_mask == False` sentinel rows to `-1` (all-`False`) before
-  expansion; `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer
-  `canvas_size` to avoid dynamic-shape XLA recompilations.
+  `[targets.py:ExpandTargetIndexMapOp]` per target family whose `index_map` is `(leaf, capacity)` (semantic
+  `target_index_map` when `expand_masks=True`, panoptic `target_index_map` when `emit_targets=True`, instances
+  `mask_index_map` when `masks=True`; depth, flow, and camera have none), last in `DeviceStage`, so 4D boolean
+  `batch[family]["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks
+  `padding_mask == False` sentinel rows to `-1` (all-`False`) before expansion;
+  `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer `canvas_size` to
+  avoid dynamic-shape XLA recompilations.
   - `[targets.py:ExpandTargetIndexMapOp]` reads only `batch[targets_key][index_map_key]` (default `"target_index_map"`),
     raising `KeyError` naming both keys when `batch[targets_key]` is not a mapping holding it; it masks only when
     `padding_mask` is a `[B]` vector matching the map's batch dimension, writes the `-1`-masked map and the masks (under

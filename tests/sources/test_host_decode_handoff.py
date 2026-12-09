@@ -30,6 +30,7 @@ from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     dense_views_from_files,
 )
+from xylax.vision.host.semantic_targets import semantic_class_map
 from xylax.vision.pipelines import load_dense_from_files
 from xylax.vision.specs import VisionDenseSpec
 
@@ -201,13 +202,20 @@ def test_hf_records_stay_undecoded_until_the_host_decode_op() -> None:
         decode(source[1])
 
 
+# Class IDs above 255 survive only through the 16-bit mask decoder.
+_FILE_CLASS_IDS = (300, 301)
+
+
 def _write_pairs(tmp_path: Path, count: int = 2) -> tuple[list[Path], list[Path]]:
+    """Image/mask files; mask ``i`` holds ``_FILE_CLASS_IDS[i]`` everywhere."""
     images, masks = [], []
     for i in range(count):
         image_path = tmp_path / f"img{i}.png"
         image_path.write_bytes(encode_rgb_png_bytes(_rgb(12, 16, value=10 * i)))
         mask_path = tmp_path / f"mask{i}.png"
-        mask_path.write_bytes(_png_mask(np.full((12, 16), i + 1, dtype=np.uint16)))
+        mask_path.write_bytes(
+            _png_mask(np.full((12, 16), _FILE_CLASS_IDS[i], dtype=np.uint16))
+        )
         images.append(image_path)
         masks.append(mask_path)
     return images, masks
@@ -223,7 +231,7 @@ def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:
         images,
         _geometry(),
         mask_paths=masks,
-        targets=(_semantic(),),
+        targets=(_semantic(class_values=_FILE_CLASS_IDS),),
         seeds=[[1, 2], [3, 4]],
     )
     assert isinstance(transform, DecodeAndDenseGeometryTransform)
@@ -236,8 +244,11 @@ def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:
     assert restored.record_seeds == transform.geometry_op.record_seeds
     view = restored(source[0], None)
     assert view["image"].dtype == np.uint8
-    assert view["semantic"]["mask"].ndim == 2
-    assert view["semantic"]["mask"].dtype == np.uint16
+    index_map = view["semantic"]["target_index_map"]
+    visible = view["source_valid_mask"]
+    assert index_map.shape == visible.shape and visible.any()
+    np.testing.assert_array_equal(index_map[visible], 0)
+    assert np.all(index_map[~visible] == -1)
 
 
 def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
@@ -249,7 +260,8 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
         return load_dense_from_files(
             images,
             VisionDenseSpec(
-                geometry=_geometry(), semantic=_semantic(mask_dtype=mask_dtype)
+                geometry=_geometry(),
+                semantic=_semantic(class_values=_FILE_CLASS_IDS, mask_dtype=mask_dtype),
             ),
             mask_paths=masks,
             loader_options=_eval_options(),
@@ -270,7 +282,15 @@ def test_load_dense_from_files_hashes_explicit_mask_dtype_into_cache_identity(
     assert explicit_cache["fingerprint"] != default_cache["fingerprint"]
     with explicit.iter_host() as host_it:
         batch = next(host_it)
-    assert np.asarray(batch["semantic"]["mask"]).dtype == np.uint16
+    class_map = semantic_class_map(
+        batch["semantic"]["target_index_map"],
+        class_values=_FILE_CLASS_IDS,
+        ignore_value=255,
+    )
+    visible = np.asarray(batch["source_valid_mask"])
+    for row, class_id in enumerate(_FILE_CLASS_IDS):
+        assert visible[row].any()
+        np.testing.assert_array_equal(class_map[row][visible[row]], class_id)
     assert "path" not in batch
 
     with pytest.raises(HostWorkerError, match="masks must be 8-bit grayscale PNG"):
@@ -284,7 +304,9 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
     images, masks = _write_pairs(tmp_path)
     bundle = load_dense_from_files(
         images,
-        VisionDenseSpec(geometry=_geometry(), semantic=_semantic()),
+        VisionDenseSpec(
+            geometry=_geometry(), semantic=_semantic(class_values=_FILE_CLASS_IDS)
+        ),
         mask_paths=masks,
         seeds=[[1, 2], [3, 4]],
         loader_options=_eval_options(),
@@ -296,7 +318,7 @@ def test_load_dense_from_files_routes_seeded_views_through_the_loader(
     with bundle.iter_ready() as ready_it:
         batch = next(ready_it)
     assert "path" not in batch
-    assert np.asarray(batch["semantic"]["mask"]).shape[0] == 2
+    assert np.asarray(batch["semantic"]["target_index_map"]).shape[0] == 2
 
 
 # Acoustic -----------------------------------------------------------------------

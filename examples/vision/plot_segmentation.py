@@ -32,6 +32,7 @@ from xylax.core import LoaderOptions
 from xylax.sources import from_records, wrap
 import xylax.vision  # noqa: F401 - registers vision presets
 from xylax.vision import PanopticTargetConfig, SemanticTargetConfig, VisionDenseSpec
+from xylax.vision.host import semantic_class_map
 
 REPO = Path(__file__).resolve().parents[2]
 INPUTS = REPO / "docs/assets/inputs"
@@ -83,7 +84,7 @@ def draw_batch(source: Any, spec: Any, batch_size: int, seed: int) -> dict[str, 
 def semantic_spec(preset: str) -> VisionDenseSpec:
     return VisionDenseSpec.from_preset(preset).replace(
         semantic=SemanticTargetConfig(
-            class_values=tuple(CLASSES), ignore_value=IGNORE, emit_targets=False
+            class_values=tuple(CLASSES), ignore_value=IGNORE, expand_masks=False
         ),
         **DISPLAY,
     )
@@ -183,7 +184,11 @@ def plot(image_path: Path, output: Path, samples: int, seed: int) -> None:
                     overlay(img, semantic_rgb(mask), valid)
                     for img, mask, valid in zip(
                         batch["image"],
-                        batch["semantic"]["mask"],
+                        semantic_class_map(
+                            batch["semantic"]["target_index_map"],
+                            class_values=tuple(CLASSES),
+                            ignore_value=IGNORE,
+                        ),
                         batch["source_valid_mask"],
                         strict=True,
                     )

@@ -1216,11 +1216,12 @@ spawning workers).
     - `source_valid_mask: bool[H, W]` (top level): `True` on pixels coming from the resized source image (excluding
       synthetic border padding, *including* annotation-ignore pixels—used for masked contrast statistics and `CONSTANT`
       border restoration).
-    - `semantic["pixel_valid_mask"]` / `panoptic["pixel_valid_mask"]: bool[H, W]`: stricter supervision mask
-      (`source_valid_mask == True`, non-ignore label, and annotation available through the replayed top-level
-      `annotation_valid_mask`, also excluding void and crowd pixels in panoptic—used for loss computation and mask
-      matching); with packed targets, panoptic `pixel_valid_mask` additionally drops overflow thing pixels under
-      `overflow_policy="exclude_supervision"`.
+    - Segmentation supervision ships once per pixel: `-1` in a packed `semantic` / `panoptic`
+      `target_index_map: int16[H, W]` marks every unsupervised pixel (outside `source_valid_mask`, ignore label, or
+      annotation unavailable through the replayed top-level `annotation_valid_mask`, also void and crowd pixels in
+      panoptic, plus overflow thing pixels under `overflow_policy="exclude_supervision"`—used for loss computation and
+      mask matching), with no class-value or `bool` validity map next to it; only panoptic without `emit_targets` ships
+      that validity as `panoptic["pixel_valid_mask"]: bool[H, W]`.
     - `depth["valid_mask"]` / `flow["valid_mask"]: bool[H, W]`: source-backed pixels whose resampled value comes only
       from finite source values (depth also above `min_depth` and at most `max_depth` when set); `annotation_valid_mask`
       does not apply to them.
@@ -1279,10 +1280,10 @@ spawning workers).
       by hand without `ValidateDenseSample` is unsupported, and validation runs once per sample per pass, in
       `HostStage.preprocess`. `ValidateDenseSample.to_dict()`, which the preprocess cache fingerprint hashes, describes
       each family by its `prepare_fields` only, so replay and packing settings (`max_instances`, panoptic `max_targets`,
-      overflow policies, `emit_targets`, interpolation, depth bounds) never invalidate a training `"host_preprocessed"`
-      cache, while `DenseGeometryTransform.to_dict()` describes the full family configs keyed by family name. The
-      transform evaluates on `resolve_eval_canvas` when `fixed_eval_canvas=True`, else on `eval_canvas` or
-      `config.eval_canvas` when set and on the tight patch multiple (dynamic shape) otherwise. Training geometry is
+      overflow policies, `expand_masks`, `emit_targets`, interpolation, depth bounds) never invalidate a training
+      `"host_preprocessed"` cache, while `DenseGeometryTransform.to_dict()` describes the full family configs keyed by
+      family name. The transform evaluates on `resolve_eval_canvas` when `fixed_eval_canvas=True`, else on `eval_canvas`
+      or `config.eval_canvas` when set and on the tight patch multiple (dynamic shape) otherwise. Training geometry is
       stochastic unless it holds per-record `record_seeds`, indexed by `metadata["example_id"]` (else
       `global_record_index`, else `ValueError`), so it requires positional record IDs such as the `str(index)`
       `example_id` of the `from_columns` source that `dense_views_from_files` builds (engine-applied host transforms see
@@ -1350,25 +1351,25 @@ spawning workers).
     `shift:` below) feeds the same spec. `VisionDenseSpec.compile` accepts `annotation_valid_mask`, `image`, `metadata`,
     `path`, and every configured family's `input_keys`, and requires `image` or `path` plus every configured family's
     `required_input_keys`. Shapes below are batched (`B` batch, `H x W` model input):
-    - `semantic` (`SemanticTargetConfig(class_values, ignore_value=255, emit_targets=True, mask_dtype="auto")`, in
+    - `semantic` (`SemanticTargetConfig(class_values, ignore_value=255, expand_masks=True, mask_dtype="auto")`, in
       [`semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py)): reads an optional `mask` (decoded
       through `decode_mask_payload` with `mask_dtype`; every value must be a `class_values` entry or `ignore_value`,
       else `ValueError("mask contains undeclared class/ignore values")`, and an `ignore_value` outside the mask dtype
-      raises) and emits `mask` (nearest, padded with `ignore_value`, source dtype; only when the sample has one),
-      `pixel_valid_mask` (all `False` without a mask), and, with `emit_targets`, the packed `class_ids`,
-      `class_indices`, `target_index_map`, `target_valid_mask`, `num_targets`, and `supervision_valid`; the device stage
-      adds `masks: bool[B, len(class_values), H, W]`. The static schema declares no `semantic["mask"]`, so mask-free
-      inference (`load_dense_from_files(..., mask_paths=None)`) and varying integer mask dtypes work cleanly.
+      raises), replays it nearest-neighbor, and always emits the packed `class_ids`, `class_indices`, `target_index_map`
+      (all `-1` without a mask), `target_valid_mask`, `num_targets`, and `supervision_valid`; with `expand_masks` the
+      device stage adds `masks: bool[B, len(class_values), H, W]`. The leaf set does not depend on the mask, so
+      mask-free inference (`load_dense_from_files(..., mask_paths=None)`), records with and without masks, and varying
+      integer mask dtypes batch together; `semantic_class_map` recovers `int32` class values.
     - `panoptic`
       (`PanopticTargetConfig(class_values, thing_class_values, void_value=0, max_segments=128, max_targets=None, overflow_policy="error", emit_targets=True)`,
       in [`panoptic_targets.py`](../../src/xylax/vision/host/panoptic_targets.py)): reads the required `panoptic_mask`
       (decoded through `decode_mask_payload(dtype="panoptic")`) and `segments`, checked by the
       `validate_panoptic_sample` rules below, and emits `mask: int64[B, H, W]` (nearest, padded with `void_value`),
       `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`, and recomputed `area` and
-      `bbox = [left, top, width, height]` of the valid rows still visible in the view, padded to `max_segments`),
-      `pixel_valid_mask`, and, with `emit_targets`, the packed leaves of `panoptic_map_to_targets` at capacity
-      `max_targets` (default `max_segments`) under `overflow_policy`; the device stage adds
-      `masks: bool[B, capacity, H, W]`.
+      `bbox = [left, top, width, height]` of the valid rows still visible in the view, padded to `max_segments`), and,
+      with `emit_targets`, the packed leaves of `panoptic_map_to_targets` at capacity `max_targets` (default
+      `max_segments`) under `overflow_policy`, the device stage adding `masks: bool[B, capacity, H, W]`; without it,
+      `pixel_valid_mask` instead.
     - `instances`
       (`InstanceTargetConfig(class_values, max_instances=128, overflow_policy="error", track_ids=False, masks=False, boxes_3d=False, min_box_size=1.0, min_visible_fraction=0.0)`,
       in [`instance_targets.py`](../../src/xylax/vision/host/instance_targets.py)): reads the required `instances`
@@ -1401,8 +1402,8 @@ spawning workers).
     target tables—cutting mask IPC and PCIe volume by `(T / 2)×` (`32×–64×` for panoptic `max_targets=64–128`; `1.5×`
     for 3-class LaRS semantic masks):
     - [`panoptic_targets.py`](../../src/xylax/vision/host/panoptic_targets.py) packs active targets contiguously into
-      `0..count-1` and emits **10 keys** (`class_ids`, `class_indices`, `segment_ids`, `is_thing`, `target_index_map`,
-      `target_valid_mask`, `pixel_valid_mask`, `num_targets`, `num_overflow_things`, `supervision_valid`).
+      `0..count-1` and emits **9 keys** (`class_ids`, `class_indices`, `segment_ids`, `is_thing`, `target_index_map`,
+      `target_valid_mask`, `num_targets`, `num_overflow_things`, `supervision_valid`).
       `validate_panoptic_sample(sample, *, class_values, thing_class_values, void_value=0, max_segments)` checks the
       panoptic class contract (non-empty unique non-negative `int32` `class_values`, `thing_class_values` a unique
       subset of them, a non-negative `int64` `void_value`, `0 < max_segments <= 32767`), the image, a non-negative
@@ -1418,21 +1419,20 @@ spawning workers).
       things with valid pixels by category order and segment ID, then merged overflow targets. When stuff and thing
       targets exceed `max_segments`, `"error"` raises `ValueError("panoptic target capacity exceeded")`; the other
       policies rank things by valid area (descending, ties in target order) and keep the largest that fit as their own
-      targets: `"exclude_supervision"` removes the remaining things' pixels from `pixel_valid_mask`, and
-      `"merge_by_category"` reserves one merged target per category with leftover things (in category order, with
-      `segment_ids` set to `void_value` and `is_thing=False`), keeping a category's single leftover thing as its own
-      instance; both raise the same error when the stuff targets plus any required merged targets alone do not fit.
-      `num_overflow_things` counts things without their own target, `num_targets` the active targets, and
-      `supervision_valid` whether any pixel stays valid. The `panoptic` family packs replayed views through the same
-      code without re-validating them.
+      targets: `"exclude_supervision"` sets the remaining things' pixels to `-1`, and `"merge_by_category"` reserves one
+      merged target per category with leftover things (in category order, with `segment_ids` set to `void_value` and
+      `is_thing=False`), keeping a category's single leftover thing as its own instance; both raise the same error when
+      the stuff targets plus any required merged targets alone do not fit. `num_overflow_things` counts things without
+      their own target, `num_targets` the active targets, and `supervision_valid` whether any pixel stays valid. The
+      `panoptic` family packs replayed views through the same code without re-validating them.
       `panoptic_map_to_semantic(mask, segments, *, class_values, thing_class_values, semantic_values, ignore_value=255, void_value=0, max_segments, annotation_valid_mask=None, include_crowd=True)`
       maps each category to the `semantic_values` entry at its `class_values` position as `int32[H, W]`, writing
       `ignore_value` on void, annotation-invalid, and (with `include_crowd=False`) crowd pixels.
     - [`semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py) stores sparse `class_values` slot indices
-      `0..len(class_values)-1` and emits **7 keys** (`class_ids`, `class_indices`, `target_index_map`,
-      `target_valid_mask`, `pixel_valid_mask`, `num_targets`, `supervision_valid`, omitting `segment_ids`, `is_thing`,
-      and `num_overflow_things`). Recorded-geometry validation and semantic-target encoding accept the categorical
-      dtypes `uint8`/`uint16`/`int16`/`int32`/`int64` (which also gate `panoptic_mask`, `instances.mask_index_map`, and
+      `0..len(class_values)-1` and emits **6 keys** (`class_ids`, `class_indices`, `target_index_map`,
+      `target_valid_mask`, `num_targets`, `supervision_valid`, omitting `segment_ids`, `is_thing`, and
+      `num_overflow_things`). Recorded-geometry validation and semantic-target encoding accept the categorical dtypes
+      `uint8`/`uint16`/`int16`/`int32`/`int64` (which also gate `panoptic_mask`, `instances.mask_index_map`, and
       non-boolean `SpatialView.categorical` maps), while non-recorded RA/TA accepts any integer dtype. Aligned
       `expand_target_index_map(target_index_map, max_targets: int, *, target_valid_mask=None)` helpers
       (`[H, W] -> [T, H, W]`, `[B, H, W] -> [B, T, H, W]`; an integer map and positive `int` `max_targets`, else
@@ -1444,10 +1444,11 @@ spawning workers).
       contract (non-empty unique `int` `class_values`, at most `32767` of them, and an `int` `ignore_value` outside
       them, all in `int32` range; shared by `SemanticTargetConfig.validate()`) and emits `class_ids` (`class_values` as
       `int32`), `class_indices` (`0..T-1`), `target_index_map` (the slot of each valid labeled pixel, else `-1`),
-      `target_valid_mask` (classes present among valid pixels), the refined `pixel_valid_mask`
-      (`pixel_valid_mask & (mask != ignore_value)`), `num_targets` (the number of present classes), and
-      `supervision_valid` (any class present); a `None` mask requires an all-`False` `pixel_valid_mask` and yields no
-      targets.
+      `target_valid_mask` (classes present among valid pixels, `pixel_valid_mask & (mask != ignore_value)`),
+      `num_targets` (the number of present classes), and `supervision_valid` (any class present); a `None` mask requires
+      an all-`False` `pixel_valid_mask` and yields no targets.
+      `semantic_class_map(target_index_map, *, class_values, ignore_value)` inverts the packing for `[H, W]` or
+      `[B, H, W]` maps (`int32`, `-1` to `ignore_value`; slots outside `[-1, len(class_values) - 1]` raise).
   - **Host-side original-coordinate restoration:** `restore_dense_scores`, `restore_dense_predictions`, and
     `restore_flow` (dense fields, using OpenCV `cv2.INTER_LINEAR`) and `restore_boxes`, `restore_intrinsics`, and
     `restore_boxes_3d` (affine and camera-frame inverses) live in

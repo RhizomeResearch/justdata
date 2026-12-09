@@ -37,21 +37,21 @@ ______________________________________________________________________
 
 Raw, host, and device vision samples use these keys:
 
-| Key                               | Meaning                                                                                                                                                                                                                                    |
-| :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`                           | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                                                       |
-| `global_crops`, `local_crops`     | DINOv2 SSL views (`[B, n_global, ...]` and optional `[B, n_local, ...]`); `uint8` on host, normalized `float32` on device.                                                                                                                 |
-| `ibot_masks`, `ibot_mask_weights` | DINOv2 train-only device outputs when `ibot_masking` is enabled: `bool[B, n_global, H_p, W_p]` block masks and `float32` inverse-count weights (`0.0` on unmasked/padded rows).                                                            |
-| `label`                           | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                                                            |
-| `mask`                            | Optional semantic mask input (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`); `VisionPairedSegmentationSpec` batches keep it top-level, cropped and resized with the image, while `VisionDenseSpec` batches replay it as `semantic.mask`. |
-| `panoptic_mask`, `segments`       | `VisionDenseSpec` `panoptic` family inputs: segment-ID map and segment table, replayed as `panoptic.mask` and `panoptic.segments`.                                                                                                         |
-| `semantic`, `panoptic`            | `VisionDenseSpec` segmentation families: replayed label map, `pixel_valid_mask`, and packed targets (compact `int16` `target_index_map` on host, 4D bool `masks` added on device).                                                         |
-| `instances`                       | `VisionDenseSpec` instance family (input and output key): fixed-capacity boxes, class ids, and optional track ids, 3D boxes, and `mask_index_map` (expanded to `masks` on device).                                                         |
-| `depth`, `flow`, `camera`         | `VisionDenseSpec` field families (input and output keys): `float32` depth or flow `map` with `valid_mask`, and model-input camera `intrinsics` (optional `extrinsics`).                                                                    |
-| `geometry`                        | Top-level numeric recorded-geometry dictionary on `VisionDenseSpec` pipelines (survives metadata filtering).                                                                                                                               |
-| `source_valid_mask`               | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                                                           |
-| `annotation_valid_mask`           | Optional `bool [H, W]` input marking annotated pixels; `VisionDenseSpec` replays it and removes unannotated pixels from the semantic and panoptic `pixel_valid_mask`.                                                                      |
-| `metadata`                        | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                                                              |
+| Key                               | Meaning                                                                                                                                                                                                                                                |
+| :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`                           | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                                                                   |
+| `global_crops`, `local_crops`     | DINOv2 SSL views (`[B, n_global, ...]` and optional `[B, n_local, ...]`); `uint8` on host, normalized `float32` on device.                                                                                                                             |
+| `ibot_masks`, `ibot_mask_weights` | DINOv2 train-only device outputs when `ibot_masking` is enabled: `bool[B, n_global, H_p, W_p]` block masks and `float32` inverse-count weights (`0.0` on unmasked/padded rows).                                                                        |
+| `label`                           | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                                                                        |
+| `mask`                            | Optional semantic mask input (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`); `VisionPairedSegmentationSpec` batches keep it top-level, cropped and resized with the image, while `VisionDenseSpec` batches pack it into `semantic.target_index_map`. |
+| `panoptic_mask`, `segments`       | `VisionDenseSpec` `panoptic` family inputs: segment-ID map and segment table, replayed as `panoptic.mask` and `panoptic.segments`.                                                                                                                     |
+| `semantic`, `panoptic`            | `VisionDenseSpec` segmentation families: packed targets (compact `int16` `target_index_map` on host, 4D bool `masks` added on device) and, for panoptic, the replayed segment map and table.                                                           |
+| `instances`                       | `VisionDenseSpec` instance family (input and output key): fixed-capacity boxes, class ids, and optional track ids, 3D boxes, and `mask_index_map` (expanded to `masks` on device).                                                                     |
+| `depth`, `flow`, `camera`         | `VisionDenseSpec` field families (input and output keys): `float32` depth or flow `map` with `valid_mask`, and model-input camera `intrinsics` (optional `extrinsics`).                                                                                |
+| `geometry`                        | Top-level numeric recorded-geometry dictionary on `VisionDenseSpec` pipelines (survives metadata filtering).                                                                                                                                           |
+| `source_valid_mask`               | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                                                                       |
+| `annotation_valid_mask`           | Optional `bool [H, W]` input marking annotated pixels; `VisionDenseSpec` replays it and removes unannotated pixels from semantic and panoptic supervision.                                                                                             |
+| `metadata`                        | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                                                                          |
 
 The dense family keys and their leaves are listed in [§12](#target-families-and-batch-schema), and their per-sample
 inputs in [the input contract](#per-sample-input-contract).
@@ -620,11 +620,13 @@ spec = VisionDenseSpec(
   `image_pad_mode == "CONSTANT"`. `PhotometricDistortionOp` computes its grayscale contrast luminance mean strictly over
   `source_valid_mask` (with an empty-mask guard across all pad modes) and restores `image_pad_value / 255.0` on
   `~source_valid_mask` for `CONSTANT` borders; `ColorJitterOp` remains unmasked. Neither alters targets or validity.
-- **Validity masks:** `source_valid_mask` marks pixels coming from the resized source frame (including ignore regions);
-  `semantic.pixel_valid_mask` and `panoptic.pixel_valid_mask` additionally exclude ignore labels, unavailable
-  `annotation_valid_mask`, and panoptic void/crowd pixels (plus overflow thing pixels under
-  `overflow_policy="exclude_supervision"`); `depth.valid_mask` and `flow.valid_mask` mark source-backed pixels with
-  valid values; `instances.valid_mask` marks real instance rows; `padding_mask` marks real batch rows.
+- **Validity masks:** `source_valid_mask` marks pixels coming from the resized source frame (including ignore regions).
+  Segmentation families ship each pixel's label once: where a family packs an `int16` `target_index_map`, `-1` is its
+  supervision mask, excluding ignore labels, unavailable `annotation_valid_mask`, and panoptic void/crowd pixels (plus
+  overflow thing pixels under `overflow_policy="exclude_supervision"`), and no separate class-value or validity map
+  ships next to it. A `bool` `pixel_valid_mask` ships only from panoptic without `emit_targets`. `depth.valid_mask` and
+  `flow.valid_mask` mark source-backed pixels with valid values; `instances.valid_mask` marks real instance rows;
+  `padding_mask` marks real batch rows.
 - **Original ground-truth lookup:** Static batched evaluation omits variable-shape original-frame annotations. Retrieve
   original-resolution ground truth on host via
   `xylax.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
@@ -644,18 +646,21 @@ key named after itself, so families compose without key collisions, and a spec w
 `geometry`, and `source_valid_mask` only. In the leaves below, `B` is the batch, `H×W` the model input (the training
 crop padded to `patch_size`, or the eval canvas):
 
-| Key (config)                         | Host leaves                                                                                                                                                                                                                                                                                                                                                                                    | Device adds                                   |
-| :----------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
-| `semantic` (`SemanticTargetConfig`)  | `pixel_valid_mask: bool[B, H, W]`, and `mask` (source dtype, padded with `ignore_value`) when the source supplies one; with `emit_targets` (default): `class_ids`, `class_indices`, `target_valid_mask` (`[B, C]`, `C = len(class_values)`), `num_targets`, `supervision_valid` (`[B]`), `target_index_map: int16[B, H, W]`                                                                    | `masks: bool[B, C, H, W]` with `emit_targets` |
-| `panoptic` (`PanopticTargetConfig`)  | `mask: int64[B, H, W]` (padded with `void_value`), `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`, `area`: `[B, S]`; `bbox: int32[B, S, 4]`; `S = max_segments`), `pixel_valid_mask`; with `emit_targets`: the same packed target leaves at capacity `T` (`max_targets`, default `max_segments`) plus `segment_ids`, `is_thing` (`[B, T]`), `num_overflow_things` (`[B]`) | `masks: bool[B, T, H, W]` with `emit_targets` |
-| `instances` (`InstanceTargetConfig`) | `boxes: float32[B, N, 4]`, `class_ids`, `class_indices` (`int32[B, N]`), `valid_mask: bool[B, N]`, `num_instances`, `num_overflow` (`int32[B]`); `track_ids: int64[B, N]` with `track_ids=True`, `boxes_3d: float32[B, N, 10]` with `boxes_3d=True`, `mask_index_map: int16[B, H, W]` with `masks=True` (`N = max_instances`)                                                                  | `masks: bool[B, N, H, W]` with `masks=True`   |
-| `depth` (`DepthTargetConfig`)        | `map: float32[B, H, W]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                           | —                                             |
-| `flow` (`FlowTargetConfig`)          | `map: float32[B, H, W, 2]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                        | —                                             |
-| `camera` (`CameraTargetConfig`)      | `intrinsics: float32[B, 3, 3]`; `extrinsics: float32[B, 4, 4]` with `extrinsics=True`                                                                                                                                                                                                                                                                                                          | —                                             |
+| Key (config)                         | Host leaves                                                                                                                                                                                                                                                                                                                                                                                                                         | Device adds                                   |
+| :----------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
+| `semantic` (`SemanticTargetConfig`)  | `class_ids`, `class_indices`, `target_valid_mask` (`[B, C]`, `C = len(class_values)`), `num_targets`, `supervision_valid` (`[B]`), `target_index_map: int16[B, H, W]`                                                                                                                                                                                                                                                               | `masks: bool[B, C, H, W]` with `expand_masks` |
+| `panoptic` (`PanopticTargetConfig`)  | `mask: int64[B, H, W]` (padded with `void_value`), `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`, `area`: `[B, S]`; `bbox: int32[B, S, 4]`; `S = max_segments`); with `emit_targets` (default): the same packed target leaves at capacity `T` (`max_targets`, default `max_segments`) plus `segment_ids`, `is_thing` (`[B, T]`), `num_overflow_things` (`[B]`); without it: `pixel_valid_mask: bool[B, H, W]` | `masks: bool[B, T, H, W]` with `emit_targets` |
+| `instances` (`InstanceTargetConfig`) | `boxes: float32[B, N, 4]`, `class_ids`, `class_indices` (`int32[B, N]`), `valid_mask: bool[B, N]`, `num_instances`, `num_overflow` (`int32[B]`); `track_ids: int64[B, N]` with `track_ids=True`, `boxes_3d: float32[B, N, 10]` with `boxes_3d=True`, `mask_index_map: int16[B, H, W]` with `masks=True` (`N = max_instances`)                                                                                                       | `masks: bool[B, N, H, W]` with `masks=True`   |
+| `depth` (`DepthTargetConfig`)        | `map: float32[B, H, W]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                                                                | —                                             |
+| `flow` (`FlowTargetConfig`)          | `map: float32[B, H, W, 2]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                                                             | —                                             |
+| `camera` (`CameraTargetConfig`)      | `intrinsics: float32[B, 3, 3]`; `extrinsics: float32[B, 4, 4]` with `extrinsics=True`                                                                                                                                                                                                                                                                                                                                               | —                                             |
 
-- **`SemanticTargetConfig(class_values, ignore_value=255, emit_targets=True, mask_dtype="auto")`:** host workers pack
-  the replayed mask like `xylax.vision.host.semantic_targets.semantic_map_to_targets`: `target_index_map` holds sparse
-  `class_values` slot indices `0..C-1` and `-1` for void/ignore pixels.
+- **`SemanticTargetConfig(class_values, ignore_value=255, expand_masks=True, mask_dtype="auto")`:** host workers always
+  pack the replayed mask like `xylax.vision.host.semantic_targets.semantic_map_to_targets`: `target_index_map` holds
+  sparse `class_values` slot indices `0..C-1` and `-1` for pixels outside the source frame, ignored, annotation-invalid,
+  or without a mask. `expand_masks` only gates the device `masks`. Recover class values (for metrics or visualization)
+  with `semantic_class_map(target_index_map, class_values=..., ignore_value=...)` from `xylax.vision.host`, which maps
+  `-1` to `ignore_value`.
 - **`PanopticTargetConfig`:** see [§13](#13-panoptic-segmentation).
 - **`InstanceTargetConfig(class_values, max_instances=128, overflow_policy="error", track_ids=False, masks=False, boxes_3d=False, min_box_size=1.0, min_visible_fraction=0.0)`:**
   replay maps boxes to `xyxy` model-input pixels clipped to the visible content and drops instances whose clipped width
@@ -674,22 +679,22 @@ crop padded to `patch_size`, or the eval canvas):
   lands on its replayed pixel. Under a horizontal flip, the camera frame is mirrored across `x = 0`: `boxes_3d` (with
   quaternion `w >= 0`) and `extrinsics` are expressed in that mirrored frame.
 
-`build_dense_device_stage` appends one `ExpandTargetIndexMapOp` per family whose index map is active (`semantic` and
-`panoptic` with `emit_targets`, `instances` with `masks`), at the **end** of `DeviceStage` so 4D boolean masks never
-inflate intermediate HBM. Each op reads only `batch[<family>][<index map>]` (raising `KeyError` when it is missing),
-writes `batch[<family>]["masks"]`, keeps the index map for index-aware losses, and sets padded batch rows
+`build_dense_device_stage` appends one `ExpandTargetIndexMapOp` per family whose index map is active (`semantic` with
+`expand_masks`, `panoptic` with `emit_targets`, `instances` with `masks`), at the **end** of `DeviceStage` so 4D boolean
+masks never inflate intermediate HBM. Each op reads only `batch[<family>][<index map>]` (raising `KeyError` when it is
+missing), writes `batch[<family>]["masks"]`, keeps the index map for index-aware losses, and sets padded batch rows
 (`padding_mask == False`) to `-1` / all-`False`.
 
 ### Per-sample input contract
 
 Families read original-frame, dataset-agnostic inputs, so any source that emits these keys (such as the `shift:`
 catalog) feeds the same spec. Map inputs (`mask`, `panoptic_mask`, `depth`, `flow`, `instances.mask_index_map`) must
-match the image's `[H, W]`; an optional `annotation_valid_mask: bool[H, W]` removes unannotated pixels from the semantic
-and panoptic `pixel_valid_mask` only (depth, flow, and instance validity ignore it):
+match the image's `[H, W]`; an optional `annotation_valid_mask: bool[H, W]` removes unannotated pixels from semantic and
+panoptic supervision only (depth, flow, and instance validity ignore it):
 
 | Family      | Input key(s)                | Required | Contract                                                                                                                                                                                                                                                                                                                                                               |
 | :---------- | :-------------------------- | :------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `semantic`  | `mask`                      | no       | Grayscale PNG bytes/path or integer `[H, W]` / `[H, W, 1]` array, decoded with `mask_dtype`; every value is in `class_values` or `ignore_value`. Without it, `pixel_valid_mask` is all `False`.                                                                                                                                                                        |
+| `semantic`  | `mask`                      | no       | Grayscale PNG bytes/path or integer `[H, W]` / `[H, W, 1]` array, decoded with `mask_dtype`; every value is in `class_values` or `ignore_value`. Without it, `target_index_map` is all `-1`.                                                                                                                                                                           |
 | `panoptic`  | `panoptic_mask`, `segments` | yes      | Segment-ID map (COCO RGB/RGBA PNG or grayscale ids, decoded to `int64`) and a table of equal-length 1-D `segment_ids` (`int64`), `category_ids` (`int32`), `is_crowd` (`bool`), and `valid_mask` (`bool`); other dtypes raise `TypeError` ([§13](#13-panoptic-segmentation)).                                                                                          |
 | `instances` | `instances`                 | yes      | Mapping of `boxes: float[N, 4]` (`xyxy` continuous pixels, pixel `c` covering `[c, c + 1)`) and `class_ids: int[N]` (each in `class_values`), plus, when enabled, `track_ids: int[N]`, `boxes_3d: float[N, 10]` (center xyz in the camera frame, size `(l, h, w)`, box-to-camera quaternion `(w, x, y, z)`), and `mask_index_map: int[H, W]` (`-1` or the owning row). |
 | `depth`     | `depth`                     | yes      | Planar Z-depth `float[H, W]`; non-finite values are kept and marked invalid.                                                                                                                                                                                                                                                                                           |
@@ -702,8 +707,9 @@ again, so composing these host transforms by hand without `ValidateDenseSample` 
 fingerprint of `ValidateDenseSample` covers only the family fields its preparation reads (`semantic`: `class_values`,
 `ignore_value`, `mask_dtype`; `panoptic`: `class_values`, `void_value`, `max_segments`; `instances`: `class_values`,
 `track_ids`, `masks`, `boxes_3d`; `camera`: `extrinsics`), so in training, changing a replay or packing setting such as
-`emit_targets`, `max_instances`, an overflow policy, a depth range, or an interpolation reuses a `"host_preprocessed"`
-cache. Evaluation replays geometry inside `host_preprocess`, so its fingerprint covers every family field.
+`expand_masks`, `emit_targets`, `max_instances`, an overflow policy, a depth range, or an interpolation reuses a
+`"host_preprocessed"` cache. Evaluation replays geometry inside `host_preprocess`, so its fingerprint covers every
+family field.
 
 ### Numeric records and replay
 
@@ -807,8 +813,9 @@ non-negative, non-void `segment_ids` equal to the map's non-void ids, and every 
   transport volume by `(T / 2)×` (32×–64× for `max_targets=64..128`).
 - `ExpandTargetIndexMapOp` expands `panoptic.target_index_map` to `panoptic.masks` (`bool [B, T, H, W]`) at the end of
   `DeviceStage`.
-- Without `emit_targets`, `panoptic.pixel_valid_mask` covers source-frame, non-void, non-crowd, annotation-valid pixels;
-  with it, the mask is the supervised validity of the packed targets.
+- With `emit_targets`, `-1` in `panoptic.target_index_map` marks every unsupervised pixel; without it,
+  `panoptic.pixel_valid_mask` covers source-frame, non-void, non-crowd, annotation-valid pixels instead, so validity
+  ships once either way.
 - Direct host helpers `validate_panoptic_sample`, `panoptic_map_to_targets`, `panoptic_map_to_semantic`, and
   `decode_panoptic_rgb` live in `xylax.vision.host.panoptic_targets`; replay one sample with
   `replay_dense_geometry(sample, record, targets=(PanopticTargetConfig(...),))`.

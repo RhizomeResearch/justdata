@@ -74,12 +74,12 @@ class ExpandTargetIndexMapOp:
     """Final per-sample DeviceOp expanding ``batch[targets_key][index_map_key]`` into 4D
     ``batch[targets_key][masks_key]``.
 
-    ``targets_key`` names a dense target family's batch key. Executes at the end of
-    ``DeviceStage`` so 4D boolean masks never inflate intermediate HBM, while
-    retaining the index map for index-aware losses. Also masks partial-eval sentinel
-    rows (``padding_mask == False``) to ``-1`` / all-``False`` so zero-filled
-    sentinels never fabricate active slot-0 masks. A top-level ``index_map_key`` is
-    expanded into ``batch[targets_key][masks_key]`` as well.
+    ``targets_key`` names a dense target family's batch key, whose mapping must
+    hold ``index_map_key``. Executes at the end of ``DeviceStage`` so 4D boolean
+    masks never inflate intermediate HBM, while retaining the index map for
+    index-aware losses. Also masks partial-eval sentinel rows
+    (``padding_mask == False``) to ``-1`` / all-``False`` in the retained index map
+    and the masks, so zero-filled sentinels never fabricate active slot-0 masks.
     """
 
     max_targets: int
@@ -109,21 +109,13 @@ class ExpandTargetIndexMapOp:
         key: Any = None,
     ) -> dict[str, Any]:
         del key
-        targets_obj = batch.get(self.targets_key)
-        in_targets = isinstance(targets_obj, Mapping) and (
-            self.index_map_key in targets_obj
-        )
-        in_batch = self.index_map_key in batch
-        if not in_targets and not in_batch:
-            return dict(batch)
-
-        if in_targets:
-            assert isinstance(targets_obj, Mapping)
-            raw_index_map = jnp.asarray(targets_obj[self.index_map_key])
-        else:
-            raw_index_map = jnp.asarray(batch[self.index_map_key])
-
-        index_map = raw_index_map
+        targets = batch.get(self.targets_key)
+        if not isinstance(targets, Mapping) or self.index_map_key not in targets:
+            raise KeyError(
+                f"ExpandTargetIndexMapOp requires batch[{self.targets_key!r}]"
+                f"[{self.index_map_key!r}]"
+            )
+        index_map = jnp.asarray(targets[self.index_map_key])
         padding_mask = batch.get("padding_mask")
         if padding_mask is not None and index_map.ndim == 3:
             valid_rows = jnp.asarray(padding_mask, dtype=jnp.bool_)
@@ -132,21 +124,10 @@ class ExpandTargetIndexMapOp:
                 index_map = jnp.where(valid_rows[:, None, None], index_map, void_val)
 
         masks = expand_target_index_map(index_map, self.max_targets)
-
-        out = dict(batch)
-        if isinstance(targets_obj, Mapping):
-            new_targets = dict(targets_obj)
-            if in_targets:
-                new_targets[self.index_map_key] = index_map
-            new_targets[self.masks_key] = masks
-            out[self.targets_key] = new_targets
-        else:
-            out[self.targets_key] = {self.masks_key: masks}
-
-        if in_batch:
-            out[self.index_map_key] = index_map
-
-        return out
+        return batch | {
+            self.targets_key: dict(targets)
+            | {self.index_map_key: index_map, self.masks_key: masks}
+        }
 
 
 __all__ = [

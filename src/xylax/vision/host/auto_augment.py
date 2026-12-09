@@ -75,17 +75,8 @@ def _assert_non_recorded_sample(
     """Forbid affine RA/TA spatial warps on recorded-geometry or panoptic samples."""
     if not any(op in RAND_AUGMENT_SPATIAL_OPS for op in available_ops):
         return
-    # Recorded target families write compact index maps under their own key.
-    has_compact_targets = any(
-        isinstance(value, Mapping) and "target_index_map" in value
-        for value in sample.values()
-    )
-    if (
-        "geometry" in sample
-        or "panoptic_mask" in sample
-        or "segments" in sample
-        or has_compact_targets
-    ):
+    # Every recorded replay emits its geometry record, whatever its target families.
+    if "geometry" in sample or "panoptic_mask" in sample or "segments" in sample:
         raise ValueError(
             "Affine RA/TA spatial ops are forbidden on recorded-geometry or panoptic "
             "samples; mask-synced affine RA/TA applies only to non-recorded raw mask tensors."

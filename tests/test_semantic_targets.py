@@ -17,6 +17,7 @@ from xylax.core.protocols import ArraySpec, BatchSchema
 from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     DenseGeometryTransform,
+    ValidateDenseSample,
     replay_dense_geometry,
     sample_dense_geometry,
 )
@@ -112,15 +113,13 @@ def test_compact_slots_round_trip_noncontiguous_classes_and_disconnected_pixels(
     assert not masks[:, ~valid].any()
 
 
-@pytest.mark.parametrize("example_valid", [True, False])
-def test_all_ignore_or_padded_examples_have_no_supervision(example_valid):
+def test_all_ignore_examples_have_no_supervision():
     labels = np.array([[255, 255], [255, 255]], np.uint8)
     targets = semantic_map_to_targets(
         labels,
         class_values=(0, 1, 2),
         ignore_value=255,
         pixel_valid_mask=np.ones((2, 2), bool),
-        example_valid=example_valid,
     )
     assert int(targets["num_targets"]) == 0
     assert not bool(targets["supervision_valid"])
@@ -129,7 +128,7 @@ def test_all_ignore_or_padded_examples_have_no_supervision(example_valid):
     assert not expand_target_index_map(targets["target_index_map"], 3).any()
 
 
-def test_missing_mask_and_explicit_row_validity():
+def test_missing_mask_packs_no_supervision_and_requires_no_pixel_validity():
     empty = semantic_map_to_targets(
         None,
         class_values=(0, 1, 2),
@@ -146,16 +145,6 @@ def test_missing_mask_and_explicit_row_validity():
             ignore_value=255,
             pixel_valid_mask=np.ones((2, 3), bool),
         )
-    padded = semantic_map_to_targets(
-        np.zeros((2, 3), np.int32),
-        class_values=(0,),
-        ignore_value=255,
-        pixel_valid_mask=np.ones((2, 3), bool),
-        example_valid=False,
-    )
-    assert not bool(padded["supervision_valid"])
-    assert not padded["pixel_valid_mask"].any()
-    assert np.all(padded["target_index_map"] == -1)
 
 
 def test_converter_rejects_invalid_mapping_labels_and_validity():
@@ -259,12 +248,13 @@ def test_inventory_roundtrip_with_host_transforms(tmp_path):
         eval_long_side=4,
         patch_size=2,
     )
+    val_tx = ValidateDenseSample(targets=(SEMANTIC,))
     geo_tx = DenseGeometryTransform(cfg, targets=(SEMANTIC,), is_training=False)
 
     supervision = {}
     for idx in range(len(reopened)):
         rec = reopened[idx]
-        view = geo_tx(rec, None)["semantic"]
+        view = geo_tx(val_tx(rec, None), None)["semantic"]
         supervision[rec["metadata"]["example_id"]] = bool(view["supervision_valid"])
         assert view["target_index_map"].dtype == np.int16
         assert view["class_ids"].dtype == np.int32

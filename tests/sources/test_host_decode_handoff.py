@@ -12,7 +12,7 @@ import wave
 import numpy as np
 import pytest
 
-from loader_harness import encode_rgb_png_bytes
+from loader_harness import encode_rgb_png_bytes, semantic_target_config as _semantic
 import xylax
 import xylax.acoustic  # noqa: F401
 from xylax.acoustic.host.adapters import adapt_acoustic_sample
@@ -30,7 +30,6 @@ from xylax.vision.host.geometry import (
     DenseGeometryConfig,
     dense_views_from_files,
 )
-from xylax.vision.host.semantic_targets import SemanticTargetConfig
 from xylax.vision.pipelines import load_dense_from_files
 
 
@@ -215,12 +214,6 @@ def _write_pairs(tmp_path: Path, count: int = 2) -> tuple[list[Path], list[Path]
 
 def _geometry() -> DenseGeometryConfig:
     return DenseGeometryConfig()
-
-
-def _semantic(**overrides: Any) -> SemanticTargetConfig:
-    return SemanticTargetConfig(
-        **({"class_values": (0, 1, 2), "emit_targets": False} | overrides)
-    )
 
 
 def test_dense_file_views_decode_lazily_and_pickle(tmp_path: Path) -> None:

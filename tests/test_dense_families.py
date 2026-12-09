@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import dataclasses
 import math
 from typing import get_args, get_type_hints
@@ -9,7 +10,11 @@ from typing import get_args, get_type_hints
 import numpy as np
 import pytest
 
-from loader_harness import InMemoryRecordSource, assert_matches_schema
+from loader_harness import (
+    InMemoryRecordSource,
+    assert_matches_schema,
+    preprocessed_plan_json,
+)
 import xylax
 from xylax.core.specs import LoaderOptions, TopologySpec
 import xylax.vision as jv
@@ -25,6 +30,7 @@ from xylax.vision.host.geometry import (
     sample_dense_geometry,
     validate_dense_sample,
 )
+from xylax.vision.pipelines import load_dense_from_files
 from xylax.vision.specs import (
     CameraTargetConfig,
     DenseGeometryConfig,
@@ -473,8 +479,6 @@ def test_all_families_batch_expand_and_restore_through_iter_ready(mode):
 
 
 def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
-    from xylax.core.cache import describe_upstream_host_plan
-
     spec = _all_families_spec()
     buckets = jv.load_bucketed_eval(
         _source(((8, 12), (12, 8), (8, 12)), "all-families-buckets"),
@@ -516,13 +520,7 @@ def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
         )
         == spec
     )
-
-    def plan_json(dense_spec):
-        return describe_upstream_host_plan(
-            dense_spec.compile("eval"), "host_preprocessed"
-        )
-
-    assert plan_json(rebuilt) == plan_json(spec)
+    assert preprocessed_plan_json(rebuilt) == preprocessed_plan_json(spec)
     for name, change in (
         ("instances", {"min_box_size": 2.0}),
         ("depth", {"max_depth": 30.0}),
@@ -530,7 +528,33 @@ def test_all_families_bucketed_eval_and_descriptors_are_keyed_by_family():
         ("camera", {"extrinsics": False}),
     ):
         changed = spec.replace(**{name: getattr(spec, name).replace(**change)})
-        assert plan_json(changed) != plan_json(spec), name
+        assert preprocessed_plan_json(changed) != preprocessed_plan_json(spec), name
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+def test_each_family_prepares_each_sample_once_per_pass(mode, monkeypatch):
+    spec = _all_families_spec()
+    calls: Counter[str] = Counter()
+    for family in spec.target_families:
+        config = type(family)
+
+        def counting_prepare(self, sample, image_hw, _prepare=config.prepare):
+            calls[self.name] += 1
+            return _prepare(self, sample, image_hw)
+
+        monkeypatch.setattr(config, "prepare", counting_prepare)
+    shapes = ((8, 12), (12, 8), (8, 12))
+    bundle = xylax.load(
+        _source(shapes, f"prepare-once-{mode}"),
+        spec,
+        loader_options=LoaderOptions(
+            global_batch_size=3, mode=mode, seed=5, num_workers=0
+        ),
+        topology=TopologySpec(),
+    )
+    with bundle.iter_host() as it:
+        assert len(list(it)) == 1
+    assert calls == {family.name: len(shapes) for family in spec.target_families}
 
 
 def test_instance_overflow_error_names_the_example_through_the_loader():
@@ -548,54 +572,68 @@ def test_instance_overflow_error_names_the_example_through_the_loader():
             list(it)
 
 
-def test_family_inputs_and_outputs_fail_loudly():
-    sample = _record(0, 8, 12)
-    instances = InstanceTargetConfig(class_values=(0, 1), track_ids=True)
-    with pytest.raises(
-        ValueError, match="'depth' target family requires sample input 'depth'"
-    ):
-        validate_dense_sample(sample | {"depth": None}, (DepthTargetConfig(),))
-    with pytest.raises(ValueError, match="instance class id 1 is not in class_values"):
-        validate_dense_sample(sample, (instances.replace(class_values=(0,)),))
-    without_tracks = {k: v for k, v in sample["instances"].items() if k != "track_ids"}
-    with pytest.raises(ValueError, match="instances.track_ids is required"):
-        validate_dense_sample(sample | {"instances": without_tracks}, (instances,))
-    with pytest.raises(ValueError, match="unsupported fields"):
-        validate_dense_sample(
-            sample | {"instances": sample["instances"] | {"trackids": [1, 2]}},
-            (instances,),
-        )
-    with pytest.raises(ValueError, match="'semantic' would be overwritten"):
-        replay_dense_geometry(
-            sample | {"semantic": 1},
-            sample_dense_geometry(
-                (8, 12), _all_families_spec().geometry, is_training=False
-            ),
-            targets=(SemanticTargetConfig(class_values=(1, 2)),),
-        )
+_TRACKED = InstanceTargetConfig(class_values=(0, 1), track_ids=True)
 
-    from xylax.vision.pipelines import load_dense_from_files
 
-    with pytest.raises(ValueError, match="semantic= applies only"):
-        load_dense_from_files(
-            [], _all_families_spec(), semantic=SemanticTargetConfig(class_values=(1,))
-        )
+def _without_track_ids(sample):
+    instances = {k: v for k, v in sample["instances"].items() if k != "track_ids"}
+    return sample | {"instances": instances}
+
+
+def _replay_over_semantic(sample):
+    record = sample_dense_geometry(
+        (8, 12), _all_families_spec().geometry, is_training=False
+    )
+    replay_dense_geometry(
+        sample | {"semantic": 1},
+        record,
+        targets=(SemanticTargetConfig(class_values=(1, 2)),),
+    )
 
 
 @pytest.mark.parametrize(
-    ("config", "changes", "error"),
+    ("fail", "match"),
     [
-        (InstanceTargetConfig, {"max_instances": 32768}, ValueError),
-        (InstanceTargetConfig, {"overflow_policy": "merge_by_category"}, ValueError),
-        (InstanceTargetConfig, {"min_box_size": 0.0}, ValueError),
-        (InstanceTargetConfig, {"min_visible_fraction": 1.5}, ValueError),
-        (InstanceTargetConfig, {"masks": 1}, TypeError),
-        (DepthTargetConfig, {"min_depth": 2.0, "max_depth": 2.0}, ValueError),
-        (FlowTargetConfig, {"interpolation": "bicubic"}, ValueError),
-        (CameraTargetConfig, {"extrinsics": "yes"}, TypeError),
+        pytest.param(
+            lambda s: validate_dense_sample(
+                s | {"depth": None}, (DepthTargetConfig(),)
+            ),
+            "'depth' target family requires sample input 'depth'",
+            id="missing-input",
+        ),
+        pytest.param(
+            lambda s: validate_dense_sample(s, (_TRACKED.replace(class_values=(0,)),)),
+            "instance class id 1 is not in class_values",
+            id="undeclared-class",
+        ),
+        pytest.param(
+            lambda s: validate_dense_sample(_without_track_ids(s), (_TRACKED,)),
+            "instances.track_ids is required",
+            id="missing-track-ids",
+        ),
+        pytest.param(
+            lambda s: validate_dense_sample(
+                s | {"instances": s["instances"] | {"trackids": [1, 2]}}, (_TRACKED,)
+            ),
+            "unsupported fields",
+            id="unsupported-field",
+        ),
+        pytest.param(
+            _replay_over_semantic,
+            "'semantic' would be overwritten",
+            id="overwritten-output",
+        ),
+        pytest.param(
+            lambda _: load_dense_from_files(
+                [],
+                _all_families_spec(),
+                semantic=SemanticTargetConfig(class_values=(1,)),
+            ),
+            "semantic= applies only",
+            id="semantic-with-spec",
+        ),
     ],
 )
-def test_family_configs_reject_invalid_fields(config, changes, error):
-    base = {"class_values": (0,)} if config is InstanceTargetConfig else {}
-    with pytest.raises(error):
-        config(**base, **changes)
+def test_family_inputs_and_outputs_fail_loudly(fail, match):
+    with pytest.raises(ValueError, match=match):
+        fail(_record(0, 8, 12))

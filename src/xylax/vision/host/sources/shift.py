@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import codecs
 from collections.abc import Callable, Iterator, Mapping, Sequence
+import contextlib
 from dataclasses import dataclass
+import functools
 import hashlib
 import io
 import json
@@ -37,10 +39,13 @@ from xylax.core.protocols import RecordSource, SourceProvenance
 from xylax.core.sources import (
     normalize_record_index,
     parse_uri_bool,
+    parse_uri_list,
+    root_relative_stat_entry,
     source_cache_dir,
     split_uri_options,
     stream_sha256_entries,
 )
+from xylax.vision.host.sources._shift_views import ShiftView
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -48,9 +53,6 @@ if TYPE_CHECKING:
     from xylax.sources.arrow import ArrowIPCRecordSource
     from xylax.sources.tabular import TabularRecordSource
 
-ShiftView = Literal[
-    "front", "left_stereo", "left_45", "left_90", "right_45", "right_90"
-]
 ShiftAnnotation = Literal["semseg", "depth", "flow", "det_3d", "det_insseg_2d"]
 ShiftSplit = Literal["train", "val"]
 
@@ -99,21 +101,8 @@ _SHIFT_PREFIX = "shift:"
 _URI_OPTIONS = ("annotations", "download", "revision")
 _DATASET = "shift"
 _DET_2D = "det_2d.json"
-_IMG = "img.zip"
-_ANNOTATION_FILES: dict[str, str] = {
-    "semseg": "semseg.zip",
-    "depth": "depth.zip",
-    "flow": "flow.zip",
-    "det_3d": "det_3d.json",
-    "det_insseg_2d": "det_insseg_2d.json",
-}
-# Member names are ``<video>/<frame:08d>_<group>_<view>.<ext>`` with the archive stem as group.
-_ARCHIVE_EXTENSIONS: dict[str, str] = {
-    "img.zip": "jpg",
-    "semseg.zip": "png",
-    "depth.zip": "png",
-    "flow.zip": "npz",
-}
+# Index part of the per-frame metadata derived from det_2d.json; no SHIFT file has this name.
+_METADATA_PART = "metadata"
 # Bumping either value rebuilds indexes (format) or changes source digests (decode
 # conventions), so caches never mix outputs of different conventions.
 _INDEX_FORMAT = 1
@@ -138,33 +127,28 @@ _CAMERA_TO_CARLA = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]
 _MIRROR_WORLD_Y = np.diag([1.0, -1.0, 1.0, 1.0])
 
 
-def _check_choice(value: Any, alias: Any, *, name: str) -> Any:
-    allowed = get_args(alias)
-    if value not in allowed:
-        raise ValueError(f"Unknown SHIFT {name} {value!r}; expected one of {allowed}.")
-    return value
+def _literal_names(values: Sequence[str], alias: Any, *, item: str) -> tuple[str, ...]:
+    """Check a sequence of ``alias`` values: not a bare string, no repeated value."""
+    from xylax.sources._types import validate_literal
+
+    if isinstance(values, str):
+        raise TypeError(f"{item}s must be a sequence of {item} names, not a string.")
+    names = tuple(
+        validate_literal(value, alias, name=f"SHIFT {item}") for value in values
+    )
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate SHIFT {item}s: {duplicates}.")
+    return names
 
 
 def _normalize_annotations(annotations: Sequence[str]) -> tuple[ShiftAnnotation, ...]:
-    if isinstance(annotations, str):
-        raise TypeError(
-            "annotations must be a sequence of annotation names, not a string."
-        )
-    requested = list(annotations)
-    for name in requested:
-        _check_choice(name, ShiftAnnotation, name="annotation")
-    duplicates = sorted({name for name in requested if requested.count(name) > 1})
-    if duplicates:
-        raise ValueError(f"Duplicate SHIFT annotations: {duplicates}.")
+    requested = _literal_names(annotations, ShiftAnnotation, item="annotation")
     return tuple(name for name in get_args(ShiftAnnotation) if name in requested)
 
 
 def _split_directory(split: str, view: str) -> str:
     return f"discrete/images/{split}/{view}"
-
-
-def _selected_files(annotations: Sequence[str]) -> tuple[str, ...]:
-    return (_DET_2D, _IMG, *(_ANNOTATION_FILES[name] for name in annotations))
 
 
 def decode_coco_rle_counts(counts: str | bytes) -> np.ndarray:
@@ -370,12 +354,61 @@ def _decode_flow(payload: memoryview, *, source: str) -> np.ndarray:
     return out
 
 
-# Annotations decoded from archive members, with the record key each one fills.
-_MEMBER_DECODERS: dict[str, tuple[str, Callable[..., np.ndarray]]] = {
-    "semseg": ("mask", _decode_semseg),
-    "depth": ("depth", _decode_depth),
-    "flow": ("flow", _decode_flow),
-}
+def _image_bytes(payload: memoryview, *, source: str) -> bytes:
+    return bytes(payload)
+
+
+def _decode_boxes_3d(row: Mapping[str, Any], part: Mapping[str, Any]) -> np.ndarray:
+    return _boxes_3d(row["boxes_3d"].reshape(-1, 9))
+
+
+def _decode_mask_index_map(
+    row: Mapping[str, Any], part: Mapping[str, Any]
+) -> np.ndarray:
+    width, height = part["image_size"]
+    return _mask_index_map(row["rle_counts"], height, width)
+
+
+@dataclass(frozen=True)
+class _ArchiveFile:
+    """A stored ZIP of per-frame members, each decoded into the record under ``key``.
+
+    Members are named ``<video>/<frame:08d>_<group>_<view>.<extension>``.
+    """
+
+    group: str
+    extension: str
+    key: str
+    decode: Callable[..., Any]
+
+    @property
+    def name(self) -> str:
+        return f"{self.group}.zip"
+
+    def member_name(self, view: str, video: str, frame_index: int) -> str:
+        return f"{video}/{frame_index:08d}_{self.group}_{view}.{self.extension}"
+
+    def member_pattern(self, view: str) -> re.Pattern[str]:
+        group, view, extension = map(re.escape, (self.group, view, self.extension))
+        return re.compile(rf"([^/]+)/(\d{{8}})_{group}_{view}\.{extension}")
+
+    def build(
+        self, spill: _Spill, path: Path, view: str, frames: _Frames
+    ) -> dict[str, Any]:
+        return _build_archive(spill, path, self, view, frames)
+
+
+@dataclass(frozen=True)
+class _LabelFile:
+    """A Scalabel file whose part rows decode into ``instances[key]``.
+
+    ``decode`` takes the part row and the part's metadata.
+    """
+
+    name: str
+    key: str
+    build: Callable[[_Spill, Path, str, _Frames], dict[str, Any]]
+    decode: Callable[[Mapping[str, Any], Mapping[str, Any]], np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -386,6 +419,16 @@ class _Frames:
     frame_indices: np.ndarray
     track_ids: np.ndarray
     offsets: np.ndarray
+
+    @classmethod
+    def from_det_2d(cls, table: pa.Table) -> _Frames:
+        track_ids = table.column("track_ids").combine_chunks()
+        return cls(
+            videos=table.column("video").to_pylist(),
+            frame_indices=table.column("frame_index").to_numpy(),
+            track_ids=track_ids.flatten().to_numpy(),
+            offsets=track_ids.offsets.to_numpy(),
+        )
 
 
 class _JsonStream:
@@ -574,6 +617,8 @@ class _Spill:
         self._paths: list[Path] = []
         self._sink: Any = None
         self._writer: Any = None
+        self._rows: list[Any] = []
+        self._to_batch: Callable[[list[Any]], pa.RecordBatch] | None = None
 
     def _temporary(self) -> Path:
         handle, name = tempfile.mkstemp(
@@ -593,10 +638,24 @@ class _Spill:
             self._writer = ipc.new_file(self._sink, batch.schema)
         self._writer.write_batch(batch)
 
+    def append(self, row: Any, to_batch: Callable[[list[Any]], pa.RecordBatch]) -> None:
+        """Buffer ``row``; every ``_PART_BATCH_ROWS`` rows are written by ``to_batch``."""
+        self._rows.append(row)
+        self._to_batch = to_batch
+        if len(self._rows) >= _PART_BATCH_ROWS:
+            self._flush()
+
+    def _flush(self) -> None:
+        if self._rows:
+            assert self._to_batch is not None
+            self.write(self._to_batch(self._rows))
+            self._rows = []
+
     def commit(self, metadata: Mapping[str, Any]) -> None:
         import pyarrow as pa
         import pyarrow.ipc as ipc
 
+        self._flush()
         if self._writer is None:
             raise ValueError(f"Index part {self._target} has no rows.")
         self._writer.close()
@@ -662,24 +721,22 @@ def _det_2d_batch(
 ) -> pa.RecordBatch:
     import pyarrow as pa
 
-    columns: dict[str, pa.Array] = {
-        "name": pa.array([row["name"] for row in rows], pa.string()),
-        "video": pa.array([row["video"] for row in rows], pa.string()),
-        "frame_index": pa.array([row["frame_index"] for row in rows], pa.int32()),
-        "focal": pa.array([row["focal"] for row in rows], pa.list_(pa.float64(), 2)),
-        "center": pa.array([row["center"] for row in rows], pa.list_(pa.float64(), 2)),
-        "skew": pa.array([row["skew"] for row in rows], pa.float64()),
-        "location": pa.array(
-            [row["location"] for row in rows], pa.list_(pa.float64(), 3)
-        ),
-        "rotation": pa.array(
-            [row["rotation"] for row in rows], pa.list_(pa.float64(), 3)
-        ),
-        "track_ids": pa.array([row["track_ids"] for row in rows], pa.list_(pa.int64())),
-        "class_ids": pa.array([row["class_ids"] for row in rows], pa.list_(pa.int32())),
-        "boxes": pa.array(
-            [row["boxes"] for row in rows], pa.list_(pa.list_(pa.float64(), 4))
-        ),
+    types = {
+        "name": pa.string(),
+        "video": pa.string(),
+        "frame_index": pa.int32(),
+        "focal": pa.list_(pa.float64(), 2),
+        "center": pa.list_(pa.float64(), 2),
+        "skew": pa.float64(),
+        "location": pa.list_(pa.float64(), 3),
+        "rotation": pa.list_(pa.float64(), 3),
+        "track_ids": pa.list_(pa.int64()),
+        "class_ids": pa.list_(pa.int32()),
+        "boxes": pa.list_(pa.list_(pa.float64(), 4)),
+    }
+    columns = {
+        name: pa.array([row[name] for row in rows], dtype)
+        for name, dtype in types.items()
     }
     for key in attribute_keys:
         columns[f"attributes.{key}"] = pa.array(
@@ -689,15 +746,12 @@ def _det_2d_batch(
 
 
 def _build_det_2d(spill: _Spill, path: Path, view: str) -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
     attribute_keys: list[str] = []
     seen: set[tuple[str, int]] = set()
     counts = {"frames": 0, "labels": 0}
 
-    def flush() -> None:
-        if rows:
-            spill.write(_det_2d_batch(rows, attribute_keys))
-            rows.clear()
+    def to_batch(rows: list[dict[str, Any]]) -> pa.RecordBatch:
+        return _det_2d_batch(rows, attribute_keys)
 
     def on_frame(frame: Mapping[str, Any]) -> None:
         video, index = _frame_identity(frame, view, path)
@@ -751,14 +805,11 @@ def _build_det_2d(spill: _Spill, path: Path, view: str) -> dict[str, Any]:
         row["class_ids"] = [
             SHIFT_INSTANCE_CLASS_NAMES.index(name) for name in categories
         ]
-        rows.append(row)
+        spill.append(row, to_batch)
         counts["frames"] += 1
         counts["labels"] += len(track_ids)
-        if len(rows) >= _PART_BATCH_ROWS:
-            flush()
 
     config, fingerprint = _stream_scalabel(path, on_frame)
-    flush()
     return {
         "fingerprint": fingerprint,
         "image_size": _config_image_size(config, path),
@@ -808,34 +859,30 @@ def _build_dependent_json(
 ) -> dict[str, Any]:
     import pyarrow as pa
 
-    values: list[list[Any]] = []
     row = labels_seen = 0
+
+    def to_batch(values: list[list[Any]]) -> pa.RecordBatch:
+        return pa.record_batch({column: pa.array(values, pa.list_(value_type))})
 
     def on_frame(frame: Mapping[str, Any]) -> None:
         nonlocal row, labels_seen
         labels = _matched_labels(frame, row, frames, view, path)
         labels_seen += len(labels)
         try:
-            values.append([extract(label) for label in labels])
+            values = [extract(label) for label in labels]
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(
                 f"{path} frame {frames.videos[row]}/{int(frames.frame_indices[row]):08d} "
                 f"has a malformed label: {exc!r}."
             ) from exc
+        spill.append(values, to_batch)
         row += 1
-        if len(values) >= _PART_BATCH_ROWS:
-            spill.write(
-                pa.record_batch({column: pa.array(values, pa.list_(value_type))})
-            )
-            values.clear()
 
     config, fingerprint = _stream_scalabel(path, on_frame)
     if row != len(frames.videos):
         raise ValueError(
             f"{path} has {row} frames; det_2d.json has {len(frames.videos)}."
         )
-    if values:
-        spill.write(pa.record_batch({column: pa.array(values, pa.list_(value_type))}))
     return {
         "fingerprint": fingerprint,
         "image_size": _config_image_size(config, path),
@@ -893,24 +940,12 @@ def _build_det_insseg_2d(
     return extras
 
 
-def _member_pattern(file: str, view: str) -> re.Pattern[str]:
-    group, extension = file.removesuffix(".zip"), _ARCHIVE_EXTENSIONS[file]
-    return re.compile(
-        rf"([^/]+)/(\d{{8}})_{re.escape(group)}_{re.escape(view)}\.{re.escape(extension)}"
-    )
-
-
-def _member_name(file: str, view: str, video: str, frame_index: int) -> str:
-    group, extension = file.removesuffix(".zip"), _ARCHIVE_EXTENSIONS[file]
-    return f"{video}/{frame_index:08d}_{group}_{view}.{extension}"
-
-
 def _build_archive(
-    spill: _Spill, path: Path, file: str, view: str, frames: _Frames
+    spill: _Spill, path: Path, file: _ArchiveFile, view: str, frames: _Frames
 ) -> dict[str, Any]:
     import pyarrow as pa
 
-    pattern = _member_pattern(file, view)
+    pattern = file.member_pattern(view)
     try:
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
@@ -944,7 +979,7 @@ def _build_archive(
         if info is None:
             raise ValueError(
                 f"SHIFT archive {path} has no member "
-                f"{_member_name(file, view, video, index)!r} for a labeled frame."
+                f"{file.member_name(view, video, index)!r} for a labeled frame."
             )
         selected.append(info)
     offsets = np.array([info.header_offset for info in selected], dtype=np.int64)
@@ -989,21 +1024,46 @@ def _build_archive(
     }
 
 
-def _dependent_builder(
-    file: str, source: Path, view: str, frames: Callable[[], _Frames]
-) -> Callable[[_Spill], dict[str, Any]]:
-    """Return the part builder of a file aligned to ``det_2d.json`` frames."""
-    if file in _ARCHIVE_EXTENSIONS:
-        return lambda spill: _build_archive(spill, source, file, view, frames())
-    if file == _ANNOTATION_FILES["det_3d"]:
-        return lambda spill: _build_det_3d(spill, source, view, frames())
-    return lambda spill: _build_det_insseg_2d(spill, source, view, frames())
+_IMAGES = _ArchiveFile("img", "jpg", "image", _image_bytes)
+_ANNOTATION_FILES: dict[ShiftAnnotation, _ArchiveFile | _LabelFile] = {
+    "semseg": _ArchiveFile("semseg", "png", "mask", _decode_semseg),
+    "depth": _ArchiveFile("depth", "png", "depth", _decode_depth),
+    "flow": _ArchiveFile("flow", "npz", "flow", _decode_flow),
+    "det_3d": _LabelFile("det_3d.json", "boxes_3d", _build_det_3d, _decode_boxes_3d),
+    "det_insseg_2d": _LabelFile(
+        "det_insseg_2d.json",
+        "mask_index_map",
+        _build_det_insseg_2d,
+        _decode_mask_index_map,
+    ),
+}
+
+
+def _selected_files(
+    annotations: Sequence[ShiftAnnotation],
+) -> tuple[_ArchiveFile | _LabelFile, ...]:
+    """Files read besides ``det_2d.json``: the images, then each annotation's file."""
+    return (_IMAGES, *(_ANNOTATION_FILES[name] for name in annotations))
+
+
+def _part_key(
+    source: Path, root: Path, frames_fingerprint: str | None
+) -> dict[str, Any]:
+    """Part metadata that must match for a part to be reused."""
+    rel, size, mtime_ns = root_relative_stat_entry(source, root)
+    return {
+        "format": _INDEX_FORMAT,
+        "source": rel,
+        "source_size": size,
+        "source_mtime_ns": mtime_ns,
+        "frames_fingerprint": frames_fingerprint,
+    }
 
 
 def _ensure_part(
     part: Path,
     source: Path,
-    rel: str,
+    root: Path,
     frames_fingerprint: str | None,
     build: Callable[[_Spill], dict[str, Any]],
 ) -> dict[str, Any]:
@@ -1011,16 +1071,9 @@ def _ensure_part(
 
     def current() -> dict[str, Any] | None:
         metadata = _part_metadata(part)
-        stat = source.stat()
-        expected = {
-            "format": _INDEX_FORMAT,
-            "source": rel,
-            "source_size": stat.st_size,
-            "source_mtime_ns": stat.st_mtime_ns,
-            "frames_fingerprint": frames_fingerprint,
-        }
+        key = _part_key(source, root, frames_fingerprint)
         if metadata is not None and all(
-            metadata.get(key) == value for key, value in expected.items()
+            metadata.get(name) == value for name, value in key.items()
         ):
             return metadata
         return None
@@ -1035,24 +1088,13 @@ def _ensure_part(
         metadata = current()
         if metadata is not None:
             return metadata
-        before = source.stat()
+        key = _part_key(source, root, frames_fingerprint)
         spill = _Spill(part)
         try:
             extras = build(spill)
-            after = source.stat()
-            if (after.st_size, after.st_mtime_ns) != (
-                before.st_size,
-                before.st_mtime_ns,
-            ):
+            if _part_key(source, root, frames_fingerprint) != key:
                 raise RuntimeError(f"{source} changed while it was being indexed.")
-            metadata = {
-                **extras,
-                "format": _INDEX_FORMAT,
-                "source": rel,
-                "source_size": before.st_size,
-                "source_mtime_ns": before.st_mtime_ns,
-                "frames_fingerprint": frames_fingerprint,
-            }
+            metadata = {**extras, **key}
             spill.commit(metadata)
         finally:
             spill.close()
@@ -1069,7 +1111,9 @@ def _typed_attribute(column: pa.ChunkedArray) -> pa.ChunkedArray:
         return column
 
 
-def _metadata_table(det_2d: pa.Table, split: str, view: str) -> pa.Table:
+def _build_metadata(
+    spill: _Spill, det_2d: pa.Table, split: str, view: str
+) -> dict[str, Any]:
     """Per-frame metadata columns; attributes become float64 when every value parses."""
     import pyarrow as pa
 
@@ -1107,70 +1151,53 @@ def _metadata_table(det_2d: pa.Table, split: str, view: str) -> pa.Table:
                 f"SHIFT frame attribute {key!r} collides with a metadata key."
             )
         columns[key] = _typed_attribute(values)
-    # Mixed chunking would slice whole-length columns into per-batch views, and each
-    # pickled view carries its full parent buffer to every spawned worker.
-    return pa.table(columns).combine_chunks()
+    # One record batch, so metadata filters scan the split in a single batch.
+    for batch in pa.table(columns).combine_chunks().to_batches():
+        spill.write(batch)
+    return {}
+
+
+class _Descriptors:
+    """One process's open archive descriptors and the lock guarding them."""
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self.lock = threading.Lock()
+        self.fds: dict[str, int] = {}
+        weakref.finalize(self, _close_fds, self.fds)
 
 
 class _MemberReader:
     """Per-process positional reads of verified stored ZIP members.
 
-    File descriptors open lazily, one per archive per process: they are dropped from
-    pickles, closed in a forked child right after the fork, and closed by ``close()``.
+    File descriptors open lazily, one per archive per process. They are dropped from
+    pickles and closed by ``close()``; a forked child closes the copies it inherited
+    on its first use and opens its own.
     """
 
     def __init__(self, paths: Mapping[str, str]) -> None:
         self._paths = dict(paths)
-        self._init_runtime()
-
-    def _init_runtime(self) -> None:
-        self._lock = threading.Lock()
-        self._fds: dict[str, int] = {}
-        self._finalizer = weakref.finalize(self, _close_fds, self._fds)
-        _LIVE_READERS.add(self)
+        self._descriptors = _Descriptors()
 
     def __getstate__(self) -> dict[str, Any]:
         return {"_paths": self._paths}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
-        self._init_runtime()
+        self._descriptors = _Descriptors()
 
-    def _after_fork_in_child(self) -> None:
-        # The child is still single-threaded here. A parent thread may have held the
-        # lock at fork time, and the inherited descriptors belong to the parent.
-        self._lock = threading.Lock()
-        _close_fds(self._fds)
+    @property
+    def paths(self) -> Mapping[str, str]:
+        return self._paths
 
-    def _fd(self, file: str) -> int:
-        with self._lock:
-            fd = self._fds.get(file)
-            if fd is None:
-                fd = os.open(
-                    self._paths[file], os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                )
-                self._fds[file] = fd
-            return fd
-
-    def _pread(self, fd: int, size: int, offset: int) -> bytes:
-        if hasattr(os, "pread"):
-            data = os.pread(fd, size, offset)
-            # Regular files return short reads only at end of file or on some network mounts.
-            while len(data) < size:
-                more = os.pread(fd, size - len(data), offset + len(data))
-                if not more:
-                    break
-                data += more
-            return data
-        with self._lock:
-            os.lseek(fd, offset, os.SEEK_SET)
-            data = os.read(fd, size)
-            while len(data) < size:
-                more = os.read(fd, size - len(data))
-                if not more:
-                    break
-                data += more
-            return data
+    def _current(self) -> _Descriptors:
+        descriptors = self._descriptors
+        if descriptors.pid != os.getpid():
+            # Inherited through fork: the descriptors are the parent's, and a parent
+            # thread may have held the lock at fork time.
+            _close_fds(descriptors.fds)
+            descriptors = self._descriptors = _Descriptors()
+        return descriptors
 
     def read(
         self, file: str, name: str, offset: int, header_size: int, size: int, crc: int
@@ -1178,7 +1205,15 @@ class _MemberReader:
         """Read one member's payload, verifying its local header and CRC-32."""
         where = f"SHIFT archive {self._paths[file]} member {name!r} at offset {offset}"
         total = header_size + size
-        data = self._pread(self._fd(file), total, offset)
+        descriptors = self._current()
+        with descriptors.lock:
+            fd = descriptors.fds.get(file)
+            if fd is None:
+                fd = os.open(
+                    self._paths[file], os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                )
+                descriptors.fds[file] = fd
+        data = _pread(fd, total, offset, descriptors.lock)
         if len(data) != total:
             raise ValueError(f"{where}: read {len(data)} of {total} bytes.")
         signature, _, flags, method, _, _, _, _, _, name_size, extra_size = (
@@ -1199,26 +1234,43 @@ class _MemberReader:
         return payload
 
     def close(self) -> None:
-        with self._lock:
-            _close_fds(self._fds)
+        descriptors = self._current()
+        with descriptors.lock:
+            _close_fds(descriptors.fds)
 
 
 def _close_fds(fds: dict[str, int]) -> None:
-    while fds:
-        _, fd = fds.popitem()
+    # Threads of a forked child may drain the same inherited dict at once; the atomic
+    # popitem closes each descriptor exactly once and only the last pop finds it empty.
+    while True:
+        try:
+            _, fd = fds.popitem()
+        except KeyError:
+            return
         os.close(fd)
 
 
-_LIVE_READERS: weakref.WeakSet[_MemberReader] = weakref.WeakSet()
+def _seek_read(fd: int, size: int, offset: int) -> bytes:
+    os.lseek(fd, offset, os.SEEK_SET)
+    return os.read(fd, size)
 
 
-def _reset_readers_after_fork() -> None:
-    for reader in list(_LIVE_READERS):
-        reader._after_fork_in_child()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_readers_after_fork)
+def _pread(fd: int, size: int, offset: int, lock: threading.Lock) -> bytes:
+    """Read ``size`` bytes at ``offset``, fewer only at end of file."""
+    if hasattr(os, "pread"):
+        read_at, guard = functools.partial(os.pread, fd), contextlib.nullcontext()
+    else:
+        # A seek and the read after it must not interleave with another thread's.
+        read_at, guard = functools.partial(_seek_read, fd), lock
+    with guard:
+        data = read_at(size, offset)
+        # Regular files return short reads only at end of file or on some network mounts.
+        while len(data) < size:
+            more = read_at(size - len(data), offset + len(data))
+            if not more:
+                break
+            data += more
+    return data
 
 
 class ShiftRecordSource:
@@ -1244,12 +1296,12 @@ class ShiftRecordSource:
         annotations: Sequence[str] = (),
         index_dir: str | os.PathLike[str] | None = None,
     ) -> None:
+        from xylax.sources._types import validate_literal
         from xylax.sources.arrow import from_arrow
-        from xylax.sources.tabular import from_arrow_table
 
         self._root = Path(root).expanduser().absolute()
-        self._split: str = _check_choice(split, ShiftSplit, name="split")
-        self._view: str = _check_choice(view, ShiftView, name="view")
+        self._split: str = validate_literal(split, ShiftSplit, name="SHIFT split")
+        self._view: str = validate_literal(view, ShiftView, name="SHIFT view")
         self._annotations = _normalize_annotations(annotations)
         directory = _split_directory(split, view)
         index_root = (
@@ -1257,81 +1309,61 @@ class ShiftRecordSource:
             if index_dir is not None
             else self._root / ".xylax" / "index" / f"v{_INDEX_FORMAT}"
         )
-        part_paths = {
-            file: index_root / directory / f"{file}.arrow"
-            for file in _selected_files(self._annotations)
-        }
-        source_paths = {
-            file: self._root / directory / file
-            for file in _selected_files(self._annotations)
-        }
+
+        def part(name: str) -> Path:
+            return index_root / directory / f"{name}.arrow"
+
+        def source(name: str) -> Path:
+            return self._root / directory / name
 
         det_2d = _ensure_part(
-            part_paths[_DET_2D],
-            source_paths[_DET_2D],
-            f"{directory}/{_DET_2D}",
+            part(_DET_2D),
+            source(_DET_2D),
+            self._root,
             None,
-            lambda spill: _build_det_2d(spill, source_paths[_DET_2D], view),
+            lambda spill: _build_det_2d(spill, source(_DET_2D), view),
         )
-        frames_cache: list[_Frames] = []
-
-        def frames() -> _Frames:
-            if not frames_cache:
-                table = _read_part(part_paths[_DET_2D])
-                track_ids = table.column("track_ids").combine_chunks()
-                frames_cache.append(
-                    _Frames(
-                        videos=table.column("video").to_pylist(),
-                        frame_indices=table.column("frame_index").to_numpy(),
-                        track_ids=track_ids.flatten().to_numpy(),
-                        offsets=track_ids.offsets.to_numpy(),
-                    )
-                )
-            return frames_cache[0]
-
+        det_2d_table = _read_part(part(_DET_2D))
+        frames = _Frames.from_det_2d(det_2d_table)
+        files = _selected_files(self._annotations)
         self._part_metadata: dict[str, dict[str, Any]] = {_DET_2D: det_2d}
-        for file in _selected_files(self._annotations)[1:]:
-            self._part_metadata[file] = _ensure_part(
-                part_paths[file],
-                source_paths[file],
-                f"{directory}/{file}",
+        for file in files:
+            self._part_metadata[file.name] = _ensure_part(
+                part(file.name),
+                source(file.name),
+                self._root,
                 det_2d["fingerprint"],
-                _dependent_builder(file, source_paths[file], view, frames),
+                lambda spill, file=file: file.build(
+                    spill, source(file.name), view, frames
+                ),
             )
-
-        self._labels: dict[str, ArrowIPCRecordSource] = {
-            file: from_arrow(
-                part_paths[file],
-                dataset_name=_DATASET,
-                split=split,
-                metadata_columns=(),
+        self._metadata_part = part(_METADATA_PART)
+        _ensure_part(
+            self._metadata_part,
+            source(_DET_2D),
+            self._root,
+            det_2d["fingerprint"],
+            lambda spill: _build_metadata(spill, det_2d_table, split, view),
+        )
+        # Index parts are memory-mapped per process, so pickles carry only their paths.
+        self._parts: dict[str, ArrowIPCRecordSource] = {
+            name: from_arrow(
+                part(name), dataset_name=_DATASET, split=split, metadata_columns=()
             )
-            for file in part_paths
-            if file not in _ARCHIVE_EXTENSIONS
+            for name in self._part_metadata
         }
-        self._members: dict[str, tuple[np.ndarray, ...]] = {}
-        for file in part_paths:
-            if file in _ARCHIVE_EXTENSIONS:
-                table = _read_part(part_paths[file])
-                self._members[file] = tuple(
-                    table.column(name).to_numpy()
-                    for name in ("offset", "header_size", "size", "crc32")
-                )
+        self._metadata: TabularRecordSource | None = None
+        self._archives = tuple(f for f in files if isinstance(f, _ArchiveFile))
+        self._label_files = tuple(f for f in files if isinstance(f, _LabelFile))
         self._reader = _MemberReader(
-            {file: os.fspath(source_paths[file]) for file in self._members}
+            {file.name: os.fspath(source(file.name)) for file in self._archives}
         )
-        metadata = _metadata_table(_read_part(part_paths[_DET_2D]), split, view)
-        self._num_videos = len(metadata.column("video").unique())
-        self._metadata: TabularRecordSource = from_arrow_table(
-            metadata,
-            fingerprint=det_2d["fingerprint"],
-            dataset_name=_DATASET,
-            split=split,
-            metadata_columns=[
-                name for name in metadata.column_names if name != "example_id"
-            ],
-        )
+        self._num_examples = len(frames.videos)
+        self._num_videos = len(set(frames.videos))
         self._memo_digest: str | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**self.__dict__, "_metadata": None}
 
     @property
     def split(self) -> str:
@@ -1346,41 +1378,38 @@ class ShiftRecordSource:
         return self._annotations
 
     def __len__(self) -> int:
-        return len(self._metadata)
+        return self._num_examples
+
+    def _metadata_source(self) -> TabularRecordSource:
+        metadata = self._metadata
+        if metadata is None:
+            from xylax.sources.tabular import from_arrow_table
+
+            table = _read_part(self._metadata_part)
+            metadata = self._metadata = from_arrow_table(
+                table,
+                fingerprint=self._part_metadata[_DET_2D]["fingerprint"],
+                dataset_name=_DATASET,
+                split=self._split,
+                metadata_columns=[
+                    name for name in table.column_names if name != "example_id"
+                ],
+            )
+        return metadata
 
     def get_record_metadata(self, index: int) -> Mapping[str, Any]:
-        return self._metadata.get_record_metadata(index)
+        return self._metadata_source().get_record_metadata(index)
 
     def metadata_column_paths(self) -> Mapping[str, tuple[str, ...]]:
-        return self._metadata.metadata_column_paths()
+        return self._metadata_source().metadata_column_paths()
 
     def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[Any]:
-        return self._metadata.iter_metadata_batches(columns)
-
-    def _member(self, file: str, index: int, metadata: Mapping[str, Any]) -> memoryview:
-        offsets, header_sizes, sizes, crcs = self._members[file]
-        name = _member_name(
-            file, self._view, metadata["video"], metadata["frame_index"]
-        )
-        return self._reader.read(
-            file,
-            name,
-            int(offsets[index]),
-            int(header_sizes[index]),
-            int(sizes[index]),
-            int(crcs[index]),
-        )
-
-    def _member_source(self, file: str, metadata: Mapping[str, Any]) -> str:
-        name = _member_name(
-            file, self._view, metadata["video"], metadata["frame_index"]
-        )
-        return f"{self._root / _split_directory(self._split, self._view) / file}:{name}"
+        return self._metadata_source().iter_metadata_batches(columns)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         idx = normalize_record_index(index, len(self))
-        metadata = dict(self._metadata.get_record_metadata(idx))
-        labels = self._labels[_DET_2D][idx]
+        metadata = dict(self._metadata_source().get_record_metadata(idx))
+        labels = self._parts[_DET_2D][idx]
         boxes = labels["boxes"].astype(np.float32)
         # Scalabel boxes are inclusive pixel indices; the contract is half-open.
         boxes[:, 2:] += 1.0
@@ -1389,51 +1418,48 @@ class ShiftRecordSource:
             "class_ids": labels["class_ids"].astype(np.int32),
             "track_ids": labels["track_ids"].astype(np.int64),
         }
-        if "det_3d" in self._annotations:
-            raw = self._labels[_ANNOTATION_FILES["det_3d"]][idx]["boxes_3d"]
-            instances["boxes_3d"] = _boxes_3d(raw.reshape(-1, 9))
-        if "det_insseg_2d" in self._annotations:
-            file = _ANNOTATION_FILES["det_insseg_2d"]
-            width, height = self._part_metadata[file]["image_size"]
-            instances["mask_index_map"] = _mask_index_map(
-                self._labels[file][idx]["rle_counts"], height, width
+        for file in self._label_files:
+            instances[file.key] = file.decode(
+                self._parts[file.name][idx], self._part_metadata[file.name]
             )
-        record: dict[str, Any] = {
-            "image": bytes(self._member(_IMG, idx, metadata)),
-            "instances": instances,
-            "camera": {
-                "intrinsics": _intrinsics(
-                    labels["focal"], labels["center"], labels["skew"]
-                ),
-                "extrinsics": _camera_to_world(labels["location"], labels["rotation"]),
-            },
+        record: dict[str, Any] = {}
+        for archive in self._archives:
+            row = self._parts[archive.name][idx]
+            name = archive.member_name(
+                self._view, metadata["video"], metadata["frame_index"]
+            )
+            payload = self._reader.read(
+                archive.name,
+                name,
+                row["offset"],
+                row["header_size"],
+                row["size"],
+                row["crc32"],
+            )
+            record[archive.key] = archive.decode(
+                payload, source=f"{self._reader.paths[archive.name]}:{name}"
+            )
+        record["instances"] = instances
+        record["camera"] = {
+            "intrinsics": _intrinsics(
+                labels["focal"], labels["center"], labels["skew"]
+            ),
+            "extrinsics": _camera_to_world(labels["location"], labels["rotation"]),
         }
-        for annotation in self._annotations:
-            if annotation in _MEMBER_DECODERS:
-                key, decode = _MEMBER_DECODERS[annotation]
-                file = _ANNOTATION_FILES[annotation]
-                record[key] = decode(
-                    self._member(file, idx, metadata),
-                    source=self._member_source(file, metadata),
-                )
         record["metadata"] = metadata
         return record
 
     def record_keys(self) -> frozenset[str]:
         return frozenset(
-            {"image", "instances", "camera", "metadata"}
-            | {
-                _MEMBER_DECODERS[annotation][0]
-                for annotation in self._annotations
-                if annotation in _MEMBER_DECODERS
-            }
+            {"instances", "camera", "metadata", *(f.key for f in self._archives)}
         )
 
     def release_handles(self) -> None:
         """Close archive descriptors and index handles; reads reopen them lazily."""
         self._reader.close()
-        for part in self._labels.values():
+        for part in self._parts.values():
             part.release_handles()
+        self._metadata = None
 
     def provenance(self) -> SourceProvenance:
         if self._memo_digest is None:
@@ -1468,9 +1494,8 @@ class ShiftRecordSource:
             "num_examples": len(self),
             "num_videos": self._num_videos,
             "excluded_unlabeled_members": {
-                file: metadata["unlabeled_members"]
-                for file, metadata in self._part_metadata.items()
-                if file in _ARCHIVE_EXTENSIONS
+                archive.name: self._part_metadata[archive.name]["unlabeled_members"]
+                for archive in self._archives
             },
             "provenance": "verified",
         }
@@ -1619,18 +1644,14 @@ def load_shift_splits(
     ``download=True`` fetches exactly those files and verifies their SHA-256.
     ``index_dir`` relocates the Arrow index parts (default ``<root>/.xylax/index/v1``).
     """
-    _check_choice(view, ShiftView, name="view")
+    from xylax.sources._types import require_bool, validate_literal
+
+    validate_literal(view, ShiftView, name="SHIFT view")
     selected = _normalize_annotations(annotations)
-    if isinstance(splits, str):
-        raise TypeError("splits must be a sequence of split names, not a string.")
-    for split in splits:
-        _check_choice(split, ShiftSplit, name="split")
-    if len(set(splits)) != len(splits):
-        raise ValueError(f"Duplicate SHIFT splits: {list(splits)}.")
+    splits = _literal_names(splits, ShiftSplit, item="split")
     if root is not None and data_dir is not None:
         raise ValueError("Pass either root or data_dir, not both.")
-    if not isinstance(download, bool):
-        raise TypeError("download must be a bool.")
+    require_bool(download, name="download")
     base = (
         Path(root).expanduser().absolute()
         if root is not None
@@ -1639,7 +1660,7 @@ def load_shift_splits(
     missing = [
         f"{_split_directory(split, view)}/{file}"
         for split in splits
-        for file in _selected_files(selected)
+        for file in (_DET_2D, *(f.name for f in _selected_files(selected)))
         if not (base / _split_directory(split, view) / file).is_file()
     ]
     if missing:
@@ -1672,16 +1693,12 @@ def load_shift_uri(
             f"{dataset_name!r}."
         )
     annotations = (
-        tuple(name.strip() for name in options["annotations"].split(","))
+        parse_uri_list(options["annotations"], key="annotations")
         if "annotations" in options
         else ()
     )
-    if any(not name for name in annotations):
-        raise ValueError(
-            f"shift: option 'annotations' has an empty entry: {options['annotations']!r}."
-        )
-    sources: list[RecordSource] = [
-        *load_shift_splits(
+    return list(
+        load_shift_splits(
             view,
             splits,
             annotations=annotations,
@@ -1689,8 +1706,7 @@ def load_shift_uri(
             download=parse_uri_bool(options.get("download", "false"), key="download"),
             revision=options.get("revision", "main"),
         )
-    ]
-    return sources
+    )
 
 
 __all__ = [

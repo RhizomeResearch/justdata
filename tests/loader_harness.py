@@ -3,13 +3,16 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from xylax.core.executed_config import canonical_config_json
-from xylax.core.protocols import ArraySpec, BatchSchema
+from xylax.core.protocols import ArraySpec, BatchSchema, PipelineMode
 from xylax.core.specs import HostStage, PipelinePlan, PipelineSpec
+
+if TYPE_CHECKING:
+    from xylax.vision.host.semantic_targets import SemanticTargetConfig
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,45 @@ def encode_rgb_png_bytes(array: np.ndarray, *, mode: str | None = None) -> bytes
     buf = io.BytesIO()
     Image.fromarray(array, mode=mode).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def encode_jpeg_bytes(array: np.ndarray, *, quality: int = 75) -> bytes:
+    """Encode an image array as JPEG bytes (imports Pillow lazily)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(array).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def quaternion_to_matrix(quaternion: Any) -> np.ndarray:
+    """Rotation matrix of a unit ``(w, x, y, z)`` quaternion."""
+    w, x, y, z = quaternion
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def semantic_target_config(**overrides: Any) -> SemanticTargetConfig:
+    """A three-class ``SemanticTargetConfig`` that emits no targets unless overridden."""
+    from xylax.vision.host.semantic_targets import SemanticTargetConfig
+
+    return SemanticTargetConfig(
+        **({"class_values": (0, 1, 2), "emit_targets": False} | overrides)
+    )
+
+
+def preprocessed_plan_json(spec: PipelineSpec, mode: PipelineMode = "eval") -> str:
+    """Canonical JSON of ``spec``'s host plan up to the ``host_preprocessed`` cache."""
+    from xylax.core.cache import describe_upstream_host_plan
+
+    return describe_upstream_host_plan(spec.compile(mode), "host_preprocessed")
 
 
 def assert_matches_schema(

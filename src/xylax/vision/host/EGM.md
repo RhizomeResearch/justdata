@@ -56,7 +56,7 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `from_columns` path source, rejecting symlinked files unless `allow_symlinks=True`, forwarding raw per-record `seeds`
   (int or length-2 integer, normalized once by `DenseGeometryTransform`), and a
   `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage` before applying the pure
-  `DenseGeometryTransform`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
+  `DenseGeometryTransform` after `validate_dense_sample`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
   `[geometry.py:DenseGeometryTransform]`, `[geometry.py:ValidatePanopticSample]`,
   `[geometry.py:PanopticGeometryTransform]`, `[geometry.py:PairedSegmentationCropTransform]`,
   `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export `[geometry.py:decode_mask_png]`, plus the
@@ -64,14 +64,17 @@ and benchmark catalog record sources (Zenodo, WILDS).
   re-exported by `[../specs.py]`, not exposed on `vision/host/__init__.py`) and the persisted
   `[geometry.py:_PAD_MODE_CODES]` table.
 - **Dense Target Families (`semantic_targets.py`, `panoptic_targets.py`, `instance_targets.py`, `field_targets.py`)**:
-  Frozen `_SerializableConfig`s implementing `[geometry.py:TargetFamily]`, each writing one batch key named after it:
-  `[semantic_targets.py:SemanticTargetConfig]` (`semantic`), `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`),
-  `[instance_targets.py:InstanceTargetConfig]` (`instances`; overflow alias
-  `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]` (`depth`),
-  `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
+  Frozen `[_targets.py:_TargetFamilyConfig]`s implementing `[geometry.py:TargetFamily]` (schemas typed
+  `[geometry.py:FamilySchema]`), each writing one batch key named after it: `[semantic_targets.py:SemanticTargetConfig]`
+  (`semantic`), `[panoptic_targets.py:PanopticTargetConfig]` (`panoptic`), `[instance_targets.py:InstanceTargetConfig]`
+  (`instances`; overflow alias `[instance_targets.py:InstanceOverflowPolicy]`), `[field_targets.py:DepthTargetConfig]`
+  (`depth`), `[field_targets.py:FlowTargetConfig]` (`flow`), and `[field_targets.py:CameraTargetConfig]` (`camera`).
   - `[semantic_targets.py:expand_target_index_map]`, `[semantic_targets.py:semantic_map_to_targets]`; semantic and
-    panoptic share packed leaves through `[semantic_targets.py:_packed_target_schema]` and pixel validity through
+    panoptic share packed leaves through `[_targets.py:_packed_target_schema]` and pixel validity through
     `[geometry.py:SpatialView.label_valid_mask]` (source-backed, labelled, annotation-valid).
+  - `_targets.py` (no family imports a sibling family) holds the int16 capacity `_MAX_INT16_TARGETS` (`32767`) and
+    `_require_target_capacity`, `_class_values`, `_pad_rows`, and the nested `instances` / `camera` input readers
+    `_nested_inputs` / `_required_field`; config validation uses `xylax.core.specs` `_require_*` validators.
   - `[panoptic_targets.py:OverflowPolicy]`, `[panoptic_targets.py:decode_panoptic_rgb]`,
     `[panoptic_targets.py:validate_panoptic_sample]`, `[panoptic_targets.py:panoptic_map_to_semantic]`,
     `[panoptic_targets.py:panoptic_map_to_targets]`.
@@ -125,8 +128,9 @@ and benchmark catalog record sources (Zenodo, WILDS).
   RandomResizedCrop box to the crop size in a single Pillow `resize(..., box=...)` call.
 - **Recorded-Geometry Safety**:
   - `auto_augment.py` uses a 31-bin scale (`_B = 30.0`), rejects spatial ops on recorded-geometry or panoptic samples
-    (`_assert_non_recorded_sample`), and optionally synchronizes masks with nearest-neighbor resampling
-    (`apply_to_mask=True`) only for non-recorded segmentation.
+    (`_assert_non_recorded_sample`: a `geometry`, `panoptic_mask`, or `segments` key, since every recorded replay emits
+    `geometry`), and optionally synchronizes masks with nearest-neighbor resampling (`apply_to_mask=True`) only for
+    non-recorded segmentation.
   - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `"geometry"` sample payloads, and
     `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` while enforcing `is_training=False`, unflipped, no
     pre-pad, and full eval crop. Every OpenCV float resize goes through `[geometry.py:_cv2_bilinear]`, which restores
@@ -139,12 +143,15 @@ and benchmark catalog record sources (Zenodo, WILDS).
   - `SpatialView` maps continuous original coordinates as `x' = ax x + bx`, `y' = ay y + by` (`ax < 0` under a flip),
     from `[geometry.py:_affine_coefficients]`, which forward maps and the `restore_*` inverses share. Float maps never
     rescale values; their validity is `source_valid_mask` AND the source validity of the nearest pixel or of every
-    positively weighted bilinear tap, with `fill` elsewhere. `vector_map` scales `(dx, dy)` by `(ax, ay)`. `boxes` clip
-    to the bounding rectangle of `source_valid_mask` and report clipped / unclipped mapped area. Under a flip the camera
-    frame is mirrored across `x = 0`: `intrinsics` returns `A K diag(sign(ax), 1, 1)`, `boxes_3d` negates the center x
-    and maps rotation `R` to `M R M_lat` (`M = diag(-1, 1, 1)`, `M_lat = diag(1, 1, -1)`), and `extrinsics`
-    right-multiplies `diag(-1, 1, 1, 1)`. `boxes_3d` and `restore_boxes_3d` return every quaternion with the canonical
-    sign `w >= 0`, flipped or not. `restore_flow` keeps the `restore_dense_scores` evaluation contract; `restore_boxes`,
+    positively weighted bilinear tap, with `fill` elsewhere; `finite=True` also invalidates source pixels with a
+    non-finite channel (checked on the samples for `"nearest"`, which copies values). Nearest fields gather through
+    `[geometry.py:_gather]` (a strided slice when the indices step evenly, else row-major `take`), always into a new
+    C-contiguous array. `vector_map` (`[H, W, 2]` only) scales `(dx, dy)` by `(ax, ay)` in place. `boxes` clip to the
+    bounding rectangle of `source_valid_mask` and report clipped / unclipped mapped area. Under a flip the camera frame
+    is mirrored across `x = 0`: `intrinsics` returns `A K diag(sign(ax), 1, 1)`, `boxes_3d` negates the center x and
+    maps rotation `R` to `M R M_lat` (`M = diag(-1, 1, 1)`, `M_lat = diag(1, 1, -1)`), and `extrinsics` right-multiplies
+    `diag(-1, 1, 1, 1)`. `boxes_3d` and `restore_boxes_3d` return every quaternion with the canonical sign `w >= 0`,
+    flipped or not. `restore_flow` keeps the `restore_dense_scores` evaluation contract; `restore_boxes`,
     `restore_intrinsics`, and `restore_boxes_3d` accept any record.
   - `[geometry.py:DenseGeometryConfig.validate]` requires positive integer `train_crop_size`, `eval_long_side`, and
     `patch_size`, exactly one of `train_resize_range` (two ordered positive ints) and `train_scale_range` (two ordered
@@ -161,9 +168,13 @@ and benchmark catalog record sources (Zenodo, WILDS).
     `record_seeds[int(metadata["example_id"])]`, else `record_seeds[global_record_index]`, else raises `ValueError`; its
     `is_stochastic` is `is_training and record_seeds is None`.
   - `[geometry.py:validate_dense_sample]` raises `ValueError` naming the family and key when a family's
-    `required_input_keys` entry is absent or `None`; `[geometry.py:replay_dense_geometry]` raises rather than overwrite
-    an existing sample key with a family output. Family `prepare` output must re-prepare unchanged (it runs again during
-    replay, including on cached preprocessed samples).
+    `required_input_keys` entry is absent or `None`; `[geometry.py:replay_dense_geometry]` (validation then
+    `[geometry.py:_replay_prepared]`) raises rather than overwrite an existing sample key with a family output.
+    Validation runs once per sample per pass: `DenseGeometryTransform` replays input that `ValidateDenseSample` (or its
+    cached output, or `DecodeAndDenseGeometryTransform`) already prepared, and family replay packs targets through the
+    private `_pack_semantic` / `_pack_panoptic` without re-validating. `ValidateDenseSample.to_dict` describes each
+    family by its `prepare_fields` only (the preprocess cache fingerprint), while `DenseGeometryTransform.to_dict`
+    describes full family configs.
   - `[instance_targets.py:InstanceTargetConfig]` accepts only the `instances` fields `boxes`, `class_ids`, `track_ids`,
     `boxes_3d`, `mask_index_map` (dropping disabled ones in `prepare`), keeps rows in input order, filters by clipped
     width/height `>= min_box_size`, visible fraction `>= min_visible_fraction`, and (with `masks`) at least one replayed
@@ -175,12 +186,13 @@ and benchmark catalog record sources (Zenodo, WILDS).
   - `semantic_targets.py` (sparse `class_values` slot indices `0..len(class_values)-1`) and `panoptic_targets.py`
     (contiguously packed active target indices `0..count-1`) store masks as compact `int16[H, W]` `target_index_map`
     arrays (`-1` for void, cap `32767` targets); `decode_panoptic_rgb` uses exact `R + 256*G + 65536*B` (`int64`).
-    `[semantic_targets.py:expand_target_index_map]` requires a positive `int` `max_targets` and an integer rank-2
-    (`[H, W] -> [T, H, W]`) or rank-3 (`[B, H, W] -> [B, T, H, W]`) map, raising `ValueError` or `TypeError` otherwise.
-    `[panoptic_targets.py:validate_panoptic_sample]` requires a positive `[H, W, 3]` image, a non-negative
-    `uint8`/`uint16`/`int16`/`int32`/`int64` `[H, W]` `panoptic_mask` of the image size, an optional boolean
-    `annotation_valid_mask` of that size, and `segments` holding exactly `segment_ids`, `category_ids`, `is_crowd`,
-    `valid_mask` (or those plus both `area` and `bbox`) as equal-length 1-D arrays.
+    Semantic label checks and slot packing of `uint8`/`uint16` masks use per-value lookup tables; other dtypes use
+    `np.unique` / `searchsorted`. `[semantic_targets.py:expand_target_index_map]` requires a positive `int`
+    `max_targets` and an integer rank-2 (`[H, W] -> [T, H, W]`) or rank-3 (`[B, H, W] -> [B, T, H, W]`) map, raising
+    `ValueError` or `TypeError` otherwise. `[panoptic_targets.py:validate_panoptic_sample]` requires a positive
+    `[H, W, 3]` image, a non-negative `uint8`/`uint16`/`int16`/`int32`/`int64` `[H, W]` `panoptic_mask` of the image
+    size, an optional boolean `annotation_valid_mask` of that size, and `segments` holding exactly `segment_ids`,
+    `category_ids`, `is_crowd`, `valid_mask` (or those plus both `area` and `bbox`) as equal-length 1-D arrays.
 - **Non-Recorded Paired Segmentation**: `[geometry.py:PairedSegmentationCropTransform]` modes: `"none"` resizes to the
   `image_size` square without RNG; `random_resized` and `random_resized_hvflip` crop one shared box; `random_pad` first
   resizes to the square when either padded side is shorter than `image_size`, pads the image with `pad_mode` and the

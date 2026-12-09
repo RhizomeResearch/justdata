@@ -1,7 +1,9 @@
-"""Tests for host dense geometry, eval_canvas, restoration, original mask lookup, and RA/TA guards."""
+"""Tests for host dense geometry, eval_canvas, restoration, original mask lookup, RA/TA
+guards, and geometry and target family config validation."""
 
 from __future__ import annotations
 
+import functools
 import io
 import os
 import pickle
@@ -13,7 +15,10 @@ import pytest
 
 from loader_harness import (
     InMemoryRecordSource,
+    encode_jpeg_bytes,
     encode_rgb_png_bytes as _encode_png,
+    quaternion_to_matrix,
+    semantic_target_config as _semantic,
 )
 from xylax.vision.host.auto_augment import (
     RandAugment,
@@ -44,6 +49,12 @@ from xylax.vision.host.geometry import (
 )
 from xylax.vision.host.panoptic_targets import PanopticTargetConfig
 from xylax.vision.host.semantic_targets import SemanticTargetConfig
+from xylax.vision.specs import (
+    CameraTargetConfig,
+    DepthTargetConfig,
+    FlowTargetConfig,
+    InstanceTargetConfig,
+)
 
 
 def _sample(height=5, width=9, dtype=np.int32):
@@ -58,12 +69,6 @@ def _sample(height=5, width=9, dtype=np.int32):
 
 def _config(**kwargs):
     return DenseGeometryConfig(**kwargs)
-
-
-def _semantic(**kwargs):
-    return SemanticTargetConfig(
-        **({"class_values": (0, 1, 2), "emit_targets": False} | kwargs)
-    )
 
 
 def _replay(sample, record, semantic=None, **kwargs):
@@ -94,12 +99,6 @@ def _geometry(sample, config=None, *, train=False, seed=(5, 13), eval_canvas=Non
         seed=seed if train else None,
         eval_canvas=eval_canvas,
     )
-
-
-def _encode_jpeg(array: np.ndarray) -> bytes:
-    buf = io.BytesIO()
-    Image.fromarray(array).save(buf, format="JPEG")
-    return buf.getvalue()
 
 
 @pytest.mark.parametrize("shape", [(721, 1920), (1920, 721), (1, 4096)])
@@ -177,8 +176,30 @@ def test_geometry_config_image_pad_mode_is_typed_as_pad_mode():
         PanopticTargetConfig(
             class_values=(1, 2), thing_class_values=(2,), max_targets=4
         ),
+        InstanceTargetConfig(
+            class_values=(0, 1),
+            max_instances=8,
+            overflow_policy="keep_largest",
+            min_box_size=2.0,
+            min_visible_fraction=0.5,
+            masks=True,
+            track_ids=True,
+            boxes_3d=True,
+        ),
+        DepthTargetConfig(max_depth=80.0, interpolation="bilinear"),
+        FlowTargetConfig(interpolation="bilinear"),
+        CameraTargetConfig(extrinsics=True),
     ],
-    ids=["geometry", "scale-geometry", "semantic", "panoptic"],
+    ids=[
+        "geometry",
+        "scale-geometry",
+        "semantic",
+        "panoptic",
+        "instances",
+        "depth",
+        "flow",
+        "camera",
+    ],
 )
 def test_geometry_and_target_family_configs_round_trip_through_json(config):
     restored = type(config).from_json(config.to_json())
@@ -419,21 +440,48 @@ def test_all_ignore_and_unlabelled_views_have_no_pixel_supervision():
         assert np.sum(result["source_valid_mask"]) == 45
 
 
+_panoptic = functools.partial(
+    PanopticTargetConfig, class_values=(1, 2), thing_class_values=(2,)
+)
+_instances = functools.partial(InstanceTargetConfig, class_values=(0,))
+
+
 @pytest.mark.parametrize(
-    "build,invalid,match",
+    "build,invalid,error,match",
     [
-        (_semantic, {"class_values": (0, 0)}, "unique"),
-        (_semantic, {"ignore_value": 1}, "distinct"),
-        (_config, {"train_resize_range": (12, 3)}, "ordered"),
-        (_config, {"patch_size": 0}, "positive"),
-        (_config, {"eval_upscale": 1}, "booleans"),
-        (_config, {"eval_canvas": (10, 16)}, "divisible"),
-        (_config, {"image_pad_mode": "WRAP"}, "image_pad_mode"),
-        (_config, {"image_pad_value": (0, float("nan"), 0)}, "finite"),
+        (_config, {"train_resize_range": (12, 3)}, ValueError, "ordered"),
+        (_config, {"patch_size": 0}, ValueError, "positive"),
+        (_config, {"eval_upscale": 1}, ValueError, "booleans"),
+        (_config, {"eval_canvas": (10, 16)}, ValueError, "divisible"),
+        (_config, {"image_pad_mode": "WRAP"}, ValueError, "image_pad_mode"),
+        (_config, {"image_pad_value": (0, float("nan"), 0)}, ValueError, "finite"),
+        (_semantic, {"class_values": (0, 0)}, ValueError, "unique"),
+        (_semantic, {"ignore_value": 1}, ValueError, "distinct"),
+        (_panoptic, {"thing_class_values": (3,)}, ValueError, "unique subset"),
+        (_panoptic, {"max_targets": 0}, ValueError, "max_targets must be >= 1"),
+        (_panoptic, {"overflow_policy": "drop"}, ValueError, "overflow_policy"),
+        (_instances, {"max_instances": 32768}, ValueError, "<= 32767"),
+        (
+            _instances,
+            {"overflow_policy": "merge_by_category"},
+            ValueError,
+            "overflow_policy",
+        ),
+        (_instances, {"min_box_size": 0.0}, ValueError, "min_box_size must be >"),
+        (_instances, {"min_visible_fraction": 1.5}, ValueError, "<= 1"),
+        (_instances, {"masks": 1}, TypeError, "masks must be a bool"),
+        (
+            DepthTargetConfig,
+            {"min_depth": 2.0, "max_depth": 2.0},
+            ValueError,
+            "max_depth must be >",
+        ),
+        (FlowTargetConfig, {"interpolation": "bicubic"}, ValueError, "interpolation"),
+        (CameraTargetConfig, {"extrinsics": "yes"}, TypeError, "must be a bool"),
     ],
 )
-def test_invalid_config_rejected(build, invalid, match):
-    with pytest.raises(ValueError, match=match):
+def test_invalid_config_rejected(build, invalid, error, match):
+    with pytest.raises(error, match=match):
         build(**invalid)
 
 
@@ -691,7 +739,7 @@ def _write_mask_pair(tmp_path, encoding):
     mask_bytes = {
         "uint16": _encode_png(np.full((5, 9), 2, dtype=np.uint16)),
         "rgb": _encode_png(np.ones((5, 9, 3), dtype=np.uint8)),
-        "jpeg": _encode_jpeg(np.zeros((5, 9), dtype=np.uint8)),
+        "jpeg": encode_jpeg_bytes(np.zeros((5, 9), dtype=np.uint8)),
     }[encoding]
     mask_path = tmp_path / "mask.png"
     mask_path.write_bytes(mask_bytes)
@@ -1030,17 +1078,6 @@ def test_boxes_and_intrinsics_follow_a_hand_computed_flipped_crop():
     )
 
 
-def _rotation(quaternion):
-    w, x, y, z = quaternion
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
-            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
-            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
 def _camera_annotations(rng):
     intrinsics = np.array([[9.0, 0.5, 6.0], [0.0, 8.0, 3.5], [0.0, 0.0, 1.0]])
     quaternions = rng.normal(size=(5, 4))
@@ -1055,7 +1092,7 @@ def test_camera_annotations_mirror_consistently_with_the_pixel_map():
     rng = np.random.default_rng(11)
     intrinsics, boxes_3d = _camera_annotations(rng)
     points = rng.uniform([-3, -3, 2], [3, 3, 9], size=(20, 3))
-    rotation = _rotation(boxes_3d[0, 6:])
+    rotation = quaternion_to_matrix(boxes_3d[0, 6:])
     extrinsics = np.vstack(
         [np.hstack([rotation, rng.normal(size=(3, 1))]), [0, 0, 0, 1]]
     )
@@ -1083,8 +1120,8 @@ def test_camera_annotations_mirror_consistently_with_the_pixel_map():
         lateral = np.diag([1.0, 1.0, -1.0]) if flip else np.eye(3)
         for before, after in zip(boxes_3d, moved, strict=True):
             np.testing.assert_allclose(
-                _rotation(after[6:]),
-                mirror @ _rotation(before[6:]) @ lateral,
+                quaternion_to_matrix(after[6:]),
+                mirror @ quaternion_to_matrix(before[6:]) @ lateral,
                 atol=1e-5,
             )
 
@@ -1208,11 +1245,3 @@ def test_host_transforms_picklable_and_non_recorded_mask_synced_ra_ta():
     }
     with pytest.raises(ValueError, match="recorded-geometry or panoptic"):
         ra(pan_sample, np.random.default_rng(6))
-    # Compact family targets mark a recorded sample under any family key.
-    for family in ("semantic", "panoptic"):
-        packed = {
-            "image": np.zeros((16, 16, 3), np.uint8),
-            family: {"target_index_map": np.full((16, 16), -1, np.int16)},
-        }
-        with pytest.raises(ValueError, match="recorded-geometry or panoptic"):
-            ta(packed, np.random.default_rng(7))

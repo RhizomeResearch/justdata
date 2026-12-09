@@ -14,7 +14,7 @@ from xylax.core.protocols import RecordSource
 from xylax.core.registry import DATASET_REGISTRY, DatasetInfo
 from xylax.core.sources import register_source_loader
 from xylax.sources.uris import register_builtin_uri_loaders
-from xylax.vision.host.sources.shift import ShiftView, load_shift_uri
+from xylax.vision.host.sources._shift_views import ShiftView
 
 _VISION_DATASETS: tuple[DatasetInfo, ...] = (
     DatasetInfo("cifar10", "vision", "classification", "cifar"),
@@ -64,5 +64,13 @@ def _load_wilds_vision_record_sources(
     return list(load_wilds_vision_splits(dataset_name, splits, data_dir=data_dir))
 
 
-# The catalog above already imports the adapter, whose optional backends stay lazy.
-register_source_loader("shift:")(load_shift_uri)
+@register_source_loader("shift:")
+def _load_shift_record_sources(
+    dataset_name: str,
+    splits: Sequence[str],
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> list[RecordSource]:
+    from xylax.vision.host.sources.shift import load_shift_uri
+
+    return load_shift_uri(dataset_name, splits, data_dir=data_dir)

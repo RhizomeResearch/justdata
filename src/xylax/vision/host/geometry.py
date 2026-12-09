@@ -91,17 +91,6 @@ def _validate_annotation_valid_mask(
     return np.ascontiguousarray(valid, dtype=np.bool_)
 
 
-def _finite_number(name: str, value: Any) -> float:
-    """Return a finite ``int``/``float`` config value as ``float``, rejecting booleans."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
-        raise ValueError(f"{name} must be a finite number; got {value!r}")
-    return float(value)
-
-
 def _finite_float32(name: str, arr: np.ndarray) -> np.ndarray:
     """Return a numeric (non-boolean) all-finite array as contiguous ``float32``."""
     if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.number):
@@ -532,27 +521,31 @@ def center_dense_crop(
     return checked | {"crop_box": np.concatenate([corner, size]).astype(np.int32)}
 
 
+# Host leaves of one target family, and the device-only leaves added under it.
+FamilySchema = tuple[
+    dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]
+]
+
+
 class TargetFamily(Protocol):
     """One optional label family replayed by the dense engine.
 
-    A family owns its ``input_keys`` (original-frame sample keys) and writes exactly
-    one output key, ``name``. ``prepare`` decodes and validates its inputs against
-    the image size and returns them keyed by input key (omitting absent optional
-    inputs); ``replay`` maps them through a ``SpatialView`` and packs targets;
-    ``schema`` returns the host leaves and the device-only additions under
-    ``name``; ``index_map`` names the ``(leaf, capacity)`` the device stage expands
-    into boolean ``masks``, or ``None``.
-
-    ``prepare`` must return its own output unchanged when given it again: it runs
-    once in preprocessing and again during replay, including on cached
-    preprocessed samples, so a transforming ``prepare`` would apply twice.
+    A family owns its ``input_keys`` (original-frame sample keys, of which
+    ``required_input_keys`` must be present) and writes exactly one output key,
+    ``name``. ``prepare`` decodes and validates its inputs against the image size
+    and returns them keyed by input key (omitting absent optional inputs); it reads
+    only the config fields named by ``prepare_fields``, the ones the preprocess
+    cache fingerprint hashes. ``replay`` maps prepared inputs through a
+    ``SpatialView`` and packs targets; ``schema`` returns the host leaves and the
+    device-only additions under ``name``; ``index_map`` names the
+    ``(leaf, capacity)`` the device stage expands into boolean ``masks``, or
+    ``None``.
     """
 
     name: ClassVar[str]
     input_keys: ClassVar[tuple[str, ...]]
-
-    @property
-    def required_input_keys(self) -> tuple[str, ...]: ...
+    required_input_keys: ClassVar[tuple[str, ...]]
+    prepare_fields: ClassVar[tuple[str, ...]]
 
     @property
     def index_map(self) -> tuple[str, int] | None: ...
@@ -565,11 +558,7 @@ class TargetFamily(Protocol):
         self, inputs: Mapping[str, Any], view: SpatialView
     ) -> dict[str, Any]: ...
 
-    def schema(
-        self, height: int, width: int
-    ) -> tuple[
-        dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]
-    ]: ...
+    def schema(self, height: int, width: int) -> FamilySchema: ...
 
     def to_dict(self) -> dict[str, Any]: ...
 
@@ -589,14 +578,16 @@ def _family_inputs(sample: Mapping[str, Any], family: TargetFamily) -> dict[str,
     }
 
 
-def _describe_with_targets(op: Any) -> dict[str, Any]:
-    """Describe a host op whose ``targets`` tuple is keyed by family name.
+def _describe_with_targets(
+    op: Any, targets: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Describe a host op whose ``targets`` tuple is described by family name.
 
     Family configs serialize as plain field mappings, so keying them by name keeps
     cache fingerprints and executed configs unambiguous across families.
     """
     described = {item.name: getattr(op, item.name) for item in fields(op)}
-    described["targets"] = {family.name: family.to_dict() for family in op.targets}
+    described["targets"] = dict(targets)
     return described
 
 
@@ -684,6 +675,41 @@ def _nearest_indices(
     return indices[0], indices[1]
 
 
+def _as_slice(indices: np.ndarray) -> slice | None:
+    """The basic slice selecting ``indices`` when they ascend in one positive step."""
+    first = int(indices[0])
+    step = int(indices[1]) - first if indices.size > 1 else 1
+    if step <= 0 or not np.array_equal(
+        indices, np.arange(first, first + step * indices.size, step)
+    ):
+        return None
+    return slice(first, first + step * (indices.size - 1) + 1, step)
+
+
+def _gather(array: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """``array[rows][:, cols]`` as a new C-contiguous array.
+
+    Chained fancy indexing yields a column-major result that every consumer then
+    transposes; ``take`` gathers row-major, and a strided slice (such as the
+    ``1::2`` grid of a half-scale view) is cheaper still.
+    """
+    row_slice, col_slice = _as_slice(rows), _as_slice(cols)
+    if row_slice is not None and col_slice is not None:
+        return array[row_slice, col_slice].copy()
+    return array.take(rows, axis=0).take(cols, axis=1)
+
+
+def _finite_pixels(values: np.ndarray) -> np.ndarray:
+    """HW pixels of an HW or HWC field whose every channel is finite."""
+    if values.ndim == 2:
+        return np.isfinite(values)
+    # Per-channel passes: reducing over a short trailing axis is ~40x slower.
+    finite = np.isfinite(values[..., 0])
+    for channel in range(1, values.shape[-1]):
+        finite &= np.isfinite(values[..., channel])
+    return finite
+
+
 def _nearest(
     array: np.ndarray,
     size: np.ndarray,
@@ -692,7 +718,7 @@ def _nearest(
 ) -> np.ndarray:
     """Sample rows and columns ``[start, stop)`` of ``array`` resized to ``size``."""
     rows, cols = _nearest_indices(array.shape, size, start, stop)
-    return np.ascontiguousarray(array[rows][:, cols])
+    return _gather(array, rows, cols)
 
 
 def _constant_pad(
@@ -941,7 +967,6 @@ class SpatialView:
     _stop: np.ndarray = field(init=False, repr=False)
     _pre_padding: np.ndarray = field(init=False, repr=False)
     _offset: np.ndarray = field(init=False, repr=False)
-    _flip: bool = field(init=False, repr=False)
     _indices_by_hw: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = field(
         init=False, repr=False
     )
@@ -975,7 +1000,6 @@ class SpatialView:
             np.where(np.repeat(window, 2), 0, record["pre_padding"]).astype(np.int32),
         )
         set_attr(self, "_offset", np.where(window, 0, origin).astype(np.int32))
-        set_attr(self, "_flip", bool(record["horizontal_flip"]))
         set_attr(self, "_indices_by_hw", {})
         # Nearest resampling of an all-True map is all-True with one row and column
         # per sampled index, so the full-resolution map is never built.
@@ -1005,6 +1029,10 @@ class SpatialView:
     @property
     def _affine(self) -> _Affine:
         return self.ax, self.bx, self.ay, self.by
+
+    @property
+    def _flip(self) -> bool:
+        return self.ax < 0.0
 
     def _crop_flip(self, arr: np.ndarray) -> np.ndarray:
         top, left = int(self._offset[0]), int(self._offset[1])
@@ -1048,7 +1076,7 @@ class SpatialView:
     def categorical(self, arr: np.ndarray, fill: int | bool) -> np.ndarray:
         """Nearest-resample an integer or boolean HW map, padding with ``fill``."""
         rows, cols = self._nearest_indices((int(arr.shape[0]), int(arr.shape[1])))
-        return self._pad_crop_flip(np.ascontiguousarray(arr[rows][:, cols]), fill)
+        return self._pad_crop_flip(_gather(arr, rows, cols), fill)
 
     def label_valid_mask(self, labelled: np.ndarray) -> np.ndarray:
         """Model-input pixels that are ``labelled``, source-backed, and annotation-valid."""
@@ -1063,21 +1091,35 @@ class SpatialView:
         fill: float,
         interpolation: MapInterpolation,
         valid: np.ndarray | None = None,
+        *,
+        finite: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Resample an HW or HWC float field to ``float32`` without rescaling values.
 
         Returns the field and its boolean HW validity: inside ``source_valid_mask``
         and, given source ``valid``, backed only by valid source pixels (the
         sampled pixel for ``"nearest"``, every positively weighted tap for
-        ``"bilinear"``). Values outside the returned validity are ``fill``.
+        ``"bilinear"``). With ``finite``, source pixels with a non-finite channel
+        are invalid too. Values outside the returned validity are ``fill``.
         """
         values = np.ascontiguousarray(arr, dtype=np.float32)
         hw = (int(values.shape[0]), int(values.shape[1]))
         if interpolation == "nearest":
             rows, cols = self._nearest_indices(hw)
-            sampled = values[rows][:, cols]
-            sampled_valid = None if valid is None else valid[rows][:, cols]
+            sampled = _gather(values, rows, cols)
+            sampled_valid = None if valid is None else _gather(valid, rows, cols)
+            if finite:
+                # Nearest sampling copies values, so checking the samples is exact.
+                sampled_finite = _finite_pixels(sampled)
+                sampled_valid = (
+                    sampled_finite
+                    if sampled_valid is None
+                    else sampled_valid & sampled_finite
+                )
         elif interpolation == "bilinear":
+            if finite:
+                source_finite = _finite_pixels(values)
+                valid = source_finite if valid is None else valid & source_finite
             if valid is not None:
                 # Invalid sources may be non-finite; they never reach a valid output.
                 values = np.where(
@@ -1105,14 +1147,24 @@ class SpatialView:
         arr: Any,
         interpolation: MapInterpolation,
         valid: np.ndarray | None = None,
+        *,
+        finite: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Resample an HW2 ``(dx, dy)`` pixel-displacement field into model-input pixels.
 
         Resamples like ``float_map`` (``0`` where invalid), then scales the channels
         by ``(ax, ay)``, so a flip also negates ``dx``.
         """
-        values, out_valid = self.float_map(arr, 0.0, interpolation, valid)
-        return values * np.array([self.ax, self.ay], dtype=np.float32), out_valid
+        shape = np.shape(arr)
+        if len(shape) != 3 or shape[-1] != 2:
+            raise ValueError(f"vector map must have shape [H, W, 2]; got {shape}")
+        values, out_valid = self.float_map(
+            arr, 0.0, interpolation, valid, finite=finite
+        )
+        # Per channel in place: broadcasting a length-2 factor is ~5x slower.
+        values[..., 0] *= np.float32(self.ax)
+        values[..., 1] *= np.float32(self.ay)
+        return values, out_valid
 
     def boxes(self, xyxy: Any) -> tuple[np.ndarray, np.ndarray]:
         """Map continuous xyxy boxes ``[N, 4]`` and clip them to the visible content.
@@ -1173,17 +1225,27 @@ def replay_dense_geometry(
     other sample key passes through unchanged.
     """
     families = _check_targets(targets)
-    checked_record = _check_record(record)
-    validated = validate_dense_sample(sample, families)
+    return _replay_prepared(
+        validate_dense_sample(sample, families), record, families, categorical_fields
+    )
+
+
+def _replay_prepared(
+    validated: Mapping[str, Any],
+    record: Mapping[str, Any],
+    families: tuple[TargetFamily, ...],
+    categorical_fields: Mapping[str, int | bool] | None,
+) -> dict[str, Any]:
+    """``replay_dense_geometry`` of a sample ``validate_dense_sample`` already prepared."""
+    view = SpatialView(record, validated.get("annotation_valid_mask"))
     reserved = _REPLAYED_FIELDS | {
         key for family in families for key in (family.name, *family.input_keys)
     }
     extra_fields = _categorical_fields(validated, categorical_fields, reserved)
     image_arr = np.asarray(validated["image"])
-    if not np.array_equal(image_arr.shape[:2], checked_record["original_size"]):
+    if not np.array_equal(image_arr.shape[:2], view.record["original_size"]):
         raise ValueError("replay requires original sample dimensions")
 
-    view = SpatialView(checked_record, validated.get("annotation_valid_mask"))
     consumed = {key for family in families for key in family.input_keys}
     result = {key: value for key, value in validated.items() if key not in consumed}
     result |= {
@@ -1405,7 +1467,19 @@ class ValidateDenseSample:
         return False
 
     def to_dict(self) -> dict[str, Any]:
-        return _describe_with_targets(self)
+        # Only what ``prepare`` reads, so replay and packing settings never
+        # invalidate a preprocess cache.
+        return _describe_with_targets(
+            self,
+            {
+                family.name: {
+                    key: value
+                    for key, value in family.to_dict().items()
+                    if key in family.prepare_fields
+                }
+                for family in self.targets
+            },
+        )
 
     def __call__(
         self,
@@ -1435,8 +1509,9 @@ class DenseGeometryTransform:
     Training samples a record from the passed rng, or from ``record_seeds`` looked
     up by ``metadata["example_id"]`` (else ``global_record_index``); evaluation
     samples the deterministic view on ``resolved_eval_canvas``. The record is
-    replayed through ``replay_dense_geometry`` with ``targets`` and
-    ``categorical_fields``.
+    replayed like ``replay_dense_geometry`` with ``targets`` and
+    ``categorical_fields``, on a sample ``ValidateDenseSample`` (or its cached
+    output) already prepared for the same ``targets``.
     """
 
     config: DenseGeometryConfig
@@ -1487,7 +1562,9 @@ class DenseGeometryTransform:
         return self.resolved_eval_canvas
 
     def to_dict(self) -> dict[str, Any]:
-        return _describe_with_targets(self)
+        return _describe_with_targets(
+            self, {family.name: family.to_dict() for family in self.targets}
+        )
 
     def __call__(
         self,
@@ -1525,14 +1602,13 @@ class DenseGeometryTransform:
                 eval_canvas=self.resolved_eval_canvas,
             )
         cat_fields = dict(self.categorical_fields) if self.categorical_fields else None
-        return replay_dense_geometry(
-            sample, record, targets=self.targets, categorical_fields=cat_fields
-        )
+        return _replay_prepared(sample, record, self.targets, cat_fields)
 
 
 @dataclass(frozen=True)
 class DecodeAndDenseGeometryTransform:
-    """Picklable ``HostTransform`` decoding a raw dense record, then replaying geometry.
+    """Picklable ``HostTransform`` decoding and validating a raw dense record, then
+    replaying geometry.
 
     ``transform(source[i], None)`` on a ``dense_views_from_files`` source yields the
     decoded, geometry-replayed view of file ``i``.
@@ -1562,7 +1638,10 @@ class DecodeAndDenseGeometryTransform:
         sample: dict[str, Any],
         rng: np.random.Generator | None = None,
     ) -> dict[str, Any]:
-        return self.geometry_op(self.decode_op(sample), rng)
+        validated = validate_dense_sample(
+            self.decode_op(sample), self.geometry_op.targets
+        )
+        return self.geometry_op(validated, rng)
 
 
 def dense_views_from_files(
@@ -1590,7 +1669,7 @@ def dense_views_from_files(
     from xylax.sources.tabular import from_columns
     from xylax.vision.host.decode import DecodeVisionImage
 
-    families = _check_targets(targets)
+    families = tuple(targets)
     if isinstance(image_paths, (str, bytes)) or not isinstance(image_paths, Sequence):
         raise TypeError("image_paths must be a sequence of filesystem paths.")
     columns: dict[str, list[str]] = {"path": [os.fspath(p) for p in image_paths]}

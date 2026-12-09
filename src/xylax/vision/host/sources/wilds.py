@@ -25,6 +25,7 @@ from xylax.core.protocols import SourceProvenance
 from xylax.core.sources import (
     normalize_record_index,
     parse_uri_bool,
+    parse_uri_list,
     source_cache_dir,
     strip_uri_prefix,
 )
@@ -83,19 +84,7 @@ def _parse_wilds_source_metadata(
             "WILDS source_metadata is supported only for the 'fmow' dataset."
         )
 
-    requested = tuple(field.strip() for field in value.split(","))
-    if not requested or any(not field for field in requested):
-        raise ValueError(
-            "WILDS FMoW source_metadata must be a comma-separated list of "
-            "non-empty field names."
-        )
-
-    duplicates = sorted(field for field in set(requested) if requested.count(field) > 1)
-    if duplicates:
-        raise ValueError(
-            f"Duplicate WILDS FMoW source metadata field(s): {', '.join(duplicates)}."
-        )
-
+    requested = parse_uri_list(value, key="source_metadata")
     target_fields = sorted(set(requested) & _FMOW_TARGET_EQUIVALENT_FIELDS)
     if target_fields:
         raise ValueError(

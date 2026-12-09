@@ -435,13 +435,18 @@ def build_dinov2_device_stage(
     return DeviceStage(tuple(ops))
 
 
-def _build_dense_device_stage_common(
+def build_dense_device_stage(
     spec: Any,
     *,
-    mode: PipelineMode,
-) -> list[DeviceOp]:
-    """Image ops of dense specs: scale, training-only color ops, normalize, permute.
+    mode: PipelineMode = "train",
+) -> DeviceStage:
+    """Compile a pure-JAX ``DeviceStage`` for a duck-typed dense vision spec.
 
+    Runs the image ops (scale, training-only color ops, normalize, permute), then,
+    for every entry of ``spec.target_families`` whose ``index_map`` is
+    ``(leaf, capacity)``, appends ``ExpandTargetIndexMapOp`` reading
+    ``batch[family.name][leaf]`` and writing ``batch[family.name]["masks"]``.
+    Expansion runs last so 4D boolean masks never inflate intermediate HBM.
     Padding follows ``spec.geometry`` when the spec records geometry, else
     ``CONSTANT`` zeros; specs without ``photometric`` / ``color_jitter`` fields
     run no color ops.
@@ -483,23 +488,6 @@ def _build_dense_device_stage_common(
         permute_image=bool(get_config_field(spec, "permute_image", True)),
         keys=("image",),
     )
-    return ops
-
-
-def build_dense_device_stage(
-    spec: Any,
-    *,
-    mode: PipelineMode = "train",
-) -> DeviceStage:
-    """Compile a pure-JAX ``DeviceStage`` for a duck-typed dense vision spec.
-
-    Runs the shared dense image ops, then, for every entry of
-    ``spec.target_families`` whose ``index_map`` is ``(leaf, capacity)``, appends
-    ``ExpandTargetIndexMapOp`` reading ``batch[family.name][leaf]`` and writing
-    ``batch[family.name]["masks"]``. Expansion runs last so 4D boolean masks never
-    inflate intermediate HBM.
-    """
-    ops = _build_dense_device_stage_common(spec, mode=mode)
     for family in get_config_field(spec, "target_families", ()):
         if family.index_map is None:
             continue
@@ -509,7 +497,6 @@ def build_dense_device_stage(
                 max_targets=capacity,
                 targets_key=family.name,
                 index_map_key=leaf,
-                masks_key="masks",
             )
         )
     return DeviceStage(tuple(ops))

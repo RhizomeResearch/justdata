@@ -290,9 +290,12 @@ def test_wilds_fmow_source_metadata_rejects_disallowed_fields(
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ("", "non-empty field names"),
-        ("location_id,", "non-empty field names"),
-        ("location_id,location_id", "Duplicate"),
+        ("", "'source_metadata' must be a comma-separated list of non-empty names"),
+        ("location_id,", "'source_metadata' must be a comma-separated list"),
+        (
+            "location_id,location_id",
+            "Duplicate entries in URI option 'source_metadata'",
+        ),
     ],
 )
 def test_wilds_fmow_source_metadata_rejects_invalid_lists(

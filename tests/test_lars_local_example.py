@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from loader_harness import encode_jpeg_bytes
 from xylax import open_inventory
 from xylax.core.metadata import MetadataSidecar
 
@@ -26,12 +27,6 @@ build_inventory = runpy.run_path(str(INVENTORY_EXAMPLE))["build_inventory"]
 def _plot_module():
     """Load the plotting example lazily; it imports matplotlib."""
     return runpy.run_path(str(EXAMPLES / "lars_segmentation_presets_plot.py"))
-
-
-def _encode_jpeg(rgb: np.ndarray) -> bytes:
-    buf = io.BytesIO()
-    Image.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=95)
-    return buf.getvalue()
 
 
 def _encode_png(array: np.ndarray) -> bytes:
@@ -115,7 +110,9 @@ def _archives(
                     else mask
                 )
                 image_name = f"{stem}.jpg"
-                images.writestr(f"{split}/images/{image_name}", _encode_jpeg(image))
+                images.writestr(
+                    f"{split}/images/{image_name}", encode_jpeg_bytes(image, quality=95)
+                )
                 for folder, content in (
                     ("semantic_masks", _encode_png(encoded_mask)),
                     ("panoptic_masks", _encode_png(panoptic_rgb)),

@@ -33,10 +33,15 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   laid out like the Hub repo). `det_2d.json` + `img.zip` are always required; `ShiftAnnotation` values add `mask`
   (`semseg`), `depth` (meters), `flow` (pixels), `instances.boxes_3d` (`det_3d`), and `instances.mask_index_map`
   (`det_insseg_2d`) to the per-sample dense contract. Each source file is indexed once into an Arrow IPC part
-  (`<root>/.xylax/index/v1/` or `index_dir=`) row-aligned to `det_2d.json`; metadata (frame attributes, `video_index`,
-  `frame_index`) is columnar, so metadata filters read no payloads. Exports the class constants
-  `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView`, `ShiftSplit`,
-  `ShiftAnnotation` aliases.
+  (`<root>/.xylax/index/v1/` or `index_dir=`) row-aligned to `det_2d.json`, plus a `metadata.arrow` part derived from
+  it; metadata (frame attributes, `video_index`, `frame_index`) is columnar, so metadata filters read no payloads.
+  Per-file knowledge (file name, part builder, record or `instances` key, decoder) lives in one table of `_ArchiveFile`
+  / `_LabelFile` descriptors (`[shift.py:_ANNOTATION_FILES]`, `[shift.py:_IMAGES]`). Every part is memory-mapped per
+  process (`from_arrow` for label and member parts, a lazily rebuilt `from_arrow_table` over the mapped metadata part),
+  so a pickled source carries only paths and part metadata, whatever the split size. Exports the class constants
+  `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView` (declared in
+  `_shift_views.py` so the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`,
+  `ShiftAnnotation` aliases. URI `annotations=` lists go through `xylax.core.sources.parse_uri_list`.
 
 ## Invariants
 
@@ -73,10 +78,11 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   naming the path) and requires stored, unencrypted members named `<video>/<frame:08d>_<group>_<view>.<ext>` with a
   member for every labeled frame (frame 500 members are counted, never indexed); dependent JSON parts must match
   `det_2d.json` frames and label ids row by row. `[shift.py:_MemberReader]` holds one descriptor per archive per
-  process, drops them on pickle and in forked children, and checks each member's local header, name, and CRC-32. Parts
-  rebuild when the source size/mtime (or the `det_2d.json` fingerprint) changes. `provenance()` is `"verified"` with a
-  digest over the selection, per-part content fingerprints, and `_DECODE_VERSION`, independent of the root path and of
-  whether this run downloaded.
+  process, drops them on pickle, and checks each member's local header, name, and CRC-32; a forked child detects the PID
+  change on first use (no fork hook), closes its inherited copies, and takes a fresh lock. Parts (including
+  `metadata.arrow`) rebuild when the source size/mtime (or the `det_2d.json` fingerprint) changes. `provenance()` is
+  `"verified"` with a digest over the selection, per-part content fingerprints, and `_DECODE_VERSION`, independent of
+  the root path and of whether this run downloaded.
 
 ## Side Effects
 

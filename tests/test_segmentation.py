@@ -841,9 +841,9 @@ def test_v2_dense_spec_coerces_geometry_and_family_mappings():
     )
     coerced = VisionDenseSpec(
         geometry=explicit.geometry.to_dict(),  # type: ignore[arg-type]
-        semantic={"class_values": [1, 3, 11], "mask_dtype": "uint8"},  # type: ignore[arg-type]
+        semantic={"class_values": (1, 3, 11), "mask_dtype": "uint8"},  # type: ignore[arg-type]
         panoptic={  # type: ignore[arg-type]
-            "class_values": [1, 3, 11],
+            "class_values": (1, 3, 11),
             "thing_class_values": [11],
             "max_segments": 4,
         },
@@ -862,32 +862,77 @@ def test_v2_dense_spec_coerces_geometry_and_family_mappings():
 def test_v2_dense_host_ops_describe_target_families_by_name():
     import pickle
 
-    from xylax.core.cache import describe_upstream_host_plan
+    from loader_harness import preprocessed_plan_json
     from xylax.vision.host.geometry import DenseGeometryTransform, ValidateDenseSample
     from xylax.vision.specs import VisionDenseSpec
 
     spec = _multitask_spec()
     assert spec.semantic is not None and spec.panoptic is not None
-    families = {
+    geometry_op = DenseGeometryTransform(spec.geometry, targets=spec.target_families)
+    assert geometry_op.to_dict()["targets"] == {
         "semantic": spec.semantic.to_dict(),
         "panoptic": spec.panoptic.to_dict(),
     }
-    for op in (
-        ValidateDenseSample(targets=spec.target_families),
-        DenseGeometryTransform(spec.geometry, targets=spec.target_families),
-    ):
-        assert op.to_dict()["targets"] == families
+    # Validation describes only the settings its decoding and checks read.
+    validate_op = ValidateDenseSample(targets=spec.target_families)
+    assert validate_op.to_dict()["targets"] == {
+        "semantic": {
+            "class_values": (1, 3, 11),
+            "ignore_value": _SEMANTIC_IGNORE,
+            "mask_dtype": "auto",
+        },
+        "panoptic": {"class_values": (1, 3, 11), "void_value": 0, "max_segments": 4},
+    }
+    for op in (validate_op, geometry_op):
         assert pickle.loads(pickle.dumps(op)).to_dict() == op.to_dict()
-
-    def plan_json(dense_spec):
-        return describe_upstream_host_plan(
-            dense_spec.compile("eval"), "host_preprocessed"
-        )
-
     rebuilt = VisionDenseSpec.from_json(spec.to_json())
-    assert plan_json(rebuilt) == plan_json(spec)
+    assert preprocessed_plan_json(rebuilt) == preprocessed_plan_json(spec)
     relabelled = spec.replace(semantic=spec.semantic.replace(ignore_value=254))
-    assert plan_json(relabelled) != plan_json(spec)
+    assert preprocessed_plan_json(relabelled) != preprocessed_plan_json(spec)
+
+
+def test_preprocess_cache_fingerprint_ignores_replay_only_family_settings():
+    from loader_harness import preprocessed_plan_json
+    from xylax.vision.specs import (
+        CameraTargetConfig,
+        DepthTargetConfig,
+        FlowTargetConfig,
+        InstanceTargetConfig,
+    )
+
+    spec = _multitask_spec(
+        instances=InstanceTargetConfig(class_values=(11,)),
+        depth=DepthTargetConfig(),
+        flow=FlowTargetConfig(),
+        camera=CameraTargetConfig(),
+    )
+    assert spec.semantic is not None and spec.panoptic is not None
+    assert spec.instances is not None and spec.depth is not None
+    replay_only = spec.replace(
+        semantic=spec.semantic.replace(emit_targets=False),
+        panoptic=spec.panoptic.replace(
+            max_targets=2, overflow_policy="exclude_supervision"
+        ),
+        instances=spec.instances.replace(min_box_size=4.0, min_visible_fraction=0.5),
+        depth=spec.depth.replace(max_depth=80.0, interpolation="bilinear"),
+        flow=FlowTargetConfig(interpolation="bilinear"),
+    )
+    # Training preprocesses up to validation; evaluation also replays geometry.
+    assert preprocessed_plan_json(replay_only, "train") == preprocessed_plan_json(
+        spec, "train"
+    )
+    assert preprocessed_plan_json(replay_only, "eval") != preprocessed_plan_json(
+        spec, "eval"
+    )
+    for decoded in (
+        spec.replace(semantic=spec.semantic.replace(mask_dtype="uint8")),
+        spec.replace(panoptic=spec.panoptic.replace(max_segments=8)),
+        spec.replace(instances=spec.instances.replace(track_ids=True)),
+        spec.replace(camera=CameraTargetConfig(extrinsics=True)),
+    ):
+        assert preprocessed_plan_json(decoded, "train") != preprocessed_plan_json(
+            spec, "train"
+        )
 
 
 def test_v2_expand_target_index_map_host_device_signature_and_parity():
@@ -926,3 +971,20 @@ def test_v2_expand_target_index_map_host_device_signature_and_parity():
     np.testing.assert_array_equal(host_3d, dev_3d)
     assert not dev_3d[0, 2].any()
     assert not dev_3d[1].any()
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        {"target_index_map": np.zeros((1, 2, 2), np.int16)},
+        {"semantic": {}, "target_index_map": np.zeros((1, 2, 2), np.int16)},
+        {"semantic": np.zeros((1, 2, 2), np.int16)},
+    ],
+    ids=["family_key_absent", "index_map_only_top_level", "family_not_a_mapping"],
+)
+def test_expand_target_index_map_op_requires_the_family_index_map(batch):
+    from xylax.vision.device import ExpandTargetIndexMapOp
+
+    op = ExpandTargetIndexMapOp(max_targets=3, targets_key="semantic")
+    with pytest.raises(KeyError, match=r"batch\['semantic'\]\['target_index_map'\]"):
+        op(batch)

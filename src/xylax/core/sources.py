@@ -202,6 +202,26 @@ def parse_uri_bool(value: str, *, key: str) -> bool:
     raise ValueError(f"{key} must be a boolean value; got {value!r}.")
 
 
+def parse_uri_list(value: str, *, key: str) -> tuple[str, ...]:
+    """Parse a comma-separated URI option into stripped names, in the given order.
+
+    Empty or repeated names raise ``ValueError`` naming the key; callers check the
+    names themselves against their own vocabulary.
+    """
+    names = tuple(name.strip() for name in value.split(","))
+    if not all(names):
+        raise ValueError(
+            f"URI option {key!r} must be a comma-separated list of non-empty names; "
+            f"got {value!r}."
+        )
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(
+            f"Duplicate entries in URI option {key!r}: {', '.join(duplicates)}."
+        )
+    return names
+
+
 def list_source_prefixes() -> tuple[str, ...]:
     """Return sorted registered ``RecordSource`` URI prefixes."""
     with _SOURCE_LOCK:
@@ -214,6 +234,7 @@ __all__ = [
     "list_source_prefixes",
     "normalize_record_index",
     "parse_uri_bool",
+    "parse_uri_list",
     "register_source_loader",
     "root_relative_posix_path",
     "root_relative_stat_entry",

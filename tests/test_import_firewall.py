@@ -391,10 +391,22 @@ def test_host_cutpoints_are_declared_once() -> None:
             "IMAGENET_NORM",
         ),
         (
-            "xylax.vision.host.panoptic_targets",
-            "_MAX_INT16_TARGETS",
             "xylax.vision.host.semantic_targets",
             "_MAX_INT16_TARGETS",
+            "xylax.vision.host._targets",
+            "_MAX_INT16_TARGETS",
+        ),
+        (
+            "xylax.vision.host.instance_targets",
+            "_MAX_INT16_TARGETS",
+            "xylax.vision.host._targets",
+            "_MAX_INT16_TARGETS",
+        ),
+        (
+            "xylax.vision.specs",
+            "_require_float",
+            "xylax.core.specs",
+            "_require_float",
         ),
         (
             "xylax.vision.host.semantic_targets",
@@ -665,6 +677,21 @@ def test_acoustic_import_keeps_host_submodule_lazy() -> None:
         "assert host_mod is not None and DCASE_CLASSES is xylax.acoustic.DCASE_CLASSES\n"
         "leaked = [m for m in ('jax', 'jaxlib', 'scipy', 'grain') if m in sys.modules]\n"
         "assert not leaked, f'Leaked modules: {leaked}'\n"
+    )
+    proc = _run_python_subprocess(code)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_vision_import_registers_shift_without_loading_the_adapter() -> None:
+    """``shift:`` catalog entries and their URI loader register without the adapter."""
+    code = (
+        "import sys\n"
+        "import xylax.vision\n"
+        "from xylax.core.registry import DATASET_REGISTRY\n"
+        "from xylax.core.sources import get_source_loader\n"
+        "assert DATASET_REGISTRY.get('shift:left_45').task_type == 'dense'\n"
+        "get_source_loader('shift:front')\n"
+        "assert 'xylax.vision.host.sources.shift' not in sys.modules\n"
     )
     proc = _run_python_subprocess(code)
     assert proc.returncode == 0, proc.stdout + proc.stderr

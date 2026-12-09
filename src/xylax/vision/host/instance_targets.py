@@ -10,36 +10,39 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 import numpy as np
 
 from xylax.core.protocols import ArraySpec, BatchSchema
-from xylax.core.specs import _SerializableConfig
+from xylax.core.specs import _require_bool, _require_float, _require_literal
+from xylax.vision.host._targets import (
+    _MAX_INT16_TARGETS,
+    _class_values,
+    _nested_inputs,
+    _pad_rows,
+    _require_target_capacity,
+    _required_field,
+    _TargetFamilyConfig,
+)
 from xylax.vision.host.geometry import (
     _CATEGORICAL_DTYPES,
+    FamilySchema,
     _finite_float32,
-    _finite_number,
 )
-from xylax.vision.host.semantic_targets import _MAX_INT16_TARGETS, _class_values
 
 if TYPE_CHECKING:
     from xylax.vision.host.geometry import SpatialView
 
 InstanceOverflowPolicy = Literal["error", "keep_largest"]
-_INSTANCE_OVERFLOW_POLICIES: tuple[str, ...] = get_args(InstanceOverflowPolicy)
+_INSTANCE_OVERFLOW_POLICIES: frozenset[str] = frozenset(
+    get_args(InstanceOverflowPolicy)
+)
 _INSTANCE_FIELDS = frozenset(
     {"boxes", "class_ids", "track_ids", "boxes_3d", "mask_index_map"}
 )
-
-
-def _instance_field(instances: Mapping[str, Any], key: str) -> np.ndarray:
-    value = instances.get(key)
-    if value is None:
-        raise ValueError(f"instances.{key} is required by the instance target family")
-    return np.asarray(value)
 
 
 def _float_rows(
     instances: Mapping[str, Any], key: str, width: int, count: int | None = None
 ) -> np.ndarray:
     """Return finite ``float32[count, width]`` rows (an empty sequence is zero rows)."""
-    arr = _instance_field(instances, key)
+    arr = _required_field(instances, "instances", key)
     if arr.size == 0:
         arr = arr.reshape(0, width)
     if arr.ndim != 2 or arr.shape[1] != width or count not in (None, arr.shape[0]):
@@ -53,7 +56,7 @@ def _float_rows(
 def _int_rows(
     instances: Mapping[str, Any], key: str, count: int, dtype: type[np.integer[Any]]
 ) -> np.ndarray:
-    arr = _instance_field(instances, key)
+    arr = _required_field(instances, "instances", key)
     if arr.size == 0:
         arr = arr.astype(dtype).reshape(0)
     if not np.issubdtype(arr.dtype, np.integer):
@@ -69,7 +72,7 @@ def _int_rows(
 def _mask_index_map(
     instances: Mapping[str, Any], count: int, image_hw: tuple[int, int]
 ) -> np.ndarray:
-    arr = _instance_field(instances, "mask_index_map")
+    arr = _required_field(instances, "instances", "mask_index_map")
     if arr.dtype not in _CATEGORICAL_DTYPES:
         raise TypeError(
             "instances.mask_index_map must have uint8/uint16/int16/int32/int64 dtype"
@@ -90,13 +93,8 @@ def _mask_index_map(
     return np.ascontiguousarray(arr, dtype=np.int16)
 
 
-def _pad_rows(rows: np.ndarray, capacity: int) -> np.ndarray:
-    pad_width = ((0, capacity - rows.shape[0]),) + ((0, 0),) * (rows.ndim - 1)
-    return np.ascontiguousarray(np.pad(rows, pad_width))
-
-
 @dataclass(frozen=True)
-class InstanceTargetConfig(_SerializableConfig):
+class InstanceTargetConfig(_TargetFamilyConfig):
     """Instance target family of ``VisionDenseSpec`` (batch key ``instances``).
 
     Reads the required original-frame ``instances`` mapping: ``boxes`` (xyxy
@@ -119,6 +117,13 @@ class InstanceTargetConfig(_SerializableConfig):
 
     name: ClassVar[str] = "instances"
     input_keys: ClassVar[tuple[str, ...]] = ("instances",)
+    required_input_keys: ClassVar[tuple[str, ...]] = input_keys
+    prepare_fields: ClassVar[tuple[str, ...]] = (
+        "class_values",
+        "track_ids",
+        "masks",
+        "boxes_3d",
+    )
 
     class_values: tuple[int, ...]
     max_instances: int = 128
@@ -131,33 +136,21 @@ class InstanceTargetConfig(_SerializableConfig):
 
     def validate(self) -> Self:
         object.__setattr__(self, "class_values", _class_values(self.class_values))
-        if (
-            type(self.max_instances) is not int
-            or not 1 <= self.max_instances <= _MAX_INT16_TARGETS
-        ):
-            raise ValueError(
-                f"max_instances must be an integer in [1, {_MAX_INT16_TARGETS}]"
-            )
-        if self.overflow_policy not in _INSTANCE_OVERFLOW_POLICIES:
-            raise ValueError(
-                f"overflow_policy must be one of {_INSTANCE_OVERFLOW_POLICIES}"
-            )
+        _require_target_capacity("max_instances", self.max_instances)
+        _require_literal(
+            "overflow_policy", self.overflow_policy, _INSTANCE_OVERFLOW_POLICIES
+        )
         for flag in ("track_ids", "masks", "boxes_3d"):
-            if type(getattr(self, flag)) is not bool:
-                raise TypeError(f"{flag} must be a bool")
-        min_box_size = _finite_number("min_box_size", self.min_box_size)
-        if min_box_size <= 0.0:
-            raise ValueError("min_box_size must be positive")
-        visible = _finite_number("min_visible_fraction", self.min_visible_fraction)
-        if not 0.0 <= visible <= 1.0:
-            raise ValueError("min_visible_fraction must be in [0, 1]")
+            _require_bool(flag, getattr(self, flag))
+        min_box_size = _require_float(
+            "min_box_size", self.min_box_size, minimum=0.0, strict_min=True
+        )
+        visible = _require_float(
+            "min_visible_fraction", self.min_visible_fraction, minimum=0.0, maximum=1.0
+        )
         object.__setattr__(self, "min_box_size", min_box_size)
         object.__setattr__(self, "min_visible_fraction", visible)
         return self
-
-    @property
-    def required_input_keys(self) -> tuple[str, ...]:
-        return self.input_keys
 
     @property
     def index_map(self) -> tuple[str, int] | None:
@@ -166,14 +159,7 @@ class InstanceTargetConfig(_SerializableConfig):
     def prepare(
         self, sample: Mapping[str, Any], image_hw: tuple[int, int]
     ) -> dict[str, Any]:
-        instances = sample["instances"]
-        if not isinstance(instances, Mapping):
-            raise TypeError(
-                f"instances must be a mapping; got {type(instances).__name__}"
-            )
-        unknown = set(instances) - _INSTANCE_FIELDS
-        if unknown:
-            raise ValueError(f"instances has unsupported fields {sorted(unknown)}")
+        instances = _nested_inputs(sample, "instances", _INSTANCE_FIELDS)
         boxes = _float_rows(instances, "boxes", 4)
         if np.any(boxes[:, 2:] < boxes[:, :2]):
             raise ValueError("instances.boxes must be xyxy with x2 >= x1 and y2 >= y1")
@@ -244,9 +230,7 @@ class InstanceTargetConfig(_SerializableConfig):
             replayed["mask_index_map"] = renumber[index_map]
         return replayed
 
-    def schema(
-        self, height: int, width: int
-    ) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+    def schema(self, height: int, width: int) -> FamilySchema:
         cap = self.max_instances
         host: dict[str, ArraySpec | BatchSchema] = {
             "boxes": ArraySpec((None, cap, 4), "float32"),

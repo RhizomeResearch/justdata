@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version as package_version
-import math
 from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, get_args
 
 import numpy as np
@@ -24,6 +23,10 @@ from xylax.core.specs import (
     PipelinePlan,
     PipelineSpec,
     SelectInputKeys,
+    _require_bool,
+    _require_float,
+    _require_int,
+    _require_literal,
     _SerializableConfig,
     coordinate_schema_fields,
 )
@@ -104,66 +107,6 @@ _DENSE_TARGET_FAMILIES = (
     FlowTargetConfig,
     CameraTargetConfig,
 )
-
-
-def _is_strict_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _require_bool(name: str, value: Any) -> bool:
-    if not isinstance(value, bool):
-        raise TypeError(f"{name} must be a bool; got {type(value).__name__}.")
-    return value
-
-
-def _require_int(
-    name: str,
-    value: Any,
-    *,
-    minimum: int | None = None,
-    maximum: int | None = None,
-) -> int:
-    if not _is_strict_int(value):
-        raise ValueError(f"{name} must be an integer; got {value!r}.")
-    if minimum is not None and value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}; got {value!r}.")
-    if maximum is not None and value > maximum:
-        raise ValueError(f"{name} must be <= {maximum}; got {value!r}.")
-    return int(value)
-
-
-def _require_float(
-    name: str,
-    value: Any,
-    *,
-    minimum: float | None = None,
-    maximum: float | None = None,
-    strict_min: bool = False,
-    strict_max: bool = False,
-) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite number; got {value!r}.")
-    fval = float(value)
-    if not math.isfinite(fval):
-        raise ValueError(f"{name} must be finite; got {value!r}.")
-    if minimum is not None:
-        if strict_min and fval <= minimum:
-            raise ValueError(f"{name} must be > {minimum}; got {value!r}.")
-        if not strict_min and fval < minimum:
-            raise ValueError(f"{name} must be >= {minimum}; got {value!r}.")
-    if maximum is not None:
-        if strict_max and fval >= maximum:
-            raise ValueError(f"{name} must be < {maximum}; got {value!r}.")
-        if not strict_max and fval > maximum:
-            raise ValueError(f"{name} must be <= {maximum}; got {value!r}.")
-    return fval
-
-
-def _require_literal(name: str, value: Any, allowed: frozenset[str]) -> str:
-    if not isinstance(value, str) or value not in allowed:
-        choices = ", ".join(repr(item) for item in sorted(allowed))
-        raise ValueError(f"{name} must be one of {choices}; got {value!r}.")
-    return value
 
 
 def _coerce_str_tuple(name: str, value: Any) -> tuple[str, ...]:

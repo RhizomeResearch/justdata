@@ -41,7 +41,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   non-string sequence of `str`, else `TypeError`, and non-empty, free of empty or duplicate entries, sorted, and include
   `"metadata"`, else `ValueError`; stored as a tuple), compiled host/device plan, abstract preset-resolvable spec
   (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology, runtime loader options,
-  and shared spec/schema helpers.
+  and shared spec/schema helpers. The private config validators `_require_bool` (`TypeError`), `_require_int` (strict
+  `int`, optional inclusive `minimum`/`maximum`), `_require_float` (finite non-`bool` number, optional inclusive or
+  strict bounds), and `_require_literal` (member of a `frozenset`) raise `ValueError` otherwise and are shared by
+  modality specs and host target families.
 - `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
@@ -50,14 +53,16 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
   `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]`, `[sources.py:parse_uri_bool]`,
-  `[sources.py:stream_sha256_entries]`, `[sources.py:root_relative_posix_path]`, `[sources.py:root_relative_stat_entry]`
-  — URI prefix `RecordSource` loader protocol (`exist_ok=True` makes re-registration a no-op), longest-prefix resolver,
-  `~/.cache/xylax` cache directory helper, and shared index/stat/URI/digest utilities (`split_uri_options` splits
-  `<prefix><name>?k=v` and rejects unknown, duplicate, or empty options; `parse_uri_bool` accepts `1/true/yes/y` and
-  `0/false/no/n` in any case and raises `ValueError` naming the key otherwise; `stream_sha256_entries` hashes
-  length-prefixed canonical JSON entries in `O(1)` RAM). The removed pre-2.0 prefixes in
-  `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`, `local_audio:`) are never registered; `get_source_loader` only names
-  them in its lookup `ValueError` hint, pointing callers at `hf:` and the `xylax.sources` builders.
+  `[sources.py:parse_uri_list]`, `[sources.py:stream_sha256_entries]`, `[sources.py:root_relative_posix_path]`,
+  `[sources.py:root_relative_stat_entry]` — URI prefix `RecordSource` loader protocol (`exist_ok=True` makes
+  re-registration a no-op), longest-prefix resolver, `~/.cache/xylax` cache directory helper, and shared
+  index/stat/URI/digest utilities (`split_uri_options` splits `<prefix><name>?k=v` and rejects unknown, duplicate, or
+  empty options; `parse_uri_bool` accepts `1/true/yes/y` and `0/false/no/n` in any case and raises `ValueError` naming
+  the key otherwise; `parse_uri_list` splits a comma-separated option into stripped names in order and rejects empty or
+  repeated entries, leaving vocabulary checks to the caller; `stream_sha256_entries` hashes length-prefixed canonical
+  JSON entries in `O(1)` RAM). The removed pre-2.0 prefixes in `[sources.py:_REMOVED_PREFIXES]` (`hf_audio:`,
+  `local_audio:`) are never registered; `get_source_loader` only names them in its lookup `ValueError` hint, pointing
+  callers at `hf:` and the `xylax.sources` builders.
 - `[executed_config.py:ExecutedConfig]`, `[executed_config.py:build_executed_config_v2]`,
   `[executed_config.py:canonical_config_json]`, `[executed_config.py:canonical_config_sha256]`,
   `[executed_config.py:normalize_backend_versions]` — Frozen canonical JSON execution snapshot (`from_dict`, which

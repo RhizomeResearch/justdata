@@ -339,13 +339,15 @@ def test_supervision_state(mode):
             "is_crowd": np.array([False], bool),
             "valid_mask": np.array([True], bool),
         }
+    family = _family()
     geo_tx = DenseGeometryTransform(
         DenseGeometryConfig(eval_long_side=5, patch_size=1),
-        targets=(_family(),),
+        targets=(family,),
         is_training=False,
         fixed_eval_canvas=False,
     )
-    targets = geo_tx(original, None)["panoptic"]
+    validated = ValidateDenseSample(targets=(family,))(original, None)
+    targets = geo_tx(validated, None)["panoptic"]
     expected = int(mode == "stuff_only")
     assert int(targets["num_targets"]) == expected
     assert bool(targets["supervision_valid"]) == bool(expected)

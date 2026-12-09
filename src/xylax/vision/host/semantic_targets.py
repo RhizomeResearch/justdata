@@ -9,30 +9,25 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 import numpy as np
 
 from xylax.core.protocols import ArraySpec, BatchSchema
-from xylax.core.specs import _SerializableConfig
+from xylax.core.specs import _require_bool
+from xylax.vision.host._targets import (
+    _MAX_INT16_TARGETS,
+    _class_values,
+    _packed_target_schema,
+    _TargetFamilyConfig,
+)
 from xylax.vision.host.decode import (
     PngMaskDecodeMode,
     _normalize_mask_dtype,
     decode_mask_payload,
 )
-from xylax.vision.host.geometry import _CATEGORICAL_DTYPES
+from xylax.vision.host.geometry import _CATEGORICAL_DTYPES, FamilySchema
 
 if TYPE_CHECKING:
     from xylax.vision.host.geometry import SpatialView
 
-_MAX_INT16_TARGETS = 32767
-
-
-def _class_values(class_values: Sequence[int]) -> tuple[int, ...]:
-    """Validate a non-empty tuple of unique int32 class IDs."""
-    values = tuple(class_values)
-    if not values or any(type(value) is not int for value in values):
-        raise ValueError("class_values must contain integer class IDs")
-    if len(set(values)) != len(values):
-        raise ValueError("class_values must be unique")
-    if any(not -(2**31) <= value < 2**31 for value in values):
-        raise ValueError("class_values must fit int32")
-    return values
+# Mask dtypes small enough to check and pack through a per-value lookup table.
+_LOOKUP_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16))
 
 
 def _class_contract(
@@ -50,21 +45,6 @@ def _class_contract(
     if not -(2**31) <= ignore_value < 2**31:
         raise ValueError("ignore_value must fit int32")
     return values
-
-
-def _packed_target_schema(
-    capacity: int, height: int, width: int
-) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
-    """Host leaves shared by packed semantic and panoptic targets, and device ``masks``."""
-    host: dict[str, ArraySpec | BatchSchema] = {
-        "class_ids": ArraySpec((None, capacity), "int32"),
-        "class_indices": ArraySpec((None, capacity), "int32"),
-        "target_index_map": ArraySpec((None, height, width), "int16"),
-        "target_valid_mask": ArraySpec((None, capacity), "bool"),
-        "num_targets": ArraySpec((None,), "int32"),
-        "supervision_valid": ArraySpec((None,), "bool"),
-    }
-    return host, {"masks": ArraySpec((None, capacity, height, width), "bool")}
 
 
 def _categorical_mask(mask: Any) -> np.ndarray:
@@ -97,24 +77,63 @@ def _assert_declared_labels(
     fill = int(ignore_value)
     if fill < int(info.min) or fill > int(info.max):
         raise ValueError("ignore value does not fit mask dtype")
-    allowed = np.concatenate(
-        [
-            np.asarray(class_values, dtype=np.int64).ravel(),
-            np.array([fill], dtype=np.int64),
-        ]
-    )
-    allowed_set = set(allowed.tolist())
-    unique_labels = np.unique(mask)
-    if not all(int(label) in allowed_set for label in unique_labels.tolist()):
+    declared = [*np.asarray(class_values, dtype=np.int64).ravel().tolist(), fill]
+    if mask.dtype in _LOOKUP_DTYPES:
+        allowed = np.zeros(int(info.max) + 1, dtype=np.bool_)
+        allowed[[value for value in declared if 0 <= value <= int(info.max)]] = True
+        valid = bool(allowed.take(mask).all())
+    else:
+        allowed_set = set(declared)
+        valid = all(int(label) in allowed_set for label in np.unique(mask).tolist())
+    if not valid:
         raise ValueError("mask contains undeclared class/ignore values")
 
 
-def _validate_bool_scalar(value: Any, name: str) -> bool:
-    if isinstance(value, (bool, np.bool_)):
-        return bool(value)
-    if isinstance(value, np.ndarray) and value.ndim == 0 and value.dtype == np.bool_:
-        return bool(value.item())
-    raise TypeError(f"{name} must be boolean")
+def _class_slots(
+    mask: np.ndarray, class_values: tuple[int, ...], valid: np.ndarray
+) -> np.ndarray:
+    """``int16`` slot of each ``valid`` pixel's class in ``class_values``, ``-1`` elsewhere.
+
+    Every valid pixel must hold a declared class.
+    """
+    if mask.dtype in _LOOKUP_DTYPES:
+        lookup = np.full(int(np.iinfo(mask.dtype).max) + 1, -1, dtype=np.int16)
+        for slot, value in enumerate(class_values):
+            if 0 <= value < lookup.size:
+                lookup[value] = slot
+        return np.where(valid, lookup.take(mask), np.int16(-1))
+    slots = np.full(mask.shape, -1, dtype=np.int16)
+    if np.any(valid):
+        class_ids = np.asarray(class_values, dtype=np.int64)
+        order = np.argsort(class_ids)
+        positions = np.searchsorted(class_ids[order], mask[valid].astype(np.int64))
+        slots[valid] = order.astype(np.int16)[positions]
+    return slots
+
+
+def _pack_semantic(
+    mask: np.ndarray | None,
+    class_values: tuple[int, ...],
+    pixel_valid: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Pack a declared-label map whose ``pixel_valid`` already excludes ignored pixels."""
+    num_slots = len(class_values)
+    if mask is None:
+        target_index_map = np.full(pixel_valid.shape, -1, dtype=np.int16)
+    else:
+        target_index_map = _class_slots(mask, class_values, pixel_valid)
+    target_valid = (
+        np.bincount(target_index_map[target_index_map >= 0], minlength=num_slots) > 0
+    )
+    return {
+        "class_ids": np.asarray(class_values, dtype=np.int32),
+        "class_indices": np.arange(num_slots, dtype=np.int32),
+        "target_index_map": target_index_map,
+        "target_valid_mask": target_valid,
+        "pixel_valid_mask": pixel_valid,
+        "num_targets": np.asarray(int(np.sum(target_valid)), dtype=np.int32),
+        "supervision_valid": np.asarray(bool(np.any(target_valid)), dtype=np.bool_),
+    }
 
 
 def expand_target_index_map(
@@ -165,17 +184,14 @@ def semantic_map_to_targets(
     class_values: Sequence[int],
     ignore_value: int,
     pixel_valid_mask: Any,
-    example_valid: Any = True,
 ) -> dict[str, np.ndarray]:
     """Convert one HW/HW1 semantic map into compact 1D tables + ``int16[H, W]`` index map.
 
     Slots follow ``class_values`` order (``0..T-1``). Pixels that are invalid,
-    ignored, unlabelled, or belong to an invalid example receive ``-1`` in
-    ``target_index_map``. Device-side expansion turns ``target_index_map`` into
-    4D boolean ``masks``.
+    ignored, or unlabelled receive ``-1`` in ``target_index_map``. Device-side
+    expansion turns ``target_index_map`` into 4D boolean ``masks``.
     """
     values = _class_contract(class_values, ignore_value)
-    num_slots = len(values)
 
     spatial_valid = np.asarray(pixel_valid_mask)
     if spatial_valid.dtype != np.bool_:
@@ -184,59 +200,26 @@ def semantic_map_to_targets(
         raise ValueError(
             f"pixel_valid_mask must have shape [H, W]; got {spatial_valid.shape}"
         )
-    row_valid = _validate_bool_scalar(example_valid, "example_valid")
-
-    class_ids = np.asarray(values, dtype=np.int32)
-    class_indices = np.arange(num_slots, dtype=np.int32)
-    height, width = int(spatial_valid.shape[0]), int(spatial_valid.shape[1])
 
     if mask is None:
         if np.any(spatial_valid):
             raise ValueError("a missing mask requires entirely false pixel validity")
-        refined_valid = np.zeros((height, width), dtype=np.bool_)
-        target_index_map = np.full((height, width), -1, dtype=np.int16)
-        target_valid = np.zeros((num_slots,), dtype=np.bool_)
-    else:
-        cat_mask = _categorical_mask(mask)
-        if cat_mask.shape != spatial_valid.shape:
-            raise ValueError(
-                f"mask/validity size mismatch: {cat_mask.shape} vs {spatial_valid.shape}"
-            )
-        _assert_declared_labels(cat_mask, class_ids, ignore_value)
-        labels = cat_mask.astype(np.int64, copy=False)
-        refined_valid = np.ascontiguousarray(
-            spatial_valid & (labels != int(ignore_value)) & row_valid,
-            dtype=np.bool_,
+        return _pack_semantic(None, values, np.zeros(spatial_valid.shape, np.bool_))
+    cat_mask = _categorical_mask(mask)
+    if cat_mask.shape != spatial_valid.shape:
+        raise ValueError(
+            f"mask/validity size mismatch: {cat_mask.shape} vs {spatial_valid.shape}"
         )
-        target_index_map = np.full((height, width), -1, dtype=np.int16)
-        target_valid = np.zeros((num_slots,), dtype=np.bool_)
-
-        if np.any(refined_valid):
-            order = np.argsort(class_ids.astype(np.int64))
-            sorted_ids = class_ids.astype(np.int64)[order]
-            sorted_slots = order.astype(np.int16)
-
-            valid_labels = labels[refined_valid]
-            pos = np.searchsorted(sorted_ids, valid_labels)
-            slots_for_valid = sorted_slots[pos]
-            target_index_map[refined_valid] = slots_for_valid
-
-            present_slots = np.unique(slots_for_valid)
-            target_valid[present_slots] = True
-
-    return {
-        "class_ids": class_ids,
-        "class_indices": class_indices,
-        "target_index_map": target_index_map,
-        "target_valid_mask": target_valid,
-        "pixel_valid_mask": refined_valid,
-        "num_targets": np.asarray(int(np.sum(target_valid)), dtype=np.int32),
-        "supervision_valid": np.asarray(bool(np.any(target_valid)), dtype=np.bool_),
-    }
+    _assert_declared_labels(cat_mask, values, ignore_value)
+    refined_valid = np.ascontiguousarray(
+        spatial_valid & (cat_mask != np.asarray(ignore_value, dtype=cat_mask.dtype)),
+        dtype=np.bool_,
+    )
+    return _pack_semantic(cat_mask, values, refined_valid)
 
 
 @dataclass(frozen=True)
-class SemanticTargetConfig(_SerializableConfig):
+class SemanticTargetConfig(_TargetFamilyConfig):
     """Semantic class-map target family of ``VisionDenseSpec`` (batch key ``semantic``).
 
     Reads the optional original-frame ``mask`` (grayscale PNG bytes/path or integer
@@ -245,7 +228,7 @@ class SemanticTargetConfig(_SerializableConfig):
     Replay emits ``mask`` (nearest-resampled, padded with ``ignore_value``, source
     dtype) when a mask is present and ``pixel_valid_mask`` (inside the source
     frame, not ignored, and annotation-valid; all ``False`` without a mask). With
-    ``emit_targets``, ``semantic_map_to_targets`` also packs ``class_ids``,
+    ``emit_targets``, replay also packs (as ``semantic_map_to_targets``) ``class_ids``,
     ``class_indices``, ``target_index_map``, ``target_valid_mask``,
     ``num_targets``, and ``supervision_valid``, and the device stage expands the
     index map into ``masks: bool[B, len(class_values), H, W]``.
@@ -253,6 +236,12 @@ class SemanticTargetConfig(_SerializableConfig):
 
     name: ClassVar[str] = "semantic"
     input_keys: ClassVar[tuple[str, ...]] = ("mask",)
+    required_input_keys: ClassVar[tuple[str, ...]] = ()
+    prepare_fields: ClassVar[tuple[str, ...]] = (
+        "class_values",
+        "ignore_value",
+        "mask_dtype",
+    )
 
     class_values: tuple[int, ...]
     ignore_value: int = 255
@@ -261,8 +250,7 @@ class SemanticTargetConfig(_SerializableConfig):
 
     def validate(self) -> Self:
         values = _class_contract(tuple(self.class_values), self.ignore_value)
-        if not isinstance(self.emit_targets, bool):
-            raise TypeError("emit_targets must be a bool")
+        _require_bool("emit_targets", self.emit_targets)
         object.__setattr__(self, "class_values", values)
         # Stored as the mode string so np.uint8 / np.uint16 hash like "uint8" /
         # "uint16" in cache fingerprints.
@@ -272,10 +260,6 @@ class SemanticTargetConfig(_SerializableConfig):
             _normalize_mask_dtype(self.mask_dtype, allow_panoptic=False),
         )
         return self
-
-    @property
-    def required_input_keys(self) -> tuple[str, ...]:
-        return ()
 
     @property
     def index_map(self) -> tuple[str, int] | None:
@@ -288,9 +272,7 @@ class SemanticTargetConfig(_SerializableConfig):
     ) -> dict[str, Any]:
         if sample.get("mask") is None:
             return {}
-        mask = _categorical_mask(
-            decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
-        )
+        mask = decode_mask_payload(sample["mask"], dtype=self.mask_dtype)
         if mask.shape != image_hw:
             raise ValueError(f"image/mask size mismatch: {image_hw} vs {mask.shape}")
         _assert_declared_labels(mask, self.class_values, self.ignore_value)
@@ -307,17 +289,12 @@ class SemanticTargetConfig(_SerializableConfig):
         else:
             replayed["pixel_valid_mask"] = np.zeros_like(view.source_valid_mask)
         if self.emit_targets:
-            replayed |= semantic_map_to_targets(
-                replayed.get("mask"),
-                class_values=self.class_values,
-                ignore_value=self.ignore_value,
-                pixel_valid_mask=replayed["pixel_valid_mask"],
+            replayed |= _pack_semantic(
+                replayed.get("mask"), self.class_values, replayed["pixel_valid_mask"]
             )
         return replayed
 
-    def schema(
-        self, height: int, width: int
-    ) -> tuple[dict[str, ArraySpec | BatchSchema], dict[str, ArraySpec | BatchSchema]]:
+    def schema(self, height: int, width: int) -> FamilySchema:
         pixels = ArraySpec((None, height, width), "bool")
         host: dict[str, ArraySpec | BatchSchema] = {"pixel_valid_mask": pixels}
         if not self.emit_targets:

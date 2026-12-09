@@ -3,11 +3,14 @@ and end-to-end ``VisionDenseSpec`` tests."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import errno
+import functools
 import hashlib
 import io
 import json
+import operator
 import os
 from pathlib import Path
 import pickle
@@ -19,10 +22,14 @@ from typing import Any, get_args
 import zipfile
 
 import numpy as np
-from PIL import Image
 import pytest
 
-from loader_harness import assert_matches_schema, encode_rgb_png_bytes
+from loader_harness import (
+    assert_matches_schema,
+    encode_jpeg_bytes,
+    encode_rgb_png_bytes,
+    quaternion_to_matrix,
+)
 import xylax
 from xylax.core import _storage
 from xylax.core.filters import filter_by_metadata
@@ -51,6 +58,9 @@ DIRECTORY = f"discrete/images/{SPLIT}/{VIEW}"
 VIDEOS = ("aaaa-0001", "bbbb-0002")
 FRAMES = (0, 10, 20)
 ALL_ANNOTATIONS = get_args(shift.ShiftAnnotation)
+# SHIFT's label config order, which defines instance class ids.
+CATEGORIES = ("pedestrian", "car", "truck", "bus", "motorcycle", "bicycle")
+SEMANTIC_CLASSES = 23
 
 
 @dataclass(frozen=True)
@@ -115,7 +125,7 @@ def _attributes(video_rank: int) -> dict[str, str]:
 
 def _class_map(video_rank: int, frame: int) -> np.ndarray:
     ids = np.arange(HEIGHT * WIDTH).reshape(HEIGHT, WIDTH) + frame + video_rank
-    return (ids % 23).astype(np.uint8)
+    return (ids % SEMANTIC_CLASSES).astype(np.uint8)
 
 
 def _depth_meters(video_rank: int, frame: int) -> np.ndarray:
@@ -132,9 +142,7 @@ def _image(video_rank: int, frame: int) -> bytes:
     pixels = np.full(
         (HEIGHT, WIDTH, 3), (40 * video_rank + frame) % 256, dtype=np.uint8
     )
-    buffer = io.BytesIO()
-    Image.fromarray(pixels).save(buffer, format="JPEG")
-    return buffer.getvalue()
+    return encode_jpeg_bytes(pixels)
 
 
 def _semseg_png(video_rank: int, frame: int) -> bytes:
@@ -252,7 +260,7 @@ def _scalabel(kind: str) -> dict[str, Any]:
         "frames": frames,
         "config": {
             "imageSize": {"width": WIDTH, "height": HEIGHT},
-            "categories": [{"name": name} for name in shift.SHIFT_INSTANCE_CLASS_NAMES],
+            "categories": [{"name": name} for name in CATEGORIES],
         },
     }
 
@@ -314,17 +322,6 @@ def _row(video_rank: int, frame: int) -> int:
     return video_rank * len(FRAMES) + FRAMES.index(frame)
 
 
-def _quaternion_matrix(q: np.ndarray) -> np.ndarray:
-    w, x, y, z = q
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
 def _rx(a: float) -> np.ndarray:
     return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
 
@@ -352,6 +349,8 @@ def test_fixture_tree_has_a_zip64_member_and_stays_small(shift_root: Path) -> No
 
 def test_records_decode_to_the_per_sample_contract(shift_root: Path) -> None:
     source = _load(shift_root)
+    assert shift.SHIFT_SEMANTIC_CLASS_VALUES == tuple(range(SEMANTIC_CLASSES))
+    assert shift.SHIFT_INSTANCE_CLASS_VALUES == tuple(range(len(CATEGORIES)))
     assert len(source) == len(VIDEOS) * len(FRAMES)
     assert source.record_keys() == {
         "image",
@@ -390,7 +389,7 @@ def test_records_decode_to_the_per_sample_contract(shift_root: Path) -> None:
             assert instances["boxes"].dtype == np.float32
             assert instances["class_ids"].dtype == np.int32
             assert instances["class_ids"].tolist() == [
-                shift.SHIFT_INSTANCE_CLASS_NAMES.index(i.category) for i in expected
+                CATEGORIES.index(i.category) for i in expected
             ]
             assert instances["track_ids"].dtype == np.int64
             assert instances["track_ids"].tolist() == [i.track_id for i in expected]
@@ -411,10 +410,9 @@ def test_records_decode_to_the_per_sample_contract(shift_root: Path) -> None:
 _MAX_INSTANCES = 4
 
 
-# One worker exercises pickling the source and reopening archive descriptors in it.
-@pytest.mark.parametrize(("mode", "num_workers"), [("train", 1), ("eval", 0)])
+@pytest.mark.parametrize("mode", ["train", "eval"])
 def test_every_annotation_reaches_device_and_restores_through_vision_dense_spec(
-    shift_root: Path, mode: str, num_workers: int
+    shift_root: Path, mode: str
 ) -> None:
     import jax
 
@@ -446,7 +444,7 @@ def test_every_annotation_reaches_device_and_restores_through_vision_dense_spec(
         split=SPLIT,
         data_dir=shift_root.parent,
         loader_options=LoaderOptions(
-            global_batch_size=3, mode=mode, seed=0, num_workers=num_workers
+            global_batch_size=3, mode=mode, seed=0, num_workers=0
         ),
     )
     with bundle.iter_ready() as it:
@@ -522,7 +520,7 @@ def test_boxes_3d_follow_scalabel_center_size_and_rotation(shift_root: Path) -> 
     np.testing.assert_allclose(boxes[1, :6], [-2.0, 0.1, 8.0, 1.8, 1.1, 0.6], rtol=1e-6)
     rx, ry, rz = 0.3, -0.7, 0.2
     np.testing.assert_allclose(
-        _quaternion_matrix(boxes[1, 6:].astype(np.float64)),
+        quaternion_to_matrix(boxes[1, 6:].astype(np.float64)),
         _rx(rx) @ _rz(rz) @ _ry(ry),
         atol=1e-6,
     )
@@ -725,45 +723,93 @@ def test_failed_index_write_leaves_no_temporary_files(
     assert not list(index_dir.rglob("*.arrow"))
 
 
-def _rewrite_member(path: Path, name: str, compress_type: int) -> None:
+def _rewrite_archive(
+    path: Path,
+    name: str,
+    write_member: Callable[[zipfile.ZipFile, zipfile.ZipInfo, bytes], None],
+) -> None:
+    """Copy every member of ``path`` unchanged except ``name``, which ``write_member``
+    writes (or drops)."""
     with zipfile.ZipFile(path) as archive:
         members = [(info, archive.read(info)) for info in archive.infolist()]
     with zipfile.ZipFile(path, "w") as archive:
         for info, data in members:
             if info.filename == name:
-                archive.writestr(info.filename, data, compress_type=compress_type)
+                write_member(archive, info, data)
             else:
                 archive.writestr(info, data)
 
 
-def test_rejects_deflated_members(shift_root: Path) -> None:
-    archive = shift_root / DIRECTORY / "semseg.zip"
-    name = f"{VIDEOS[0]}/00000010_semseg_{VIEW}.png"
-    _rewrite_member(archive, name, zipfile.ZIP_DEFLATED)
-    with pytest.raises(
-        ValueError, match=r"semseg\.zip member .*00000010.* is compressed"
-    ):
-        _load(shift_root, annotations=("semseg",))
+def _deflate(archive: zipfile.ZipFile, info: zipfile.ZipInfo, data: bytes) -> None:
+    archive.writestr(info.filename, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def test_truncated_archive_names_the_path(shift_root: Path) -> None:
-    archive = shift_root / DIRECTORY / "semseg.zip"
-    os.truncate(archive, archive.stat().st_size // 2)
-    with pytest.raises(ValueError, match=r"semseg\.zip is not a complete ZIP file"):
-        _load(shift_root, annotations=("semseg",))
+def _flag_encrypted(
+    archive: zipfile.ZipFile, info: zipfile.ZipInfo, data: bytes
+) -> None:
+    archive.writestr(info, data)
+    # zipfile cannot encrypt; flag the central directory entry as encrypted.
+    info.flag_bits |= 0x1
 
 
-def test_rejects_encrypted_members(shift_root: Path) -> None:
-    path = shift_root / DIRECTORY / "img.zip"
-    with zipfile.ZipFile(path) as archive:
-        members = [(info, archive.read(info)) for info in archive.infolist()]
-    with zipfile.ZipFile(path, "w") as archive:
-        for info, data in members:
-            archive.writestr(info, data)
-        # zipfile cannot encrypt; flag one central directory entry as encrypted.
-        archive.infolist()[2].flag_bits |= 0x1
-    with pytest.raises(ValueError, match=r"img\.zip member .* is encrypted"):
-        _load(shift_root, annotations=())
+def _drop(archive: zipfile.ZipFile, info: zipfile.ZipInfo, data: bytes) -> None:
+    pass
+
+
+def _truncate(path: Path) -> None:
+    os.truncate(path, path.stat().st_size // 2)
+
+
+_MISSING_FLOW = f"{VIDEOS[1]}/00000010_flow_{VIEW}.npz"
+
+
+@pytest.mark.parametrize(
+    ("group", "corrupt", "annotations", "error"),
+    [
+        pytest.param(
+            "semseg",
+            lambda path: _rewrite_archive(
+                path, f"{VIDEOS[0]}/00000010_semseg_{VIEW}.png", _deflate
+            ),
+            ("semseg",),
+            r"semseg\.zip member .*00000010.* is compressed",
+            id="deflated",
+        ),
+        pytest.param(
+            "semseg",
+            _truncate,
+            ("semseg",),
+            r"semseg\.zip is not a complete ZIP file",
+            id="truncated",
+        ),
+        pytest.param(
+            "img",
+            lambda path: _rewrite_archive(
+                path, f"{VIDEOS[1]}/00000020_img_{VIEW}.jpg", _flag_encrypted
+            ),
+            (),
+            r"img\.zip member .* is encrypted",
+            id="encrypted",
+        ),
+        pytest.param(
+            "flow",
+            lambda path: _rewrite_archive(path, _MISSING_FLOW, _drop),
+            ("flow",),
+            rf"flow\.zip has no member '{_MISSING_FLOW}'",
+            id="labeled-frame-missing",
+        ),
+    ],
+)
+def test_unreadable_archives_raise_naming_the_archive(
+    shift_root: Path,
+    group: str,
+    corrupt: Callable[[Path], None],
+    annotations: tuple[str, ...],
+    error: str,
+) -> None:
+    corrupt(shift_root / DIRECTORY / f"{group}.zip")
+    with pytest.raises(ValueError, match=error):
+        _load(shift_root, annotations=annotations)
 
 
 def test_crc_mismatch_names_archive_member_and_offset(shift_root: Path) -> None:
@@ -790,35 +836,15 @@ def test_crc_mismatch_names_archive_member_and_offset(shift_root: Path) -> None:
     assert source[_row(1, 10)]["image"] == _image(1, 10)
 
 
-def test_labeled_frame_missing_from_an_archive_raises(shift_root: Path) -> None:
-    path = shift_root / DIRECTORY / "flow.zip"
-    missing = f"{VIDEOS[1]}/00000010_flow_{VIEW}.npz"
-    with zipfile.ZipFile(path) as archive:
-        members = [(info, archive.read(info)) for info in archive.infolist()]
-    with zipfile.ZipFile(path, "w") as archive:
-        for info, data in members:
-            if info.filename != missing:
-                archive.writestr(info, data)
-    with pytest.raises(ValueError, match=rf"flow\.zip has no member '{missing}'"):
-        _load(shift_root, annotations=("flow",))
-
-
-def test_label_files_must_agree_with_det_2d(shift_root: Path) -> None:
-    data = _scalabel("det_3d")
-    data["frames"][3]["labels"][0]["id"] = "999"
-    (shift_root / DIRECTORY / "det_3d.json").write_text(json.dumps(data))
-    with pytest.raises(
-        ValueError, match=r"det_3d\.json frame bbbb-0002/00000000 label ids"
-    ):
-        _load(shift_root, annotations=("det_3d",))
-
-
 def test_pickle_round_trip_drops_handles(shift_root: Path) -> None:
     source = _load(shift_root)
     expected = source[4]
-    assert source._reader._fds
-    clone = pickle.loads(pickle.dumps(source))
-    assert not clone._reader._fds
+    assert source._reader._descriptors.fds
+    blob = pickle.dumps(source)
+    # Frame attributes live only in the memory-mapped index parts.
+    assert b"foggy" not in blob
+    clone = pickle.loads(blob)
+    assert not clone._reader._descriptors.fds
     record = clone[4]
     assert record["image"] == expected["image"]
     for key in ("mask", "depth", "flow"):
@@ -843,10 +869,10 @@ def test_pickle_size_does_not_grow_with_index_batches(
 def test_release_handles_closes_descriptors_and_reads_reopen(shift_root: Path) -> None:
     source = _load(shift_root)
     source[0]
-    descriptors = list(source._reader._fds.values())
+    descriptors = list(source._reader._descriptors.fds.values())
     assert len(descriptors) == 4
     source.release_handles()
-    assert not source._reader._fds
+    assert not source._reader._descriptors.fds
     for fd in descriptors:
         with pytest.raises(OSError):
             os.fstat(fd)
@@ -863,7 +889,8 @@ def test_release_handles_closes_descriptors_and_reads_reopen(shift_root: Path) -
 def test_forked_child_reopens_its_own_descriptors(shift_root: Path) -> None:
     source = _load(shift_root)
     parent_image = source[1]["image"]
-    parent_fds = dict(source._reader._fds)
+    inherited = source._reader._descriptors
+    parent_fds = dict(inherited.fds)
 
     def closed(fd: int) -> bool:
         try:
@@ -874,27 +901,27 @@ def test_forked_child_reopens_its_own_descriptors(shift_root: Path) -> None:
 
     read_end, write_end = os.pipe()
     # The child inherits the lock as held, as if a parent thread were mid-read.
-    source._reader._lock.acquire()
+    inherited.lock.acquire()
     pid = os.fork()
     if pid == 0:
         try:
-            inherited_closed = not source._reader._fds and all(
-                closed(fd) for fd in parent_fds.values()
-            )
             record = source[5]
-            child_fds = list(source._reader._fds.values())
+            descriptors = source._reader._descriptors
+            child_fds = list(descriptors.fds.values())
             source.release_handles()
             result = {
-                "inherited_closed": inherited_closed,
-                "released": not source._reader._fds
-                and all(closed(fd) for fd in child_fds),
+                # Closing pops every inherited entry, so an empty map means closed.
+                "inherited_closed": descriptors is not inherited and not inherited.fds,
+                "own_descriptors": descriptors.pid == os.getpid()
+                and len(child_fds) == 4,
+                "released": not descriptors.fds and all(closed(fd) for fd in child_fds),
                 "image_ok": record["image"] == _image(1, 20),
                 "depth": record["depth"].tolist(),
             }
             os.write(write_end, json.dumps(result).encode())
         finally:
             os._exit(0)
-    source._reader._lock.release()
+    inherited.lock.release()
     os.close(write_end)
     ready: list[int] = []
     try:
@@ -907,9 +934,11 @@ def test_forked_child_reopens_its_own_descriptors(shift_root: Path) -> None:
             os.close(read_end)
             os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
-    assert result["inherited_closed"] and result["released"] and result["image_ok"]
+    assert result["inherited_closed"] and result["own_descriptors"]
+    assert result["released"] and result["image_ok"]
     np.testing.assert_allclose(result["depth"], _depth_meters(1, 20), atol=1e-4)
-    assert source._reader._fds == parent_fds
+    assert source._reader._descriptors is inherited
+    assert inherited.fds == parent_fds
     assert not any(closed(fd) for fd in parent_fds.values())
     assert source[1]["image"] == parent_image
 
@@ -946,51 +975,100 @@ def test_decode_coco_rle_counts_matches_hand_encoded_strings() -> None:
 
 
 _AREA = HEIGHT * WIDTH
+_RLE_COUNTS = ("frames", 0, "labels", 1, "rle", "counts")
 
 
 @pytest.mark.parametrize(
-    ("counts", "error"),
+    ("kind", "path", "value", "annotations", "on_read", "error"),
     [
-        (_rle_counts(_box_mask((4, 5, 12, 6))), "overlap"),
-        (_encode_runs([_AREA - 3]), "cover 237 pixels"),
-        (_encode_runs([5, -2, _AREA - 3]), "RLE run outside"),
+        pytest.param(
+            "det_3d",
+            ("frames", 3, "labels", 0, "id"),
+            "999",
+            ("det_3d",),
+            False,
+            r"det_3d\.json frame bbbb-0002/00000000 label ids",
+            id="label-ids-disagree-with-det-2d",
+        ),
+        pytest.param(
+            "det_2d",
+            ("frames", 1, "labels", 0, "category"),
+            "tram",
+            (),
+            False,
+            r"aaaa-0001/00000010 has label category 'tram'.*'bicycle'",
+            id="unknown-category",
+        ),
+        pytest.param(
+            "det_insseg_2d",
+            ("config", "imageSize"),
+            {"width": 100_000, "height": 100_000},
+            ("det_insseg_2d",),
+            False,
+            r"config imageSize .*exceed",
+            id="mask-size-over-image-limits",
+        ),
+        pytest.param(
+            "det_insseg_2d",
+            _RLE_COUNTS,
+            _rle_counts(_box_mask((4, 5, 12, 6))),
+            ("det_insseg_2d",),
+            True,
+            "overlap",
+            id="rle-overlap",
+        ),
+        pytest.param(
+            "det_insseg_2d",
+            _RLE_COUNTS,
+            _encode_runs([_AREA - 3]),
+            ("det_insseg_2d",),
+            True,
+            "cover 237 pixels",
+            id="rle-short",
+        ),
+        pytest.param(
+            "det_insseg_2d",
+            _RLE_COUNTS,
+            _encode_runs([5, -2, _AREA - 3]),
+            ("det_insseg_2d",),
+            True,
+            "RLE run outside",
+            id="rle-negative",
+        ),
         # Runs totalling 2**64 + area wrap a 64-bit sum around to exactly the area.
-        (
+        pytest.param(
+            "det_insseg_2d",
+            _RLE_COUNTS,
             _encode_runs(
                 [run for _ in range(63) for run in (2**58, 0)] + [2**58 - 5, _AREA + 5]
             ),
+            ("det_insseg_2d",),
+            True,
             "RLE run outside",
+            id="rle-wrapping",
         ),
     ],
-    ids=["overlap", "short", "negative", "wrapping"],
 )
-def test_malformed_instance_masks_raise(
-    shift_root: Path, counts: str, error: str
+def test_malformed_labels_raise(
+    shift_root: Path,
+    kind: str,
+    path: tuple[str | int, ...],
+    value: Any,
+    annotations: tuple[str, ...],
+    on_read: bool,
+    error: str,
 ) -> None:
-    data = _scalabel("det_insseg_2d")
-    data["frames"][0]["labels"][1]["rle"]["counts"] = counts
-    (shift_root / DIRECTORY / "det_insseg_2d.json").write_text(json.dumps(data))
-    source = _load(shift_root, annotations=("det_insseg_2d",))
-    with pytest.raises(ValueError, match=error):
-        source[0]
-
-
-def test_instance_mask_size_respects_image_limits(shift_root: Path) -> None:
-    data = _scalabel("det_insseg_2d")
-    data["config"]["imageSize"] = {"width": 100_000, "height": 100_000}
-    (shift_root / DIRECTORY / "det_insseg_2d.json").write_text(json.dumps(data))
-    with pytest.raises(ValueError, match=r"config imageSize .*exceed"):
-        _load(shift_root, annotations=("det_insseg_2d",))
-
-
-def test_unknown_label_category_is_named(shift_root: Path) -> None:
-    data = _scalabel("det_2d")
-    data["frames"][1]["labels"][0]["category"] = "tram"
-    (shift_root / DIRECTORY / "det_2d.json").write_text(json.dumps(data))
-    with pytest.raises(
-        ValueError, match=r"aaaa-0001/00000010 has label category 'tram'.*'bicycle'"
-    ):
-        _load(shift_root, annotations=())
+    data = _scalabel(kind)
+    *parents, key = path
+    functools.reduce(operator.getitem, parents, data)[key] = value
+    (shift_root / DIRECTORY / f"{kind}.json").write_text(json.dumps(data))
+    if on_read:
+        source = _load(shift_root, annotations=annotations)
+        with pytest.raises(ValueError, match=error):
+            source[0]
+    else:
+        with pytest.raises(ValueError, match=error):
+            _load(shift_root, annotations=annotations)
 
 
 def test_missing_files_error_lists_files_sizes_and_command(
@@ -1180,13 +1258,16 @@ def test_uri_options_reach_the_split_loader(monkeypatch: pytest.MonkeyPatch) -> 
     ("uri", "error"),
     [
         ("shift:", "name a camera view"),
-        ("shift:top", "Unknown SHIFT view 'top'"),
+        ("shift:top", "SHIFT view must be one of .*; got 'top'"),
         ("shift:front?crop=1", "Unsupported shift: option 'crop'"),
         ("shift:front?download=maybe", "download must be a boolean value"),
         ("shift:front?download=true&download=false", "Duplicate shift: option"),
-        ("shift:front?annotations=semseg,,depth", "empty entry"),
-        ("shift:front?annotations=normals", "Unknown SHIFT annotation 'normals'"),
-        ("shift:front?annotations=depth,depth", "Duplicate SHIFT annotations"),
+        ("shift:front?annotations=semseg,,depth", "list of non-empty names"),
+        ("shift:front?annotations=normals", "SHIFT annotation must be one of"),
+        (
+            "shift:front?annotations=depth,depth",
+            "Duplicate entries in URI option 'annotations'",
+        ),
     ],
 )
 def test_uri_parsing_errors(uri: str, error: str, tmp_path: Path) -> None:
@@ -1195,19 +1276,5 @@ def test_uri_parsing_errors(uri: str, error: str, tmp_path: Path) -> None:
 
 
 def test_rejects_unknown_splits(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="Unknown SHIFT split 'test'"):
+    with pytest.raises(ValueError, match="SHIFT split must be one of .*; got 'test'"):
         shift.load_shift_splits(VIEW, ["test"], root=tmp_path)
-
-
-def test_class_constants() -> None:
-    assert len(shift.SHIFT_SEMANTIC_CLASS_NAMES) == 23
-    assert shift.SHIFT_SEMANTIC_CLASS_VALUES == tuple(range(23))
-    assert shift.SHIFT_INSTANCE_CLASS_NAMES == (
-        "pedestrian",
-        "car",
-        "truck",
-        "bus",
-        "motorcycle",
-        "bicycle",
-    )
-    assert shift.SHIFT_INSTANCE_CLASS_VALUES == (0, 1, 2, 3, 4, 5)

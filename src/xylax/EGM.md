@@ -100,10 +100,12 @@ flowchart TD
 - `./sources/EGM.md`: Modality-neutral `RecordSource` builders (`from_folder`, `from_manifest`, `from_records`,
   `from_columns`, `from_arrow_table`, `from_arrow`, `from_hf`, `from_tfds`), `wrap(...)`, `project(...)`, and the
   `hf:`/`tfds:` URI loader registration helper.
-- `./vision/EGM.md`: Vision modality root (declarative classification/DINOv2/segmentation/panoptic specs, dataset and
-  preset registrations, Mini-C builders, bucketed dense evaluation, and dense file loading).
-  - `./vision/host/EGM.md`: JAX-free CPU image/mask decode, crops, Pillow RA/TA auto-augment, dense/panoptic recorded
-    geometry and target packing, Poisson blending, compositing, filters, color spaces, and horizon geometry.
+- `./vision/EGM.md`: Vision modality root (declarative classification, DINOv2, paired-segmentation, and
+  recorded-geometry `VisionDenseSpec` specs, dataset and preset registrations, Mini-C builders, bucketed dense
+  evaluation, and dense file loading).
+  - `./vision/host/EGM.md`: JAX-free CPU image/mask decode, crops, Pillow RA/TA auto-augment, recorded dense geometry
+    with semantic/panoptic/instance/depth/flow/camera target families, Poisson blending, compositing, filters, color
+    spaces, and horizon geometry.
     - `./vision/host/corruptions/EGM.md`: 19 pure-CPU Mini-C, standard, and continuous-strength photometric corruptions
       and stack composition.
     - `./vision/host/sources/EGM.md`: Picklable Zenodo (`zenodo:`), WILDS (`wilds:`), and SHIFT (`shift:`) catalog
@@ -135,15 +137,17 @@ flowchart TD
   `core/engine.py`, and `tensorflow_datasets` is imported strictly lazily inside `sources/tfds.py`.
 - **Static Typing of Optional Backends**: `pyproject.toml` has no `replace-imports-with-any` entries;
   `[tool.ty.analysis] allowed-unresolved-imports` tolerates only the optional backends `av`, `array_record`, `datasets`,
-  `tensorflow_datasets` (with their submodules where listed), and `wilds` being absent from the environment.
+  `huggingface_hub`, `tensorflow_datasets` (with their submodules where listed), and `wilds` being absent from the
+  environment.
 - **Acyclic Layering & Firewall Boundaries**: `xylax.core` never imports `xylax.jax`, `xylax.sources`, `xylax.vision`,
   or `xylax.acoustic`; `xylax.sources` imports only `xylax.core` (plus the root `xylax._lazy` helper); `xylax.jax`
   imports `xylax.core` and `xylax.sources` but never modality packages; host packages never import device packages.
   Within each modality, `host` and `device` subpackages may import shared JAX-free config/spec/schema modules from their
   modality root (and `xylax.acoustic.device.compat.ast` imports `ast_waveform_buffer_length` from
   `xylax.acoustic.host.segment`; `xylax.vision.device.normalize` imports `xylax.vision.specs`, which transitively loads
-  `xylax.vision.host.{geometry,panoptic_targets,semantic_targets}`), while modality root builders lazily import
-  `xylax.jax`.
+  `xylax.vision.host.geometry` and the target-family modules
+  `xylax.vision.host.{semantic_targets,panoptic_targets,instance_targets,field_targets}`), while modality root builders
+  lazily import `xylax.jax`.
 - **Deterministic Reproducibility & Provenance**: Host stochasticity uses record-addressed `PCG64` seeded by
   `(run_seed, epoch, view, global_record_index, repetition_index, op_index)` and device stochasticity uses stateless
   `Threefry` keys (`per_sample` folding `(epoch, view, op_index, global_record_index, repetition_index)` and `per_batch`

@@ -30,18 +30,20 @@ dataset read in place from its Hugging Face archives (`shift:`). Generic local f
   as empty.
 - `[shift.py:ShiftRecordSource]`, `[shift.py:load_shift_splits]`, `[shift.py:load_shift_uri]` — SHIFT discrete-release
   loader (`shift:<view>?annotations=<csv>&download=<bool>&revision=<rev>`, root `source_cache_dir(data_dir, "shift")`
-  laid out like the Hub repo). `det_2d.json` + `img.zip` are always required; `ShiftAnnotation` values add `mask`
-  (`semseg`), `depth` (meters), `flow` (pixels), `instances.boxes_3d` (`det_3d`), and `instances.mask_index_map`
-  (`det_insseg_2d`) to the per-sample dense contract. Each source file is indexed once into an Arrow IPC part
-  (`<root>/.xylax/index/v1/` or `index_dir=`) row-aligned to `det_2d.json`, plus a `metadata.arrow` part derived from
-  it; metadata (frame attributes, `video_index`, `frame_index`) is columnar, so metadata filters read no payloads.
-  Per-file knowledge (file name, part builder, record or `instances` key, decoder) lives in one table of `_ArchiveFile`
-  / `_LabelFile` descriptors (`[shift.py:_ANNOTATION_FILES]`, `[shift.py:_IMAGES]`). Every part is memory-mapped per
-  process (`from_arrow` for label and member parts, a lazily rebuilt `from_arrow_table` over the mapped metadata part),
-  so a pickled source carries only paths and part metadata, whatever the split size. Exports the class constants
-  `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView` (declared in
-  `_shift_views.py` so the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`,
-  `ShiftAnnotation` aliases. URI `annotations=` lists go through `xylax.core.sources.parse_uri_list`.
+  laid out like the Hub repo). `det_2d.json` + `img.zip` are always required and give every record `image` (JPEG bytes),
+  `instances` (half-open xyxy `boxes`, `class_ids`, `track_ids`), `camera` (`intrinsics`, camera-to-world `extrinsics`),
+  and `metadata`; `ShiftAnnotation` values add `mask` (`semseg`), `depth` (meters), `flow` (pixels),
+  `instances.boxes_3d` (`det_3d`), and `instances.mask_index_map` (`det_insseg_2d`) to the per-sample dense contract.
+  Each source file is indexed once into an Arrow IPC part (`<root>/.xylax/index/v1/` or `index_dir=`) row-aligned to
+  `det_2d.json`, plus a `metadata.arrow` part derived from it; metadata (frame attributes, `video_index`, `frame_index`)
+  is columnar, so metadata filters read no payloads. Per-file knowledge (file name, part builder, record or `instances`
+  key, decoder) lives in one table of `_ArchiveFile` / `_LabelFile` descriptors (`[shift.py:_ANNOTATION_FILES]`,
+  `[shift.py:_IMAGES]`). Every part is memory-mapped per process (`from_arrow` for label and member parts, a lazily
+  rebuilt `from_arrow_table` over the mapped metadata part), so a pickled source carries only paths and part metadata,
+  whatever the split size. Exports the class constants `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`,
+  `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}` and the `ShiftView` (declared in `_shift_views.py` so the `xylax.vision` catalog
+  lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI `annotations=` lists and
+  `download=` flags go through `xylax.core.sources` `parse_uri_list` / `parse_uri_bool`.
 
 ## Invariants
 

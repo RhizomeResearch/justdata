@@ -64,7 +64,11 @@ sh tests/doctor/test_package_support.sh                                     # wh
   `find <dir> -type d -empty -delete` so they do not defeat `pytest.importorskip`.
 - **Test speed:** `tests/conftest.py` appends `--xla_backend_optimization_level=0` to `XLA_FLAGS` and sets a session
   `JAX_COMPILATION_CACHE_DIR`; subprocess tests setting `XLA_FLAGS` must append to the inherited value. Run device
-  stages under `jax.jit` in tests and avoid needless `num_workers > 0` (~5 s JAX import per Grain worker spawn).
+  stages under `jax.jit` in tests and avoid needless `num_workers > 0` (~5 s JAX import per Grain worker spawn). Gate
+  4-device tests with `require_4_devices` (`tests/sharding_harness.py`), which runs every selected 4-device test in one
+  4-device pytest subprocess per session instead of one interpreter per test.
+- **`jj` new-file size limit:** `jj` refuses to snapshot new files over 1 MiB (`Refused to snapshot`), leaving them
+  untracked; commit a larger test fixture once with `jj --config snapshot.max-new-file-size=2MiB status`.
 - **Examples and docs figures:** Add new offline examples to `OFFLINE_RUNS` / `PLOT_RUNS` in `tests/test_examples.py`.
   Rerun `examples/{vision,acoustic}/plot_*.py` with `MPLBACKEND=Agg` after changing a preset, augmentation, or
   corruption shown in `docs/assets/*.jpg`.

@@ -31,9 +31,12 @@ def load_myshapes(
     return [from_folder(root, split=split) for split in splits]
 ```
 
-The longest registered prefix wins, and registering the same prefix twice raises `ValueError` unless `exist_ok=True`.
-[`custom_uri_scheme.py`](../examples/sources/custom_uri_scheme.py) is a complete scheme that renders a toy dataset into
-the cache on first use.
+For stricter option parsing, `xylax.core.sources` has the helpers the `wilds:` and `shift:` catalogs use:
+`split_uri_options(uri, "myshapes:", allowed=("version",))` returns the name and options and rejects unknown, repeated,
+or empty options, and `parse_uri_bool(value, key=...)` / `parse_uri_list(value, key=...)` read boolean and
+comma-separated values. The longest registered prefix wins, and registering the same prefix twice raises `ValueError`
+unless `exist_ok=True`. [`custom_uri_scheme.py`](../examples/sources/custom_uri_scheme.py) is a complete scheme that
+renders a toy dataset into the cache on first use.
 
 ## Custom image corruptions
 

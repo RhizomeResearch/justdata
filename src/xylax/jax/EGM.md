@@ -202,5 +202,7 @@ and `load_replay_epoch` entrypoints.
 ## Verification
 
 - Run:
-  `XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_device_prefetch_sharding.py tests/test_cross_modal_parity.py`
-- Run: `uv run pytest tests/test_import_firewall.py`
+  `XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_device_prefetch_sharding.py tests/test_vision_mixing.py tests/acoustic/test_batch_mixup.py`
+  (without the flag, `tests/sharding_harness.py:require_4_devices` runs every selected 4-device test in one
+  forced-4-device subprocess per session and reports each result back to its test).
+- Run: `uv run pytest tests/test_cross_modal_parity.py tests/test_import_firewall.py`

@@ -108,8 +108,12 @@ tag publication.
 - Vision preset contracts live in `tests/test_vision_preset_contracts.py` (validating the 16 classification/SSL vision
   presets and 5 aliases for `xylax.preset.v1:` hex format, distinctness, round-trip hash stability, normalization, and
   deterministic eval contracts) and in `tests/test_presets.py` / `tests/test_segmentation_presets.py` (covering the 4
-  dense segmentation presets `kitti_road`, `segmentation_a1`, `segmentation_a2`, and `segmentation_a3`); no vision
-  preset currently claims a golden certification level.
+  segmentation presets: paired `kitti_road` and the recorded dense `segmentation_a1`, `segmentation_a2`, and
+  `segmentation_a3`); no vision preset currently claims a golden certification level.
 - Deterministic v1.7.0-vs-v2.0 numerical parity (`float32` scale/norm, `float64` geometry & Welford stats, Pillow
   `center_crop`, dense replay/restoration, and `2.0.0` corruptions) is verified in the default non-golden suite by
   `tests/test_v1_numerical_parity.py` against `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
+- Recorded dense outputs (semantic and panoptic geometry records, replay, target packing, restoration, and host and
+  device batches) are pinned in the default suite by `tests/test_dense_numerical_parity.py` against
+  `tests/fixtures/dense_v2_record_reference.npz`. The fixture was captured once from a fixed revision and is never
+  regenerated from newer code; only the test's runner functions follow API changes.

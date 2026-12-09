@@ -91,3 +91,7 @@ batch mixers (WavMix, AudioMixup, AudioCutMix, BatchMixStyle).
   `uv run pytest tests/acoustic/test_spectrogram_augmentations.py tests/acoustic/test_patchout.py tests/acoustic/test_augment_specs.py`
 - Scoped batch mixers (WavMix, Mixup, CutMixSpec, BatchMixStyle):
   `uv run pytest tests/acoustic/test_wavmix.py tests/acoustic/test_batch_mixup.py tests/acoustic/test_batch_cutmix_spec.py tests/acoustic/test_batch_mixstyle.py`
+- Zero-collective per-device HLO and padded-row isolation for every acoustic batch mixer (including both
+  `ASTMixWaveformsOp` paths) on a 1D and a 2x2 four-device mesh, run in one forced-4-device subprocess by
+  `tests/sharding_harness.py`:
+  `uv run pytest tests/acoustic/test_batch_mixup.py::test_per_device_batch_mixers_have_zero_collectives_and_keep_padded_rows`

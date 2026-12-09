@@ -14,7 +14,7 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
   `"dcase2025_task1"`) or a `RecordSource` built by `xylax.sources` (`from_folder`, `from_manifest`, `from_hf`, ...).
   Sources emit undecoded paths and bytes; see [sources.md](sources.md).
 - **Spec:** what to do with each record. A frozen `PipelineSpec` dataclass, usually a built-in preset customized with
-  `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`, `VisionPanopticSpec`, or
+  `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`, `VisionPairedSegmentationSpec`, or
   `AudioPreset`. Specs hold no seed and no mode; see [presets.md](presets.md).
 - **`LoaderOptions`:** how to run it: `global_batch_size`, `mode` (`"train"` or `"eval"`), `seed`, `num_workers`,
   `metadata_mode`, and buffer sizes.
@@ -24,7 +24,7 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
 - **`PipelineBundle`:** an immutable compiled pipeline that holds no OS resources. Its iterators own the workers and
   close them when the `with` block exits.
 
-Import `xylax.vision` or `xylax.acoustic` before resolving their presets or catalog URIs (`zenodo:`, `wilds:`,
+Import `xylax.vision` or `xylax.acoustic` before resolving their presets or catalog URIs (`zenodo:`, `wilds:`, `shift:`,
 `dcase2025:`, `dcase2025_task1`). The `hf:` and `tfds:` catalogs are always registered.
 
 ## Host and device stages
@@ -34,7 +34,7 @@ Every pipeline crosses one **host-to-device boundary**:
 ```mermaid
 flowchart TD
     subgraph Host["Host: spawned Grain workers (JAX-free)"]
-        Source["RecordSource<br/>Arrow IPC, mmap HF Arrow, local files and manifests,<br/>Zenodo, WILDS, ArrayRecord"]
+        Source["RecordSource<br/>Arrow IPC, mmap HF Arrow, local files and manifests,<br/>Zenodo, WILDS, SHIFT archives, ArrayRecord"]
         Index["Grain MapDataset<br/>Feistel shuffle, sentinel -1 tail pad,<br/>block-interleaved global-batch sharding"]
         Preprocess["host_preprocess<br/>(deterministic)"]
         Augment["host_augment<br/>(stochastic)"]
@@ -57,7 +57,8 @@ flowchart TD
 - **`host_augment`** is stochastic: random crops, CPU Pillow RandAugment/TrivialAugment, train-mode dense geometry,
   corruptions, waveform augmentations, and audio segmentation.
 - **Host-to-device transfer:** no strings cross worker IPC or the device boundary. Images cross as `uint8` (4× less PCIe
-  traffic than `float32`) and dense masks as a 2-D `int16` `target_index_map`.
+  traffic than `float32`) and dense masks as 2-D `int16` index maps (`target_index_map`, or `mask_index_map` for
+  instances).
 - **`DeviceStage`** is pure JAX: photometric ops, normalization, `RandomErasing`, Mixup/CutMix and label smoothing for
   vision; the STFT, mel, log, and normalization frontend, SpecAugment, and batch mixing for audio. The vision and
   acoustic guides list the exact op order.

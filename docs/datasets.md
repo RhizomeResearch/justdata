@@ -1,7 +1,8 @@
 # Popular Datasets
 
 Recipes for loading well-known datasets with xylax. Each one gives the extras to install, where the data comes from, the
-source call, and the preset to start from. Two runnable catalogs implement every recipe on this page:
+source call, and the preset to start from. Two runnable catalogs implement every recipe on this page except SHIFT, which
+has its own example ([`shift_multitask.py`](../examples/vision/shift_multitask.py)):
 
 ```bash
 python examples/vision/popular_datasets.py --list
@@ -111,8 +112,8 @@ an archive from a Zenodo record, extracts it under `<data_dir>/zenodo`, and read
 
 ## Segmentation
 
-There is no built-in segmentation catalog. Build a source with image and mask path columns, from a manifest or from
-Python lists:
+The only built-in segmentation catalog is [SHIFT](#driving-scenes-shift). For other datasets, build a source with image
+and mask path columns, from a manifest or from Python lists:
 
 ```python
 from xylax.sources import from_columns
@@ -125,9 +126,105 @@ source = from_columns(
 ```
 
 Masks are 8- or 16-bit grayscale PNGs of class values; panoptic datasets use COCO RGB `panoptic_mask` PNGs plus a
-`segments` table. [vision.md §12–15](vision.md#12-replayable-dense-segmentation) covers the presets, and
+`segments` table. The `segmentation_a1`/`a2`/`a3` presets are `VisionDenseSpec` recipes without labels: add the
+dataset's label contract with `.replace(semantic=SemanticTargetConfig(class_values=...))` (or
+`panoptic=PanopticTargetConfig(...)`). [vision.md §12–15](vision.md#12-replayable-dense-targets) covers the presets, and
 [`lars_local_inventory.py`](../examples/vision/lars_local_inventory.py) admits the LaRS maritime dataset from its local
 archives.
+
+## Driving scenes (SHIFT)
+
+| Dataset          | Source                                                   | Preset                                 | Download                     |
+| :--------------- | :------------------------------------------------------- | :------------------------------------- | :--------------------------- |
+| SHIFT (discrete) | `"shift:<view>?annotations=..."` (splits `train`, `val`) | `segmentation_a2` plus target families | Hub, 17.7 GB for `val/front` |
+
+[SHIFT](https://huggingface.co/datasets/RhizomeResearch/SHIFT) is a synthetic driving dataset with semantic masks,
+depth, optical flow, 2D and 3D boxes, instance masks, and camera poses for six camera views (`front`, `left_stereo`,
+`left_45`, `left_90`, `right_45`, `right_90`). `import xylax.vision` registers the `shift:` URI and lists each view as
+`shift:<view>` in `DATASET_REGISTRY`. Install `xylax[vision]`, or `xylax[vision,hf]` to download with `download=true`.
+
+The data root is `<data_dir>/shift` (default `~/.cache/xylax/shift`), laid out like the Hub repository, so
+`discrete/images/<split>/<view>/` holds `det_2d.json`, `img.zip`, and one file per annotation. An existing directory in
+that layout, such as one prepared for the official devkit, works as is. Missing files raise one `FileNotFoundError`
+listing them (with their Hub sizes when the Hub answers within 5 s) and the `hf download` command that fetches them.
+With `download=true`, xylax fetches exactly those files through `huggingface_hub`, after checking free disk space,
+verifies each against the SHA-256 the Hub declares, and moves it into place only when it matches. `val/front` with every
+annotation is 17.7 GB, of which `depth.zip` is 12.2 GB and `img.zip` 2.2 GB.
+
+| URI option    | Default | Behavior                                                                                                        |
+| :------------ | :------ | :-------------------------------------------------------------------------------------------------------------- |
+| `annotations` | none    | Comma-separated subset of `semseg`, `depth`, `flow`, `det_3d`, `det_insseg_2d`; unknown or repeated names fail. |
+| `download`    | `false` | Download missing files into the root (`true`/`1`/`yes`/`y` or `false`/`0`/`no`/`n`).                            |
+| `revision`    | `main`  | Hub revision to download from.                                                                                  |
+
+Each URI names one view; several URIs (`["shift:front", "shift:left_45"]`) concatenate views. In Python,
+`xylax.vision.host.sources.load_shift_splits(view, splits, annotations=..., root=..., download=..., revision=...)`
+returns the same `ShiftRecordSource`s and also takes `index_dir=`.
+
+xylax never extracts the archives. The first load indexes each file into Arrow IPC files under `<root>/.xylax/index/v1/`
+(or `index_dir`), rebuilt when a file's size or modification time changes; records then read each ZIP member with one
+positional read, checked against its ZIP header and CRC-32. Records follow `det_2d.json`: 50 labeled frames per
+sequence. Frame 500 of each sequence has archive members but no labels, so it is skipped, and `describe_source()`
+reports how many members were left out.
+
+| Key                        | Needs           | Contents                                                                                                             |
+| :------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `image`                    | always          | JPEG bytes, 1280×800.                                                                                                |
+| `instances.boxes`          | always          | `float32[N, 4]` half-open `xyxy` pixels.                                                                             |
+| `instances.class_ids`      | always          | `int32` index into `SHIFT_INSTANCE_CLASS_NAMES` (pedestrian, car, truck, bus, motorcycle, bicycle).                  |
+| `instances.track_ids`      | always          | `int64` object ID, unique within a sequence; `(metadata.video_index, track_id)` is unique within one split and view. |
+| `camera.intrinsics`        | always          | `float32[3, 3]`.                                                                                                     |
+| `camera.extrinsics`        | always          | `float32[4, 4]` camera-to-world in a right-handed world (x forward, y left, z up, meters).                           |
+| `mask`                     | `semseg`        | `uint8[H, W]` class IDs 0–22 (`SHIFT_SEMANTIC_CLASS_NAMES`).                                                         |
+| `depth`                    | `depth`         | `float32[H, W]` meters (sky is 1000).                                                                                |
+| `flow`                     | `flow`          | `float32[H, W, 2]` displacement `d` in pixels from the previous 100 ms frame: `frame(p) ≈ previous(p - d)`.          |
+| `instances.boxes_3d`       | `det_3d`        | `float32[N, 10]`: center xyz in the camera frame, size `(l, h, w)`, box-to-camera quaternion `(w, x, y, z)`.         |
+| `instances.mask_index_map` | `det_insseg_2d` | `int16[H, W]`: `-1`, or the row of the instance owning the pixel.                                                    |
+
+The camera frame is x right, y down, z forward. SHIFT's simulator world is left-handed, so xylax mirrors its y axis to
+emit a proper rigid transform.
+
+Metadata holds `example_id` (`<view>/<video>/<frame:08d>`), `view`, `video`, `video_index`, `frame_index`, and the
+frame's domain attributes: `weather_coarse`, `timeofday_coarse`, `weather_fine`, `timeofday_fine`, `town`, and simulator
+parameters such as `cloudiness`, `fog_density`, and `sun_altitude_angle` (attributes whose values all parse as numbers
+become `float64`). They are Arrow columns, so a pre-filter selects domains without reading images. Each annotation feeds
+one `VisionDenseSpec` target family:
+
+```python
+import xylax
+import xylax.vision  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.core.filters import filter_by_metadata
+from xylax.vision import (
+    DepthTargetConfig,
+    InstanceTargetConfig,
+    SemanticTargetConfig,
+    VisionDenseSpec,
+)
+from xylax.vision.host.sources import (
+    SHIFT_INSTANCE_CLASS_VALUES,
+    SHIFT_SEMANTIC_CLASS_VALUES,
+)
+
+spec = VisionDenseSpec.from_preset("segmentation_a2").replace(
+    semantic=SemanticTargetConfig(class_values=SHIFT_SEMANTIC_CLASS_VALUES),
+    instances=InstanceTargetConfig(
+        class_values=SHIFT_INSTANCE_CLASS_VALUES, track_ids=True
+    ),
+    depth=DepthTargetConfig(),
+)
+clear_days = xylax.load(
+    "shift:front?annotations=semseg,depth&download=true",
+    spec,
+    split="train",
+    data_dir="/data/xylax",
+    pre_filter=filter_by_metadata(weather_coarse="clear", timeofday_coarse="daytime"),
+    loader_options=LoaderOptions(global_batch_size=8, mode="train", seed=0),
+)
+```
+
+[`shift_multitask.py`](../examples/vision/shift_multitask.py) adds the flow and camera families, enables instance masks
+and 3D boxes on the `instances` family, and maps boxes back to original pixels.
 
 ## Audio
 

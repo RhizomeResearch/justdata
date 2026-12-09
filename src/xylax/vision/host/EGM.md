@@ -4,9 +4,9 @@
 
 JAX-, SciPy-, TensorFlow-, and PyTorch-free CPU host transforms for vision pipelines running inside Grain worker
 processes. Owns bounded image/mask decoding, classification/DINOv2/eval-view crops, CPU Pillow RandAugment and
-TrivialAugment, dense semantic/panoptic recorded geometry and target packing, Poisson blending, stateless instance
-compositing, reflect-101 image filters, color-space transforms, horizon geometry, bounding-box heatmaps, corruptions,
-and benchmark catalog record sources (Zenodo, WILDS).
+TrivialAugment, recorded dense geometry with semantic, panoptic, instance, depth, flow, and camera target families,
+Poisson blending, stateless instance compositing, reflect-101 image filters, color-space transforms, horizon geometry,
+bounding-box heatmaps, corruptions, and benchmark catalog record sources (Zenodo, WILDS, SHIFT).
 
 ## Interface
 
@@ -44,21 +44,20 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `[auto_augment.py:RAND_AUGMENT_SPATIAL_OPS]`, functional ops `[auto_augment.py:apply_pil_op]`,
   `[auto_augment.py:apply_rand_augment]`, `[auto_augment.py:apply_trivial_augment]`, and `HostTransform`s
   `[auto_augment.py:RandAugment]`, `[auto_augment.py:TrivialAugment]`, `[auto_augment.py:TrivialAugmentWide]`.
-- **Dense & Panoptic Recorded Geometry (`geometry.py`)**: `[geometry.py:DenseGeometryConfig]`,
-  `[geometry.py:train_input_size]`, `[geometry.py:eval_resized_size]`, `[geometry.py:resolve_eval_canvas]`,
-  `[geometry.py:sample_dense_geometry]`, `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`,
-  `[geometry.py:replay_dense_geometry]`, `[geometry.py:restore_dense_scores]`,
-  `[geometry.py:restore_dense_predictions]`, `[geometry.py:restore_flow]`, `[geometry.py:restore_boxes]`,
-  `[geometry.py:restore_intrinsics]`, `[geometry.py:restore_boxes_3d]`, `[geometry.py:SpatialView]` (field kinds
-  `image`, `categorical`, `float_map`, `vector_map`, `boxes`, `intrinsics`, `boxes_3d`, `extrinsics`; interpolation
-  alias `[geometry.py:MapInterpolation]`), `[geometry.py:read_original_mask]` (delegating to `decode_mask_payload` with
-  `"panoptic"` for `key="panoptic_mask"`, else `"auto"`), `[geometry.py:dense_views_from_files]` (returning a lazy
-  `from_columns` path source, rejecting symlinked files unless `allow_symlinks=True`, forwarding raw per-record `seeds`
-  (int or length-2 integer, normalized once by `DenseGeometryTransform`), and a
-  `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage` before applying the pure
-  `DenseGeometryTransform` after `validate_dense_sample`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
-  `[geometry.py:DenseGeometryTransform]`, `[geometry.py:ValidatePanopticSample]`,
-  `[geometry.py:PanopticGeometryTransform]`, `[geometry.py:PairedSegmentationCropTransform]`,
+- **Recorded Dense Geometry (`geometry.py`)**: `[geometry.py:DenseGeometryConfig]`, `[geometry.py:train_input_size]`,
+  `[geometry.py:eval_resized_size]`, `[geometry.py:resolve_eval_canvas]`, `[geometry.py:sample_dense_geometry]`,
+  `[geometry.py:center_dense_crop]`, `[geometry.py:validate_dense_sample]`, `[geometry.py:replay_dense_geometry]`,
+  `[geometry.py:restore_dense_scores]`, `[geometry.py:restore_dense_predictions]`, `[geometry.py:restore_flow]`,
+  `[geometry.py:restore_boxes]`, `[geometry.py:restore_intrinsics]`, `[geometry.py:restore_boxes_3d]`,
+  `[geometry.py:SpatialView]` (field kinds `image`, `categorical`, `float_map`, `vector_map`, `boxes`, `intrinsics`,
+  `boxes_3d`, `extrinsics`; interpolation alias `[geometry.py:MapInterpolation]`), `[geometry.py:read_original_mask]`
+  (delegating to `decode_mask_payload` with `"panoptic"` for `key="panoptic_mask"`, else `"auto"`),
+  `[geometry.py:dense_views_from_files]` (returning a lazy `from_columns` path source, rejecting symlinked files unless
+  `allow_symlinks=True`, forwarding raw per-record `seeds` (int or length-2 integer, normalized once by
+  `DenseGeometryTransform`), and a `[geometry.py:DecodeAndDenseGeometryTransform]` that decodes with `DecodeVisionImage`
+  before applying the pure `DenseGeometryTransform` after `validate_dense_sample`; `mask_paths` requires a family whose
+  `input_keys` hold `mask`), and `HostTransform`s `[geometry.py:ValidateDenseSample]`,
+  `[geometry.py:DenseGeometryTransform]`, `[geometry.py:PairedSegmentationCropTransform]`,
   `[geometry.py:PairedSegmentationEvalTransform]`, lazy re-export `[geometry.py:decode_mask_png]`, plus the
   `[geometry.py:CropType]`, `[geometry.py:PadMode]`, and `[geometry.py:InterpolationMode]` aliases (module-level exports
   re-exported by `[../specs.py]`, not exposed on `vision/host/__init__.py`) and the persisted
@@ -96,7 +95,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
 - **Subdirectories**:
   - `./corruptions/EGM.md`: 19 registered Mini-C, standard, and continuous-strength photometric image corruptions and
     stack execution.
-  - `./sources/EGM.md`: Zenodo and WILDS catalog `RecordSource` adapters (generic sources live in `xylax.sources`).
+  - `./sources/EGM.md`: Zenodo, WILDS, and SHIFT catalog `RecordSource` adapters (generic sources live in
+    `xylax.sources`).
 
 ## Invariants
 
@@ -131,7 +131,8 @@ and benchmark catalog record sources (Zenodo, WILDS).
     (`_assert_non_recorded_sample`: a `geometry`, `panoptic_mask`, or `segments` key, since every recorded replay emits
     `geometry`), and optionally synchronizes masks with nearest-neighbor resampling (`apply_to_mask=True`) only for
     non-recorded segmentation.
-  - `geometry.py` samples coordinates in `np.float64`, emits version-2 numeric `"geometry"` sample payloads, and
+  - `geometry.py` samples coordinates in `np.float64`, emits purely spatial version-3 numeric `"geometry"` sample
+    payloads (replay and restoration also accept version 1 and 2 records, ignoring their label fields), and
     `restore_dense_scores` resizes via OpenCV `cv2.INTER_LINEAR` while enforcing `is_training=False`, unflipped, no
     pre-pad, and full eval crop. Every OpenCV float resize goes through `[geometry.py:_cv2_bilinear]`, which restores
     the dropped single-channel axis and chunks at OpenCV 5's 128-channel matrix limit (`CV_CN_MAX`).
@@ -171,10 +172,12 @@ and benchmark catalog record sources (Zenodo, WILDS).
     `required_input_keys` entry is absent or `None`; `[geometry.py:replay_dense_geometry]` (validation then
     `[geometry.py:_replay_prepared]`) raises rather than overwrite an existing sample key with a family output.
     Validation runs once per sample per pass: `DenseGeometryTransform` replays input that `ValidateDenseSample` (or its
-    cached output, or `DecodeAndDenseGeometryTransform`) already prepared, and family replay packs targets through the
-    private `_pack_semantic` / `_pack_panoptic` without re-validating. `ValidateDenseSample.to_dict` describes each
-    family by its `prepare_fields` only (the preprocess cache fingerprint), while `DenseGeometryTransform.to_dict`
-    describes full family configs.
+    cached output, or `DecodeAndDenseGeometryTransform`) already prepared and never re-validates (composing it without
+    `ValidateDenseSample` is unsupported), and family replay packs targets through the private `_pack_semantic` /
+    `_pack_panoptic` without re-validating. `ValidateDenseSample.to_dict` describes each family by its `prepare_fields`
+    only (the preprocess cache fingerprint), while `DenseGeometryTransform.to_dict` describes full family configs. With
+    `keep_original_annotations`, `ValidateDenseSample` also stores the validated inputs as
+    `original[<family>][<input key>]` (and `original["annotation_valid_mask"]`), which replay passes through.
   - `[instance_targets.py:InstanceTargetConfig]` accepts only the `instances` fields `boxes`, `class_ids`, `track_ids`,
     `boxes_3d`, `mask_index_map` (dropping disabled ones in `prepare`), keeps rows in input order, filters by clipped
     width/height `>= min_box_size`, visible fraction `>= min_visible_fraction`, and (with `masks`) at least one replayed
@@ -214,8 +217,9 @@ and benchmark catalog record sources (Zenodo, WILDS).
 ## Side Effects
 
 - `decode_rgb_file`, `validate_image_file`, `decode_rgb_payload`, `decode_mask_payload`, `decode_panoptic_mask_payload`
-  (path and `{path}` mapping payloads), `read_original_mask`, `dense_views_from_files`, and the `DecodeVisionImage` /
-  `DecodeAndDenseGeometryTransform` transforms (when given a path) perform read-only local filesystem I/O (whereas
+  (path and `{path}` mapping payloads), `read_original_mask`, `dense_views_from_files`, the `DecodeVisionImage` /
+  `DecodeAndDenseGeometryTransform` transforms (when given a path), and the semantic and panoptic families' `prepare`
+  (run by `ValidateDenseSample`, for path mask payloads) perform read-only local filesystem I/O (whereas
   `decode_mask_png` operates strictly on in-memory `bytes | bytearray | memoryview`).
 - All other host transforms and numerical primitives are pure in-memory NumPy/Pillow/OpenCV computations with zero
   global state mutation.
@@ -228,5 +232,6 @@ and benchmark catalog record sources (Zenodo, WILDS).
   `uv run pytest tests/test_dense_geometry.py tests/test_semantic_targets.py tests/test_panoptic_targets.py tests/test_replay.py`
 - Instance, depth, flow, and camera families and the frozen semantic/panoptic oracle:
   `uv run pytest tests/test_dense_families.py tests/test_dense_numerical_parity.py`
-- Compositing, Poisson parity, and import firewall:
-  `uv run pytest tests/test_compositing.py tests/test_golden_poisson.py tests/test_import_firewall.py`
+- Compositing and import firewall: `uv run pytest tests/test_compositing.py tests/test_import_firewall.py`
+- Poisson parity against OpenCV (opt-in `golden` marker):
+  `uv run pytest -o addopts= -m golden tests/test_golden_poisson.py`

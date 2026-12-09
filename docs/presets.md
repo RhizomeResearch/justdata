@@ -21,17 +21,19 @@ typed spec via `Spec.from_preset(name)` and customize fields immutably with `.re
 import xylax.acoustic  # noqa: F401
 import xylax.vision  # noqa: F401
 from xylax.acoustic import AudioPreset
-from xylax.vision import VisionClassificationSpec, VisionSegmentationSpec
+from xylax.vision import (
+    SemanticTargetConfig,
+    VisionClassificationSpec,
+    VisionDenseSpec,
+)
 
 cifar_spec = VisionClassificationSpec.from_preset("cifar10").replace(
     num_classes=10,
     num_repeats=3,
 )
 
-seg_base = VisionSegmentationSpec.from_preset("segmentation_a2")
-assert seg_base.geometry is not None
-seg_spec = seg_base.replace(
-    geometry=seg_base.geometry.replace(class_values=(0, 1, 2), ignore_value=255),
+seg_spec = VisionDenseSpec.from_preset("segmentation_a2").replace(
+    semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
     eval_canvas=(576, 1024),
 )
 
@@ -83,36 +85,38 @@ presets**.
 
 ### Vision presets (20 canonical + 5 aliases)
 
-| Preset                    | Spec Class                 | Aliases                                             | Contract summary                                                                                                                                                         |
-| :------------------------ | :------------------------- | :-------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_default`                | `VisionClassificationSpec` | `imagenet`, `imagenette`, `stanford_dogs`, `zenodo` | 224 px, `val_resize_size="auto"` (256 px), `random_resized`, bicubic, RandAugment (`m=9`), Mixup 0.8 / CutMix 1.0, RE 0.25, ImageNet norm, NCHW.                         |
-| `cifar`                   | `VisionClassificationSpec` | `cifar10`                                           | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-10 norm, NCHW.                                                      |
-| `cifar100`                | `VisionClassificationSpec` | —                                                   | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-100 norm, NCHW.                                                     |
-| `imagenet_resnet`         | `VisionClassificationSpec` | —                                                   | 224 px, `val_resize_size="auto"`, `random_resized`, ColorJitter (`0.4/0.4/0.4/0.1`), Mixup 0.2 / CutMix 1.0, RE 0.25, ImageNet norm.                                     |
-| `imagenet_a1`             | `VisionClassificationSpec` | —                                                   | RSB A1: 224 px, `val_resize_size=None`, RandAugment (`m=7`), Mixup 0.2 / CutMix 1.0, RE 0.35, label smoothing 0.1.                                                       |
-| `imagenet_a2`             | `VisionClassificationSpec` | —                                                   | RSB A2: 224 px, `val_resize_size=None`, RandAugment (`m=6`), Mixup 0.2 / CutMix 1.0, RE 0.25, label smoothing 0.1.                                                       |
-| `imagenet_a3`             | `VisionClassificationSpec` | —                                                   | RSB A3: 160 px train / 224 px eval (`val_resize_size=236`), RandAugment (`m=6`, `translate_const=72`), Mixup 0.1 / CutMix 1.0, RE 0.0.                                   |
-| `dinov2`                  | `VisionDINOv2Spec`         | —                                                   | 2 global (224 px) + 8 local (98 px) crops, permuted ColorJitter, Grayscale, 9×9 separable `GaussianBlur`, Solarize, iBOT block masking (`patch_size=14`), ImageNet norm. |
-| `wilds:camelyon17`        | `VisionClassificationSpec` | —                                                   | 96 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                    |
-| `wilds:fmow`              | `VisionClassificationSpec` | —                                                   | 224 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
-| `wilds:iwildcam`          | `VisionClassificationSpec` | —                                                   | 448 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
-| `wilds:rxrx1`             | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `normalization_mode="per_image"` (benchmark-faithful).                                                                                     |
-| `wilds:camelyon17_strong` | `VisionClassificationSpec` | —                                                   | 96 px, `random_rot90_hflip`, mild ColorJitter (`0.2/0.2/0.2/0.05`), ImageNet norm.                                                                                       |
-| `wilds:fmow_strong`       | `VisionClassificationSpec` | —                                                   | 224 px, `resize_random_hflip`, RandAugment (`m=9`), ImageNet norm.                                                                                                       |
-| `wilds:iwildcam_strong`   | `VisionClassificationSpec` | —                                                   | 448 px, `resize_random_hflip`, RandAugment (`m=9`, `translate_const=203`), ImageNet norm.                                                                                |
-| `wilds:rxrx1_strong`      | `VisionClassificationSpec` | —                                                   | 256 px, `random_rot90_hflip`, `random_erasing_prob=0.25`, `normalization_mode="per_image"`.                                                                              |
-| `kitti_road`              | `VisionSegmentationSpec`   | —                                                   | Non-recorded (`recorded_geometry=False`), 224 px, `random_resized`, mask-synced RandAugment, `mask_fill_value=255`.                                                      |
-| `segmentation_a3`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.8, 1.25]`, no photometric distortion, 1024 px eval cap, patch 16.                                                          |
-| `segmentation_a2`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.5, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                                       |
-| `segmentation_a1`         | `VisionSegmentationSpec`   | —                                                   | Recorded geometry, 512 px crop, fit-scale `[0.1, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                                       |
+| Preset                    | Spec Class                     | Aliases                                             | Contract summary                                                                                                                                                         |
+| :------------------------ | :----------------------------- | :-------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_default`                | `VisionClassificationSpec`     | `imagenet`, `imagenette`, `stanford_dogs`, `zenodo` | 224 px, `val_resize_size="auto"` (256 px), `random_resized`, bicubic, RandAugment (`m=9`), Mixup 0.8 / CutMix 1.0, RE 0.25, ImageNet norm, NCHW.                         |
+| `cifar`                   | `VisionClassificationSpec`     | `cifar10`                                           | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-10 norm, NCHW.                                                      |
+| `cifar100`                | `VisionClassificationSpec`     | —                                                   | 32 px, `random_pad(padding=4)`, bilinear, TrivialAugmentWide, Mixup 0.8 / CutMix 1.0, RE 0.25, CIFAR-100 norm, NCHW.                                                     |
+| `imagenet_resnet`         | `VisionClassificationSpec`     | —                                                   | 224 px, `val_resize_size="auto"`, `random_resized`, ColorJitter (`0.4/0.4/0.4/0.1`), Mixup 0.2 / CutMix 1.0, RE 0.25, ImageNet norm.                                     |
+| `imagenet_a1`             | `VisionClassificationSpec`     | —                                                   | RSB A1: 224 px, `val_resize_size=None`, RandAugment (`m=7`), Mixup 0.2 / CutMix 1.0, RE 0.35, label smoothing 0.1.                                                       |
+| `imagenet_a2`             | `VisionClassificationSpec`     | —                                                   | RSB A2: 224 px, `val_resize_size=None`, RandAugment (`m=6`), Mixup 0.2 / CutMix 1.0, RE 0.25, label smoothing 0.1.                                                       |
+| `imagenet_a3`             | `VisionClassificationSpec`     | —                                                   | RSB A3: 160 px train / 224 px eval (`val_resize_size=236`), RandAugment (`m=6`, `translate_const=72`), Mixup 0.1 / CutMix 1.0, RE 0.0.                                   |
+| `dinov2`                  | `VisionDINOv2Spec`             | —                                                   | 2 global (224 px) + 8 local (98 px) crops, permuted ColorJitter, Grayscale, 9×9 separable `GaussianBlur`, Solarize, iBOT block masking (`patch_size=14`), ImageNet norm. |
+| `wilds:camelyon17`        | `VisionClassificationSpec`     | —                                                   | 96 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                    |
+| `wilds:fmow`              | `VisionClassificationSpec`     | —                                                   | 224 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
+| `wilds:iwildcam`          | `VisionClassificationSpec`     | —                                                   | 448 px, `crop_type="none"`, `augment_type="none"`, ImageNet norm (benchmark-faithful).                                                                                   |
+| `wilds:rxrx1`             | `VisionClassificationSpec`     | —                                                   | 256 px, `random_rot90_hflip`, `normalization_mode="per_image"` (benchmark-faithful).                                                                                     |
+| `wilds:camelyon17_strong` | `VisionClassificationSpec`     | —                                                   | 96 px, `random_rot90_hflip`, mild ColorJitter (`0.2/0.2/0.2/0.05`), ImageNet norm.                                                                                       |
+| `wilds:fmow_strong`       | `VisionClassificationSpec`     | —                                                   | 224 px, `resize_random_hflip`, RandAugment (`m=9`), ImageNet norm.                                                                                                       |
+| `wilds:iwildcam_strong`   | `VisionClassificationSpec`     | —                                                   | 448 px, `resize_random_hflip`, RandAugment (`m=9`, `translate_const=203`), ImageNet norm.                                                                                |
+| `wilds:rxrx1_strong`      | `VisionClassificationSpec`     | —                                                   | 256 px, `random_rot90_hflip`, `random_erasing_prob=0.25`, `normalization_mode="per_image"`.                                                                              |
+| `kitti_road`              | `VisionPairedSegmentationSpec` | —                                                   | Non-recorded paired image + `mask`, 224 px, `random_resized`, mask-synced RandAugment, `mask_fill_value=255`.                                                            |
+| `segmentation_a3`         | `VisionDenseSpec`              | —                                                   | Recorded geometry, no target family, 512 px crop, fit-scale `[0.8, 1.25]`, no photometric distortion, 1024 px eval cap, patch 16.                                        |
+| `segmentation_a2`         | `VisionDenseSpec`              | —                                                   | Recorded geometry, no target family, 512 px crop, fit-scale `[0.5, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                     |
+| `segmentation_a1`         | `VisionDenseSpec`              | —                                                   | Recorded geometry, no target family, 512 px crop, fit-scale `[0.1, 2.0]`, masked photometric distortion, 1024 px eval cap, patch 16.                                     |
 
-`segmentation_a1`/`a2`/`a3` store `class_values=()` so callers specialize them with their dataset ontology via
-`.replace(geometry=preset.geometry.replace(class_values=..., ignore_value=...))` (or copy `preset.geometry` into a
-`PanopticGeometryConfig` for `VisionPanopticSpec`). `tests/test_vision_preset_contracts.py` validates the 16
-classification/SSL vision presets and 5 aliases (hex format, distinctness, round-trip hash stability, normalization, and
-deterministic eval contracts) and also pins the `preset_hash()` of all 20 vision presets, including the 4 dense
-segmentation presets (`kitti_road`, `segmentation_a1`/`a2`/`a3`), whose recipe contracts are tested in
-`tests/test_presets.py` and `tests/test_segmentation_presets.py`.
+`segmentation_a1`/`a2`/`a3` are dataset-agnostic `VisionDenseSpec` recipes without target families (they load images and
+geometry only), so callers specialize them with their dataset's label contract via
+`.replace(semantic=SemanticTargetConfig(class_values=..., ignore_value=...))`, `panoptic=PanopticTargetConfig(...)`, or
+the other families in [vision.md §12](vision.md#target-families-and-batch-schema).
+`tests/test_vision_preset_contracts.py` validates the 16 classification/SSL vision presets and 5 aliases (hex format,
+distinctness, round-trip hash stability, normalization, and deterministic eval contracts) and also pins the
+`preset_hash()` of all 20 vision presets, including the 4 dense segmentation presets (`kitti_road`,
+`segmentation_a1`/`a2`/`a3`), whose recipe contracts are tested in `tests/test_presets.py` and
+`tests/test_segmentation_presets.py`.
 
 ### Acoustic presets (27 canonical)
 

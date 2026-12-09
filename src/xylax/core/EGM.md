@@ -398,6 +398,6 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 
 ## Verification
 
-- Run: `uv run pytest tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage_v2.py`
+- Run: `uv run pytest tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage.py`
 - Run: `uv run pytest tests/test_inventory.py tests/test_cache_execution.py tests/test_replay.py`
 - Run: `uv run pytest tests/test_cross_modal_parity.py`

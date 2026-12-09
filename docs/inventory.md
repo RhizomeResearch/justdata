@@ -79,7 +79,7 @@ from xylax.core import (
     InventorySource,
     LoaderOptions,
 )
-from xylax.vision import DenseGeometryConfig, VisionSegmentationSpec
+from xylax.vision import DenseGeometryConfig, SemanticTargetConfig, VisionDenseSpec
 from xylax.vision.host.decode import decode_mask_png, decode_rgb_bytes
 
 
@@ -119,14 +119,9 @@ with tempfile.TemporaryDirectory() as directory:
         },
     )
     reopened = xylax.open_inventory(admitted.path)
-    spec = VisionSegmentationSpec(
-        recorded_geometry=True,
-        geometry=DenseGeometryConfig(
-            class_values=(0, 1, 2),
-            ignore_value=255,
-            eval_long_side=32,
-            patch_size=16,
-        ),
+    spec = VisionDenseSpec(
+        geometry=DenseGeometryConfig(eval_long_side=32, patch_size=16),
+        semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
         eval_canvas=(32, 32),
     )
     bundle = xylax.load_inventory(
@@ -138,6 +133,7 @@ with tempfile.TemporaryDirectory() as directory:
         batch = next(iter(batches))
     assert bundle.cardinality == 1
     assert batch["padding_mask"].tolist() == [True, False]
+    assert batch["semantic"]["pixel_valid_mask"].shape == (2, 32, 32)
     assert reopened.report["retained_count"] == 1
 ```
 
@@ -366,11 +362,11 @@ ______________________________________________________________________
 ## Deterministic epoch replay
 
 `xylax.load_replay_epoch` binds any random-access `RecordSource` with verified or user-fingerprinted provenance
-(including `AdmittedInventory`, `hf:`, `tfds:`, `dcase2025:`, `wilds:`, `zenodo:`, or `xylax.sources` builders) to an
-explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding. In this sketch, `spec`,
-`sharding`, `train_step`, `saved_checkpoint`, and `save_checkpoint` stand for your own spec, device sharding, jitted
-step, and checkpoint I/O; [`equinox_training_loop.py`](../examples/vision/equinox_training_loop.py) is a runnable
-version:
+(including `AdmittedInventory`, `hf:`, `tfds:`, `dcase2025:`, `wilds:`, `zenodo:`, `shift:`, or `xylax.sources`
+builders) to an explicit committed-batch cursor in $O(1)$ time via block-interleaved global-batch sharding. In this
+sketch, `spec`, `sharding`, `train_step`, `saved_checkpoint`, and `save_checkpoint` stand for your own spec, device
+sharding, jitted step, and checkpoint I/O; [`equinox_training_loop.py`](../examples/vision/equinox_training_loop.py) is
+a runnable version:
 
 ```python
 import xylax

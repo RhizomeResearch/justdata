@@ -16,26 +16,29 @@ use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
 
 ## Choosing a Source
 
-| Data you have                                                   | Use                                                        | Extra     |
-| --------------------------------------------------------------- | ---------------------------------------------------------- | --------- |
-| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                             | none      |
-| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`              | none      |
-| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                  | none      |
-| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`   | none      |
-| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                | none      |
-| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                        | `[hf]`    |
-| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                    | `[tfds]`¹ |
-| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                       | none      |
-| Content-pinned, validated snapshot of any source                | `xylax.admit_inventory(...)` + `xylax.load_inventory(...)` | none      |
-| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"dcase2025:..."` URIs      | modality  |
+| Data you have                                                   | Use                                                                  | Extra     |
+| --------------------------------------------------------------- | -------------------------------------------------------------------- | --------- |
+| `<root>/<split>/<class>/<file>` or a flat folder of media files | `from_folder(root, split=...)`                                       | none      |
+| CSV / TSV / JSONL manifest with paths, labels, windows          | `from_manifest(path, split=..., columns=...)`                        | none      |
+| Python dicts or column lists (paired images/masks, ...)         | `from_records(...)` / `from_columns(...)`                            | none      |
+| A `pyarrow.Table` (for example a small Parquet file)            | `from_arrow_table(pq.read_table(path), fingerprint=...)`             | none      |
+| Uncompressed Arrow IPC shards on local disk                     | `from_arrow(paths_or_glob)`                                          | none      |
+| A Hugging Face Hub repository or open `datasets.Dataset`        | `"hf:<repo>"` URI or `from_hf(...)`                                  | `[hf]`    |
+| A prepared TFDS dataset (ArrayRecord)                           | `"tfds:<name>"` URI or `from_tfds(...)`                              | `[tfds]`¹ |
+| Python list, Grain `RandomAccessDataSource`, PyTorch `Dataset`  | `wrap(obj, keys=... or adapter=...)`                                 | none      |
+| Content-pinned, validated snapshot of any source                | `xylax.admit_inventory(...)` + `xylax.load_inventory(...)`           | none      |
+| Benchmark catalogs                                              | `"zenodo:..."`, `"wilds:..."`, `"shift:..."`, `"dcase2025:..."` URIs | modality² |
 
 ¹ `[tfds-audio]` for datasets with `Audio` features; see [`from_tfds`](#from_tfds).
 
+² `shift:` downloads (`download=true`) also need `[hf]`; see [datasets.md](datasets.md#driving-scenes-shift).
+
 URIs name **catalog datasets**: `hf:<repo>[?config=...&revision=...]`, `tfds:<name>`, and the modality catalogs
-`zenodo:`, `wilds:` (after `import xylax.vision`), and `dcase2025:` / `dcase2025_task1` (after `import xylax.acoustic`).
-Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no local-path URIs (`folder:`,
-`manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and `local_audio:` prefixes are gone
-and raise `ValueError` pointing here. Use the Python builders for local data and for column renames.
+`zenodo:`, `wilds:`, `shift:` (after `import xylax.vision`), and `dcase2025:` / `dcase2025_task1` (after
+`import xylax.acoustic`). Apart from `dcase2025:<path>`, which names a DCASE manifest file or directory, there are no
+local-path URIs (`folder:`, `manifest:`, `arrow:`, ...) and no column query options; the pre-2.0 `hf_audio:` and
+`local_audio:` prefixes are gone and raise `ValueError` pointing here. Use the Python builders for local data and for
+column renames.
 
 ## Loading a Source
 
@@ -295,18 +298,19 @@ Payload projection and metadata selection are separate:
   `row_fingerprint`, `view_id`, and `view_fingerprint` with a warning. A list selects columns, a mapping renames them
   (for example `{"src_row_id": "row_id"}`), and short binary IDs (`<= 256` bytes of UTF-8) may be opted in.
 
-Columnar sources (folder, manifest, records/columns, Arrow table, Arrow IPC, Hugging Face) stream metadata as Arrow
-batches, so `pre_filter=filter_by_metadata(...)` and `groupby_metadata(...)` scan only the requested columns without
-reading images or audio. Other sources fall back to `get_record_metadata(idx)` per record.
+Columnar sources (folder, manifest, records/columns, Arrow table, Arrow IPC, Hugging Face, and the `shift:` catalog)
+stream metadata as Arrow batches, so `pre_filter=filter_by_metadata(...)` and `groupby_metadata(...)` scan only the
+requested columns without reading images or audio. Other sources fall back to `get_record_metadata(idx)` per record.
 
 ## Host Decoding and Input Selection
 
 Sources hand undecoded payloads to the spec's host stage:
 
 - **Vision:** `DecodeVisionImage` decodes `image` bytes or paths (falling back to a top-level `path`) and moves `path` /
-  `filename` into metadata. Segmentation specs decode `mask` paths as 8/16-bit grayscale PNGs (`mask_dtype="auto"`) and
-  panoptic specs decode COCO RGB `panoptic_mask` PNGs to `int64` IDs; masks are 2-D `[H, W]`. Mask-free evaluation rows
-  are allowed.
+  `filename` into metadata. `VisionPairedSegmentationSpec` decodes `mask` paths as 8/16-bit grayscale PNGs
+  (`mask_dtype="auto"`). `VisionDenseSpec` target families decode their own annotations while validating: `semantic`
+  decodes `mask` the same way (its `mask_dtype`), and `panoptic` decodes COCO RGB `panoptic_mask` PNGs to `int64` IDs.
+  Masks are 2-D `[H, W]`. Mask-free evaluation rows are allowed.
 - **Acoustic:** `PreprocessWaveformTransform` decodes `audio` bytes/paths, `path`, or in-memory `waveform`s, seeks
   `[start_time, end_time]` windows, and normalizes `label` (integers to `int64`, floats to `float32`, lists to arrays;
   string labels need `class_to_index`).
@@ -373,9 +377,10 @@ through file locks and atomic renames, which FUSE mounts do not support reliably
 ## Dataset Recipes
 
 [datasets.md](datasets.md) gives the source call, preset, and download notes for CIFAR, MNIST, Imagenette, ImageNet,
-Food-101, WILDS, Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, and more, backed by the runnable catalogs
-[`examples/vision/popular_datasets.py`](../examples/vision/popular_datasets.py) and
-[`examples/acoustic/popular_datasets.py`](../examples/acoustic/popular_datasets.py).
+Food-101, WILDS, SHIFT, Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, and more, backed by the runnable
+catalogs [`examples/vision/popular_datasets.py`](../examples/vision/popular_datasets.py) and
+[`examples/acoustic/popular_datasets.py`](../examples/acoustic/popular_datasets.py) (SHIFT by
+[`examples/vision/shift_multitask.py`](../examples/vision/shift_multitask.py)).
 
 ## Testing
 
@@ -388,4 +393,5 @@ Food-101, WILDS, Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, an
 - Live upstream smoke tests (network, non-gating manual/weekly CI job `live-sources`):
   `uv run --locked --extra vision --extra acoustic --extra hf pytest -o addopts= -m live_sources`. The Zenodo case runs
   only when `XYLAX_LIVE_ZENODO_URI` names an archive (for example `zenodo:<record>?file=<name>`);
-  `XYLAX_LIVE_ZENODO_SPLIT` picks its split (default `val`).
+  `XYLAX_LIVE_ZENODO_SPLIT` picks its split (default `val`). The SHIFT case downloads one 51 MB label file and checks
+  its SHA-256, indexing, metadata filtering, and the missing-file message.

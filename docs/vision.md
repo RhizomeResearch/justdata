@@ -1,13 +1,15 @@
 # Vision Pipelines
 
 `xylax.vision` is the computer vision modality package for Grain + NumPy host ingestion and pure-JAX device execution
-across image classification, DINOv2 self-supervised learning, recorded-geometry semantic and panoptic segmentation,
-compositing, and versioned `2.0.0` corruption benchmarks — with **zero `tensorflow` or `torch`** in `xylax[vision]`.
+across image classification, DINOv2 self-supervised learning, recorded-geometry dense targets, compositing, and
+versioned `2.0.0` corruption benchmarks — with **zero `tensorflow` or `torch`** in `xylax[vision]`.
 
-Current pipeline support covers image classification, DINOv2 SSL, semantic segmentation, and panoptic segmentation.
-Object detection and depth estimation are out of scope in v2.0. Shared offline inventory, Arrow IPC caching, and replay
-contracts live in [docs/inventory.md](inventory.md). Loading popular datasets is covered in [datasets.md](datasets.md),
-and the figures on this page come from the `plot_*.py` scripts in [`examples/vision/`](../examples/README.md#figures).
+Current pipeline support covers image classification, DINOv2 SSL, non-recorded paired segmentation
+(`VisionPairedSegmentationSpec`), and one recorded-geometry dense spec (`VisionDenseSpec`) whose optional target
+families carry semantic and panoptic segmentation, instance boxes, tracks, 3D boxes and masks, depth, optical flow, and
+camera matrices through the same view. Shared offline inventory, Arrow IPC caching, and replay contracts live in
+[docs/inventory.md](inventory.md). Loading popular datasets is covered in [datasets.md](datasets.md), and the figures on
+this page come from the `plot_*.py` scripts in [`examples/vision/`](../examples/README.md#figures).
 
 ______________________________________________________________________
 
@@ -21,9 +23,9 @@ primitive one authoritative backend across a strict one-way H2D boundary:
   antialiased bicubic/bilinear crops and resizing, and permanent host CPU `RandAugment` / `TrivialAugment` /
   `TrivialAugmentWide`.
 - **OpenCV (`opencv-python-headless`, `[vision]`):** Multi-channel `float32` `restore_dense_scores` /
-  `restore_dense_predictions`, spatial 2D filters, and host vision corruptions.
-- **Pure NumPy (`np.float64`):** Recorded dense geometry coordinate math, compact `int16` semantic/panoptic target
-  encoding, compositing, and FFT DST-I Poisson seamless cloning.
+  `restore_dense_predictions` / `restore_flow`, spatial 2D filters, and host vision corruptions.
+- **Pure NumPy (`np.float64`):** Recorded dense geometry coordinate math (fields, boxes, camera matrices), compact
+  `int16` semantic/panoptic/instance index maps, compositing, and FFT DST-I Poisson seamless cloning.
 - **Pure JAX (`xylax.vision.device`):** Post-H2D `uint8 -> float32 / 255.0` scaling, pointwise photometrics, DINOv2
   asymmetric multi-crop transforms (including unconditional 2-pass separable `9×9` `GaussianBlur`), channel
   normalization, `NHWC -> NCHW`, `RandomErasing`, zero-collective `[D, B_local]` `Mixup`/`CutMix`, and late
@@ -35,20 +37,24 @@ ______________________________________________________________________
 
 Raw, host, and device vision samples use these keys:
 
-| Key                               | Meaning                                                                                                                                                                                                   |
-| :-------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`                           | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                      |
-| `global_crops`, `local_crops`     | DINOv2 SSL views (`[B, n_global, ...]` and optional `[B, n_local, ...]`); `uint8` on host, normalized `float32` on device.                                                                                |
-| `ibot_masks`, `ibot_mask_weights` | DINOv2 train-only device outputs when `ibot_masking` is enabled: `bool[B, n_global, H_p, W_p]` block masks and `float32` inverse-count weights (`0.0` on unmasked/padded rows).                           |
-| `label`                           | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                           |
-| `mask`                            | Optional semantic segmentation mask (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`).                                                                                                                     |
-| `panoptic_mask`                   | Optional `int64` `HW` segment-ID map for panoptic segmentation.                                                                                                                                           |
-| `segments`                        | Optional panoptic segment table (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`); batches add recomputed `area` (`int32`) and `bbox` (`int32 [S, 4]`).                                           |
-| `geometry`                        | Top-level numeric recorded-geometry dictionary on dense pipelines (survives metadata filtering).                                                                                                          |
-| `source_valid_mask`               | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                          |
-| `pixel_valid_mask`                | `bool [H, W]` stricter supervision mask (excluding padding, ignore/void labels, crowds); panoptic `targets["pixel_valid_mask"]` also drops overflow things under `overflow_policy="exclude_supervision"`. |
-| `targets`                         | Optional semantic/panoptic targets: compact `int16` `target_index_map` on host; 4D bool `masks` on device.                                                                                                |
-| `metadata`                        | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                             |
+| Key                               | Meaning                                                                                                                                                                                                                                    |
+| :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`                           | `uint8 [H, W, 3]` on host; scaled/normalized `float32` (`NCHW` when `permute_image=True`) on device.                                                                                                                                       |
+| `global_crops`, `local_crops`     | DINOv2 SSL views (`[B, n_global, ...]` and optional `[B, n_local, ...]`); `uint8` on host, normalized `float32` on device.                                                                                                                 |
+| `ibot_masks`, `ibot_mask_weights` | DINOv2 train-only device outputs when `ibot_masking` is enabled: `bool[B, n_global, H_p, W_p]` block masks and `float32` inverse-count weights (`0.0` on unmasked/padded rows).                                                            |
+| `label`                           | Optional class index, one-hot/multi-hot vector, or task target.                                                                                                                                                                            |
+| `mask`                            | Optional semantic mask input (`uint8`/`uint16`/`int16`/`int32`/`int64`, `HW`); `VisionPairedSegmentationSpec` batches keep it top-level, cropped and resized with the image, while `VisionDenseSpec` batches replay it as `semantic.mask`. |
+| `panoptic_mask`, `segments`       | `VisionDenseSpec` `panoptic` family inputs: segment-ID map and segment table, replayed as `panoptic.mask` and `panoptic.segments`.                                                                                                         |
+| `semantic`, `panoptic`            | `VisionDenseSpec` segmentation families: replayed label map, `pixel_valid_mask`, and packed targets (compact `int16` `target_index_map` on host, 4D bool `masks` added on device).                                                         |
+| `instances`                       | `VisionDenseSpec` instance family (input and output key): fixed-capacity boxes, class ids, and optional track ids, 3D boxes, and `mask_index_map` (expanded to `masks` on device).                                                         |
+| `depth`, `flow`, `camera`         | `VisionDenseSpec` field families (input and output keys): `float32` depth or flow `map` with `valid_mask`, and model-input camera `intrinsics` (optional `extrinsics`).                                                                    |
+| `geometry`                        | Top-level numeric recorded-geometry dictionary on `VisionDenseSpec` pipelines (survives metadata filtering).                                                                                                                               |
+| `source_valid_mask`               | `bool [H, W]` marking pixels from the resized source frame (excluding synthetic border padding).                                                                                                                                           |
+| `annotation_valid_mask`           | Optional `bool [H, W]` input marking annotated pixels; `VisionDenseSpec` replays it and removes unannotated pixels from the semantic and panoptic `pixel_valid_mask`.                                                                      |
+| `metadata`                        | Optional nested metadata (`dataset`, `split`, `example_id`, `filename`, `row_id`, `view_id`).                                                                                                                                              |
+
+The dense family keys and their leaves are listed in [§12](#target-families-and-batch-schema), and their per-sample
+inputs in [the input contract](#per-sample-input-contract).
 
 Every batched `PipelineBundle` element also carries `padding_mask`, `global_record_index`, `epoch`, `view`, and
 `batch_index` (plus `repetition_index` when Repeated Augmentation `num_repeats > 1` is active).
@@ -57,12 +63,12 @@ ______________________________________________________________________
 
 ## 3. Host/Device architecture and locked CPU Pillow RA/TA
 
-Vision specs (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionSegmentationSpec`, `VisionPanopticSpec`) compile
+Vision specs (`VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`, `VisionPairedSegmentationSpec`) compile
 into a JAX-free `HostStage` (Grain workers) and a pure-JAX `DeviceStage`:
 
 ```mermaid
 flowchart TD
-    Source["RecordSource (undecoded payloads)<br/>hf: / tfds: / zenodo: / wilds: catalogs /<br/>xylax.sources builders / AdmittedInventory"]
+    Source["RecordSource (undecoded payloads)<br/>hf: / tfds: / zenodo: / wilds: / shift: catalogs /<br/>xylax.sources builders / AdmittedInventory"]
 
     subgraph Host["HostStage: xylax.vision.host (Grain workers, zero JAX, zero SciPy)"]
         Preprocess["1. host_preprocess<br/>guarded decode, deterministic views"]
@@ -75,27 +81,28 @@ flowchart TD
         Photometric["2. Photometrics"]
         Normalize["3. NormalizeImage, optional PermuteNHWCToNCHW"]
         Mix["4. RandomErasingOp, MixupCutMixOp / PrepareLabelsOp, or IBOTBlockMaskOp"]
-        Expand["5. ExpandTargetIndexMapOp"]
+        Expand["5. ExpandTargetIndexMapOp (one per family index map)"]
         Scale --> Photometric --> Normalize --> Mix --> Expand
     end
 
     Source --> Preprocess
-    Augment -->|"one-way async H2D<br/>uint8 images + int16 target_index_map"| Scale
+    Augment -->|"one-way async H2D<br/>uint8 images + int16 index maps"| Scale
 ```
 
 - **Input key selection:** every built-in spec prepends `SelectInputKeys(...)` at `HostStage.preprocess[0]`, stripping
   top-level source keys the spec does not consume. Every spec accepts `image`, `path`, and `metadata`; classification
-  also accepts `label` (unless `labeled=False`), segmentation `mask` and `annotation_valid_mask`, and panoptic
-  `panoptic_mask`, `annotation_valid_mask`, and `segments`. When a source reports `record_keys()`, `load()` checks them
-  against the required inputs (`image` or `path`, plus `label` for classification unless `labeled=False`, and
-  `panoptic_mask` and `segments` for panoptic) before spawning workers and raises `ValueError` suggesting
+  also accepts `label` (unless `labeled=False`), `VisionPairedSegmentationSpec` `mask` and `annotation_valid_mask`, and
+  `VisionDenseSpec` `annotation_valid_mask` plus the input keys of each configured target family
+  ([§12](#per-sample-input-contract)). When a source reports `record_keys()`, `load()` checks them against the required
+  inputs (`image` or `path`, plus `label` for classification unless `labeled=False`, and every required family input for
+  `VisionDenseSpec`) before spawning workers and raises `ValueError` suggesting
   `xylax.sources.project(source, columns=...)` when one is missing.
 - **`host_preprocess`:** decode with header guards (256 MiB encoded file, 32,768 px per side, 64,000,000 decoded
-  pixels), PNG IHDR mask checks, and RGB `uint8` conversion, followed by every deterministic view: `EvalViewConfig`
-  views, eval crops, non-stochastic `crop_type` crops, and eval-mode dense geometry plus compact `int16`
-  `target_index_map`.
+  pixels), PNG IHDR mask checks, and RGB `uint8` conversion (plus `ValidateDenseSample` on `VisionDenseSpec`), followed
+  by every deterministic view: `EvalViewConfig` views, eval crops, non-stochastic `crop_type` crops, and eval-mode
+  recorded geometry replaying every target family.
 - **`host_augment`:** host corruptions, stochastic `crop_type` crops, train-mode DINOv2 stacked crops, CPU Pillow RA/TA,
-  or train-mode recorded dense geometry plus compact `int16` `target_index_map`.
+  or train-mode recorded geometry replaying every target family.
 - **Step 1:** scales `uint8 -> float32 / 255.0` and, for `CONSTANT` dense padding, restores exact `float32`
   `image_pad_value / 255.0` on `~source_valid_mask`.
 - **Step 2 (train mode, or `augment_eval=True` on classification):** `PhotometricDistortionOp`
@@ -105,8 +112,9 @@ flowchart TD
 - **Step 4 (classification & DINOv2):** `RandomErasingOp`, then zero-collective `[D, B_local]` `padding_mask`-aware
   `MixupCutMixOp` (or `PrepareLabelsOp` when mixing is off) for classification; or zero-collective stratified
   `IBOTBlockMaskOp` (`ibot_masks`, `ibot_mask_weights`) for DINOv2 training when `ibot_masking` is enabled.
-- **Step 5 (dense semantic/panoptic targets):** late expansion of `int16[B, H, W]` into `bool[B, T, H, W]`
-  `targets["masks"]`.
+- **Step 5 (`VisionDenseSpec` families with an index map):** one late `ExpandTargetIndexMapOp` per family expands its
+  `int16[B, H, W]` index map into `bool[B, T, H, W]` `masks` under the family key (`semantic`, `panoptic`, or
+  `instances`).
 
 ### Permanent host CPU Pillow RA/TA backend
 
@@ -122,24 +130,23 @@ input throughput.
   optional Gaussian `magnitude_std` noise, the noisy level clipped to `[0, 30]`, while `TrivialAugment` and
   `TrivialAugmentWide` draw an integer bin `m ~ U{0..30}`) in `[0, 255]` `uint8` image space between sequential layers.
 - Configured via frozen `RandAugmentConfig` and `TrivialAugmentConfig` (`wide=True` for `TrivialAugmentWide`,
-  `wide=False` for `TrivialAugment`) on `VisionClassificationSpec` or non-recorded `VisionSegmentationSpec`.
-- For non-recorded segmentation (`VisionSegmentationSpec(recorded_geometry=False, emit_semantic_targets=False)`), affine
-  ops (`Rotate`, `ShearX`, `ShearY`, `TranslateX`, `TranslateY`) warp the image with bilinear interpolation and the raw
-  `mask` with nearest-neighbor interpolation (filling vacated pixels with `mask_fill_value`, default `255`). All RA/TA
-  (`augment_type != "none"`, `ra_config`, or `ta_config`) is forbidden on recorded-geometry (`recorded_geometry=True`)
-  pipelines, and `VisionPanopticSpec` has no RA/TA fields.
+  `wide=False` for `TrivialAugment`) on `VisionClassificationSpec` or `VisionPairedSegmentationSpec`.
+- On `VisionPairedSegmentationSpec`, affine ops (`Rotate`, `ShearX`, `ShearY`, `TranslateX`, `TranslateY`) warp the
+  image with bilinear interpolation and the raw `mask` with nearest-neighbor interpolation (filling vacated pixels with
+  `mask_fill_value`, default `255`). `VisionDenseSpec` has no RA/TA fields: a recorded geometry record can only replay
+  resize, pad, crop, and flip.
 
-Non-recorded segmentation emits the paired `mask` (no `geometry` or `targets`). It must pass
-`emit_semantic_targets=False` because the default `True` raises `ValueError` without recorded geometry; it also rejects
-`geometry`, `photometric`, `color_jitter`, `keep_original_mask=True`, and `augment_type="color_jitter"`:
+`VisionPairedSegmentationSpec` crops and resizes the image and its top-level `mask` together on host (`crop_type`,
+including `random_rot90_hflip`) and emits no `geometry`, validity masks, or target families. Evaluation resizes to
+`eval_canvas` (default `(image_size, image_size)`), or, with `patch_align=True`, resizes the shorter side to
+`image_size` and pads bottom/right onto a patch-aligned `eval_canvas` (the mask with `mask_fill_value`). Its device
+stage only scales, normalizes, and permutes the image, and it rejects `augment_type="color_jitter"`:
 
 ```python
 import xylax.vision
-from xylax.vision import RandAugmentConfig, VisionSegmentationSpec
+from xylax.vision import RandAugmentConfig, VisionPairedSegmentationSpec
 
-paired_spec = VisionSegmentationSpec(
-    recorded_geometry=False,
-    emit_semantic_targets=False,
+paired_spec = VisionPairedSegmentationSpec(
     image_size=224,
     crop_type="random_resized",
     augment_type="rand_augment",
@@ -193,29 +200,29 @@ Import `xylax.vision` to register all **20 built-in vision presets** and **5 exp
 `zenodo -> _default`). Customize any preset with `Spec.from_preset(...).replace(...)` and record `spec.preset_hash()`
 (`xylax.preset.v1:` SHA-256) in experiment metadata:
 
-| Use case                                   | Preset & Spec Class                                                                                                  |
-| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
-| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                                   |
-| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                                     |
-| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                           |
-| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                             |
-| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                            |
-| Embeddings or pseudo-labels, no labels     | Any classification preset with `.replace(labeled=False)` ([below](#unlabeled-data-and-embeddings)).                  |
-| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).                    |
-| Non-recorded paired segmentation           | `VisionSegmentationSpec.from_preset("kitti_road")`.                                                                  |
-| Recorded semantic segmentation             | `VisionSegmentationSpec.from_preset("segmentation_a2")` (`a3` lighter, `a1` large scale jitter).                     |
-| Recorded panoptic segmentation             | `VisionPanopticSpec` built from a `segmentation_a*` geometry ([§15](#15-generic-segmentation-augmentation-presets)). |
+| Use case                                   | Preset & Spec Class                                                                                                             |
+| :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
+| CIFAR-10 / CIFAR-100 32 px classification  | `VisionClassificationSpec.from_preset("cifar10")` or `"cifar100"`.                                                              |
+| Standard ImageNet ViT / ConvNeXt recipe    | `VisionClassificationSpec.from_preset("imagenet")` (`_default`).                                                                |
+| Legacy ImageNet ResNet (`ColorJitter`)     | `VisionClassificationSpec.from_preset("imagenet_resnet")`.                                                                      |
+| ResNet Strikes Back recipes                | `VisionClassificationSpec.from_preset("imagenet_a1" \| "imagenet_a2" \| "imagenet_a3")`.                                        |
+| DINOv2 multi-crop self-supervised learning | `VisionDINOv2Spec.from_preset("dinov2")`.                                                                                       |
+| Embeddings or pseudo-labels, no labels     | Any classification preset with `.replace(labeled=False)` ([below](#unlabeled-data-and-embeddings)).                             |
+| WILDS image classification                 | `VisionClassificationSpec.from_preset("wilds:{camelyon17,fmow,iwildcam,rxrx1}")` (or `*_strong`).                               |
+| Non-recorded paired segmentation           | `VisionPairedSegmentationSpec.from_preset("kitti_road")`.                                                                       |
+| Recorded semantic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(semantic=...)` (`a3` lighter, `a1` large scale jitter).                 |
+| Recorded panoptic segmentation             | `VisionDenseSpec.from_preset("segmentation_a2").replace(panoptic=...)`.                                                         |
+| Multi-task driving scenes (SHIFT)          | A `segmentation_a*` preset plus `instances`, `depth`, `flow`, and `camera` families ([§12](#target-families-and-batch-schema)). |
 
-Two preset families need specializing before `compile()` or `xylax.load()`:
+Two preset families need specializing before training:
 
 - **Classification label count:** `VisionClassificationSpec.compile()` raises `ValueError` when `num_classes` is `None`
   and Mixup/CutMix, `one_hot_labels`, `label_smoothing`, or `bce_target` is active in `single_label` mode. Every CIFAR
   and ImageNet preset enables Mixup/CutMix and label smoothing, so call `.replace(num_classes=...)` on them (not needed
   with `labeled=False`).
-- **Segmentation classes:** the `segmentation_a*` presets ship empty `geometry.class_values`, so compiling them raises
-  `ValueError` until you call `spec.replace(geometry=spec.geometry.replace(class_values=...))`. They are
-  `VisionSegmentationSpec` presets: `VisionPanopticSpec.from_preset("segmentation_a2")` raises `TypeError`, so build a
-  `VisionPanopticSpec` from their geometry instead ([§15](#15-generic-segmentation-augmentation-presets)).
+- **Dense target families:** the `segmentation_a*` presets are dataset-agnostic `VisionDenseSpec` recipes with no target
+  family, so they load images and geometry only. Add the dataset's label contract as one or more families, such as
+  `.replace(semantic=SemanticTargetConfig(class_values=...))` ([§15](#15-generic-segmentation-augmentation-presets)).
 
 See [docs/presets.md](presets.md) for the complete table of all 20 vision presets and defaults.
 
@@ -311,15 +318,16 @@ Inspect string `wilds_source` fields on host via `bundle.iter_host(metadata_mode
 
 ### Other source URIs and extras
 
-Import `xylax.vision` to register the `zenodo:` and `wilds:` catalogs along with the modality-neutral `hf:` and `tfds:`
-catalogs from `xylax.sources` (shared with `xylax.acoustic`). URI strings require `split=...`. Install the extras listed
-for each prefix:
+Import `xylax.vision` to register the `zenodo:`, `wilds:`, and `shift:` catalogs along with the modality-neutral `hf:`
+and `tfds:` catalogs from `xylax.sources` (shared with `xylax.acoustic`). URI strings require `split=...`. Install the
+extras listed for each prefix:
 
-| URI                                 | Extras                         | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| :---------------------------------- | :----------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `hf:<repo>`, `tfds:<name>`          | `[vision,hf]`, `[vision,tfds]` | Modality-neutral catalogs; see [sources.md](sources.md#from_hf).                                                                                                                                                                                                                                                                                                                                                                                        |
-| `zenodo:<record_id>?file=<archive>` | `[vision]`                     | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory; files directly under a split directory are ignored. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`). |
-| `wilds:<dataset>[?option=...]`      | `[vision,wilds]`               | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| URI                                 | Extras                                          | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| :---------------------------------- | :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hf:<repo>`, `tfds:<name>`          | `[vision,hf]`, `[vision,tfds]`                  | Modality-neutral catalogs; see [sources.md](sources.md#from_hf).                                                                                                                                                                                                                                                                                                                                                                                        |
+| `zenodo:<record_id>?file=<archive>` | `[vision]`                                      | `record_id` is a positive integer and `file` (the only option, required) is the archive basename in that record. The zip or tar archive must be an ImageFolder: `<split>/<class>/<image>` at the top level or under one top-level directory; files directly under a split directory are ignored. Labels index the sorted union of class folder names across splits. Checksums are verified when the record declares one (`md5` or `<algorithm>:<hex>`). |
+| `shift:<view>[?option=...]`         | `[vision]` (`[vision,hf]` with `download=true`) | SHIFT driving frames read in place from the Hub archives, one family input per annotation; see [datasets.md](datasets.md#driving-scenes-shift).                                                                                                                                                                                                                                                                                                         |
+| `wilds:<dataset>[?option=...]`      | `[vision,wilds]`                                | See the option table above.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Catalog URIs never rename columns. When a dataset's columns differ from the spec's input keys, build the source in
 Python and pass it to `xylax.load` with `split=None`. For example, CIFAR-10 on the Hugging Face Hub names its image
@@ -347,13 +355,15 @@ bundle = xylax.load(
 from local folders, CSV/TSV/JSONL manifests, in-memory data, Arrow IPC shards, prepared TFDS splits, or any indexable
 object (see [docs/sources.md](sources.md)). Sources emit undecoded payloads (paths, bytes, or `{bytes, path}` mappings);
 the spec's `DecodeVisionImage` decodes them in `host_preprocess`. When `image` is absent it decodes a top-level `path`
-instead, and it always moves `path` into `metadata["path"]` / `metadata["filename"]` (unless already set). Segmentation
-specs decode `mask` with `mask_dtype="auto"` (8-/16-bit grayscale PNG following the IHDR bit depth, or materialized
-`bool`/`uint8`/`uint16`/`int16`/`int32`/`int64` arrays), and panoptic specs decode `panoptic_mask` with
-`mask_dtype="panoptic"` (COCO RGB/RGBA PNG as `R + 256*G + 65536*B`, or grayscale ids, into `int64`).
+instead, and it always moves `path` into `metadata["path"]` / `metadata["filename"]` (unless already set).
+`VisionPairedSegmentationSpec` decodes `mask` with `mask_dtype="auto"` (8-/16-bit grayscale PNG following the IHDR bit
+depth, or materialized `bool`/`uint8`/`uint16`/`int16`/`int32`/`int64` arrays). On `VisionDenseSpec`, each target family
+decodes its own annotation payloads while `ValidateDenseSample` validates them: the `semantic` family decodes `mask`
+with its `mask_dtype` (default `"auto"`), and the `panoptic` family decodes `panoptic_mask` as `"panoptic"` (COCO
+RGB/RGBA PNG as `R + 256*G + 65536*B`, or grayscale ids, into `int64`).
 
-For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/`, `wilds/`, `zenodo/`, and `tfds/`
-(default `~/.cache/xylax`).
+For remote/downloaded sources, `data_dir` is a cache root namespaced under `hf/`, `wilds/`, `zenodo/`, `shift/`, and
+`tfds/` (default `~/.cache/xylax`).
 
 **Untrusted-media and Zenodo security bounds:** Shared `xylax.vision.host.decode` enforces the **256 MiB encoded file
 cap, 32,768 px per-dimension limit, and 64,000,000-pixel decoded budget** on every image and mask the built-in specs
@@ -421,6 +431,10 @@ ______________________________________________________________________
   stability, normalization, and deterministic eval contracts). The behavior of the 4 dense segmentation presets
   (`kitti_road`, `segmentation_a1`/`a2`/`a3`) is tested in `tests/test_presets.py` and
   `tests/test_segmentation_presets.py`.
+- `tests/test_dense_numerical_parity.py` pins `VisionDenseSpec` semantic and panoptic batches (images, geometry records,
+  masks, validity, and packed targets in train and eval) against the frozen
+  `tests/fixtures/dense_v2_record_reference.npz`; `tests/test_dense_families.py` checks the instance, depth, flow, and
+  camera families against hand-derived maps.
 - `tests/test_v1_numerical_parity.py` verifies v2.0 deterministic numerical parity against frozen v1.7.0 snapshots in
   `tests/fixtures/v1_7_reference.npz` with zero TensorFlow installed.
 
@@ -551,35 +565,24 @@ ______________________________________________________________________
 
 ## 11. Vision/acoustic parity guarantees
 
-See the shared parity contract table in [docs/acoustic.md](acoustic.md#9-visionacoustic-parity-guarantees), enforced
-continuously by `tests/test_cross_modal_parity.py`.
+See the shared parity contract table in [docs/acoustic.md](acoustic.md#9-visionacoustic-parity-guarantees); the default
+suite enforces it, and `tests/test_cross_modal_parity.py` runs the shared contracts side by side.
 
 ______________________________________________________________________
 
-## 12. Replayable dense segmentation
+## 12. Replayable dense targets
 
-Use `VisionSegmentationSpec(recorded_geometry=True, geometry=DenseGeometryConfig(...))` (or specialize a
-`segmentation_a*` preset) for paired, aspect-preserving dense training and deterministic evaluation. Spec validation
-rejects simultaneous `photometric` and `color_jitter`, and forbids all RA/TA (`augment_type != "none"`, `ra_config`, or
-`ta_config`) when `recorded_geometry=True`:
+Use `VisionDenseSpec(geometry=DenseGeometryConfig(...), <families>)` (or specialize a `segmentation_a*` preset) for
+paired, aspect-preserving dense training and deterministic evaluation. One geometry record per view replays the image
+and every configured [target family](#target-families-and-batch-schema). Spec validation rejects simultaneous
+`photometric` and `color_jitter`:
 
 ```python
-import numpy as np
-
-import xylax
 import xylax.vision
-from xylax.core import LoaderOptions
-from xylax.vision import DenseGeometryConfig, VisionSegmentationSpec
-from xylax.vision.host.geometry import (
-    read_original_mask,
-    restore_dense_predictions,
-)
+from xylax.vision import DenseGeometryConfig, SemanticTargetConfig, VisionDenseSpec
 
-spec = VisionSegmentationSpec(
-    recorded_geometry=True,
+spec = VisionDenseSpec(
     geometry=DenseGeometryConfig(
-        class_values=(0, 1, 2),
-        ignore_value=255,
         train_crop_size=512,
         train_resize_range=(512, 1024),
         horizontal_flip_probability=0.5,
@@ -590,15 +593,15 @@ spec = VisionSegmentationSpec(
         image_pad_value=(0.0, 0.0, 0.0),
         image_antialias=True,
     ),
+    semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
     eval_canvas=(576, 1024),  # static patch-aligned eval canvas -> 1 XLA compile
-    emit_semantic_targets=True,
 )
 ```
 
 - **Training geometry:** Samples either an inclusive shorter-side integer from `train_resize_range` or a fit-scale
   factor from `train_scale_range` (exactly one required), resizes in aspect-preserving host `np.float64` coordinates,
   pads to fit `train_crop_size`, crops uniformly, flips horizontally with `horizontal_flip_probability`, and pads to
-  `patch_size`.
+  `patch_size`. `DenseGeometryConfig` is purely spatial: label contracts live in the target families.
 - **Static `eval_canvas` and opt-in `load_bucketed_eval`:** Evaluation caps the longer side at `eval_long_side` (without
   upscaling unless `eval_upscale=True`) and pads bottom/right onto `eval_canvas` (when `None`, falls back to
   `geometry.eval_canvas` before defaulting to the patch-aligned square derived from `eval_long_side`; pass an explicit
@@ -608,7 +611,7 @@ spec = VisionSegmentationSpec(
   `list[tuple[tuple[int, int], PipelineBundle]]` in caller bucket order. Iterate those bundles in lockstep across hosts;
   empty buckets are omitted consistently on every host. It requires:
   - `loader_options.mode == "eval"`;
-  - a recorded `VisionSegmentationSpec` or a `VisionPanopticSpec`;
+  - a `VisionDenseSpec`;
   - 1 to 6 unique, patch-aligned `(H, W)` buckets;
   - a source whose `get_record_metadata(index)` provides manifest dimensions as `height`/`width`,
     `image_height`/`image_width`, or a 2-sequence `original_size` (also `image_shape`, `image_size`, or `shape`).
@@ -616,12 +619,13 @@ spec = VisionSegmentationSpec(
   `ScaleUint8ToFloat32` restores exact `float32` `image_pad_value / 255.0` on `~source_valid_mask` whenever
   `image_pad_mode == "CONSTANT"`. `PhotometricDistortionOp` computes its grayscale contrast luminance mean strictly over
   `source_valid_mask` (with an empty-mask guard across all pad modes) and restores `image_pad_value / 255.0` on
-  `~source_valid_mask` for `CONSTANT` borders; `ColorJitterOp` remains unmasked. Neither alters masks or validity.
+  `~source_valid_mask` for `CONSTANT` borders; `ColorJitterOp` remains unmasked. Neither alters targets or validity.
 - **Validity masks:** `source_valid_mask` marks pixels coming from the resized source frame (including ignore regions);
-  `pixel_valid_mask` additionally excludes ignore labels, unavailable `annotation_valid_mask`, and panoptic void/crowd
-  pixels, while panoptic `targets["pixel_valid_mask"]` also drops overflow thing pixels under
-  `overflow_policy="exclude_supervision"`; `padding_mask` marks real batch rows.
-- **Original ground-truth mask lookup:** Static batched evaluation omits variable-shape `original_mask`. Retrieve
+  `semantic.pixel_valid_mask` and `panoptic.pixel_valid_mask` additionally exclude ignore labels, unavailable
+  `annotation_valid_mask`, and panoptic void/crowd pixels (plus overflow thing pixels under
+  `overflow_policy="exclude_supervision"`); `depth.valid_mask` and `flow.valid_mask` mark source-backed pixels with
+  valid values; `instances.valid_mask` marks real instance rows; `padding_mask` marks real batch rows.
+- **Original ground-truth lookup:** Static batched evaluation omits variable-shape original-frame annotations. Retrieve
   original-resolution ground truth on host via
   `xylax.vision.host.geometry.read_original_mask(source, int(global_record_index), key="mask")` (or
   `key="panoptic_mask"`), which reads `source[index][key]` from any `RecordSource` (`AdmittedInventory`, `xylax.sources`
@@ -629,17 +633,87 @@ spec = VisionSegmentationSpec(
   `decode_panoptic_mask_payload` (8-bit RGB/RGBA PNGs or `uint8[H, W, 3|4]` arrays as `R + 256*G + 65536*B`, 8-/16-bit
   grayscale PNGs or integer arrays as ids, all `int64`); every other key decodes through
   `decode_mask_payload(dtype="auto")` (PNG bytes, paths, and `{bytes, path}` payloads as 8-/16-bit grayscale PNGs, or
-  materialized integer `[H, W]` / `[H, W, 1]` arrays). Alternatively, use `iter_host` at `global_batch_size=1` with
-  `keep_original_mask=True`.
+  materialized integer `[H, W]` / `[H, W, 1]` arrays). Alternatively, set `keep_original_annotations=True` and use
+  `iter_host` at `global_batch_size=1`: each sample then carries its validated original-frame inputs as
+  `original[<family>][<input key>]` (and `original["annotation_valid_mask"]` when supplied).
+
+### Target families and batch schema
+
+Every family is an optional `VisionDenseSpec` field holding a frozen config. Each one writes exactly one top-level batch
+key named after itself, so families compose without key collisions, and a spec without families yields `image`,
+`geometry`, and `source_valid_mask` only. In the leaves below, `B` is the batch, `H×W` the model input (the training
+crop padded to `patch_size`, or the eval canvas):
+
+| Key (config)                         | Host leaves                                                                                                                                                                                                                                                                                                                                                                                    | Device adds                                   |
+| :----------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
+| `semantic` (`SemanticTargetConfig`)  | `pixel_valid_mask: bool[B, H, W]`, and `mask` (source dtype, padded with `ignore_value`) when the source supplies one; with `emit_targets` (default): `class_ids`, `class_indices`, `target_valid_mask` (`[B, C]`, `C = len(class_values)`), `num_targets`, `supervision_valid` (`[B]`), `target_index_map: int16[B, H, W]`                                                                    | `masks: bool[B, C, H, W]` with `emit_targets` |
+| `panoptic` (`PanopticTargetConfig`)  | `mask: int64[B, H, W]` (padded with `void_value`), `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`, `area`: `[B, S]`; `bbox: int32[B, S, 4]`; `S = max_segments`), `pixel_valid_mask`; with `emit_targets`: the same packed target leaves at capacity `T` (`max_targets`, default `max_segments`) plus `segment_ids`, `is_thing` (`[B, T]`), `num_overflow_things` (`[B]`) | `masks: bool[B, T, H, W]` with `emit_targets` |
+| `instances` (`InstanceTargetConfig`) | `boxes: float32[B, N, 4]`, `class_ids`, `class_indices` (`int32[B, N]`), `valid_mask: bool[B, N]`, `num_instances`, `num_overflow` (`int32[B]`); `track_ids: int64[B, N]` with `track_ids=True`, `boxes_3d: float32[B, N, 10]` with `boxes_3d=True`, `mask_index_map: int16[B, H, W]` with `masks=True` (`N = max_instances`)                                                                  | `masks: bool[B, N, H, W]` with `masks=True`   |
+| `depth` (`DepthTargetConfig`)        | `map: float32[B, H, W]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                           | —                                             |
+| `flow` (`FlowTargetConfig`)          | `map: float32[B, H, W, 2]`, `valid_mask: bool[B, H, W]`                                                                                                                                                                                                                                                                                                                                        | —                                             |
+| `camera` (`CameraTargetConfig`)      | `intrinsics: float32[B, 3, 3]`; `extrinsics: float32[B, 4, 4]` with `extrinsics=True`                                                                                                                                                                                                                                                                                                          | —                                             |
+
+- **`SemanticTargetConfig(class_values, ignore_value=255, emit_targets=True, mask_dtype="auto")`:** host workers pack
+  the replayed mask like `xylax.vision.host.semantic_targets.semantic_map_to_targets`: `target_index_map` holds sparse
+  `class_values` slot indices `0..C-1` and `-1` for void/ignore pixels.
+- **`PanopticTargetConfig`:** see [§13](#13-panoptic-segmentation).
+- **`InstanceTargetConfig(class_values, max_instances=128, overflow_policy="error", track_ids=False, masks=False, boxes_3d=False, min_box_size=1.0, min_visible_fraction=0.0)`:**
+  replay maps boxes to `xyxy` model-input pixels clipped to the visible content and drops instances whose clipped width
+  or height is below `min_box_size`, whose visible fraction of the mapped box is below `min_visible_fraction`, or, with
+  `masks`, that keep no mask pixel. Kept rows come first in input order, padded to `max_instances` with zeros and
+  `valid_mask=False`. More kept rows than `max_instances` raise `ValueError` under `"error"`; `"keep_largest"` keeps the
+  largest clipped boxes (earlier rows win ties) and counts the rest in `num_overflow`. `class_indices` are positions in
+  `class_values`, and `mask_index_map` is renumbered to kept rows (`-1` elsewhere).
+- **`DepthTargetConfig(min_depth=0.0, max_depth=None, interpolation="nearest")`:** resamples depth (`"nearest"` or
+  non-antialiased `"bilinear"`) without rescaling values; `valid_mask` keeps source-backed pixels whose depth is finite,
+  above `min_depth`, and at most `max_depth` when set (under `"bilinear"`, every positively weighted source pixel must
+  be valid), and `map` is `0` elsewhere.
+- **`FlowTargetConfig(interpolation="nearest")`:** resamples the `(dx, dy)` field like depth, then scales each channel
+  into model-input pixels (`dx` negated under a flip); `valid_mask` keeps source-backed pixels with finite flow.
+- **`CameraTargetConfig(extrinsics=False)`:** maps `intrinsics` to model-input pixels so that projecting a camera point
+  lands on its replayed pixel. Under a horizontal flip, the camera frame is mirrored across `x = 0`: `boxes_3d` (with
+  quaternion `w >= 0`) and `extrinsics` are expressed in that mirrored frame.
+
+`build_dense_device_stage` appends one `ExpandTargetIndexMapOp` per family whose index map is active (`semantic` and
+`panoptic` with `emit_targets`, `instances` with `masks`), at the **end** of `DeviceStage` so 4D boolean masks never
+inflate intermediate HBM. Each op reads only `batch[<family>][<index map>]` (raising `KeyError` when it is missing),
+writes `batch[<family>]["masks"]`, keeps the index map for index-aware losses, and sets padded batch rows
+(`padding_mask == False`) to `-1` / all-`False`.
+
+### Per-sample input contract
+
+Families read original-frame, dataset-agnostic inputs, so any source that emits these keys (such as the `shift:`
+catalog) feeds the same spec. Map inputs (`mask`, `panoptic_mask`, `depth`, `flow`, `instances.mask_index_map`) must
+match the image's `[H, W]`; an optional `annotation_valid_mask: bool[H, W]` removes unannotated pixels from the semantic
+and panoptic `pixel_valid_mask` only (depth, flow, and instance validity ignore it):
+
+| Family      | Input key(s)                | Required | Contract                                                                                                                                                                                                                                                                                                                                                               |
+| :---------- | :-------------------------- | :------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `semantic`  | `mask`                      | no       | Grayscale PNG bytes/path or integer `[H, W]` / `[H, W, 1]` array, decoded with `mask_dtype`; every value is in `class_values` or `ignore_value`. Without it, `pixel_valid_mask` is all `False`.                                                                                                                                                                        |
+| `panoptic`  | `panoptic_mask`, `segments` | yes      | Segment-ID map (COCO RGB/RGBA PNG or grayscale ids, decoded to `int64`) and a table of equal-length 1-D `segment_ids` (`int64`), `category_ids` (`int32`), `is_crowd` (`bool`), and `valid_mask` (`bool`); other dtypes raise `TypeError` ([§13](#13-panoptic-segmentation)).                                                                                          |
+| `instances` | `instances`                 | yes      | Mapping of `boxes: float[N, 4]` (`xyxy` continuous pixels, pixel `c` covering `[c, c + 1)`) and `class_ids: int[N]` (each in `class_values`), plus, when enabled, `track_ids: int[N]`, `boxes_3d: float[N, 10]` (center xyz in the camera frame, size `(l, h, w)`, box-to-camera quaternion `(w, x, y, z)`), and `mask_index_map: int[H, W]` (`-1` or the owning row). |
+| `depth`     | `depth`                     | yes      | Planar Z-depth `float[H, W]`; non-finite values are kept and marked invalid.                                                                                                                                                                                                                                                                                           |
+| `flow`      | `flow`                      | yes      | `float[H, W, 2]` `(dx, dy)` displacements in pixels of the original frame (x right, y down).                                                                                                                                                                                                                                                                           |
+| `camera`    | `camera`                    | yes      | Mapping of `intrinsics: float[3, 3]` (principal point in continuous pixels) and, with `extrinsics=True`, a camera-to-world `extrinsics: float[4, 4]`.                                                                                                                                                                                                                  |
+
+The host stage runs `ValidateDenseSample` in `host_preprocess`: it validates the image and decodes, checks, and prepares
+every family's inputs once. `DenseGeometryTransform` then replays each sampled record on that output without validating
+again, so composing these host transforms by hand without `ValidateDenseSample` is unsupported. The preprocess-cache
+fingerprint of `ValidateDenseSample` covers only the family fields its preparation reads (`semantic`: `class_values`,
+`ignore_value`, `mask_dtype`; `panoptic`: `class_values`, `void_value`, `max_segments`; `instances`: `class_values`,
+`track_ids`, `masks`, `boxes_3d`; `camera`: `extrinsics`), so in training, changing a replay or packing setting such as
+`emit_targets`, `max_instances`, an overflow policy, a depth range, or an interpolation reuses a `"host_preprocessed"`
+cache. Evaluation replays geometry inside `host_preprocess`, so its fingerprint covers every family field.
 
 ### Numeric records and replay
 
-`sample["geometry"]` carries `version` (`2` for new records; version-1 records remain replayable), `original_size`,
-`resized_size`, `model_input_size`, `grid_size`, `crop_box`, `pre_padding`, `post_padding`, `horizontal_flip`,
-`is_training`, `image_antialias`, `image_interpolation`, `mask_interpolation`, `alignment`, `image_pad_mode`,
-`image_pad_value`, `mask_fill_value`, `class_values`, and `patch_size`.
+`sample["geometry"]` carries `version` (`3` for new records; version-1 and version-2 records remain replayable, their
+`mask_fill_value` and `class_values` fields ignored), `original_size`, `resized_size`, `model_input_size`, `grid_size`,
+`crop_box`, `pre_padding`, `post_padding`, `horizontal_flip`, `is_training`, `image_antialias`, `image_interpolation`,
+`mask_interpolation`, `alignment`, `image_pad_mode`, `image_pad_value`, and `patch_size`. The record is purely spatial:
+target families supply their own fill values.
 
-Versions 1 and 2 share these persisted integer codes. Replay, `center_dense_crop`, and restoration reject records that
+Versions 1 to 3 share these persisted integer codes. Replay, `center_dense_crop`, and restoration reject records that
 carry any other value:
 
 | Field                 | Code                                                                          |
@@ -653,61 +727,87 @@ Direct host helpers in `xylax.vision.host.geometry`:
 
 - `sample_dense_geometry(original_size, config, *, is_training, seed=None, rng=None, eval_canvas=None)`
 - `center_dense_crop(record, center, *, offset=(0, 0))` (object-centric crop repositioning on training records)
-- `replay_dense_geometry(sample, record, *, categorical_fields=None)` (replays RGB, mask, validity, and optional extra
-  paired integer/boolean HW maps without an RNG)
+- `replay_dense_geometry(sample, record, *, targets=(), categorical_fields=None)` (validates the sample like
+  `validate_dense_sample(sample, targets)`, then replays RGB, validity, every family in `targets` under its own key, and
+  optional extra paired integer/boolean HW maps without an RNG)
+- `SpatialView(record, original_annotation_valid_mask=None)` (the replay of one record: `image`, `categorical`,
+  `float_map`, and `vector_map` resample whole fields; `boxes`, `intrinsics`, `boxes_3d`, and `extrinsics` map geometric
+  annotations)
 - `decode_mask_png(contents, *, dtype="auto")` (validates 16-byte PNG signature and 8-/16-bit grayscale IHDR before
   Pillow decode and returns a 2-D `[H, W]` mask; `"auto"` follows the IHDR bit depth, `"uint8"` / `"uint16"` require it;
   rejects palette, RGB, and JPEG masks); `xylax.vision.host.decode.decode_mask_payload(value, *, dtype="auto")` also
   accepts paths, `{bytes, path}` mappings, grayscale PIL images, and integer arrays, always returning 2-D `[H, W]`, with
   `MaskDecodeMode` `"uint8"`, `"uint16"`, `"auto"`, or `"panoptic"` (`int64` panoptic ids)
-- `dense_views_from_files(image_paths, config, *, mask_paths=None, mask_dtype="auto", seeds=None, eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
-  (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes then
-  applies dense geometry) and
-  `xylax.vision.pipelines.load_dense_from_files(..., mask_dtype="auto", allow_symlinks=False) -> PipelineBundle`
-  (wrapped bundle builder). Both reject symlinked image or mask files unless `allow_symlinks=True`.
+- `dense_views_from_files(image_paths, config, *, mask_paths=None, targets=(), seeds=None, eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False) -> tuple[TabularRecordSource, DecodeAndDenseGeometryTransform]`
+  (JAX-free host components: the source emits undecoded `path` and `mask` file paths, and the transform decodes,
+  validates, then applies dense geometry; `mask_paths` requires a family that reads `mask`, such as
+  `SemanticTargetConfig`, whose `mask_dtype` decodes it) and
+  `xylax.vision.pipelines.load_dense_from_files(image_paths, config, *, mask_paths=None, semantic=None, ..., allow_symlinks=False) -> PipelineBundle`
+  (wrapped bundle builder taking a `DenseGeometryConfig` plus `semantic=` and the other spec fields, or a whole
+  `VisionDenseSpec`). Both reject symlinked image or mask files unless `allow_symlinks=True`.
 
-### Semantic class-mask targets (compact `int16` transport)
+### Original-coordinate restoration
 
-When `emit_semantic_targets=True`, host workers run `xylax.vision.host.semantic_targets.semantic_map_to_targets` and
-emit 1D target metadata (`class_ids`, `class_indices`, `target_valid_mask`, `num_targets`, `supervision_valid`) plus a
-compact 2D **`target_index_map: int16[H, W]`** (sparse `class_values` slot indices `0..len(class_values)-1`, `-1` for
-void/ignore). At the **end** of `DeviceStage`, `ExpandTargetIndexMapOp` (`xylax.vision.device.targets`) expands
-`target_index_map` into 4D boolean `targets["masks"]` (`[B, T, H, W]`) while retaining `target_index_map` for
-index-aware losses.
-
-### Original-coordinate scoring
-
-`xylax.vision.host.geometry.restore_dense_scores(scores, record, *, from_model_input=False)` and
+`restore_dense_scores(scores, record, *, from_model_input=False)` and
 `restore_dense_predictions(logits, record, *, from_model_input=False)` run on the main host process using OpenCV
 `cv2.INTER_LINEAR` (`half_pixel_centers=True`, matching v1.7 TF eager bilinear within `atol <= 1e-4`): by default
 (`from_model_input=False`), they first bilinearly resize `scores` to `model_input_size` (skipped when
 `from_model_input=True`, which requires `scores` already at `model_input_size`), slice off `post_padding` to
-`resized_size`, and bilinearly resize to `original_size`. Only deterministic evaluation records have an inverse: both
-raise `ValueError` for training records, flipped views, pre-padded views, or any `crop_box` other than
+`resized_size`, and bilinearly resize to `original_size`. They take any floating `[H, W, C]` field, so they also restore
+depth predictions (as `[H, W, 1]`) and mask logits. Only deterministic evaluation records have an inverse: both raise
+`ValueError` for training records, flipped views, pre-padded views, or any `crop_box` other than
 `[0, 0, *resized_size]`. Transfer compact patch-grid logits D2H (up to `256×` smaller than canvas resolution at
 `patch_size=16`) to avoid XLA recompilations. When static-shape device canvas upsampling is desired inside JIT, call
 `xylax.vision.device.geometry.upsample_logits_to_canvas(logits, canvas_size)`.
+
+The geometric families have their own inverses:
+
+- `restore_flow(flow, record, *, from_model_input=False)` resamples an `[H, W, 2]` flow prediction like
+  `restore_dense_scores` (same evaluation-view contract), then divides each channel by the forward pixel scale.
+- `restore_boxes(boxes, record, *, clip=True)` maps model-input `xyxy` boxes `[N, 4]` back to the original frame for any
+  record, training crops and flips included; `clip` bounds them to the original image.
+- `restore_intrinsics(intrinsics, record)` maps a model-input `[3, 3]` matrix back to the original camera, and
+  `restore_boxes_3d(boxes, record)` maps `[N, 10]` boxes from the (possibly mirrored) model-input camera frame back to
+  the original one.
+
+All six live in `xylax.vision.host.geometry` and are re-exported from `xylax.vision.host`. Slice one row's record out of
+a host batch to restore it:
+
+```python
+import numpy as np
+
+from xylax.vision.host import restore_boxes, restore_dense_predictions
+
+record = {key: np.asarray(value[row]) for key, value in batch["geometry"].items()}
+labels = restore_dense_predictions(logits[row], record)  # int32 [H0, W0]
+valid = batch["instances"]["valid_mask"][row]
+boxes = restore_boxes(batch["instances"]["boxes"][row][valid], record)
+```
 
 ______________________________________________________________________
 
 ## 13. Panoptic segmentation
 
-Configure panoptic pipelines with
-`VisionPanopticSpec(geometry=PanopticGeometryConfig(...), class_values=..., thing_class_values=..., void_value=0, max_segments=128, max_targets=None, overflow_policy="error", eval_canvas=None, ...)`.
-Source samples provide `image`, `panoptic_mask` (`int64` HW; `decode_panoptic_rgb` computes `R + 256*G + 65536*B` in
-`int64`), and `segments`: a mapping of equal-length arrays `segment_ids` (`int64`), `category_ids` (`int32`), `is_crowd`
-(`bool`), and `valid_mask` (`bool`); other dtypes raise `ValueError`. Batched `segments` keep only segments visible in
-the view, padded to `max_segments`, and add recomputed `area` (`int32 [B, S]`) and `bbox` (`int32 [B, S, 4]`).
+Configure panoptic targets with
+`VisionDenseSpec(..., panoptic=PanopticTargetConfig(class_values=..., thing_class_values=..., void_value=0, max_segments=128, max_targets=None, overflow_policy="error", emit_targets=True))`.
+Source samples provide `panoptic_mask` (`decode_panoptic_rgb` computes `R + 256*G + 65536*B` in `int64`) and its
+`segments` table ([input contract](#per-sample-input-contract)): at most `max_segments` valid rows with unique,
+non-negative, non-void `segment_ids` equal to the map's non-void ids, and every category in `class_values`. Batched
+`panoptic.segments` keep only segments visible in the view, padded to `max_segments`, and add recomputed `area`
+(`int32 [B, S]`) and `bbox` (`int32 [B, S, 4]`).
 
-- Host workers run `xylax.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in `class_values` order
-  then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
+- Host workers pack targets like `xylax.vision.host.panoptic_targets.panoptic_map_to_targets` (sorting stuff in
+  `class_values` order then things by category and segment ID, excluding crowds/void, enforcing `overflow_policy` in
   `("error", "exclude_supervision", "merge_by_category")`, and tracking `num_overflow_things`) and ship compact
   `int16[H, W]` `target_index_map` (contiguously packed `0..count-1`, `-1` for void) over IPC/PCIe — cutting mask
   transport volume by `(T / 2)×` (32×–64× for `max_targets=64..128`).
-- `ExpandTargetIndexMapOp` expands `target_index_map` to `targets["masks"]` (`bool [B, max_targets, H, W]`) at the end
-  of `DeviceStage`.
-- Direct host helpers `sample_panoptic_geometry`, `replay_panoptic_geometry`, `panoptic_map_to_targets`, and
-  `panoptic_map_to_semantic` live in `xylax.vision.host.geometry` and `xylax.vision.host.panoptic_targets`.
+- `ExpandTargetIndexMapOp` expands `panoptic.target_index_map` to `panoptic.masks` (`bool [B, T, H, W]`) at the end of
+  `DeviceStage`.
+- Without `emit_targets`, `panoptic.pixel_valid_mask` covers source-frame, non-void, non-crowd, annotation-valid pixels;
+  with it, the mask is the supervised validity of the packed targets.
+- Direct host helpers `validate_panoptic_sample`, `panoptic_map_to_targets`, `panoptic_map_to_semantic`, and
+  `decode_panoptic_rgb` live in `xylax.vision.host.panoptic_targets`; replay one sample with
+  `replay_dense_geometry(sample, record, targets=(PanopticTargetConfig(...),))`.
 
 ______________________________________________________________________
 
@@ -775,9 +875,9 @@ ______________________________________________________________________
 
 ## 15. Generic segmentation augmentation presets
 
-The three recorded-geometry presets share a 512 × 512 training crop, horizontal flip probability 0.5, antialiased
-bilinear RGB resize, exact nearest-neighbor categorical resize, patch size 16, 1,024-pixel longer-side eval cap, and
-ImageNet normalization:
+The three presets are dataset-agnostic `VisionDenseSpec` recipes with no target family. They share a 512 × 512 training
+crop, horizontal flip probability 0.5, antialiased bilinear RGB resize, exact nearest-neighbor categorical resize, patch
+size 16, 1,024-pixel longer-side eval cap, and ImageNet normalization:
 
 | Preset            | Strength | Fit-scale factor      | Masked RGB distortion (`PhotometricDistortionConfig`)                  |
 | :---------------- | :------- | :-------------------- | :--------------------------------------------------------------------- |
@@ -786,44 +886,36 @@ ImageNet normalization:
 | `segmentation_a1` | High     | Uniform `[0.1, 2.0]`  | Enabled (`p=0.5`, brightness `32/255`, contrast/sat `0.5`, hue `0.05`) |
 
 [`plot_segmentation.py`](../examples/vision/plot_segmentation.py) shows paired training views under each preset, with
-semantic labels and the panoptic segments of a `VisionPanopticSpec` built from `segmentation_a3` (unlabelled pixels
-outside the original image are black):
+semantic labels and the panoptic segments of a `panoptic` family added to `segmentation_a3` (unlabelled pixels outside
+the original image are black):
 
 ![Paired image and label views of one harbour scene under segmentation_a3, a2, a1, and a panoptic spec](assets/vision-segmentation.jpg)
 
-Specialize a preset for semantic or panoptic tasks with `.replace(...)`:
+Specialize a preset by adding the dataset's target families with `.replace(...)`; the geometry and photometric recipe
+stay as they are:
 
 ```python
 import xylax.vision
-from xylax.vision import (
-    PanopticGeometryConfig,
-    VisionPanopticSpec,
-    VisionSegmentationSpec,
-)
+from xylax.vision import PanopticTargetConfig, SemanticTargetConfig, VisionDenseSpec
 
-base = VisionSegmentationSpec.from_preset("segmentation_a2")
-assert base.geometry is not None
+base = VisionDenseSpec.from_preset("segmentation_a2")
 
 semantic_spec = base.replace(
-    geometry=base.geometry.replace(class_values=(0, 1, 2), ignore_value=255),
+    semantic=SemanticTargetConfig(class_values=(0, 1, 2), ignore_value=255),
 )
 
-panoptic_spec = VisionPanopticSpec(
-    geometry=PanopticGeometryConfig(
-        train_crop_size=base.geometry.train_crop_size,
-        train_resize_range=base.geometry.train_resize_range,
-        train_scale_range=base.geometry.train_scale_range,
-        horizontal_flip_probability=base.geometry.horizontal_flip_probability,
-        eval_long_side=base.geometry.eval_long_side,
-        patch_size=base.geometry.patch_size,
+panoptic_spec = base.replace(
+    panoptic=PanopticTargetConfig(
+        class_values=(1, 3, 5, 11),
+        thing_class_values=(11,),
+        void_value=0,
+        max_segments=64,
     ),
-    class_values=(1, 3, 5, 11),
-    thing_class_values=(11,),
-    void_value=0,
-    max_segments=64,
-    photometric=base.photometric,
 )
 ```
+
+[`shift_multitask.py`](../examples/vision/shift_multitask.py) specializes `segmentation_a2` with the semantic, instance,
+depth, flow, and camera families at once for SHIFT ([datasets.md](datasets.md#driving-scenes-shift)).
 
 ______________________________________________________________________
 

@@ -3,15 +3,15 @@
 ## Overview
 
 Pure-JAX device-side vision operations and `DeviceStage` builders for classification, DINOv2 asymmetric multi-crop SSL
-(including stratified iBOT rectangular block masking), semantic segmentation, and panoptic segmentation. This package
-owns float32 `[0, 1]` scaling, channel normalization, NHWC-to-NCHW permutation, pointwise photometric/blur/solarize
-augmentations, iBOT block masking, `RandomErasing`, label preparation, mesh-agnostic zero-collective Mixup/CutMix, late
-4D boolean target mask expansion, and static-shape logit upsampling. Host-side CPU Pillow RandAugment and TrivialAugment
-live in [`../host/EGM.md`](../host/EGM.md), not here.
+(including stratified iBOT rectangular block masking), recorded-geometry dense target families, and non-recorded paired
+segmentation. This package owns float32 `[0, 1]` scaling, channel normalization, NHWC-to-NCHW permutation, pointwise
+photometric/blur/solarize augmentations, iBOT block masking, `RandomErasing`, label preparation, mesh-agnostic
+zero-collective Mixup/CutMix, late 4D boolean target mask expansion, and static-shape logit upsampling. Host-side CPU
+Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md), not here.
 
 ## Interface
 
-- `[__init__.py:__all__]` — Re-exports 43 public symbols across `geometry`, `masking`, `mixing`, `normalize`,
+- `[__init__.py:__all__]` — Re-exports 42 public symbols across `geometry`, `masking`, `mixing`, `normalize`,
   `photometric`, `pipelines`, and `targets`.
 - `[normalize.py:ScaleUint8ToFloat32]`, `[normalize.py:NormalizeImage]`, `[normalize.py:PermuteNHWCToNCHW]`,
   `[normalize.py:scale_uint8_to_float32]`, `[normalize.py:normalize_mean_std]`, `[normalize.py:normalize_per_image]`,
@@ -43,15 +43,18 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
 - `[geometry.py:upsample_logits_to_canvas]` — Static-shape bilinear/configurable upsampling of 3D or 4D floating-point
   logits (`[H, W, C]`, `[C, H, W]`, `[B, H, W, C]`, or `[B, C, H, W]`) to a fixed Python-integer `(canvas_h, canvas_w)`.
 - `[pipelines.py:build_classification_device_stage]`, `[pipelines.py:build_dinov2_device_stage]`,
-  `[pipelines.py:build_dense_device_stage]` — `DeviceStage` compilers accepting duck-typed vision specs or explicit
-  keyword overrides (including `photometric` and `augment_eval` overrides on `build_classification_device_stage`).
+  `[pipelines.py:build_dense_device_stage]` — `DeviceStage` compilers accepting duck-typed vision specs; the
+  classification and DINOv2 builders also take explicit keyword overrides (including `photometric` and `augment_eval` on
+  `build_classification_device_stage`), while `build_dense_device_stage` takes only the spec and `mode`, reading
+  `geometry` (pad mode/value, else `CONSTANT` zeros), `photometric`, `color_jitter`, normalization fields, and
+  `target_families` when present.
 
 ## Invariants
 
 - **Pure-JAX Device Boundary**: Exempt from Ruff `TID251`; imports `jax`, `xylax.core.protocols`, `xylax.core.specs`,
   `xylax.jax.*`, and shared normalization constants/aliases from `xylax.vision.specs` (in `normalize.py`, which
-  transitively imports `xylax.vision.host.{geometry,panoptic_targets,semantic_targets}`), with no direct Pillow, OpenCV,
-  TensorFlow, or PyTorch usage; never loaded inside spawned Grain workers (enforced by
+  transitively imports the JAX-free `xylax.vision.host.{decode,geometry,_targets}` and the four target-family modules),
+  with no direct Pillow, OpenCV, TensorFlow, or PyTorch usage; never loaded inside spawned Grain workers (enforced by
   `xylax.core.engine.assert_worker_isolation`).
 - **Exact Scaling, Normalization & Layout Contracts**: `[normalize.py:scale_uint8_to_float32]` divides by `255.0` and,
   under `image_pad_mode == "CONSTANT"` with `source_valid_mask`, restores exact unquantized `image_pad_value / 255.0` on
@@ -82,11 +85,11 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
   when `global_crops` is absent.
 - **Late HBM-Safe Target Expansion & Static Shapes**: `[pipelines.py:build_dense_device_stage]` appends one
   `[targets.py:ExpandTargetIndexMapOp]` per target family whose `index_map` is `(leaf, capacity)` (semantic and panoptic
-  `target_index_map`, instances `mask_index_map` when `masks=True`), last in `DeviceStage`, so 4D boolean
-  `batch[family]["masks"]` never inflate intermediate HBM, and `[targets.py:ExpandTargetIndexMapOp]` masks
-  `padding_mask == False` sentinel rows to `-1` (all-`False`) before expansion;
-  `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer `canvas_size` to
-  avoid dynamic-shape XLA recompilations.
+  `target_index_map` when `emit_targets=True`, instances `mask_index_map` when `masks=True`; depth, flow, and camera
+  have none), last in `DeviceStage`, so 4D boolean `batch[family]["masks"]` never inflate intermediate HBM, and
+  `[targets.py:ExpandTargetIndexMapOp]` masks `padding_mask == False` sentinel rows to `-1` (all-`False`) before
+  expansion; `[geometry.py:upsample_logits_to_canvas]` requires floating-point inputs and positive Python-integer
+  `canvas_size` to avoid dynamic-shape XLA recompilations.
   - `[targets.py:ExpandTargetIndexMapOp]` reads only `batch[targets_key][index_map_key]` (default `"target_index_map"`),
     raising `KeyError` naming both keys when `batch[targets_key]` is not a mapping holding it; it masks only when
     `padding_mask` is a `[B]` vector matching the map's batch dimension, writes the `-1`-masked map and the masks (under
@@ -106,6 +109,7 @@ live in [`../host/EGM.md`](../host/EGM.md), not here.
 
 ## Verification
 
-- Run:
-  `XLA_FLAGS="--xla_force_host_platform_device_count=4" uv run pytest tests/test_ibot_masking.py tests/test_vision_mixing.py tests/test_transforms.py tests/test_classification.py tests/test_segmentation.py`
+- Run (4-device zero-collective checks re-run themselves in one forced-4-device subprocess via
+  `tests/sharding_harness.py`):
+  `uv run pytest tests/test_ibot_masking.py tests/test_vision_mixing.py tests/test_transforms.py tests/test_classification.py tests/test_segmentation.py tests/test_dense_families.py`
 - Run: `uv run pytest tests/test_pipelines.py tests/test_import_firewall.py`

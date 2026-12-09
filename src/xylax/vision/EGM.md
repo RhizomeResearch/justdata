@@ -48,8 +48,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   catalog loaders (column renaming uses `xylax.sources.from_hf(..., columns=...)`, not URI query options).
 - **Preset Registration (`presets.py`)**: Registers built-in vision presets in `PRESET_REGISTRY`: `_default` (aliases
   `imagenet`, `imagenette`, `stanford_dogs`, `zenodo`), `cifar` (alias `cifar10`), `cifar100`, `imagenet_resnet`,
-  `imagenet_a1`–`imagenet_a3`, `dinov2`, four `wilds:*` presets and four `wilds:*_strong` variants, `kitti_road`, and
-  `segmentation_a3`–`segmentation_a1` (abstract templates with `class_values=()`).
+  `imagenet_a1`–`imagenet_a3`, `dinov2`, four `wilds:*` presets and four `wilds:*_strong` variants, `kitti_road`
+  (`VisionPairedSegmentationSpec`), and `segmentation_a3`–`segmentation_a1` (dataset-agnostic `VisionDenseSpec` recipes
+  with no target family, specialized with `.replace(semantic=SemanticTargetConfig(...))`).
 - **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec`; full and
   `host_preprocessed` tail plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to
   `HostStage.augment`, while `host_ready` tail plans keep the base host stage (cached records already carry the
@@ -67,18 +68,18 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   `xylax.jax.loader._prepare_source` (input keys and provenance checked before the metadata scan, one worker preflight),
   and each bucket's bundle is built with `_bundle_from_setup` over an `IndexedRecordSource`, recording the caller's
   source plus `ExecutedConfig["source"]["eval_bucket_digest"]`.
-- **Dense File Loader (`pipelines.py`)**: `[pipelines.py:load_dense_from_files]` routes the lazy path source and
-  `DecodeAndDenseGeometryTransform` from `[host/geometry.py:dense_views_from_files]` through `xylax.load`'s bundle
-  builder (so `CachePolicy`, sidecars, and worker preflight apply); `semantic=` combines with a `DenseGeometryConfig`
-  and raises with a `VisionDenseSpec` (set the spec's field instead), and explicit per-file `seeds` (cache-incompatible)
-  compile a replay plan recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`. The replay plan is the spec's
-  train plan with its decode and geometry ops swapped for the per-file decode and seeded geometry, keeping its
-  `SelectInputKeys` and `ValidateDenseSample` ops, all in `HostStage.preprocess` (empty `augment`, `op_index_offset=0`),
-  with `num_repeats=1`, no view descriptors, and the device stage compiled for `loader_options.mode`. Symlinked files
-  are rejected unless `allow_symlinks=True`.
+- **Dense File Loader (`pipelines.py`)**: `[pipelines.py:load_dense_from_files]` routes the lazy path source from
+  `[host/geometry.py:dense_views_from_files]` and the spec's own plan through `xylax.load`'s bundle builder (so
+  `CachePolicy`, sidecars, and worker preflight apply); `semantic=` combines with a `DenseGeometryConfig` and raises
+  with a `VisionDenseSpec` (set the spec's field instead), and `mask_paths` requires a family reading `mask` (the
+  semantic family, whose `mask_dtype` decodes it). Explicit per-file `seeds` (cache-incompatible) compile a replay plan
+  recorded as `ExecutedConfig["source"]["record_seeds_sha256"]`: the spec's train plan with its geometry op swapped for
+  the seeded `DenseGeometryTransform`, keeping its `SelectInputKeys`, `DecodeVisionImage`, and `ValidateDenseSample`
+  ops, all in `HostStage.preprocess` (empty `augment`, `op_index_offset=0`), with `num_repeats=1`, no view descriptors,
+  and the device stage compiled for `loader_options.mode`. Symlinked files are rejected unless `allow_symlinks=True`.
 - **Subdirectories**:
-  - `./host/EGM.md`: JAX-free CPU decode, crops, Pillow RA/TA auto-augment, dense/panoptic geometry and targets,
-    compositing, Poisson blending, corruptions, and record sources.
+  - `./host/EGM.md`: JAX-free CPU decode, crops, Pillow RA/TA auto-augment, recorded dense geometry and target families,
+    compositing, Poisson blending, corruptions, and record sources (Zenodo, WILDS, SHIFT).
   - `./device/EGM.md`: Pure-JAX `jit`-compilable normalization, photometric distortion, color jitter, solarize/blur,
     random erasing, zero-collective Mixup/CutMix, late target index expansion, and logit upsampling ops.
 
@@ -130,9 +131,9 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 
 ## Verification
 
-- Specs, classification, and pipelines:
-  `uv run pytest tests/test_classification.py tests/test_pipelines.py tests/test_presets.py tests/test_vision_preset_contracts.py`
-- Dense segmentation, panoptic, and bucketed eval:
+- Specs, classification, pipelines, and dataset/preset registration:
+  `uv run pytest tests/test_classification.py tests/test_pipelines.py tests/test_presets.py tests/test_vision_preset_contracts.py tests/test_registry.py`
+- Dense specs, target families, file loading, and bucketed eval:
   `uv run pytest tests/test_segmentation.py tests/test_segmentation_presets.py tests/test_dense_geometry.py tests/test_dense_families.py`
 - Mini-C corruption bundles and modality/firewall contracts:
   `uv run pytest tests/test_corruptions.py tests/test_modalities.py tests/test_import_firewall.py`

@@ -604,8 +604,8 @@ ______________________________________________________________________
 
 ## 9. Vision/acoustic parity guarantees
 
-The cross-modal parity suite in `tests/test_cross_modal_parity.py` enforces identical core contracts across both
-modalities:
+The default suite enforces identical core contracts across both modalities; `tests/test_cross_modal_parity.py` runs the
+shared ones side by side:
 
 | Capability                                      |            Vision |                                Acoustic |
 | :---------------------------------------------- | ----------------: | --------------------------------------: |

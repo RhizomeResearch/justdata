@@ -4,9 +4,9 @@
 
 First release of `xylax`: a **Google Grain + NumPy host layer** and a **pure-JAX device layer** across core, vision, and
 acoustic pipelines, with zero `tensorflow`, `torch`, or `torchcodec` in runtime dependencies. It ships 47 built-in
-presets (plus 5 explicit vision aliases), dense recorded-geometry segmentation and panoptic pipelines, vision and audio
-corruptions, DCASE 2025 split-safety guards, offline inventory admission, stage-typed caching, committed-batch replay,
-and 26 external-oracle golden tests.
+presets (plus 5 explicit vision aliases), recorded-geometry dense pipelines that compose semantic, panoptic, instance,
+depth, flow, and camera targets, a SHIFT driving-dataset source, vision and audio corruptions, DCASE 2025 split-safety
+guards, offline inventory admission, stage-typed caching, committed-batch replay, and 26 external-oracle golden tests.
 
 ### Added
 
@@ -17,10 +17,9 @@ and 26 external-oracle golden tests.
   `bundle.device_transform(batch, bundle.run_key)` inside `@eqx.filter_jit` / `jax.jit` training steps. `LoaderOptions`
   is the single owner of runtime execution parameters (`global_batch_size`, `mode`, `seed`, `view`, `num_workers`,
   `drop_remainder`, `mixing_scope`, `metadata_mode`).
-- **Declarative frozen `PipelineSpec` presets:** `VisionClassificationSpec`, `VisionDINOv2Spec`,
-  `VisionSegmentationSpec`, `VisionPanopticSpec`, and `AudioPreset` are registered in `PRESET_REGISTRY` and customized
-  with `Spec.from_preset(...).replace(...)`. `spec.preset_hash()` is a SHA-256 digest in the `"xylax.preset.v1:"`
-  namespace.
+- **Declarative frozen `PipelineSpec` presets:** `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`,
+  `VisionPairedSegmentationSpec`, and `AudioPreset` are registered in `PRESET_REGISTRY` and customized with
+  `Spec.from_preset(...).replace(...)`. `spec.preset_hash()` is a SHA-256 digest in the `"xylax.preset.v1:"` namespace.
 - **Acyclic host/device architecture & import firewall:** JAX- and SciPy-free host packages (`xylax.core`,
   `xylax.vision.host`, `xylax.acoustic.host`) are separated from pure-JAX device packages (`xylax.jax`,
   `xylax.vision.device`, `xylax.acoustic.device`), enforced via Ruff `TID251`, subprocess isolation tests, and spawned
@@ -41,6 +40,32 @@ and 26 external-oracle golden tests.
   OpenCV `restore_dense_scores` / `restore_dense_predictions`, `load_bucketed_eval`, `load_dense_from_files`,
   `read_original_mask`, and pure-NumPy `np.float64` FFT DST-I Poisson cloning. Dense evaluation batches onto a static
   patch-aligned `eval_canvas`.
+- **Composable recorded dense pipelines (`VisionDenseSpec`):** One spatial `DenseGeometryConfig` record (version 3)
+  replays the image and every enabled target family: `semantic` (`SemanticTargetConfig`), `panoptic`
+  (`PanopticTargetConfig`), `instances` (`InstanceTargetConfig`: boxes, class and track ids, 3-D boxes, and instance
+  masks, padded to `max_instances` with an `"error"` or `"keep_largest"` overflow policy), `depth`
+  (`DepthTargetConfig`), `flow` (`FlowTargetConfig`, vectors rescaled and mirrored with the view), and `camera`
+  (`CameraTargetConfig`: intrinsics and optional extrinsics). Each family writes one top-level batch key named after
+  itself, so families compose without key collisions. `ValidateDenseSample` validates and prepares each sample once and
+  `DenseGeometryTransform` replays its output; `build_dense_device_stage` appends one `ExpandTargetIndexMapOp` per
+  family with an index map. `restore_boxes`, `restore_flow`, `restore_intrinsics`, and `restore_boxes_3d` join
+  `restore_dense_scores` / `restore_dense_predictions` in mapping predictions back to the original frame. The
+  `segmentation_a1`/`a2`/`a3` presets are dataset-agnostic `VisionDenseSpec` recipes specialized with
+  `.replace(semantic=SemanticTargetConfig(class_values=...))`, and `kitti_road` is a `VisionPairedSegmentationSpec`
+  (mask-synchronized RandAugment without a geometry record).
+- **Dense pipeline performance:** Label validation and target packing use lookup tables and `bincount` instead of
+  sorting, nearest-neighbor resampling gathers contiguous rows and columns without transposing copies, and the
+  `"host_preprocessed"` cache fingerprint of `ValidateDenseSample` covers only the family fields it reads, so changing
+  replay or packing settings keeps a training cache.
+- **SHIFT source (`shift:<view>`):**
+  `shift:<view>?annotations=semseg,depth,flow,det_3d,det_insseg_2d&download=true&revision=main` (or
+  `xylax.vision.host.sources.load_shift_splits`) loads the discrete SHIFT release for one of six camera views from the
+  Hugging Face repository layout, with one `shift:<view>` catalog entry per view. Records read stored ZIP members in
+  place through a per-file Arrow IPC index under `<root>/.xylax/index/` (no extraction), frame 500 (which has no labels)
+  is excluded, and the `det_2d.json` frame attributes (weather, time of day, town, simulator parameters) are columnar
+  metadata for `filter_by_metadata`. `download=true` fetches exactly the missing files through `huggingface_hub` and
+  verifies their SHA-256; `huggingface-hub` is an explicit member of the `[hf]` extra.
+  [`shift_multitask.py`](examples/vision/shift_multitask.py) feeds every annotation into one `VisionDenseSpec`.
 - **Unlabeled classification (`VisionClassificationSpec(labeled=False)`):** Runs a classification preset's preprocessing
   over images without labels, for example to extract embeddings or make pseudo-labels. The spec requires only `image` or
   `path`, strips a source's `label`, declares no `label` schema leaf, and ignores the label options; `compile()` raises
@@ -72,7 +97,8 @@ and 26 external-oracle golden tests.
   `torch` fail closed with `num_workers > 0`), and `project` / `SchemaProjection` (`columns` renames, `class_to_index`,
   `drop_unmapped`). Sources report `SourceProvenance` (`verified`, `user_fingerprint`, or `unverified`); `CachePolicy`
   and `load_replay_epoch` reject `unverified` sources. Custom URI loaders can parse query options with
-  `xylax.core.sources.split_uri_options(uri, prefix, *, allowed)`. See [the sources guide](docs/sources.md).
+  `xylax.core.sources.split_uri_options(uri, prefix, *, allowed)` and their values with `parse_uri_bool` and
+  `parse_uri_list`. See [the sources guide](docs/sources.md).
 - **`[tfds-audio]` extra for TFDS `Audio` datasets:** TFDS restores `Audio` features only with TensorFlow, so
   `from_tfds` and `tfds:` need `xylax[tfds-audio]` for datasets that have them and otherwise raise `ImportError` naming
   the extra. It installs the CPU-only `tensorflow-cpu` on x86_64 Linux and `tensorflow` on arm64 Linux and Apple-silicon
@@ -82,8 +108,32 @@ and 26 external-oracle golden tests.
 - **Strict static typing and isolated extras:** `ty check src/` passes across the entire codebase, and `[golden]` and
   `[wilds]` are declared conflicting in `[tool.uv] conflicts` with `pytorch-cpu` scoped exclusively to `[golden]`.
 
+### Changed
+
+Recorded dense pipelines were rebuilt around `VisionDenseSpec` before this release. Code written against earlier 2.0.0
+development builds migrates as follows:
+
+| Before                                                                                                                                                                                 | Now                                                                                                                                                 |
+| :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VisionSegmentationSpec(recorded_geometry=True)`, `VisionPanopticSpec`                                                                                                                 | `VisionDenseSpec` with `semantic=SemanticTargetConfig(...)` or `panoptic=PanopticTargetConfig(...)`                                                 |
+| `VisionSegmentationSpec(recorded_geometry=False)`                                                                                                                                      | `VisionPairedSegmentationSpec` (same behavior)                                                                                                      |
+| `DenseGeometryConfig(class_values=..., ignore_value=...)`, `PanopticGeometryConfig`                                                                                                    | Spatial-only `DenseGeometryConfig`; label contracts on `SemanticTargetConfig` / `PanopticTargetConfig`                                              |
+| `emit_semantic_targets`, `emit_panoptic_targets`, `keep_original_mask`                                                                                                                 | `emit_targets` on `SemanticTargetConfig` / `PanopticTargetConfig`; `keep_original_annotations`                                                      |
+| Batch keys `mask`, `pixel_valid_mask`, `targets`, `panoptic_mask`, `segments`                                                                                                          | `semantic.*` and `panoptic.*` (for example `semantic.mask`, `panoptic.segments`)                                                                    |
+| `build_segmentation_device_stage`, `build_panoptic_device_stage`                                                                                                                       | `build_dense_device_stage`                                                                                                                          |
+| `ExpandTargetIndexMapOp` defaulting to `targets_key="targets"`, with a top-level index-map fallback                                                                                    | `ExpandTargetIndexMapOp` takes a required `targets_key` and reads only `batch[targets_key][index_map_key]` and raises `KeyError` when it is missing |
+| `SemanticTargetsTransform`, `PanopticTargetsTransform`, `with_semantic_targets`, `with_panoptic_targets`, `ValidatePanopticSample`, `PanopticGeometryTransform`, `*_panoptic_geometry` | Family configs, prepared by `ValidateDenseSample` and replayed by `DenseGeometryTransform`; `sample_dense_geometry`, `replay_dense_geometry`        |
+| Geometry record version 2                                                                                                                                                              | Version 3, without `mask_fill_value` and `class_values`; versions 1 and 2 still replay                                                              |
+
+The `kitti_road` and `segmentation_a1`/`a2`/`a3` preset hashes change, and existing dense caches no longer match their
+fingerprints and are rebuilt.
+
 ### Compatibility
 
+- Recorded semantic and panoptic geometry, target packing, restoration, and host and device batches reproduce the
+  pre-`VisionDenseSpec` outputs frozen in `tests/fixtures/dense_v2_record_reference.npz`
+  (`tests/test_dense_numerical_parity.py`; device-stage floats to `1e-5`); only the record fields removed by design
+  differ.
 - All 26 external-oracle golden tests — 23 acoustic golden tests (17 frontend + 6 fixture-policy) against unmodified
   `tests/acoustic/golden/` fixtures plus 3 vision Poisson seamless cloning tests — pass with zero skips via
   `check_report.py --expected 26`.

@@ -75,5 +75,7 @@ Transformer), and `efficientat.py` (EfficientAT / DyMN / PaSST); model families 
 
 - AST and model-family contracts:
   `uv run pytest tests/acoustic/test_ast_frontend.py tests/acoustic/test_ast_pipeline.py tests/acoustic/test_model_presets.py tests/acoustic/test_golden_fixture_policy.py`
+- `ASTMixWaveformsOp` zero-collective HLO (shard-local and explicit-partner paths, with the other batch mixers):
+  `uv run pytest tests/acoustic/test_batch_mixup.py::test_per_device_batch_mixers_have_zero_collectives_and_keep_padded_rows`
 - Opt-in external golden frontend parity (requires the `golden` extra):
   `uv run pytest -m golden tests/acoustic/test_golden_ast_frontend.py tests/acoustic/test_golden_efficientat_frontend.py tests/acoustic/test_golden_passt_frontend.py`

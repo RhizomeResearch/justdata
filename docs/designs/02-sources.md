@@ -37,8 +37,8 @@ Users adopting `xylax` v2.0.0 for custom or third-party datasets hit six recurri
    tensors into vision RGB normalization silently clips negative values to `0`.
 1. **Modality-coupled duplication and decoding gaps:** Hugging Face loading is duplicated across `hf:` and `hf_audio:`,
    and `tfds:` exists only for vision, even though both modalities already decode paths/bytes in `HostStage.preprocess`.
-   Decoupling storage from decoding exposes four preprocess gaps: `VisionSegmentationSpec` and `VisionPanopticSpec` omit
-   mask decoding; `load_dense_from_files(..., seeds=...)` omits `DecodeVisionImage` before validation;
+   Decoupling storage from decoding exposes four preprocess gaps: the dense segmentation and panoptic specs omit mask
+   decoding; `load_dense_from_files(..., seeds=...)` omits `DecodeVisionImage` before validation;
    `PreprocessWaveformTransform` neither seeks/slices `[start_time, end_time]` windows nor strips top-level `"path"`;
    and TFDS bypasses `xylax` decode guards while hiding audio sample rates and integer PCM scaling in dataset metadata.
 1. **Scaling and cloud-mount bottlenecks:** Local sources store metadata as `tuple[dict[str, Any], ...]`, multiplying
@@ -118,16 +118,17 @@ None. Resolved design trade-offs are documented in `## Alternatives Considered`.
 ### CUJ 2: Loading a paired semantic or panoptic segmentation dataset
 
 - **Given:** A user has paired RGB images and 8-bit grayscale, 16-bit grayscale, or COCO RGB panoptic PNG masks (in
-  Python sequences or a manifest), or mask-free evaluation images, and compiles a `VisionSegmentationSpec` or
-  `VisionPanopticSpec` preset.
+  Python sequences or a manifest), or mask-free evaluation images, and compiles a `VisionDenseSpec` (with a `semantic`
+  or `panoptic` target family) or a `VisionPairedSegmentationSpec`.
 - **When:** The user builds a source via `from_records(...)`, `from_columns(...)`, or `from_manifest(...)`, and loads it
   via `xylax.load(...)`, `load_dense_from_files(...)`, or standalone `dense_views_from_files(...)`. Panoptic `segments`
   tables are nested, so they come from `from_records(...)`, `from_columns(...)`, or Arrow sources; manifests reject
   nested objects.
-- **Then:** The source emits raw paths without eager decoding; `DecodeVisionImage` decodes grayscale semantic or RGB
-  panoptic masks under safety guards while passing materialized integer masks (including negative ignore values) through
-  and allowing mask-free evaluation; explicit `mask_dtype` is enforced consistently across dense helpers; and all pinned
-  `spec.preset_hash()` digests remain unchanged.
+- **Then:** The source emits raw paths without eager decoding; the spec decodes grayscale semantic masks
+  (`DecodeVisionImage` for `VisionPairedSegmentationSpec`, the `semantic` family for `VisionDenseSpec`) or RGB panoptic
+  masks (the `panoptic` family) under the same safety guards while passing materialized integer masks (including
+  negative ignore values) through and allowing mask-free evaluation; an explicit `SemanticTargetConfig.mask_dtype` is
+  enforced consistently across dense helpers; and source loading changes no pinned `spec.preset_hash()` digest.
 
 ### CUJ 3: Loading local Arrow IPC files or caller-read Parquet tables across multi-worker Grain pools
 
@@ -194,7 +195,7 @@ flowchart TD
     Core["xylax.core<br/>protocols, canonical tree walker, URI registry,<br/>storage, cache, replay, filters, metadata, engine"]
     Sources["xylax.sources (PEP 562 lazy)<br/>tabular, arrow, wrapping, mapping, hf, tfds, uris<br/>zero jax, scipy, grain, torch, tensorflow, or modality imports"]
     Jax["xylax.jax<br/>loader, prefetch, stages, mixing, etl"]
-    Vision["xylax.vision<br/>specs, DecodeVisionImage, host/device,<br/>domain sources: wilds, zenodo"]
+    Vision["xylax.vision<br/>specs, DecodeVisionImage, host/device,<br/>domain sources: wilds, zenodo, shift"]
     Acoustic["xylax.acoustic<br/>configs, PreprocessWaveformTransform,<br/>domain source: dcase2025"]
 
     Sources -->|imports| Core
@@ -218,8 +219,9 @@ flowchart TD
   imports `tensorflow` itself: TFDS imports it to restore `Audio` features, and `xylax.sources.tfds` only configures
   that already-imported module through `sys.modules`.
 - **Modality source cleanup:** Legacy modality local, HF, and TFDS source modules are deleted without shims. Vision
-  retains only `wilds` and `zenodo`; acoustic retains only `dcase2025` (plus `_dcase`, a JAX-free re-export of
-  `DCASE_CLASSES`).
+  retains only the `wilds`, `zenodo`, and `shift` catalogs (plus `_shift_views`, which declares `ShiftView` so the
+  dataset catalog lists views without importing the adapter); acoustic retains only `dcase2025` (plus `_dcase`, a
+  JAX-free re-export of `DCASE_CLASSES`).
 
 ### 2. Core Protocols, Provenance, Traversal, and Streaming Metadata
 
@@ -273,8 +275,8 @@ class SourceProvenance:
   `walk_record_sources(source: RecordSource) -> Iterator[RecordSource]` (discovering children through `child_sources()`,
   else legacy wrapper attributes, and visiting each node once; `AdmittedInventory` remains a leaf without
   `child_sources()`), and non-destructive `release_source_handles(source)` invoking optional `release_handles()` on
-  handle-owning leaves (`ArrowRecordStore`, `AdmittedInventory`, `ArrowIPCRecordSource`, `TFDSRecordSource`) without
-  permanently closing them for multi-epoch reuse.
+  handle-owning leaves (`ArrowRecordStore`, `AdmittedInventory`, `ArrowIPCRecordSource`, `TFDSRecordSource`,
+  `ShiftRecordSource`) without permanently closing them for multi-epoch reuse.
 - All safety, provenance, backend-version, and handle-release walks—including `AdmittedInventory` `pre_filter` blocking,
   DCASE `SplitLeakageError` checks, and `finally:` handle cleanup—route through `walk_record_sources`.
 - `ConcatRecordSource` and `IndexedRecordSource` are schema-transparent during preflight (validating each branch /
@@ -285,7 +287,8 @@ class SourceProvenance:
 
 - **`ColumnarMetadataSource`:** Optional structural protocol implemented by columnar leaves (`ArrowRecordStore`,
   `AdmittedInventory`, `TabularRecordSource`, `ArrowIPCRecordSource`, `HFRecordSource`, and the
-  `TabularRecordSource`-backed `DCASE2025RecordSource`) and forwarded verbatim by `ProjectedRecordSource`:
+  `TabularRecordSource`-backed `DCASE2025RecordSource` and `ShiftRecordSource`) and forwarded verbatim by
+  `ProjectedRecordSource`:
   - `metadata_column_paths() -> Mapping[str, tuple[str, ...]] | None` (returning `None` when a wrapper wraps a
     non-columnar child, triggering fallback).
   - `iter_metadata_batches(columns: Sequence[str]) -> Iterator[Any]`: streams requested metadata columns in `O(1)` open
@@ -553,7 +556,7 @@ flowchart TD
 
     subgraph Worker["Grain Workers (Per-Sample Execution)"]
         Sel["HostStage.preprocess[0]: SelectInputKeys<br/>(strip unconsumed top-level keys on full plans)"]
-        Dec["HostStage.preprocess[1..]: Decode<br/>Vision: DecodeVisionImage (RGB + path fallback + auto/panoptic masks)<br/>Acoustic: PreprocessWaveformTransform (seek/window + label/filename)"]
+        Dec["HostStage.preprocess[1..]: Decode<br/>Vision: DecodeVisionImage (RGB + path fallback + paired masks)<br/>+ ValidateDenseSample (target-family masks)<br/>Acoustic: PreprocessWaveformTransform (seek/window + label/filename)"]
         Aug["HostStage.augment -> Grain SHM"]
         Sel --> Dec --> Aug
     end
@@ -581,10 +584,12 @@ flowchart TD
 - **Built-in spec input contracts (exact key tuples in `xylax.vision.specs` and `xylax.acoustic.configs`):**
   `VisionClassificationSpec` requires image/path + `"label"` (image/path only, with any `label` stripped, when
   `labeled=False`, whose `compile()` raises `ValueError` when Mixup or CutMix would be active); `VisionDINOv2Spec`
-  requires image/path (stripping any label); `VisionSegmentationSpec` requires image/path with optional mask/validity
-  (permitting mask-free eval); `VisionPanopticSpec` requires image/path + `"panoptic_mask"` + `"segments"` with optional
-  validity (`annotation_valid_mask`); `AudioPreset` requires waveform/audio/path with optional label, sample-rate/window
-  metadata, and (on AST presets across train and eval) explicit AST mix-partner keys.
+  requires image/path (stripping any label); `VisionPairedSegmentationSpec` requires image/path with optional
+  mask/validity (permitting mask-free eval); `VisionDenseSpec` requires image/path with optional validity
+  (`annotation_valid_mask`) plus each configured target family's keys (`semantic`: optional `"mask"`; `panoptic`:
+  `"panoptic_mask"` + `"segments"`; `instances`, `depth`, `flow`, `camera`: the key of the same name); `AudioPreset`
+  requires waveform/audio/path with optional label, sample-rate/window metadata, and (on AST presets across train and
+  eval) explicit AST mix-partner keys.
 - **Strict preflight ordering:** after validating the `pre_filter` type and resolving the source, `load()` (1) validates
   `record_keys()` across schema-transparent combinators against `HostStage.required_input_keys`, raising `ValueError`
   with the needed `columns={...}` rename; (2) logs a `WARNING` when an explicitly mapped `SchemaProjection.columns`
@@ -604,18 +609,20 @@ flowchart TD
     and materialized integer masks (negative ignore values preserved); `mask=None` is skipped.
   - Add `"path"` fallback in `DecodeVisionImage`: top-level `"path"` is always stripped and recorded as
     `metadata["path"]` / `metadata["filename"]` unless the record's metadata already carries those keys (which then
-    win). Wire mask/panoptic decoding in `VisionSegmentationSpec` and `VisionPanopticSpec` with zero new `Vision*Spec`
-    fields, and tighten `normalize_rgb_array` to raise `ValueError` on `NaN`/`Inf`, `< 0.0`, or `> 255.0` for float and
-    integer arrays alike. Float arrays with a maximum `<= 1.0` are read as `[0, 1]` images and scaled by 255; conversion
-    to `uint8` truncates. `uint8` input passes unchecked, bool arrays read as 0/1, integer arrays are never rescaled, a
-    CHW-looking array (`shape[0] <= 4 < shape[-1]`) is transposed to HWC, and channels beyond 3 are dropped.
-  - Keep `DenseGeometryTransform` pure geometry (zero decoding calls or cache-plan drift). `dense_views_from_files` and
-    `load_dense_from_files` default to `mask_dtype="auto"` (the latter also accepts `None` as `"auto"`), take PNG mask
-    modes only (`"panoptic"` is rejected), and reject symlinked files unless `allow_symlinks=True`;
-    `dense_views_from_files` returns `(TabularRecordSource, DecodeAndDenseGeometryTransform)`. `load_dense_from_files`
-    decodes each file once, in the worker's `HostStage.preprocess` via `DecodeVisionImage` with the resolved mask mode
-    (with or without `seeds=[...]`): zero upfront main-process file opens, `mask_dtype` hashed into
-    `describe_upstream_host_plan()`, and `preset_hash()` unchanged.
+    win). Wire mask decoding into `VisionPairedSegmentationSpec` (`DecodeVisionImage(mask_key="mask")`) and into the
+    `VisionDenseSpec` target families, which decode their own annotations inside `ValidateDenseSample` (`semantic` with
+    its PNG-only `mask_dtype`, default `"auto"`; `panoptic` in `"panoptic"` mode), and tighten `normalize_rgb_array` to
+    raise `ValueError` on `NaN`/`Inf`, `< 0.0`, or `> 255.0` for float and integer arrays alike. Float arrays with a
+    maximum `<= 1.0` are read as `[0, 1]` images and scaled by 255; conversion to `uint8` truncates. `uint8` input
+    passes unchecked, bool arrays read as 0/1, integer arrays are never rescaled, a CHW-looking array
+    (`shape[0] <= 4 < shape[-1]`) is transposed to HWC, and channels beyond 3 are dropped.
+  - Keep `DenseGeometryTransform` pure geometry (zero decoding calls or cache-plan drift): it replays the output of
+    `ValidateDenseSample`. `dense_views_from_files` and `load_dense_from_files` accept `mask_paths` only with a target
+    family that reads `"mask"` (the `semantic` family, whose `mask_dtype` selects the decoder; `ValueError` otherwise)
+    and reject symlinked files unless `allow_symlinks=True`; `dense_views_from_files` returns
+    `(TabularRecordSource, DecodeAndDenseGeometryTransform)`. `load_dense_from_files` decodes each file once, in the
+    worker's `HostStage.preprocess` (`DecodeVisionImage` for images, the `semantic` family for masks, with or without
+    `seeds=[...]`): zero upfront main-process file opens, with `mask_dtype` hashed into `describe_upstream_host_plan()`.
 - **Acoustic (`xylax.acoustic.host.decoding`, `adapters`, `preprocessing`, `configs`):**
   - Add bounded-seek `AudioDecoder.decode_window(...)` (libsndfile frame seeking on seekable files with a known length;
     otherwise, and on libsndfile decode errors, PyAV demuxing only the selected stream + bounded seek/slice when
@@ -655,13 +662,18 @@ flowchart TD
   `arrow:`, and other unregistered or removed prefixes (`hf_audio:`, `local_audio:`) raise `ValueError` from
   [`get_source_loader`](../../src/xylax/core/sources.py) listing active prefixes and directing local files to
   `xylax.sources` Python builders. Modality domain adapters register their own dataset loaders:
-  [`xylax.vision.datasets`](../../src/xylax/vision/datasets.py) registers the `zenodo:` and `wilds:` catalogs, and
+  [`xylax.vision.datasets`](../../src/xylax/vision/datasets.py) registers the `zenodo:`, `wilds:`, and `shift:` catalogs
+  (plus one `DATASET_REGISTRY` entry per SHIFT view, `shift:<view>`), and
   [`xylax.acoustic.datasets`](../../src/xylax/acoustic/datasets.py) registers `dcase2025:` and the bare
   `dcase2025_task1` name. `dcase2025:<path>` is the single local-path URI: it names a DCASE manifest file or directory
   (relative paths resolve against `data_dir` first, and a bare `dcase2025:` falls back to `data_dir`). It stays a domain
   loader rather than a generic path DSL because it applies DCASE manifest discovery, split aliases, and `data_dir`
   fallback and yields `DCASE2025RecordSource` nodes whose `dcase2025` source labels and `dcase2025_task1` descriptors
-  feed the `SplitLeakageError` guard below.
+  feed the `SplitLeakageError` guard below. URI loaders share option parsing in
+  [`xylax.core.sources`](../../src/xylax/core/sources.py): `split_uri_options` (`hf:`, `shift:`; unknown, duplicate, or
+  empty-valued options raise `ValueError`), `parse_uri_bool` (`wilds:`, `shift:`; `1`/`true`/`yes`/`y` or
+  `0`/`false`/`no`/`n`, any case), and `parse_uri_list` (`wilds:`, `shift:`; comma-separated names, where empty or
+  repeated names raise `ValueError`).
 - **Domain adapter rebasing & cached split-leakage guard:**
   - `zenodo.py` keeps all archive security guards and scans each split via `from_folder(..., layout="unlabeled")`,
     taking the class from the first directory under the split and ignoring files directly under a split directory (the
@@ -670,6 +682,21 @@ flowchart TD
     process and holds per-record metadata and an `O(N)` digest payload in memory.
   - `wilds.py` keeps main-process `torch`/`wilds`/`pandas` isolation, `full_idxs` alignment, split guards, and nested
     dicts while adding `provenance()`, `describe_source()`, and `record_keys()`.
+  - `shift.py` reads the SHIFT discrete release in place through `shift:` URIs or `load_shift_splits(...)` (URI, root
+    layout, selected files, record keys, frame exclusion, and missing-file errors are specified in the `shift:` source
+    contract of [01-architecture.md §6.1](./01-architecture.md#61-vision-xylaxvisionhost--xylaxvisiondevice)). Each
+    source file is indexed once into an Arrow IPC part under `<root>/.xylax/index/v1/` (or `index_dir`), row-aligned to
+    `det_2d.json` frames, streamed in bounded memory, published atomically under `filelock`, and rebuilt when the file's
+    size or `mtime_ns` changes. Parts are memory-mapped per process through `from_arrow`, and each stored, unencrypted
+    ZIP member is read with one positional read checked against its local header and CRC-32 (one descriptor per archive
+    per process, dropped on pickle and by `release_handles()`), so workers never build a `zipfile` directory.
+    `__getitem__` decodes SHIFT encodings into the dataset-agnostic dense contract (depth in meters, flow in pixels,
+    half-open boxes, COCO RLE instance masks into one `mask_index_map` without `pycocotools`, right-handed
+    camera-to-world extrinsics). Frame identity and domain attributes form one columnar metadata part, so
+    `MetadataFilter` reads no payloads. `download=True` lazily imports `huggingface_hub`, checks free disk space, and
+    moves each file into place only after its SHA-256 matches the Hub LFS digest. Provenance is `"verified"`, digesting
+    the selection, per-part content fingerprints, and a decode-convention version, independent of the root path and of
+    whether the run downloaded.
   - `dcase2025.py` indexes manifests read via `from_manifest` in a `TabularRecordSource` while preserving DCASE split
     aliases, `data_dir` fallback, `decode_audio=True` via `decode_window`, and `manifest_path=None` structural digests.
     Manifest-backed digests hash the manifest bytes plus dataset, split, length, and `decode_audio`, not the host-local
@@ -691,8 +718,9 @@ flowchart TD
 
 ### 7. Packaging and Verification Contract
 
-- **Dependencies:** Default dependencies add zero new packages and pin `pyarrow>=18.0.0`; `[tfds]` pins
-  `tensorflow-datasets>=4.9.10` (the first release that restores datasets under protobuf 7) and
+- **Dependencies:** Default dependencies add zero new packages and pin `pyarrow>=18.0.0`; `[hf]` pins `datasets>=4.5.0`
+  and `huggingface-hub>=1.0` (installed through `datasets` anyway, listed because SHIFT downloads import it directly);
+  `[tfds]` pins `tensorflow-datasets>=4.9.10` (the first release that restores datasets under protobuf 7) and
   `array-record>=0.9.0; sys_platform != 'win32'`; `[tfds-audio]` adds `tensorflow-cpu>=2.20` on x86_64 Linux and
   `tensorflow>=2.20` on arm64 Linux and Apple-silicon macOS (no Intel macOS wheels exist). Fresh-venv packaging probes
   cover `base`, `vision`, `acoustic`, `hf`, and `tfds` (asserting `tensorflow`, `torch`, and `torchcodec` are not
@@ -702,12 +730,14 @@ flowchart TD
   isolated `[vision,acoustic,hf,tfds]` job over realistic local fixtures modeled on CIFAR-10 (Arrow, Parquet, HF, TFDS,
   `wrap`), ImageNet, COCO panoptic, LaRS, ESC-50, Speech Commands, and AudioSet (DCASE and WILDS keep their own domain
   suites) and a separate `[vision,acoustic,tfds-audio]` job over TFDS datasets storing audio both ways, which fails if
-  TensorFlow reaches a Grain worker; both gate the distribution build. Live upstream smoke tests (Hugging Face Hub and
-  an opt-in Zenodo URI; no live TFDS) run only in a manual/weekly `allow_failure: true` job installing
-  `[vision,acoustic,hf]`, triaging upstream drift separately from library/decoder regressions. They stay bounded: each
-  test reads `<= 16` examples per dataset (the Zenodo smoke still downloads its whole archive), runs under a `120 s`
-  timeout, and fails if its temporary cache, Hugging Face Hub files included, grows past `384 MiB`. The cap is set by
-  CIFAR-10: `datasets` downloads and converts every split even for `test[:16]`, about `268 MiB`.
+  TensorFlow reaches a Grain worker; both gate the distribution build. Live upstream smoke tests (Hugging Face Hub
+  datasets, a SHIFT label download, and an opt-in Zenodo URI; no live TFDS) run only in a manual/weekly
+  `allow_failure: true` job installing `[vision,acoustic,hf]`, triaging upstream drift separately from library/decoder
+  regressions. They stay bounded: each test reads `<= 16` examples per dataset (the Zenodo smoke still downloads its
+  whole archive, and the SHIFT smoke downloads one 51 MB label file, then indexes and filters its frame metadata without
+  reading a record), runs under a `120 s` timeout, and fails if its temporary cache, Hugging Face Hub files included,
+  grows past `384 MiB`. The cap is set by CIFAR-10: `datasets` downloads and converts every split even for `test[:16]`,
+  about `268 MiB`.
 
 ## Alternatives Considered
 
@@ -801,8 +831,9 @@ flowchart TD
   `<= 67,108,864` decoded `float32` audio samples, bounded pre-roll discard ceiling, fail-closed unsupported raw integer
   audio dtypes (including out-of-range TFDS `int64` PCM), and `ValueError` on non-finite, negative, or `> 255.0` float
   RGB arrays. Default `allow_symlinks=False` and `allow_external_paths=False`, ignore dotfiles, reject mixed split
-  manifests, provide no default `pickle.loads` decoder in `wrap(...)`, and preserve `zenodo:`, `wilds:`,
-  `AdmittedInventory`, and DCASE `SplitLeakageError` guards.
+  manifests, provide no default `pickle.loads` decoder in `wrap(...)`, preserve `zenodo:`, `wilds:`,
+  `AdmittedInventory`, and DCASE `SplitLeakageError` guards, and read SHIFT only from stored, unencrypted,
+  CRC-32-checked archive members and SHA-256-verified downloads.
 - **Resource & Memory Limits:** Zero open OS FDs at rest on `PipelineBundle`; `max_open_shards=16` per worker process in
   `from_arrow`; `O(1)` open FDs and `O(batch)` RAM in streaming `ColumnarMetadataSource` filters; `O(1)` RAM streaming
   `source_digest()`; and uniform Protocol 5 spawn-RAM warning above `256 MiB` (or `> 25%` available RAM) across all

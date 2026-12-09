@@ -4,7 +4,7 @@
 - **Status:** Implemented (v2.0.0, including the fixes listed under `2.0.0` → `Fixed` in
   [`CHANGELOG.md`](../../CHANGELOG.md), such as `HostStage.op_index_offset` and
   `describe_upstream_host_plan(..., device_ops=)`)
-- **Date:** 2026-11-26 (reconciled 2026-12-06)
+- **Date:** 2026-11-26 (reconciled 2026-12-09)
 
 ______________________________________________________________________
 
@@ -12,9 +12,9 @@ ______________________________________________________________________
 
 `xylax` is a multimodal data pipeline library used primarily to feed JAX and Equinox training loops—such as `Equimo` (a
 JAX/Equinox vision model library) with `rollfast` (a JAX optimizer and learning-rate schedule library)—covering computer
-vision (classification, DINOv2 self-supervised learning, recorded-geometry semantic and panoptic segmentation,
-continuous-strength corruptions) and acoustics (five external-oracle-certified audio frontends, audio corruptions, and
-DCASE 2025 split-safe workflows).
+vision (classification, DINOv2 self-supervised learning, recorded-geometry dense targets (semantic and panoptic
+segmentation, instance boxes and masks, depth, optical flow, and camera parameters), continuous-strength corruptions)
+and acoustics (five external-oracle-certified audio frontends, audio corruptions, and DCASE 2025 split-safe workflows).
 
 In v1.7.0, the library is built on TensorFlow, `tf.data`, and `tensorflow-datasets` (~30,200 lines across 131 modules,
 91 of which import TensorFlow and hold ~24,200 lines) and pins `torch` and `torchcodec` directly in its `acoustic` extra
@@ -34,9 +34,9 @@ pure JAX:
    Handles indexed random-access source ingestion, deterministic shuffling, block-interleaved multi-host sharding, media
    decoding, resampling, pure-Pillow CPU `RandAugment` / `TrivialAugment` / `TrivialAugmentWide`
    ([`src/xylax/vision/host/auto_augment.py`](../../src/xylax/vision/host/auto_augment.py)), variable-shape geometry,
-   compact panoptic/semantic target indexing, variable-resolution corruptions, and worker-side batch collation into
-   compact static-shaped numeric payloads; post-inference `restore_dense_scores` runs on the main host process after
-   Device-to-Host (D2H) transfer.
+   compact dense target packing, variable-resolution corruptions, and worker-side batch collation into compact
+   static-shaped numeric payloads; post-inference restoration (`restore_dense_scores` and its siblings) runs on the main
+   host process after Device-to-Host (D2H) transfer.
 1. **Pure-JAX Device Layer (`xylax.jax`, `xylax.vision.device`, `xylax.acoustic.device`):** Owns runtime orchestration
    (`PipelineBundle`, `xylax.load`), async double-buffered H2D transfer, and an ordered tuple of pure-JAX `DeviceOp`s
    (`(batch, key=None) -> batch`) starting on vision with `ScaleUint8ToFloat32` (`uint8 -> float32 / 255.0`), followed
@@ -153,7 +153,9 @@ certification (`golden`) behind optional extras, and retire v1 structural debt.
 - **Training loop or checkpoint manager ownership:** Owning optimizers, model definitions, training loops, or
   distributed checkpoint storage (owned by callers such as Equinox/`Equimo`, `rollfast`, and Orbax; `xylax` exposes
   serializable state only).
-- **New ML tasks:** Adding object detection, depth estimation, video pipelines, or text tokenization in v2.0.
+- **New ML tasks:** Adding video clip pipelines or text tokenization in v2.0; boxes, depth, and optical flow enter only
+  as `VisionDenseSpec` target families replayed through one recorded geometry (Section 6.1), not as dedicated task specs
+  or augmentation stacks.
 - **Legacy Python or unconverted TFRecord TFDS support:** Supporting Python \<3.11 or reading TFRecord-only TFDS
   datasets without offline preparation to ArrayRecord.
 
@@ -204,20 +206,23 @@ certification (`golden`) behind optional extras, and retire v1 structural debt.
   via block-interleaved global-batch sharding and reproduces identical host and device streams without external JAX key
   checkpointing.
 
-### CUJ 2: Dense Semantic & Panoptic Segmentation Training and Variable-Shape Evaluation
+### CUJ 2: Dense Semantic, Panoptic & Multi-Task Training and Variable-Shape Evaluation
 
 - **Given:** A local LaRS archive admitted via `admit_inventory`, an ordered local image/mask file list
-  (`dense_views_from_files`), or a custom `RecordSource` with arbitrary rectangular image resolutions and strict integer
-  class/segment PNG masks.
-- **When:** During training, host workers validate raw PNG IHDR headers, apply paired recorded geometry and compact
-  panoptic/semantic target encoding (`target_index_map: int16[H, W]` plus 1D target tables), and pass batches to
-  `DeviceStage` (running either masked-luminance `PhotometricDistortionOp`
-  (`photometric=PhotometricDistortionConfig(...)`) with `CONSTANT` border restoration via `source_valid_mask` or,
-  mutually exclusively, unmasked `ColorJitterOp` (`color_jitter=...`), followed by late `targets["masks"]` expansion).
-  During batched or multi-host evaluation (`eval_long_side=1024`, `patch_size=16`, `drop_remainder=False`), host workers
-  pad images onto a fixed patch-aligned `eval_canvas` (or the caller uses `xylax.vision.load_bucketed_eval` to run
-  $K \le 6$ fixed single-shape bundles in lockstep) with sentinel-padded tail batches (`padding_mask=False`), then
-  transfer compact logits D2H for host OpenCV `restore_dense_scores` / `restore_dense_predictions`.
+  (`dense_views_from_files`), a SHIFT camera view read in place from its Hugging Face archives (`shift:front`), or a
+  custom `RecordSource` with arbitrary rectangular image resolutions and strict integer class/segment PNG masks.
+- **When:** During training, host workers validate raw PNG IHDR headers, sample one recorded geometry per sample, replay
+  it over the image and every `VisionDenseSpec` target family (compact semantic/panoptic/instance encoding as
+  `int16[H, W]` index maps plus 1D target tables, and depth, flow, and camera fields), and pass batches to `DeviceStage`
+  (running either masked-luminance `PhotometricDistortionOp` (`photometric=PhotometricDistortionConfig(...)`) with
+  `CONSTANT` border restoration via `source_valid_mask` or, mutually exclusively, unmasked `ColorJitterOp`
+  (`color_jitter=...`), followed by late per-family expansion into `semantic["masks"]`, `panoptic["masks"]`, and
+  `instances["masks"]`). During batched or multi-host evaluation (`eval_long_side=1024`, `patch_size=16`,
+  `drop_remainder=False`), host workers pad images onto a fixed patch-aligned `eval_canvas` (or the caller uses
+  `xylax.vision.load_bucketed_eval` to run $K \le 6$ fixed single-shape bundles in lockstep) with sentinel-padded tail
+  batches (`padding_mask=False`), then transfer compact logits D2H for host OpenCV `restore_dense_scores` /
+  `restore_dense_predictions` (and boxes, flow, intrinsics, and 3D boxes through `restore_boxes`, `restore_flow`,
+  `restore_intrinsics`, and `restore_boxes_3d`).
 - **Then:** Corrupt or paletted PNG masks fail fast with record-attributed errors, and mask IPC/PCIe volume drops by
   `(T / 2)×` (Section 6.1). Each bundle compiles 1 XLA graph, multi-host evaluation yields identical batch counts on
   every host (zero collective deadlocks), and host score restoration operates on compact logits (Section 6.1) with zero
@@ -330,16 +335,18 @@ eagerly, staying JAX- and SciPy-free like the rest of the host packages:
 - **Lazy-safe registration lifecycle:** Modality registration modules (`vision/{presets,datasets,specs}.py` and
   `acoustic/{presets,datasets,configs,schema,evals}.py`) register JAX-free frozen `PipelineSpec` dataclasses and
   `RecordSource` URI factories on `import xylax.vision` / `import xylax.acoustic` without importing `*.device.*`
-  ([`src/xylax/vision/specs.py`](../../src/xylax/vision/specs.py) eagerly imports its geometry configs, aliases, and
-  validation bounds from `vision/host/{geometry,panoptic_targets,semantic_targets}.py`, which keep Pillow/OpenCV lazy
-  and import zero JAX/SciPy); device modules (`vision/device/*`, `acoustic/device/*`) are imported lazily only inside
-  `spec.compile()` in the main process.
+  ([`src/xylax/vision/specs.py`](../../src/xylax/vision/specs.py) eagerly imports its geometry config, target family
+  configs, aliases, and validation bounds from
+  `vision/host/{geometry,semantic_targets,panoptic_targets,instance_targets,field_targets}.py`, which keep Pillow/OpenCV
+  lazy and import zero JAX/SciPy, and `vision/datasets.py` lists the `shift:<view>` catalog entries from
+  `vision/host/sources/_shift_views.py` without importing the SHIFT adapter); device modules (`vision/device/*`,
+  `acoustic/device/*`) are imported lazily only inside `spec.compile()` in the main process.
 
 ```text
 +---------------------------------------------------------------------------------+
 |                              OPTIONAL EXTRAS                                    |
-|  [hf]: datasets>=4.5.0    [tfds]: tensorflow-datasets>=4.9.10,                  |
-|                                   array-record>=0.9.0 (non-win32)               |
+|  [hf]: datasets>=4.5.0,   [tfds]: tensorflow-datasets>=4.9.10,                  |
+|        huggingface-hub>=1.0       array-record>=0.9.0 (non-win32)               |
 |  [tfds-audio]: [tfds] + tensorflow-cpu>=2.20 (x86_64 Linux) or tensorflow>=2.20 |
 |                (aarch64 Linux, arm64 macOS); TFDS Audio, main process only      |
 |  [wilds]: wilds>=2.0.0    [acoustic-ffmpeg]: av (PyAV)                          |
@@ -375,14 +382,15 @@ eagerly, staying JAX- and SciPy-free like the rest of the host packages:
 |   - decode.py (Pillow + header guards)  |    |   - ScaleUint8ToFloat32,         |
 |   - crops.py, auto_augment.py           |    |     photometrics, 9x9 blur,      |
 |     (pure-Pillow CPU RA/TA, zero cv2)   |    |     normalize, RandomErasing,    |
-|   - OpenCV restore_dense_scores &       |    |     Mixup/CutMix, late mask      |
+|   - OpenCV restore_dense_scores, flow & |    |     Mixup/CutMix, late mask      |
 |     filters/corruptions (per-sample)    |    |     expansion, upsample helper   |
-|   - geometry.py, panoptic_targets.py,   |    |  xylax.vision.{minic,         |
-|     semantic_targets.py (int16 map)     |    |    eval_buckets, pipelines}      |
+|   - geometry.py (SpatialView engine),   |    |  xylax.vision.{minic,         |
+|     {semantic,panoptic,instance,field}_ |    |    eval_buckets, pipelines}      |
+|     targets.py (target families)        |    |                                  |
 |   - poisson.py (np.float64 FFT DST-I)   |    |                                  |
 |   - compositing.py, horizon.py,         |    |                                  |
 |     colorspace.py, heatmaps.py          |    |                                  |
-|   - sources/{zenodo,wilds}              |    |                                  |
+|   - sources/{zenodo,wilds,shift}        |    |                                  |
 |                                         |    |                                  |
 |  xylax.acoustic.host                 |    |  xylax.acoustic.device        |
 |   - decoding.py (soundfile + opt. av)   |    |   - WavMix (pre-STFT),           |
@@ -402,15 +410,15 @@ eagerly, staying JAX- and SciPy-free like the rest of the host packages:
 
 Dependency allocation in [`pyproject.toml`](../../pyproject.toml):
 
-| Extra / Layer                                  | Packages                                                                                                                                                                                                                                                                                          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Core (`xylax`)                                 | `grain>=0.2,<0.3`, `numpy`, `pyarrow>=18.0.0`, `jax`, `loguru>=0.7.3`, `filelock>=3.20`, `threadpoolctl`                                                                                                                                                                                          | Zero `tensorflow`, zero `torch`, zero direct `scipy`. Platform-neutral `jax` (never pins CUDA/TPU `jaxlib` plugins); `ruff` `TID251` bans `jax`, `jaxlib`, and `scipy` in `core/`, `sources/`, `vision/host/`, `acoustic/host/`, and eager modality modules.                                                                                                                                                                                                                                                                                                   |
-| Vision (`xylax[vision]`)                       | `pillow>=12.2.0`, `opencv-python-headless`                                                                                                                                                                                                                                                        | Functional specialization: Pillow for `uint8` decode, `timm`-parity bicubic/bilinear crops, and pure-Pillow host CPU RA/TA; OpenCV for multi-channel `float32` `restore_dense_scores`, spatial filters, and corruptions.                                                                                                                                                                                                                                                                                                                                       |
-| Acoustic (`xylax[acoustic]`)                   | `soundfile>=0.12`, `soxr>=0.5`                                                                                                                                                                                                                                                                    | Zero `torch`, zero `torchcodec`, zero direct `scipy` dependency or host-worker `scipy` imports (pure NumPy covers all host audio filters and corruptions).                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Acoustic Containers (`xylax[acoustic-ffmpeg]`) | `av` (PyAV)                                                                                                                                                                                                                                                                                       | Optional torch-free demuxer for MP4/M4A/AAC/WebM HF audio datasets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Catalog Extras                                 | `[hf]` (`datasets>=4.5.0`, no `[audio]` extra); `[tfds]` (`tensorflow-datasets>=4.9.10`, `array-record>=0.9.0; sys_platform != 'win32'`); `[tfds-audio]` (`xylax[tfds]`, `tensorflow-cpu>=2.20` on x86_64 Linux, `tensorflow>=2.20` on aarch64 Linux and arm64 macOS); `[wilds]` (`wilds>=2.0.0`) | Catalog loaders stay isolated; optional `[wilds]` resolves standard PyPI `torch` wheels when opted into; `[tfds-audio]` is the only extra carrying TensorFlow ([`02-sources.md`](./02-sources.md)).                                                                                                                                                                                                                                                                                                                                                            |
-| Golden CI (`xylax[golden]`)                    | `torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`, `opencv-python-headless==5.0.0.93`                                                                                                                                                                                                  | Opt-in golden suite environment: `opencv-python-headless` is the Poisson oracle, the acoustic golden tests compare against checked-in `.npz` fixtures, and `torch`/`torchaudio`/`torchlibrosa` serve only the `tests/acoustic/golden/*/generate_*_golden.py` fixture generators; `[tool.uv] conflicts = [[{ extra = "golden" }, { extra = "wilds" }]]` scopes `[tool.uv.sources]` `pytorch-cpu` to `[golden]` in `uv@0.11.16`. Downstream `pip` users pass `--extra-index-url https://download.pytorch.org/whl/cpu` because `pip` ignores `[tool.uv.sources]`. |
-| Dev (`xylax[dev]`)                             | `datasets>=4.5.0`, `matplotlib>=3.10.8`, `opencv-python-headless`, `pillow>=12.2.0`, `pytest>=9.0.2`, `soundfile>=0.12`, `soxr>=0.5`                                                                                                                                                              | Public test/example convenience extra, separate from the `[dependency-groups].dev` development group.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Extra / Layer                                  | Packages                                                                                                                                                                                                                                                                                                                                                    | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| :--------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Core (`xylax`)                                 | `grain>=0.2,<0.3`, `numpy`, `pyarrow>=18.0.0`, `jax`, `loguru>=0.7.3`, `filelock>=3.20`, `threadpoolctl`                                                                                                                                                                                                                                                    | Zero `tensorflow`, zero `torch`, zero direct `scipy`. Platform-neutral `jax` (never pins CUDA/TPU `jaxlib` plugins); `ruff` `TID251` bans `jax`, `jaxlib`, and `scipy` in `core/`, `sources/`, `vision/host/`, `acoustic/host/`, and eager modality modules.                                                                                                                                                                                                                                                                                                   |
+| Vision (`xylax[vision]`)                       | `pillow>=12.2.0`, `opencv-python-headless`                                                                                                                                                                                                                                                                                                                  | Functional specialization: Pillow for `uint8` decode, `timm`-parity bicubic/bilinear crops, and pure-Pillow host CPU RA/TA; OpenCV for multi-channel `float32` `restore_dense_scores`, spatial filters, and corruptions.                                                                                                                                                                                                                                                                                                                                       |
+| Acoustic (`xylax[acoustic]`)                   | `soundfile>=0.12`, `soxr>=0.5`                                                                                                                                                                                                                                                                                                                              | Zero `torch`, zero `torchcodec`, zero direct `scipy` dependency or host-worker `scipy` imports (pure NumPy covers all host audio filters and corruptions).                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Acoustic Containers (`xylax[acoustic-ffmpeg]`) | `av` (PyAV)                                                                                                                                                                                                                                                                                                                                                 | Optional torch-free demuxer for MP4/M4A/AAC/WebM HF audio datasets.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Catalog Extras                                 | `[hf]` (`datasets>=4.5.0`, no `[audio]` extra, and `huggingface-hub>=1.0`, which `shift:` downloads use); `[tfds]` (`tensorflow-datasets>=4.9.10`, `array-record>=0.9.0; sys_platform != 'win32'`); `[tfds-audio]` (`xylax[tfds]`, `tensorflow-cpu>=2.20` on x86_64 Linux, `tensorflow>=2.20` on aarch64 Linux and arm64 macOS); `[wilds]` (`wilds>=2.0.0`) | Catalog loaders stay isolated; optional `[wilds]` resolves standard PyPI `torch` wheels when opted into; `[tfds-audio]` is the only extra carrying TensorFlow ([`02-sources.md`](./02-sources.md)).                                                                                                                                                                                                                                                                                                                                                            |
+| Golden CI (`xylax[golden]`)                    | `torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`, `opencv-python-headless==5.0.0.93`                                                                                                                                                                                                                                                            | Opt-in golden suite environment: `opencv-python-headless` is the Poisson oracle, the acoustic golden tests compare against checked-in `.npz` fixtures, and `torch`/`torchaudio`/`torchlibrosa` serve only the `tests/acoustic/golden/*/generate_*_golden.py` fixture generators; `[tool.uv] conflicts = [[{ extra = "golden" }, { extra = "wilds" }]]` scopes `[tool.uv.sources]` `pytorch-cpu` to `[golden]` in `uv@0.11.16`. Downstream `pip` users pass `--extra-index-url https://download.pytorch.org/whl/cpu` because `pip` ignores `[tool.uv.sources]`. |
+| Dev (`xylax[dev]`)                             | `datasets>=4.5.0`, `matplotlib>=3.10.8`, `opencv-python-headless`, `pillow>=12.2.0`, `pytest>=9.0.2`, `soundfile>=0.12`, `soxr>=0.5`                                                                                                                                                                                                                        | Public test/example convenience extra, separate from the `[dependency-groups].dev` development group.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ### 2. Core Data Flow (Online Training/Eval & Stage-Typed Offline ETL)
 
@@ -434,11 +442,11 @@ ONLINE TRAINING / EVALUATION (Strict One-Way H2D)
 [HostStage (all HostTransforms run inside one per-slot Grain map transform in core.engine;
             bypassed for sentinel -1 pad slots)]
    |  1. host_preprocess (HostStage.preprocess, deterministic by convention: decode, header/byte guards, format norm, soxr resample,
-   |                      audio channel selection & conditioning; vision eval views and eval crops, eval-mode
-   |                      dense/panoptic geometry on the fixed eval_canvas and eval-mode targets incl. compact int16
-   |                      target_index_map, and non-stochastic train crops)
-   |  2. host_augment    (HostStage.augment: stochastic vision crops, train-mode recorded dense/panoptic geometry and
-   |                      targets, DINOv2 multi-crop, pure-Pillow CPU RA/TA, audio waveform_augment -> segment /
+   |                      audio channel selection & conditioning; vision eval views and eval crops, dense
+   |                      ValidateDenseSample, eval-mode recorded geometry on the fixed eval_canvas and eval-mode
+   |                      target families incl. compact int16 index maps, and non-stochastic train crops)
+   |  2. host_augment    (HostStage.augment: stochastic vision crops, train-mode recorded geometry and target
+   |                      families, DINOv2 multi-crop, pure-Pillow CPU RA/TA, audio waveform_augment -> segment /
    |                      multi_crop [B, V, T, C], with segment placed here in every mode)
    v
 [Engine Collation: worker-side .batch(host_batch_size) + sentinel dynamic-dim reconciliation]
@@ -481,12 +489,14 @@ ONLINE TRAINING / EVALUATION (Strict One-Way H2D)
    |                           random_erasing_prob > 0.0) -> [D, B_local] vmap padding_mask-aware MixupCutMixOp
    |                           (0-collective sample_beta + xylax.jax.mixing.smooth_labels;
    |                            or optional PrepareLabelsOp when mixing inactive)
-   |                        -> dense only (when targets are emitted): late ExpandTargetIndexMapOp -> 4D bool masks
+   |                        -> dense only: one late ExpandTargetIndexMapOp per target family with an index map
+   |                           -> 4D bool <family>["masks"]
    |  (Executed standalone via jax.jit OR fused inside @eqx.filter_jit train_step)
    v
 [Equinox / JAX Model Forward + Backward + rollfast Optimizer Step]
    |  (Dense eval only: compact patch-grid/canvas logits D2H -> host OpenCV
-   |   restore_dense_scores / restore_dense_predictions with zero XLA recompiles)
+   |   restore_dense_scores / restore_dense_predictions / restore_flow, plus affine
+   |   restore_boxes / restore_intrinsics / restore_boxes_3d, with zero XLA recompiles)
 
 
 STAGE-TYPED OFFLINE CACHE & STATS CUTPOINTS (Eager Per-Sample Arrow IPC; Auto-Gated by is_stochastic)
@@ -528,12 +538,14 @@ registry dicts are retired and consolidated onto existing TF-free primitives:
    (an ordered JSON list, so step order is part of the identity), the dense-loader `record_seeds_sha256` digest, and the
    acoustic frontend, AST, and EfficientAT op `__hash__` methods, so a non-finite value in any of them raises
    `ValueError`. Reuse `AudioPreset` and its nested configs (`STFTConfig`, `MelConfig`, etc.) in
-   [`acoustic/configs.py`](../../src/xylax/acoustic/configs.py) and `DenseGeometryConfig` / `PanopticGeometryConfig` in
-   [`vision/host/geometry.py`](../../src/xylax/vision/host/geometry.py), mirroring that frozen dataclass pattern for
-   vision (`VisionClassificationSpec` with `num_repeats: int = 1` for Repeated Augmentation, `VisionDINOv2Spec`,
-   `VisionSegmentationSpec` and `VisionPanopticSpec` with `eval_canvas: tuple[int, int] | None = None`). Presets live
-   directly in `Registry[PipelineSpec]` (with explicit aliases such as `"cifar10"` -> `"cifar"` where v1 relied on
-   prefix fallback) and construct via `Spec.from_preset(...).replace(...)`.
+   [`acoustic/configs.py`](../../src/xylax/acoustic/configs.py), the spatial `DenseGeometryConfig` in
+   [`vision/host/geometry.py`](../../src/xylax/vision/host/geometry.py), and the dense target family configs
+   (`SemanticTargetConfig`, `PanopticTargetConfig`, `InstanceTargetConfig`, `DepthTargetConfig`, `FlowTargetConfig`,
+   `CameraTargetConfig`) in `vision/host/*_targets.py`, mirroring that frozen dataclass pattern for vision
+   (`VisionClassificationSpec` with `num_repeats: int = 1` for Repeated Augmentation, `VisionDINOv2Spec`, recorded
+   `VisionDenseSpec` and non-recorded `VisionPairedSegmentationSpec` with `eval_canvas: tuple[int, int] | None = None`).
+   Presets live directly in `Registry[PipelineSpec]` (with explicit aliases such as `"cifar10"` -> `"cifar"` where v1
+   relied on prefix fallback) and construct via `Spec.from_preset(...).replace(...)`.
 1. **Modality-Neutral Compilation (`spec.compile`) without `core -> modality` Imports:** Each modality's `PipelineSpec`
    subclass implements an abstract method
    `spec.compile(mode: PipelineMode, *, start_cutpoint: str | None = None, mixing_scope: MixingScope = "per_device", data_shards: int = 1) -> PipelinePlan`
@@ -1100,9 +1112,9 @@ spawning workers).
     decoding, antialiased `timm`-parity bicubic/bilinear `box` crops/resizing, and permanent host CPU `RandAugment` /
     `TrivialAugment` / `TrivialAugmentWide`
     ([`src/xylax/vision/host/auto_augment.py`](../../src/xylax/vision/host/auto_augment.py), zero OpenCV); **OpenCV
-    (`cv2`)** for multi-channel `float32 [H, W, C]` `restore_dense_scores` / `restore_dense_predictions`
-    (`cv2.INTER_LINEAR`, matching TensorFlow's non-antialiased `half_pixel_centers=True` bilinear grid), full-window
-    non-antialiased (`image_antialias=False`) dense image resizing in
+    (`cv2`)** for multi-channel `float32 [H, W, C]` `restore_dense_scores` / `restore_dense_predictions` /
+    `restore_flow` (`cv2.INTER_LINEAR`, matching TensorFlow's non-antialiased `half_pixel_centers=True` bilinear grid),
+    full-window non-antialiased (`image_antialias=False`) dense image and bilinear float-map resizing in
     [`geometry.py`](../../src/xylax/vision/host/geometry.py), and the `cv2.filter2D`, `cv2.erode`, `float32`
     `cv2.warpAffine`, and `cv2.resize` kernels of `corruptions` (`motion_blur` and `rain` correlate through NumPy FFT,
     and `jpeg_compression` is a Pillow JPEG encode/decode round trip); **pure NumPy (`np.float64`, `np.fft`)** for
@@ -1168,74 +1180,110 @@ spawning workers).
     in `[0, 30]` plus optional Gaussian `magnitude_std` noise clipped to `[0, 30]`, while `TrivialAugment` and
     `TrivialAugmentWide` draw an integer bin `m ~ U{0..30}`) in `[0, 255]` `uint8` image space between sequential layers
     so `Equalize`, `Posterize`, and `Solarize` preserve exact integer semantics regardless of layer order. RA/TA is
-    forbidden entirely (any `augment_type != "none"`, `ra_config`, or `ta_config`, photometric ops included) on
-    recorded-geometry (`VisionSegmentationSpec(recorded_geometry=True)`) and panoptic (`VisionPanopticSpec`) pipelines
-    so `target_index_map` never desynchronizes from host-built 1D target tables
-    (`VisionSegmentationSpec(recorded_geometry=True)` validation raises `ValueError`, and `VisionPanopticSpec` declares
-    no RA/TA fields); nearest-neighbor mask-synced affine RA/TA applies only to
-    `VisionSegmentationSpec(recorded_geometry=False)` raw `mask` tensors (the spec builds `RandAugment`/`TrivialAugment`
-    with `apply_to_mask=True`, whose host default is `False`, filling vacated pixels with `mask_fill_value`).
-  - **Recorded geometry ("replayable dense segmentation") & valid masks:** `DenseGeometryConfig` (13 fields:
-    `class_values=()` so presets stay dataset-agnostic until specialized, `ignore_value=255`, `train_crop_size=512`,
-    `train_resize_range=(512, 1024)`, `train_scale_range=None`, `horizontal_flip_probability=0.5`,
-    `eval_long_side=1024`, `eval_upscale=False`, `eval_canvas=None`, `patch_size=16`, `image_pad_mode="CONSTANT"`,
-    `image_pad_value=(0.0, 0.0, 0.0)`, `image_antialias=True`) and `PanopticGeometryConfig` (the same 11 spatial fields,
-    omitting `class_values` and `ignore_value`; both `validate()` methods require exactly one of `train_resize_range`
-    (two ordered positive integers) and `train_scale_range` (two ordered positive finite numbers) and an `eval_canvas`,
-    when set, divisible by `patch_size`, while `DenseGeometryConfig.validate()` also applies the semantic class contract
-    below to a non-empty `class_values` and otherwise requires an `int32` `ignore_value`) execute coordinate sampling
-    math in host `np.float64` while emitting the 19-field v2 `sample["geometry"]` record (`version`, `original_size`,
-    `resized_size`, `model_input_size`, `grid_size`, `crop_box`, `pre_padding`, `post_padding`, `horizontal_flip`,
-    `is_training`, `image_antialias`, `image_interpolation`, `mask_interpolation`, `alignment`, `image_pad_mode`,
-    `image_pad_value`, `mask_fill_value`, `class_values`, `patch_size`; `replay_dense_geometry` and
-    `replay_panoptic_geometry` support both `version=1` and `version=2` geometry records) so identical warps replay
-    across paired masks/modalities and `restore_dense_scores` (with keyword-only `from_model_input: bool = False` on
-    both `restore_dense_scores` and `restore_dense_predictions`) first bilinearly resizes `scores` up to
-    `model_input_size` when `from_model_input=False` (skipping that initial resize when `from_model_input=True`), slices
-    off `post_padding` to `resized_size`, and bilinearly upsamples logits back to `original_size` (spatial coordinate
-    replay is distinct from `ReplayState` mid-epoch cursor replay). Geometry emits two distinct masks:
-    - `source_valid_mask: bool[H, W]`: `True` on pixels coming from the resized source image (excluding synthetic border
-      padding, *including* annotation-ignore pixels—used for masked contrast statistics and `CONSTANT` border
-      restoration).
-    - `pixel_valid_mask: bool[H, W]`: stricter supervision mask (`source_valid_mask == True`, non-ignore label, and
-      annotation available, also excluding void and crowd pixels in panoptic—used for loss computation and mask
-      matching); panoptic `targets["pixel_valid_mask"]` additionally drops overflow thing pixels under
+    forbidden entirely (photometric ops included) on recorded-geometry pipelines so no target family's index maps,
+    boxes, or fields ever desynchronize from the recorded view: `VisionDenseSpec` declares no `augment_type`,
+    `ra_config`, or `ta_config` field, and the host RA/TA ops reject spatial ops on any sample carrying `geometry`
+    (which every recorded replay emits), `panoptic_mask`, or `segments`. Nearest-neighbor mask-synced affine RA/TA
+    applies only to `VisionPairedSegmentationSpec` raw top-level `mask` tensors (the spec builds
+    `RandAugment`/`TrivialAugment` with `apply_to_mask=True`, whose host default is `False`, filling vacated pixels with
+    `mask_fill_value`).
+  - **Recorded geometry ("replayable dense targets") & valid masks:** `VisionDenseSpec` (fields `geometry`, the six
+    optional target families `semantic`, `panoptic`, `instances`, `depth`, `flow`, and `camera` (each `None` by default;
+    mappings are coerced to their configs), `eval_canvas=None`, `photometric=None`, `color_jitter=None`,
+    `keep_original_annotations=False`, `normalize_image=True`, `normalization_params=IMAGENET_NORM`,
+    `permute_image=True`) samples one view per sample from the purely spatial `DenseGeometryConfig` (11 fields:
+    `train_crop_size=512`, `train_resize_range=(512, 1024)`, `train_scale_range=None`,
+    `horizontal_flip_probability=0.5`, `eval_long_side=1024`, `eval_upscale=False`, `eval_canvas=None`, `patch_size=16`,
+    `image_pad_mode="CONSTANT"`, `image_pad_value=(0.0, 0.0, 0.0)`, `image_antialias=True`; `validate()` requires
+    exactly one of `train_resize_range` (two ordered positive integers) and `train_scale_range` (two ordered positive
+    finite numbers) and an `eval_canvas`, when set, divisible by `patch_size`) and replays it over the image and every
+    configured family. Label contracts (class IDs, ignore and void values, capacities) belong to the families, so a spec
+    without families yields image and geometry only, and the `segmentation_a1/a2/a3` presets are family-free recipes
+    specialized with `.replace(semantic=SemanticTargetConfig(class_values=...))`. Coordinate sampling runs in host
+    `np.float64` and emits the purely spatial 17-field version-3 `sample["geometry"]` record (`version`,
+    `original_size`, `resized_size`, `model_input_size`, `grid_size`, `crop_box`, `pre_padding`, `post_padding`,
+    `horizontal_flip`, `is_training`, `image_antialias`, `image_interpolation`, `mask_interpolation`, `alignment`,
+    `image_pad_mode`, `image_pad_value`, `patch_size`). Record readers also accept `version=1` and `version=2` records,
+    ignoring their label fields (`mask_fill_value`, `class_values`), and version-3 sampling draws the record-addressed
+    RNG in the version-2 order, so equal seeds give version-2-equal views (pinned by
+    [`tests/test_dense_numerical_parity.py`](../../tests/test_dense_numerical_parity.py)). Identical warps therefore
+    replay across the image, every family, and extra aligned maps, and `restore_dense_scores` (with keyword-only
+    `from_model_input: bool = False` on `restore_dense_scores`, `restore_dense_predictions`, and `restore_flow`) first
+    bilinearly resizes `scores` up to `model_input_size` when `from_model_input=False` (skipping that initial resize
+    when `from_model_input=True`), slices off `post_padding` to `resized_size`, and bilinearly upsamples logits back to
+    `original_size` (spatial coordinate replay is distinct from `ReplayState` mid-epoch cursor replay). Geometry emits
+    distinct validity masks:
+    - `source_valid_mask: bool[H, W]` (top level): `True` on pixels coming from the resized source image (excluding
+      synthetic border padding, *including* annotation-ignore pixels—used for masked contrast statistics and `CONSTANT`
+      border restoration).
+    - `semantic["pixel_valid_mask"]` / `panoptic["pixel_valid_mask"]: bool[H, W]`: stricter supervision mask
+      (`source_valid_mask == True`, non-ignore label, and annotation available through the replayed top-level
+      `annotation_valid_mask`, also excluding void and crowd pixels in panoptic—used for loss computation and mask
+      matching); with packed targets, panoptic `pixel_valid_mask` additionally drops overflow thing pixels under
       `overflow_policy="exclude_supervision"`.
-  - **Recorded-geometry seeds, sample checks, replay, restoration & host transforms** (in
+    - `depth["valid_mask"]` / `flow["valid_mask"]: bool[H, W]`: source-backed pixels whose resampled value comes only
+      from finite source values (depth also above `min_depth` and at most `max_depth` when set); `annotation_valid_mask`
+      does not apply to them.
+  - **Recorded-geometry engine: seeds, `SpatialView`, `TargetFamily`, replay, restoration & host transforms** (in
     [`geometry.py`](../../src/xylax/vision/host/geometry.py)):
-    - Training `sample_dense_geometry` / `sample_panoptic_geometry` take at most one of `seed` and `rng` (both, or
-      neither in training, raise `ValueError`; evaluation ignores them): `seed` is an `np.random.Generator`, an `int`,
-      or a shape-`[2]` integer array whose values must fit `int64`, and equal `int32` and `int64` values give identical
-      views (boolean or non-integer seeds raise `TypeError`); `rng` must be an `np.random.Generator` (else `TypeError`).
-    - `validate_dense_sample(sample, class_values, ignore_value)` requires a positive `[H, W, 3]` image, an optional
-      `uint8`/`uint16`/`int16`/`int32`/`int64` `[H, W]` or `[H, W, 1]` mask (squeezed to `[H, W]`) of the image size
-      whose values all lie in `class_values` plus `ignore_value` (else
-      `ValueError("mask contains undeclared class/ignore values")`), and an optional boolean `annotation_valid_mask` of
-      the image size. `center_dense_crop(record, center, *, offset=(0, 0))` recenters a training record's crop (an
+    - Training `sample_dense_geometry` takes at most one of `seed` and `rng` (both, or neither in training, raise
+      `ValueError`; evaluation ignores them): `seed` is an `np.random.Generator`, an `int`, or a shape-`[2]` integer
+      array whose values must fit `int64`, and equal `int32` and `int64` values give identical views (boolean or
+      non-integer seeds raise `TypeError`); `rng` must be an `np.random.Generator` (else `TypeError`).
+    - `validate_dense_sample(sample, targets=())` requires a positive `[H, W, 3]` image, runs each family's `prepare`
+      against the image size (raising `ValueError` naming the family and key when one of its `required_input_keys` is
+      absent or `None`), and checks an optional boolean `annotation_valid_mask` of the image size; nothing is resampled
+      or cropped. `center_dense_crop(record, center, *, offset=(0, 0))` recenters a training record's crop (an
       evaluation record raises `ValueError`) on a continuous original-frame `[row, column]` point (pixel `(r, c)` covers
       `[r, r + 1) x [c, c + 1)`), shifted by an integer `offset` in resized pixels and clipped to valid corners.
-    - `replay_dense_geometry(sample, record, *, categorical_fields=None)` requires non-empty record `class_values` and a
-      sample at `original_size`, replays `mask` with fill `mask_fill_value`, and emits an all-`False` `pixel_valid_mask`
-      when the sample has no mask.
-      `replay_panoptic_geometry(sample, record, *, class_values, thing_class_values, void_value, max_segments, categorical_fields=None)`
-      requires a record with empty `class_values` whose `mask_fill_value` is the `int64` `void_value`, validates the
-      sample with `validate_panoptic_sample`, fills the replayed `panoptic_mask` with `void_value`, rebuilds `segments`
-      from the valid rows still visible in the view with recomputed `area` and `bbox = [left, top, width, height]`
-      padded to `max_segments`, and drops void, crowd, and annotation-invalid pixels from `pixel_valid_mask`.
+    - `SpatialView(record, original_annotation_valid_mask=None)`, built once per sample and record, maps continuous
+      original coordinates to model input as `x' = ax x + bx`, `y' = ay y + by` (`ax < 0` under a flip), exposes
+      `source_valid_mask` and the replayed `annotation_valid_mask`, and has one method per aligned-field kind: `image`
+      (HWC RGB to `uint8`), `categorical` (nearest with a constant fill; every nearest field of one size shares its
+      gather indices), `label_valid_mask` (labelled, source-backed, annotation-valid pixels), `float_map` (`"nearest"`
+      or non-antialiased `"bilinear"` `MapInterpolation`, values never rescaled, valid only where the sampled pixel or
+      every positively weighted bilinear tap is valid), `vector_map` (`[H, W, 2]` `(dx, dy)` pixel displacements scaled
+      by `(ax, ay)`, so a flip negates `dx`), `boxes` (xyxy rows mapped, re-sorted, and clipped to the bounding
+      rectangle of `source_valid_mask`, returned with their clipped / unclipped visible fraction), `intrinsics`
+      (`A K diag(sign(ax), 1, 1)` for the pixel map `A`), `boxes_3d` (under a flip, center x negated and rotation `R`
+      mapped to `M R M_lat` with `M = diag(-1, 1, 1)` and `M_lat = diag(1, 1, -1)`; quaternions always `w >= 0`), and
+      `extrinsics` (right-multiplied by `diag(-1, 1, 1, 1)` under a flip), so every camera-frame annotation follows the
+      same x-mirrored camera.
+    - The `TargetFamily` protocol, implemented by the frozen family configs below, declares class-level `name` (its
+      single output batch key), `input_keys`, `required_input_keys`, and `prepare_fields`, plus
+      `prepare(sample, image_hw)` (decode and validate the family's original-frame inputs, reading only the config
+      fields named in `prepare_fields`), `replay(inputs, view)` (map prepared inputs through the `SpatialView` and pack
+      targets), `schema(height, width)` (the host leaves and the device-only additions under `name`, typed
+      `FamilySchema`), and `index_map` (the `(leaf, capacity)` the device stage expands into boolean `masks`, or
+      `None`). Family names within one transform must be distinct.
+    - `replay_dense_geometry(sample, record, *, targets=(), categorical_fields=None)` validates the sample with
+      `validate_dense_sample`, requires it at `original_size`, and emits `image: uint8[H, W, 3]`, `geometry`,
+      `source_valid_mask`, the replayed `annotation_valid_mask` when supplied, each requested integer or boolean
+      `categorical_fields` map (replayed with its constant fill; a name the engine or a family owns raises), and one key
+      per family holding that family's replayed fields; family input keys are consumed, every other sample key passes
+      through, and a family output that would overwrite an existing sample key raises `ValueError`.
     - `restore_dense_scores` accepts only floating, finite, positive-size `[H, W, C]` scores and evaluation records with
       no flip, zero `pre_padding`, and `crop_box == [0, 0, *resized_size]` (training, flipped, pre-padded, or cropped
       records raise `ValueError`); with `from_model_input=True` the scores must already match `model_input_size`.
-      `restore_dense_predictions` returns `int32` argmax channel indices, not `class_values` IDs.
-    - `ValidateDenseSample(class_values, ignore_value=255, keep_original_mask=False)` (checking the class contract at
-      construction) and
-      `ValidatePanopticSample(class_values, thing_class_values, void_value=0, max_segments=128, keep_original_annotations=False)`
-      are deterministic wrappers of `validate_dense_sample` and `validate_panoptic_sample`.
-      `DenseGeometryTransform(config, is_training=True, eval_canvas=None, fixed_eval_canvas=True, categorical_fields=(), record_seeds=None)`
-      and
-      `PanopticGeometryTransform(config, class_values, thing_class_values, void_value=0, max_segments=128, is_training=True, eval_canvas=None, fixed_eval_canvas=True, categorical_fields=())`
-      evaluate on `resolve_eval_canvas` when `fixed_eval_canvas=True`, else on `eval_canvas` or `config.eval_canvas`
-      when set and on the tight patch multiple (dynamic shape) otherwise. Training geometry is stochastic unless a
-      `DenseGeometryTransform` holds per-record `record_seeds`, indexed by `metadata["example_id"]` (else
+      `restore_dense_predictions` returns `int32` argmax channel indices, not `class_values` IDs, and `restore_flow`
+      applies the same evaluation contract to `[H, W, 2]` flow, then divides each channel by the forward pixel scale.
+      `restore_boxes(boxes, record, *, clip=True)`, `restore_intrinsics(intrinsics, record)`, and
+      `restore_boxes_3d(boxes, record)` invert the affine map of any record, training crops and flips included.
+    - `ValidateDenseSample(targets=(), keep_original_annotations=False)` is the deterministic wrapper of
+      `validate_dense_sample`; with `keep_original_annotations=True` it also keeps each family's validated
+      original-frame inputs as `original[<family>][<input key>]` (plus `original["annotation_valid_mask"]`), which
+      replay passes through.
+      `DenseGeometryTransform(config, targets=(), is_training=True, eval_canvas=None, fixed_eval_canvas=True, categorical_fields=(), record_seeds=None)`
+      samples a record and replays it on a sample that `ValidateDenseSample` (or its cached output, or
+      `DecodeAndDenseGeometryTransform`) already prepared for the same `targets`; it never re-validates, so composing it
+      by hand without `ValidateDenseSample` is unsupported, and validation runs once per sample per pass, in
+      `HostStage.preprocess`. `ValidateDenseSample.to_dict()`, which the preprocess cache fingerprint hashes, describes
+      each family by its `prepare_fields` only, so replay and packing settings (`max_instances`, panoptic `max_targets`,
+      overflow policies, `emit_targets`, interpolation, depth bounds) never invalidate a training `"host_preprocessed"`
+      cache, while `DenseGeometryTransform.to_dict()` describes the full family configs keyed by family name. The
+      transform evaluates on `resolve_eval_canvas` when `fixed_eval_canvas=True`, else on `eval_canvas` or
+      `config.eval_canvas` when set and on the tight patch multiple (dynamic shape) otherwise. Training geometry is
+      stochastic unless it holds per-record `record_seeds`, indexed by `metadata["example_id"]` (else
       `global_record_index`, else `ValueError`), so it requires positional record IDs such as the `str(index)`
       `example_id` of the `from_columns` source that `dense_views_from_files` builds (engine-applied host transforms see
       no `global_record_index`, which is attached only after them). `dense_views_from_files` builds a training transform
@@ -1257,21 +1305,21 @@ spawning workers).
       (image `0`, mask `mask_fill_value`) onto `eval_canvas` or, when it is `None`, the square of side `image_size`
       rounded up to a `patch_size` multiple; with `patch_align=False` it resizes directly to `eval_canvas` or
       `(image_size, image_size)`. `eval_canvas` must be divisible by `patch_size` only when `patch_align=True`.
-      Spec-compiled `VisionSegmentationSpec(recorded_geometry=False)` eval stages pass `interpolation="bicubic"` when
-      `patch_align=True` and keep the `"bilinear"` default otherwise.
-  - **Dense evaluation canvas, `original_mask` lookup & opt-in bucketed helper:** `VisionSegmentationSpec` and
-    `VisionPanopticSpec` expose `eval_canvas: tuple[int, int] | None = None`: on recorded-geometry
-    `VisionSegmentationSpec` and `VisionPanopticSpec`, `spec.eval_canvas=None` falls back to `spec.geometry.eval_canvas`
-    first before defaulting to the patch-aligned square derived from `eval_long_side` (callers may pass an explicit
-    `(H, W)` rectangle such as `(576, 1024)` for 16:9 LaRS), while on `VisionSegmentationSpec(recorded_geometry=False)`
-    (which forbids `geometry`), `eval_canvas=None` resolves to the square of side `image_size` rounded up to a
-    `patch_size` multiple when `patch_align=True` (the spec has no `eval_long_side`, so a non-square frame whose
-    short-side resize overflows that square shrinks to fit it; pass an explicit patch-aligned `eval_canvas`, or switch
-    to `recorded_geometry=True` and `load_bucketed_eval`, which rejects non-recorded specs, to keep the short side at
-    `image_size`) and `(image_size, image_size)` when `patch_align=False`. Every dense eval path gives 1 static
-    `host_schema` and 1 XLA compilation per `PipelineBundle`. Every `PipelineBundle` keeps a single-cursor $O(1)$
-    `ReplayState`. Batched dense evaluation omits variable-shape `original_mask` from static device batches; callers
-    retrieve original-resolution ground-truth masks on host via the modality-scoped helper
+      Spec-compiled `VisionPairedSegmentationSpec` eval stages pass `interpolation="bicubic"` when `patch_align=True`
+      and keep the `"bilinear"` default otherwise.
+  - **Dense evaluation canvas, original-annotation lookup & opt-in bucketed helper:** `VisionDenseSpec` and
+    `VisionPairedSegmentationSpec` expose `eval_canvas: tuple[int, int] | None = None`: on `VisionDenseSpec`,
+    `spec.eval_canvas=None` falls back to `spec.geometry.eval_canvas` first before defaulting to the patch-aligned
+    square derived from `eval_long_side` (callers may pass an explicit `(H, W)` rectangle such as `(576, 1024)` for 16:9
+    LaRS), while on `VisionPairedSegmentationSpec` (which has no `geometry`), `eval_canvas=None` resolves to the square
+    of side `image_size` rounded up to a `patch_size` multiple when `patch_align=True` (the spec has no
+    `eval_long_side`, so a non-square frame whose short-side resize overflows that square shrinks to fit it; pass an
+    explicit patch-aligned `eval_canvas`, or switch to `VisionDenseSpec` and `load_bucketed_eval`, which rejects every
+    other spec, to keep the short side at `image_size`) and `(image_size, image_size)` when `patch_align=False`. Every
+    dense eval path gives 1 static `host_schema` and 1 XLA compilation per `PipelineBundle`. Every `PipelineBundle`
+    keeps a single-cursor $O(1)$ `ReplayState`. Batched dense evaluation omits variable-shape original-frame annotations
+    from static device batches; callers retrieve original-resolution ground-truth masks on host via the modality-scoped
+    helper
     `xylax.vision.host.geometry.read_original_mask(source: RecordSource, index: int, *, key: str = "mask") -> np.ndarray`
     (reading `source[index][key]` from any `RecordSource`, including `AdmittedInventory`, `ConcatRecordSource`, the
     `xylax.sources` builders, and `hf:`, which return raw bytes or paths, and raising `KeyError` when `key` is absent;
@@ -1282,26 +1330,76 @@ spawning workers).
     `"panoptic_mask"` also decodes 8-bit RGB/RGBA PNGs, PIL images, and `uint8[H, W, 3|4]` arrays via
     `decode_panoptic_rgb`, returns grayscale or integer inputs as `int64`, and rejects other PIL modes (`P` included),
     bool, and non-integer inputs with `ValueError`), or read, from `iter_host` at `global_batch_size=1`, the
-    `original_mask` leaf that `ValidateDenseSample(keep_original_mask=True)` keeps. Opt-in multi-aspect bucketing is
-    implemented outside `host/` in [`src/xylax/vision/eval_buckets.py`](../../src/xylax/vision/eval_buckets.py)
-    (exporting `MAX_EVAL_BUCKETS = 6` and `load_bucketed_eval`, lazily re-exported at `xylax.vision.load_bucketed_eval`)
-    with signature
+    `original[<family>][<input key>]` leaves that `VisionDenseSpec(keep_original_annotations=True)` keeps through
+    `ValidateDenseSample`. Opt-in multi-aspect bucketing is implemented outside `host/` in
+    [`src/xylax/vision/eval_buckets.py`](../../src/xylax/vision/eval_buckets.py) (exporting `MAX_EVAL_BUCKETS = 6` and
+    `load_bucketed_eval`, lazily re-exported at `xylax.vision.load_bucketed_eval`) with signature
     `load_bucketed_eval(source, spec, *, split=None, loader_options, buckets, data_dir=None, topology=None) -> list[tuple[tuple[int, int], PipelineBundle]]`
     (a subset of `xylax.load`'s keywords, with the same `split` rules: no `cache`, `sidecar`, or `pre_filter`; it raises
     `TypeError` when `spec` is not a `PipelineSpec` or `loader_options` not a `LoaderOptions`, and `ValueError` unless
-    the spec is a dense recorded-geometry spec and `loader_options.mode == "eval"`), partitioning records using manifest
-    `(H, W)` dimensions from `get_record_metadata` (accepting `height`/`width`, `image_height`/`image_width`, or
-    2+-element `original_size`/`image_shape`/`image_size`/`shape`) into $K \le 6$ fixed-canvas bundles iterated in
-    lockstep, assigning each record deterministically to the fitting bucket with minimum pixel padding waste
-    (aspect-ratio log-distance tie-break), else to the closest-aspect-ratio, largest-fit-scale bucket, and omitting
-    empty buckets consistently across hosts.
-  - **Compact panoptic & semantic targets:**
-    [`src/xylax/vision/host/panoptic_targets.py`](../../src/xylax/vision/host/panoptic_targets.py) and
-    [`src/xylax/vision/host/semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py) (bounding semantic
-    `len(class_values)` and panoptic `max_segments`, plus `VisionPanopticSpec.max_targets`, to the `int16` limit
-    `32767`) run all dynamic segment validation, sorting, overflow ranking, and merging on host NumPy, emitting a single
-    2D `target_index_map: int16[H, W]` (`-1` for void/unassigned) plus 1D target tables—cutting mask IPC and PCIe volume
-    by `(T / 2)×` (`32×–64×` for panoptic `max_targets=64–128`; `1.5×` for 3-class LaRS semantic masks):
+    the spec is a `VisionDenseSpec` and `loader_options.mode == "eval"`), partitioning records using manifest `(H, W)`
+    dimensions from `get_record_metadata` (accepting `height`/`width`, `image_height`/`image_width`, or 2+-element
+    `original_size`/`image_shape`/`image_size`/`shape`) into $K \le 6$ fixed-canvas bundles iterated in lockstep,
+    assigning each record deterministically to the fitting bucket with minimum pixel padding waste (aspect-ratio
+    log-distance tie-break), else to the closest-aspect-ratio, largest-fit-scale bucket, and omitting empty buckets
+    consistently across hosts.
+  - **Dense target families:** Each family config (a frozen dataclass sharing the private `_TargetFamilyConfig` base and
+    `int16` capacity check of [`vision/host/_targets.py`](../../src/xylax/vision/host/_targets.py); no family module
+    imports a sibling) writes exactly one top-level batch key named after itself, so families compose without key
+    collisions. Its inputs are dataset-agnostic original-frame sample keys, so any `RecordSource` emitting them (such as
+    `shift:` below) feeds the same spec. `VisionDenseSpec.compile` accepts `annotation_valid_mask`, `image`, `metadata`,
+    `path`, and every configured family's `input_keys`, and requires `image` or `path` plus every configured family's
+    `required_input_keys`. Shapes below are batched (`B` batch, `H x W` model input):
+    - `semantic` (`SemanticTargetConfig(class_values, ignore_value=255, emit_targets=True, mask_dtype="auto")`, in
+      [`semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py)): reads an optional `mask` (decoded
+      through `decode_mask_payload` with `mask_dtype`; every value must be a `class_values` entry or `ignore_value`,
+      else `ValueError("mask contains undeclared class/ignore values")`, and an `ignore_value` outside the mask dtype
+      raises) and emits `mask` (nearest, padded with `ignore_value`, source dtype; only when the sample has one),
+      `pixel_valid_mask` (all `False` without a mask), and, with `emit_targets`, the packed `class_ids`,
+      `class_indices`, `target_index_map`, `target_valid_mask`, `num_targets`, and `supervision_valid`; the device stage
+      adds `masks: bool[B, len(class_values), H, W]`. The static schema declares no `semantic["mask"]`, so mask-free
+      inference (`load_dense_from_files(..., mask_paths=None)`) and varying integer mask dtypes work cleanly.
+    - `panoptic`
+      (`PanopticTargetConfig(class_values, thing_class_values, void_value=0, max_segments=128, max_targets=None, overflow_policy="error", emit_targets=True)`,
+      in [`panoptic_targets.py`](../../src/xylax/vision/host/panoptic_targets.py)): reads the required `panoptic_mask`
+      (decoded through `decode_mask_payload(dtype="panoptic")`) and `segments`, checked by the
+      `validate_panoptic_sample` rules below, and emits `mask: int64[B, H, W]` (nearest, padded with `void_value`),
+      `segments` (`segment_ids`, `category_ids`, `is_crowd`, `valid_mask`, and recomputed `area` and
+      `bbox = [left, top, width, height]` of the valid rows still visible in the view, padded to `max_segments`),
+      `pixel_valid_mask`, and, with `emit_targets`, the packed leaves of `panoptic_map_to_targets` at capacity
+      `max_targets` (default `max_segments`) under `overflow_policy`; the device stage adds
+      `masks: bool[B, capacity, H, W]`.
+    - `instances`
+      (`InstanceTargetConfig(class_values, max_instances=128, overflow_policy="error", track_ids=False, masks=False, boxes_3d=False, min_box_size=1.0, min_visible_fraction=0.0)`,
+      in [`instance_targets.py`](../../src/xylax/vision/host/instance_targets.py)): reads the required `instances`
+      mapping (only `boxes` as xyxy continuous half-open pixels, `class_ids` in `class_values`, and, when enabled,
+      `track_ids`, `boxes_3d` rows of center xyz, size `(l, h, w)`, and box-to-camera quaternion `(w, x, y, z)`, and a
+      `mask_index_map` holding `-1` or the row owning each pixel). Replay keeps, in input order, the rows whose clipped
+      box width and height are at least `min_box_size`, whose visible fraction is at least `min_visible_fraction`, and,
+      with `masks`, that keep a replayed mask pixel; more kept rows than `max_instances` (`<= 32767`) raise under
+      `"error"` (naming count and capacity), while `"keep_largest"` keeps the largest clipped boxes (earlier rows win
+      ties) and counts the rest in `num_overflow`. It emits `boxes: float32[B, N, 4]` (model-input pixels, clipped to
+      the visible content), `class_ids`, `class_indices` (positions in `class_values`), `valid_mask`, `num_instances`,
+      `num_overflow`, and optionally `track_ids: int64[B, N]`, `boxes_3d: float32[B, N, 10]`, and
+      `mask_index_map: int16[B, H, W]` renumbered to kept rows (`-1` elsewhere), padded to `N = max_instances`; with
+      `masks=True` the device stage adds `masks: bool[B, max_instances, H, W]`.
+    - `depth` (`DepthTargetConfig(min_depth=0.0, max_depth=None, interpolation="nearest")`, in
+      [`field_targets.py`](../../src/xylax/vision/host/field_targets.py)): reads the required planar Z-depth
+      `depth: float[H, W]` and emits `map: float32[B, H, W]` (values never rescaled, `0` where invalid) and
+      `valid_mask`.
+    - `flow` (`FlowTargetConfig(interpolation="nearest")`, in `field_targets.py`): reads the required
+      `flow: float[H, W, 2]` of `(dx, dy)` original-frame pixel displacements (x right, y down) and emits
+      `map: float32[B, H, W, 2]` in model-input pixels (`0` where invalid) and `valid_mask`.
+    - `camera` (`CameraTargetConfig(extrinsics=False)`, in `field_targets.py`): reads the required `camera` mapping
+      (`intrinsics: float[3, 3]` and, with `extrinsics`, a camera-to-world `extrinsics: float[4, 4]`) and emits
+      `intrinsics: float32[B, 3, 3]` in model-input pixels and optionally the `extrinsics: float32[B, 4, 4]` of the
+      (flip-mirrored) camera frame.
+  - **Compact semantic, panoptic & instance targets:** The semantic, panoptic, and instance families (bounding semantic
+    `len(class_values)`, panoptic `max_segments` and `max_targets`, and `max_instances` to the `int16` limit `32767`)
+    run all dynamic segment validation, sorting, overflow ranking, and merging on host NumPy, emitting a single 2D
+    `int16[H, W]` index map (`target_index_map`, or `mask_index_map` for instances; `-1` for void/unassigned) plus 1D
+    target tables—cutting mask IPC and PCIe volume by `(T / 2)×` (`32×–64×` for panoptic `max_targets=64–128`; `1.5×`
+    for 3-class LaRS semantic masks):
     - [`panoptic_targets.py`](../../src/xylax/vision/host/panoptic_targets.py) packs active targets contiguously into
       `0..count-1` and emits **10 keys** (`class_ids`, `class_indices`, `segment_ids`, `is_thing`, `target_index_map`,
       `target_valid_mask`, `pixel_valid_mask`, `num_targets`, `num_overflow_things`, `supervision_valid`).
@@ -1314,53 +1412,48 @@ spawning workers).
       rows (`"segment capacity exceeded"`), negative IDs, IDs equal to `void_value`, duplicate IDs, categories outside
       `class_values`, and any disagreement between the map's non-void IDs and the table, then returns the valid rows
       sorted by segment ID and zero-padded to `max_segments` (dropping `area` and `bbox`).
-      `panoptic_map_to_targets(mask, segments, *, class_values, thing_class_values, void_value=0, max_segments, pixel_valid_mask, example_valid=True, overflow_policy="error")`
+      `panoptic_map_to_targets(mask, segments, *, class_values, thing_class_values, void_value=0, max_segments, pixel_valid_mask, overflow_policy="error")`
       treats `max_segments` as the target capacity (the table may hold more rows), drops void, crowd, and invalid
-      (`~pixel_valid_mask` or `example_valid=False`) pixels, and orders targets as present stuff classes in
-      `class_values` order, then non-crowd things with valid pixels by category order and segment ID, then merged
-      overflow targets. When stuff and thing targets exceed `max_segments`, `"error"` raises
-      `ValueError("panoptic target capacity exceeded")`; the other policies rank things by valid area (descending, ties
-      in target order) and keep the largest that fit as their own targets: `"exclude_supervision"` removes the remaining
-      things' pixels from `pixel_valid_mask`, and `"merge_by_category"` reserves one merged target per category with
-      leftover things (in category order, with `segment_ids` set to `void_value` and `is_thing=False`), keeping a
-      category's single leftover thing as its own instance; both raise the same error when the stuff targets plus any
-      required merged targets alone do not fit. `num_overflow_things` counts things without their own target,
-      `num_targets` the active targets, and `supervision_valid` whether any pixel stays valid.
+      (`~pixel_valid_mask`) pixels, and orders targets as present stuff classes in `class_values` order, then non-crowd
+      things with valid pixels by category order and segment ID, then merged overflow targets. When stuff and thing
+      targets exceed `max_segments`, `"error"` raises `ValueError("panoptic target capacity exceeded")`; the other
+      policies rank things by valid area (descending, ties in target order) and keep the largest that fit as their own
+      targets: `"exclude_supervision"` removes the remaining things' pixels from `pixel_valid_mask`, and
+      `"merge_by_category"` reserves one merged target per category with leftover things (in category order, with
+      `segment_ids` set to `void_value` and `is_thing=False`), keeping a category's single leftover thing as its own
+      instance; both raise the same error when the stuff targets plus any required merged targets alone do not fit.
+      `num_overflow_things` counts things without their own target, `num_targets` the active targets, and
+      `supervision_valid` whether any pixel stays valid. The `panoptic` family packs replayed views through the same
+      code without re-validating them.
       `panoptic_map_to_semantic(mask, segments, *, class_values, thing_class_values, semantic_values, ignore_value=255, void_value=0, max_segments, annotation_valid_mask=None, include_crowd=True)`
       maps each category to the `semantic_values` entry at its `class_values` position as `int32[H, W]`, writing
-      `ignore_value` on void, annotation-invalid, and (with `include_crowd=False`) crowd pixels. `with_panoptic_targets`
-      / `PanopticTargetsTransform` and `with_semantic_targets` / `SemanticTargetsTransform` nest the tables under
-      `sample["targets"]`, require `pixel_valid_mask`, raise `ValueError("sample already contains targets")` on a second
-      call, and pass `padding_mask` (default `True`) as `example_valid`.
+      `ignore_value` on void, annotation-invalid, and (with `include_crowd=False`) crowd pixels.
     - [`semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py) stores sparse `class_values` slot indices
       `0..len(class_values)-1` and emits **7 keys** (`class_ids`, `class_indices`, `target_index_map`,
       `target_valid_mask`, `pixel_valid_mask`, `num_targets`, `supervision_valid`, omitting `segment_ids`, `is_thing`,
-      and `num_overflow_things`). `VisionSegmentationSpec` intentionally omits `"mask"` from its static
-      `host_schema`/`device_schema` so mask-free inference
-      (`load_dense_from_files(..., mask_paths=None, emit_semantic_targets=False)`) and varying integer mask dtypes work
-      cleanly: recorded-geometry validation and semantic-target encoding accept the categorical dtypes
-      `uint8`/`uint16`/`int16`/`int32`/`int64` (which also gate `panoptic_mask` and non-boolean `categorical_fields`),
-      while non-recorded RA/TA accepts any integer dtype; `targets` defines the canonical supervision schema when
-      `emit_semantic_targets=True`. Aligned
+      and `num_overflow_things`). Recorded-geometry validation and semantic-target encoding accept the categorical
+      dtypes `uint8`/`uint16`/`int16`/`int32`/`int64` (which also gate `panoptic_mask`, `instances.mask_index_map`, and
+      non-boolean `categorical_fields`), while non-recorded RA/TA accepts any integer dtype. Aligned
       `expand_target_index_map(target_index_map, max_targets: int, *, target_valid_mask=None)` helpers
       (`[H, W] -> [T, H, W]`, `[B, H, W] -> [B, T, H, W]`; an integer map and positive `int` `max_targets`, else
       `ValueError` / `TypeError`) live in both
       [`vision/host/semantic_targets.py`](../../src/xylax/vision/host/semantic_targets.py) (JAX-free NumPy helper for
       host utilities/tests) and [`vision/device/targets.py`](../../src/xylax/vision/device/targets.py) (pure-JAX kernel
       backing `ExpandTargetIndexMapOp`).
-      `semantic_map_to_targets(mask, *, class_values, ignore_value, pixel_valid_mask, example_valid=True)` applies the
-      semantic class contract (non-empty unique `int` `class_values`, at most `32767` of them, and an `int`
-      `ignore_value` outside them, all in `int32` range; shared by `DenseGeometryConfig.validate()`,
-      `ValidateDenseSample`, and `SemanticTargetsTransform`) and emits `class_ids` (`class_values` as `int32`),
-      `class_indices` (`0..T-1`), `target_index_map` (the slot of each valid labeled pixel, else `-1`),
+      `semantic_map_to_targets(mask, *, class_values, ignore_value, pixel_valid_mask)` applies the semantic class
+      contract (non-empty unique `int` `class_values`, at most `32767` of them, and an `int` `ignore_value` outside
+      them, all in `int32` range; shared by `SemanticTargetConfig.validate()`) and emits `class_ids` (`class_values` as
+      `int32`), `class_indices` (`0..T-1`), `target_index_map` (the slot of each valid labeled pixel, else `-1`),
       `target_valid_mask` (classes present among valid pixels), the refined `pixel_valid_mask`
-      (`pixel_valid_mask & (mask != ignore_value) & example_valid`), `num_targets` (the number of present classes), and
+      (`pixel_valid_mask & (mask != ignore_value)`), `num_targets` (the number of present classes), and
       `supervision_valid` (any class present); a `None` mask requires an all-`False` `pixel_valid_mask` and yields no
       targets.
-  - **Host-side original-coordinate restoration:** `restore_dense_scores` and `restore_dense_predictions` live in
-    [`src/xylax/vision/host/geometry.py`](../../src/xylax/vision/host/geometry.py) using OpenCV `cv2.INTER_LINEAR`,
-    transferring compact logits D2H (up to `256×` smaller from a `patch_size=16` grid than canvas-resolution logits)
-    with zero XLA recompilations; `vision.device` exposes only an optional static-shape
+  - **Host-side original-coordinate restoration:** `restore_dense_scores`, `restore_dense_predictions`, and
+    `restore_flow` (dense fields, using OpenCV `cv2.INTER_LINEAR`) and `restore_boxes`, `restore_intrinsics`, and
+    `restore_boxes_3d` (affine and camera-frame inverses) live in
+    [`src/xylax/vision/host/geometry.py`](../../src/xylax/vision/host/geometry.py), transferring compact logits D2H (up
+    to `256×` smaller from a `patch_size=16` grid than canvas-resolution logits) with zero XLA recompilations;
+    `vision.device` exposes only an optional static-shape
     `upsample_logits_to_canvas(logits, canvas_size, *, channels_first=False, method="bilinear", antialias=False)` helper
     in [`src/xylax/vision/device/geometry.py`](../../src/xylax/vision/device/geometry.py).
   - **Host corruptions, compositing, auxiliary vision modules & bundle builders:** Per-sample vision corruptions live in
@@ -1398,24 +1491,25 @@ spawning workers).
     [`src/xylax/corruptions.py`](../../src/xylax/corruptions.py) (`create_corruption_datasets`, defaulting
     `severity: int = 3`). Local vision datasets enter through `admit_inventory`, the `xylax.sources` builders
     ([`02-sources.md`](./02-sources.md)), or [`geometry.py`](../../src/xylax/vision/host/geometry.py)'s
-    `dense_views_from_files(..., mask_dtype="auto", eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False)`,
+    `dense_views_from_files(image_paths, config, *, mask_paths=None, targets=(), seeds=None, eval_canvas=None, fixed_eval_canvas=False, allow_symlinks=False)`,
     which returns a JAX-free `(TabularRecordSource, DecodeAndDenseGeometryTransform)` pair over undecoded `path` /
-    `mask` file paths (built with `from_columns`, `example_id = str(i)`), and the fully typed
-    `load_dense_from_files(...) -> PipelineBundle` (including `mask_dtype` and `allow_symlinks`) in
-    [`src/xylax/vision/pipelines.py`](../../src/xylax/vision/pipelines.py), accepting either `DenseGeometryConfig` or
-    `VisionSegmentationSpec` (a spec is used as-is apart from `eval_canvas`, so the `photometric`, `color_jitter`,
-    `emit_semantic_targets`, `keep_original_mask`, `normalize_image`, `normalization_params`, and `permute_image`
-    keywords apply only to `DenseGeometryConfig` inputs), defaulting `emit_semantic_targets=False`, and exposing a
-    `seeds`-bound direct-bundle path recording `record_seeds_sha256` that rejects `cache`, or any custom `RecordSource`.
-    Generic catalog sources (`hf:` / `from_hf`, `tfds:` / `from_tfds`) live in `xylax.sources` and are specified in
-    [`02-sources.md`](./02-sources.md); the vision-specific catalog sources are
-    [`sources/zenodo.py`](../../src/xylax/vision/host/sources/zenodo.py) and
-    [`sources/wilds.py`](../../src/xylax/vision/host/sources/wilds.py), whose contracts follow. Catalog sources cache
+    `mask` file paths (built with `from_columns`, `example_id = str(i)`; `mask_paths` requires a family reading `mask`,
+    whose `mask_dtype` decodes it), and the fully typed `load_dense_from_files(...) -> PipelineBundle` (including
+    `allow_symlinks`) in [`src/xylax/vision/pipelines.py`](../../src/xylax/vision/pipelines.py), accepting either a
+    `DenseGeometryConfig`, combined with its `semantic`, `photometric`, `color_jitter`, `keep_original_annotations`,
+    `normalize_image`, `normalization_params`, and `permute_image` keywords into a `VisionDenseSpec`, or a
+    `VisionDenseSpec` used as-is apart from `eval_canvas` (those keywords then do not apply, and `semantic=` raises
+    `ValueError`), and exposing a `seeds`-bound direct-bundle path recording `record_seeds_sha256` that rejects `cache`,
+    or any custom `RecordSource`. Generic catalog sources (`hf:` / `from_hf`, `tfds:` / `from_tfds`) live in
+    `xylax.sources` and are specified in [`02-sources.md`](./02-sources.md); the vision-specific catalog sources are
+    [`sources/zenodo.py`](../../src/xylax/vision/host/sources/zenodo.py),
+    [`sources/wilds.py`](../../src/xylax/vision/host/sources/wilds.py), and
+    [`sources/shift.py`](../../src/xylax/vision/host/sources/shift.py), whose contracts follow. Catalog sources cache
     under `source_cache_dir(data_dir, ...)` (rooted at `~/.cache/xylax` when `data_dir=None`): `hf` (the `datasets`
-    cache), `tfds`, `wilds` (the WILDS `root_dir`), and `zenodo/<record_id>`. `WILDSVisionRecordSource` and
-    `ZenodoImageFolderRecordSource`, like every `xylax.sources` leaf, share the core engine's index contract in
-    `__getitem__` and `get_record_metadata`: a `bool` or non-integer index raises `TypeError`, a negative index wraps
-    once by the length, and an index still out of range raises `IndexError`. The read-only
+    cache), `tfds`, `wilds` (the WILDS `root_dir`), `zenodo/<record_id>`, and `shift`. `WILDSVisionRecordSource`,
+    `ZenodoImageFolderRecordSource`, and `ShiftRecordSource`, like every `xylax.sources` leaf, share the core engine's
+    index contract in `__getitem__` and `get_record_metadata`: a `bool` or non-integer index raises `TypeError`, a
+    negative index wraps once by the length, and an index still out of range raises `IndexError`. The read-only
     `WILDSVisionRecordSource.is_path_backed` property tells whether images are read from paths rather than in-memory
     arrays.
   - **Generic local, `hf:`, and `tfds:` source contracts:** These sources are modality-neutral `xylax.sources` builders
@@ -1468,22 +1562,40 @@ spawning workers).
     Pillow limits in the main process at load, and a split without images raises `ValueError`. Records carry `image`,
     `label` (`np.int64`), and metadata `dataset` (the full `zenodo:` URI), `record_id`, `archive`, `split`,
     `class_name`, `class_index`, `filename`, `path`, and `example_id` (the root-relative POSIX path).
+  - **`shift:` source contract:** URIs read `shift:<view>?annotations=<csv>&download=<bool>&revision=<rev>` with one of
+    six camera views (`front`, `left_stereo`, `left_45`, `left_90`, `right_45`, `right_90`; the catalog lists one
+    `shift:<view>` entry each), splits `train` and `val`, and no other or duplicate option (several views are several
+    URIs). The root `source_cache_dir(data_dir, "shift")` mirrors the `RhizomeResearch/SHIFT` Hugging Face repository
+    (`discrete/images/<split>/<view>/`), so an `hf download` of the selected files or an existing devkit-layout
+    directory works as is. `det_2d.json` and `img.zip` are always read; `annotations` (parsed by
+    `xylax.core.sources.parse_uri_list`) adds `semseg` (`mask`), `depth` (meters), `flow` (original-frame pixels),
+    `det_3d` (`instances.boxes_3d`), and `det_insseg_2d` (`instances.mask_index_map`, decoded from COCO RLE in pure
+    NumPy). Records follow the `det_2d.json` frame order and hold `image` (JPEG bytes), `instances` (half-open `boxes`,
+    `class_ids`, `track_ids`), `camera` (`intrinsics`, camera-to-world `extrinsics`), the selected annotation keys—the
+    per-sample `VisionDenseSpec` family contract above—and `metadata` (`example_id` `<view>/<video>/<frame:08d>`,
+    `view`, `video`, `video_index`, `frame_index`, and the Scalabel frame attributes such as `weather_coarse` and
+    `timeofday_coarse`, as `float64` when every value parses), which is columnar, so `filter_by_metadata` selects
+    domains without reading payloads. Frame 500, which has archive members but no label entry, is never indexed, and
+    `describe_source()` counts its members per archive. Missing files raise one `FileNotFoundError` naming them and the
+    `hf download` command unless `download=true` fetches exactly those files at `revision` through `huggingface_hub`
+    (`[hf]`); in-place indexing, member reads, download verification, and provenance are specified in
+    [`02-sources.md`](./02-sources.md).
 - **Device pure-JAX scaling, photometrics, DINOv2, mixing & late mask expansion:**
   - `DeviceStage` ([`src/xylax/vision/device/pipelines.py`](../../src/xylax/vision/device/pipelines.py), exporting
-    `build_classification_device_stage`, `build_dinov2_device_stage`, `build_segmentation_device_stage`, and
-    `build_panoptic_device_stage`; vision specs report `"pillow"` and `"opencv"` via `backend_versions()`) always begins
-    with `ScaleUint8ToFloat32` (`uint8 -> float32 / 255.0`), followed by device photometrics (`PhotometricDistortionOp`,
-    `ColorJitterOp`), DINOv2 asymmetric multi-crop PyTree transforms, `NormalizeImage` (`mean_std` or `per_image`; only
-    when `normalize_image=True`, the default), optional `PermuteNHWCToNCHW`, `RandomErasingOp` (backed by the exported
+    `build_classification_device_stage`, `build_dinov2_device_stage`, and `build_dense_device_stage`; vision specs
+    report `"pillow"` and `"opencv"` via `backend_versions()`) always begins with `ScaleUint8ToFloat32`
+    (`uint8 -> float32 / 255.0`), followed by device photometrics (`PhotometricDistortionOp`, `ColorJitterOp`), DINOv2
+    asymmetric multi-crop PyTree transforms, `NormalizeImage` (`mean_std` or `per_image`; only when
+    `normalize_image=True`, the default), optional `PermuteNHWCToNCHW`, `RandomErasingOp` (backed by the exported
     `random_erasing_batch`; added only by `build_classification_device_stage` when `mode == "train"` or `augment_eval`
     and `random_erasing_prob > 0.0`), classification-only zero-collective `[D, B_local]` `MixupCutMixOp` or
-    `PrepareLabelsOp`, and late `ExpandTargetIndexMapOp`.
+    `PrepareLabelsOp`, and late per-family `ExpandTargetIndexMapOp`s.
     - A classification stage adds `ColorJitterOp` only when `augment_type == "color_jitter"`, so classification specs
       and `build_classification_device_stage` raise `ValueError` for a `color_jitter` config under any other
-      `augment_type`; non-recorded `VisionSegmentationSpec` rejects `augment_type="color_jitter"`.
-      `VisionClassificationSpec` declares no `photometric`, `image_pad_mode`, or `image_pad_value` field, so
-      classification stages add `PhotometricDistortionOp` only through those `build_classification_device_stage`
-      keywords, while `spec.compile()` reaches it through the segmentation and panoptic `photometric` configs.
+      `augment_type`; `VisionPairedSegmentationSpec` rejects `augment_type="color_jitter"`. `VisionClassificationSpec`
+      declares no `photometric`, `image_pad_mode`, or `image_pad_value` field, so classification stages add
+      `PhotometricDistortionOp` only through those `build_classification_device_stage` keywords, while `spec.compile()`
+      reaches it through the `VisionDenseSpec.photometric` config.
     - DINOv2 stages consume stacked `uint8` `global_crops` and `local_crops` (default `224` / `98` px for ViT-\*/14
       alignment) in `"train"` and a single `"image"` in `"eval"`; in either mode, scaling, normalization, and
       permutation also cover `global_crops` and `local_crops` whenever a batch carries them, independent of
@@ -1503,26 +1615,31 @@ spawning workers).
       `metadata["hard_label"]` only when `keep_hard_label_in_metadata=True` (the default),
       `label_mode == "single_label"`, and labels are sparse integer `[B]` / `[B, 1]`, a leaf `device_schema` does not
       declare.
-  - Dense recorded-geometry pipelines treat `photometric` (`PhotometricDistortionConfig`) and `color_jitter`
-    (`ColorJitterConfig`) as mutually exclusive `DeviceStage` options (setting both raises `ValueError`, and
-    `recorded_geometry=False` forbids both, in `VisionSegmentationSpec` and in `build_segmentation_device_stage`): in
-    `PhotometricDistortionOp`, `adjust_contrast` computes its grayscale luminance mean strictly over `source_valid_mask`
-    pixels with an empty-mask guard across *all* `image_pad_mode` settings—making contrast a pixelwise affine map
-    conditioned solely on valid-region luminance that commutes with `"REFLECT"` and `"SYMMETRIC"` borders—and restores
-    `spec.geometry.image_pad_value / 255.0` on `~source_valid_mask` when `spec.geometry.image_pad_mode == "CONSTANT"`.
-    `ColorJitterOp` remains unmasked post-geometry (matching v1). In addition, dense `ScaleUint8ToFloat32` restores
-    exact `float32` `spec.geometry.image_pad_value / 255.0` on `~source_valid_mask` whenever
+  - `build_dense_device_stage(spec, *, mode="train")` compiles both dense specs (duck-typed): `ScaleUint8ToFloat32`,
+    then, in training only, the spec's `photometric` or `color_jitter` op, `NormalizeImage`, optional
+    `PermuteNHWCToNCHW`, and finally one `ExpandTargetIndexMapOp` per entry of `spec.target_families` whose `index_map`
+    is set (none for `VisionPairedSegmentationSpec`, which has no families, `photometric`, or `color_jitter` field, and
+    pads with `CONSTANT` zeros). `VisionDenseSpec` treats `photometric` (`PhotometricDistortionConfig`) and
+    `color_jitter` (`ColorJitterConfig`) as mutually exclusive `DeviceStage` options (setting both raises `ValueError`
+    in the spec and in `build_dense_device_stage`): in `PhotometricDistortionOp`, `adjust_contrast` computes its
+    grayscale luminance mean strictly over `source_valid_mask` pixels with an empty-mask guard across *all*
+    `image_pad_mode` settings—making contrast a pixelwise affine map conditioned solely on valid-region luminance that
+    commutes with `"REFLECT"` and `"SYMMETRIC"` borders—and restores `spec.geometry.image_pad_value / 255.0` on
+    `~source_valid_mask` when `spec.geometry.image_pad_mode == "CONSTANT"`. `ColorJitterOp` remains unmasked
+    post-geometry (matching v1). In addition, dense `ScaleUint8ToFloat32` restores exact `float32`
+    `spec.geometry.image_pad_value / 255.0` on `~source_valid_mask` whenever
     `spec.geometry.image_pad_mode == "CONSTANT"` even when `photometric` is off, preventing `0.5/255` `uint8`
     quantization drift on fractional pad values.
   - `ExpandTargetIndexMapOp` ([`src/xylax/vision/device/targets.py`](../../src/xylax/vision/device/targets.py)) executes
     at the **end** of `DeviceStage` (after all `per_sample` ops so 4D boolean masks never inflate intermediate HBM),
-    masking sentinel `padding_mask == False` rows to `-1` (void) before expanding `target_index_map: int16[B, H, W]`
-    (read from `batch[targets_key]`, else the top-level batch, with defaults `targets_key="targets"`,
-    `index_map_key="target_index_map"`, and `masks_key="masks"`; a batch holding no map passes through unchanged) into
-    `targets["masks"]` while keeping the masked `target_index_map` available for index-aware losses. The pure-JAX
-    `expand_target_index_map` maps `-1` and out-of-range indices to all-`False` masks. `upsample_logits_to_canvas`
-    accepts only floating 3D or 4D logits and a static pair of positive `int`s as `canvas_size`, returning input already
-    at the canvas shape unchanged and otherwise calling `jax.image.resize`.
+    masking sentinel `padding_mask == False` rows to `-1` (void) before expanding the family's `int16[B, H, W]` index
+    map, read from `batch[targets_key][index_map_key]` only (`targets_key` is the required family batch key,
+    `index_map_key` defaults to `"target_index_map"` and is `"mask_index_map"` for `instances`, and `masks_key` defaults
+    to `"masks"`; a batch without that leaf raises `KeyError`), into `batch[targets_key][masks_key]` while keeping the
+    masked index map available for index-aware losses. The pure-JAX `expand_target_index_map` maps `-1` and out-of-range
+    indices to all-`False` masks. `upsample_logits_to_canvas` accepts only floating 3D or 4D logits and a static pair of
+    positive `int`s as `canvas_size`, returning input already at the canvas shape unchanged and otherwise calling
+    `jax.image.resize`.
 
 #### 6.2 Acoustic (`xylax.acoustic.host` & `xylax.acoustic.device`)
 
@@ -1938,14 +2055,15 @@ spawning workers).
     require `topology.process_count == 1`.
 - **Numerical similarity & certification tolerances (v2.0 vs. v1.7.0 & external oracles):**
 
-| Component / Family                                                | Reference Oracle                                                                                    | Verification Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| :---------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 5 acoustic frontend families (23 tests: 17 frontend + 6 policy)   | Unmodified `tests/acoustic/golden/` external oracles                                                | Pass 23/23 acoustic golden tests (26/26 total golden tests with 3 vision Poisson tests via [`check_report.py`](../../tests/acoustic/golden/check_report.py) `--expected 26`, zero skips) at certified tolerances with `jax.lax.Precision.HIGHEST`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Poisson seamless cloning (3 tests)                                | OpenCV 5 `cv2.seamlessClone` ([`tests/test_golden_poisson.py`](../../tests/test_golden_poisson.py)) | Pass all 3 golden tests at existing tolerance in host `np.float64` (`np.fft`, passing `mask.copy()` because OpenCV 5 mutates masks in-place).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Deterministic cast, scale, channel norm, layout                   | v1.7.0 TensorFlow reference & exact `float64`                                                       | `atol <= 1e-6` (`float32`) vs. v1.7.0 TF for cast, scale, `mean_std`, layout, and 16×16 `per_image`; for 64×64 `per_image`, `atol <= 1e-6` vs. exact `float64` and `atol <= 5e-6` vs. v1.7.0 TF sequential float32 sum (~4.3e-6 TF drift; [`tests/test_v1_numerical_parity.py`](../../tests/test_v1_numerical_parity.py)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Geometry coordinates & Welford accumulation                       | v1.7.0 `float64` reference                                                                          | Exact equality for every eval `sample_dense_geometry` record field and for `center_dense_crop` `crop_box` on the frozen v1.7.0 training record; `atol <= 1e-12` for single-batch, Chan-merged, and per-group `WelfordAccumulator` `float64` internals; `atol <= 1e-6` for the finalized `float32` mean/std of `WelfordAccumulator.finalize()` and `accumulate_batch_stats`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Vision resizers, dense replay/restoration, corruptions            | v1.7.0 reference snapshots (Pillow/OpenCV vs. TF)                                                   | `0` `uint8` diff vs. frozen pinned-Pillow bicubic/bilinear `center_crop` and direct-resize references; `PSNR >= 45 dB` for RGB `replay_dense_geometry`; `atol <= 1e-4` (`float32`) for OpenCV `restore_dense_scores` logits vs. v1.7 TF eager `tf.image.resize`; `PSNR >= 35 dB` vs. v1.7.0 and strictly monotonic severity `1..5` curves for the 10 fixture-captured v2.0.0 corruptions (`blur`, `digital`, `gaussian_blur`, `jpeg_compression`, `contrast_reduction`, `brightness_reduction`, `overexposure`, `white_balance_warm`, `white_balance_cool`, `haze`), plus strength-`0` identity and integer-strength `apply_corruption_at` / `apply_corruption` equality for the continuous `overexposure`, `white_balance_warm`, `white_balance_cool`, and `haze`; the other 9 corruptions (`noise`, `weather`, `gaussian_noise`, `low_light`, `shot_noise`, `lens_droplets`, `motion_blur`, `rain`, `sun_glitter`) draw randomness and have no v1.7.0 fixture outputs.                                                                                                                                                                                                                                                                                              |
-| Stochastic augmentations (`RA`/`TA`/`Mixup`/DINOv2/`SpecAugment`) | Seeded statistical bounds (no v1.7.0 reference outputs)                                             | RA/TA ([`tests/test_vision_host_auto_augment.py`](../../tests/test_vision_host_auto_augment.py)): the canonical 14-op pool and 5-op spatial subset, `uint8` shape-preserving outputs for every op, level-`0` identity, `Posterize` / `Solarize` bounds on the 31-bin `0..30` scale (4 vs. 6 cleared bits for standard vs. wide `Posterize`), `128` translate fill, `TrivialAugment` vs. `TrivialAugmentWide` translate and posterize bounds, PCG64 determinism and pickling, and 160 seeded draws per `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` whose per-draw mean intensities average within `25` of the input mean and vary with a standard deviation above `2`; no test compares RA/TA outputs or distributions with v1.7.0. Every stochastic op draws from PCG64/JAX Threefry instead of TF Philox (`WavMix`, `AudioMixup`, and `AudioCutMix` draw one λ per row where v1.7.0 `audio_wavmix`, `audio_mixup`, and `audio_cutmix_spec` drew one scalar λ per batch; `SpecAugment` and `spec_augment` are new, while v1.7.0 masked spectrograms only through `frequency_mask`, `time_mask`, and `ast_specaugment`; `photometric_distortion` computes contrast mean on post-crop `source_valid_mask` pixels rather than pre-crop full-image pixels). |
+| Component / Family                                                | Reference Oracle                                                                                                                                                                                       | Verification Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| :---------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5 acoustic frontend families (23 tests: 17 frontend + 6 policy)   | Unmodified `tests/acoustic/golden/` external oracles                                                                                                                                                   | Pass 23/23 acoustic golden tests (26/26 total golden tests with 3 vision Poisson tests via [`check_report.py`](../../tests/acoustic/golden/check_report.py) `--expected 26`, zero skips) at certified tolerances with `jax.lax.Precision.HIGHEST`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Poisson seamless cloning (3 tests)                                | OpenCV 5 `cv2.seamlessClone` ([`tests/test_golden_poisson.py`](../../tests/test_golden_poisson.py))                                                                                                    | Pass all 3 golden tests at existing tolerance in host `np.float64` (`np.fft`, passing `mask.copy()` because OpenCV 5 mutates masks in-place).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Deterministic cast, scale, channel norm, layout                   | v1.7.0 TensorFlow reference & exact `float64`                                                                                                                                                          | `atol <= 1e-6` (`float32`) vs. v1.7.0 TF for cast, scale, `mean_std`, layout, and 16×16 `per_image`; for 64×64 `per_image`, `atol <= 1e-6` vs. exact `float64` and `atol <= 5e-6` vs. v1.7.0 TF sequential float32 sum (~4.3e-6 TF drift; [`tests/test_v1_numerical_parity.py`](../../tests/test_v1_numerical_parity.py)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Geometry coordinates & Welford accumulation                       | v1.7.0 `float64` reference                                                                                                                                                                             | Exact equality for every eval `sample_dense_geometry` record field and for `center_dense_crop` `crop_box` on the frozen v1.7.0 training record; `atol <= 1e-12` for single-batch, Chan-merged, and per-group `WelfordAccumulator` `float64` internals; `atol <= 1e-6` for the finalized `float32` mean/std of `WelfordAccumulator.finalize()` and `accumulate_batch_stats`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Recorded dense engine (semantic and panoptic families)            | Frozen capture of the pre-target-family code (`tests/fixtures/dense_v2_record_reference.npz`, [`tests/test_dense_numerical_parity.py`](../../tests/test_dense_numerical_parity.py), never regenerated) | Exact equality for sampled and re-centered geometry records (every field but the version-2 label fields `mask_fill_value` and `class_values`, which version 3 drops, and `version` itself), replayed images, masks, validity maps, packed semantic and panoptic targets, restored scores and predictions, and host batches; `atol <= 1e-5` for `float32` device-stage outputs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Vision resizers, dense replay/restoration, corruptions            | v1.7.0 reference snapshots (Pillow/OpenCV vs. TF)                                                                                                                                                      | `0` `uint8` diff vs. frozen pinned-Pillow bicubic/bilinear `center_crop` and direct-resize references; `PSNR >= 45 dB` for RGB `replay_dense_geometry`; `atol <= 1e-4` (`float32`) for OpenCV `restore_dense_scores` logits vs. v1.7 TF eager `tf.image.resize`; `PSNR >= 35 dB` vs. v1.7.0 and strictly monotonic severity `1..5` curves for the 10 fixture-captured v2.0.0 corruptions (`blur`, `digital`, `gaussian_blur`, `jpeg_compression`, `contrast_reduction`, `brightness_reduction`, `overexposure`, `white_balance_warm`, `white_balance_cool`, `haze`), plus strength-`0` identity and integer-strength `apply_corruption_at` / `apply_corruption` equality for the continuous `overexposure`, `white_balance_warm`, `white_balance_cool`, and `haze`; the other 9 corruptions (`noise`, `weather`, `gaussian_noise`, `low_light`, `shot_noise`, `lens_droplets`, `motion_blur`, `rain`, `sun_glitter`) draw randomness and have no v1.7.0 fixture outputs.                                                                                                                                                                                                                                                                                              |
+| Stochastic augmentations (`RA`/`TA`/`Mixup`/DINOv2/`SpecAugment`) | Seeded statistical bounds (no v1.7.0 reference outputs)                                                                                                                                                | RA/TA ([`tests/test_vision_host_auto_augment.py`](../../tests/test_vision_host_auto_augment.py)): the canonical 14-op pool and 5-op spatial subset, `uint8` shape-preserving outputs for every op, level-`0` identity, `Posterize` / `Solarize` bounds on the 31-bin `0..30` scale (4 vs. 6 cleared bits for standard vs. wide `Posterize`), `128` translate fill, `TrivialAugment` vs. `TrivialAugmentWide` translate and posterize bounds, PCG64 determinism and pickling, and 160 seeded draws per `RandAugment`, `TrivialAugment`, and `TrivialAugmentWide` whose per-draw mean intensities average within `25` of the input mean and vary with a standard deviation above `2`; no test compares RA/TA outputs or distributions with v1.7.0. Every stochastic op draws from PCG64/JAX Threefry instead of TF Philox (`WavMix`, `AudioMixup`, and `AudioCutMix` draw one λ per row where v1.7.0 `audio_wavmix`, `audio_mixup`, and `audio_cutmix_spec` drew one scalar λ per batch; `SpecAugment` and `spec_augment` are new, while v1.7.0 masked spectrograms only through `frequency_mask`, `time_mask`, and `ast_specaugment`; `photometric_distortion` computes contrast mean on post-crop `source_valid_mask` pixels rather than pre-crop full-image pixels). |
 
 ______________________________________________________________________
 
@@ -2126,12 +2244,12 @@ ______________________________________________________________________
     end-to-end Equinox training steps vs. `v1.7.0 (deterministic=False)` with 0 leaked `/dev/shm` segments; CPU
     simulated `jax.distributed` multi-host scaling (`P = 1, 2, 4` at `B_host = 32`) achieved **99.0%** (`P=2`) and
     **99.7%** (`P=4`) per-host efficiency with 0 leaked `/dev/shm` segments.
-- **Bandwidth and memory bounds:** Image batches cross IPC and PCIe as `uint8` (4× smaller than `float32`); panoptic and
-  semantic batches cross as 2D `int16` `target_index_map` (`(T / 2)×` smaller than 4D boolean masks per Section 6.1) and
-  expand at the end of `DeviceStage`; dense evaluation transfers compact logits D2H (Section 6.1) for host restoration.
-  A Linux `/dev/shm` free-space preflight check bounds host shared memory, and `DevicePrefetcher` caps H2D-staged HBM
-  batches awaiting the consumer at `prefetch` (default `2` when `num_workers > 0`, configurable to `1` for large
-  DINOv2/1024px batches).
+- **Bandwidth and memory bounds:** Image batches cross IPC and PCIe as `uint8` (4× smaller than `float32`); semantic,
+  panoptic, and instance-mask targets cross as 2D `int16` index maps (`(T / 2)×` smaller than 4D boolean masks per
+  Section 6.1) and expand at the end of `DeviceStage`; dense evaluation transfers compact logits D2H (Section 6.1) for
+  host restoration. A Linux `/dev/shm` free-space preflight check bounds host shared memory, and `DevicePrefetcher` caps
+  H2D-staged HBM batches awaiting the consumer at `prefetch` (default `2` when `num_workers > 0`, configurable to `1`
+  for large DINOv2/1024px batches).
 - **Bounded XLA compilations:** Every `PipelineBundle` has one immutable `host_schema` and `device_schema` and triggers
   1 XLA compilation for `DeviceStage` when `num_workers > 0` (at `num_workers == 0` the stage runs eagerly; opt-in
   `load_bucketed_eval` runs $K \le 6$ independent single-shape bundles).
@@ -2215,8 +2333,9 @@ ______________________________________________________________________
 - **Free-threaded Python (3.13t/3.14t) evaluation:** Once `grain`, `pyarrow`, `jax`, and media wheels support no-GIL
   Python builds, in-process multi-threaded host execution may eliminate worker multiprocessing overhead for Python-heavy
   custom transforms as well.
-- **New modality tasks (v2.x+):** Object detection (fixed-max boxes + validity masks), depth estimation, and sequence
-  packing (NaViT-style host packing) fit directly into the `HostStage` -> `DeviceStage` contract.
+- **New modality tasks (v2.x+):** Video clip pipelines and sequence packing (NaViT-style host packing) fit directly into
+  the `HostStage` -> `DeviceStage` contract, as fixed-capacity boxes, depth, and flow already do as `VisionDenseSpec`
+  target families.
 
 ______________________________________________________________________
 

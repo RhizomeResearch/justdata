@@ -32,8 +32,10 @@ Repository-specific reference for `xylax`.
 - **Single-source `Literal` aliases:** Declare each `Literal` value set once as a type alias and reuse the alias or
   `typing.get_args(alias)`—never repeat its values inline or as a string tuple/set, and alias any `Literal` used twice
   (`tests/test_import_firewall.py`).
-- **Frozen dataclass mixins (`ty`):** Use getter-only properties inside `if TYPE_CHECKING:` for fields supplied by
-  frozen subclasses; plain annotations promise writability to `ty`, and runtime properties become inherited defaults.
+- **Frozen dataclass mixins (`ty`) & Python 3.11 defaults:** Use getter-only properties inside `if TYPE_CHECKING:` for
+  fields supplied by frozen subclasses (plain annotations promise writability to `ty`, and runtime properties become
+  inherited defaults). Never use bare `MappingProxyType({})` as a `@dataclass` default—Python 3.11 rejects unhashable
+  defaults with `ValueError`; use `field(default_factory=...)`.
 
 ## Commands And Tooling Pitfalls
 

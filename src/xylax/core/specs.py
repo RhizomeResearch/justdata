@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import Field, dataclass, fields, is_dataclass, replace
+from dataclasses import Field, dataclass, field, fields, is_dataclass, replace
 import hashlib
 import importlib
 import inspect
@@ -245,12 +245,19 @@ def _thaw_frozen_value(value: Any) -> Any:
     return value
 
 
+_EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
+
+
+def _empty_mapping() -> Mapping[str, Any]:
+    return _EMPTY_MAPPING
+
+
 @dataclass(frozen=True)
 class ResolvedArtifacts:
     """Main-process resolved external artifacts split into JSON provenance and runtime handles."""
 
-    provenance: Mapping[str, Any] = MappingProxyType({})
-    runtime: Mapping[str, Any] = MappingProxyType({})
+    provenance: Mapping[str, Any] = field(default_factory=_empty_mapping)
+    runtime: Mapping[str, Any] = field(default_factory=_empty_mapping)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -407,7 +414,7 @@ class PipelinePlan:
     supported_cutpoints: tuple[str, ...] = HOST_CUTPOINTS
     view_descriptors: tuple[Mapping[str, Any], ...] = ()
     layout: str | None = None
-    resolved_artifacts: Mapping[str, Any] = MappingProxyType({})
+    resolved_artifacts: Mapping[str, Any] = field(default_factory=_empty_mapping)
 
     def __post_init__(self) -> None:
         if not isinstance(self.host, HostStage):

@@ -19,6 +19,28 @@ pc: Any = _pc
 FolderLayout = Literal["auto", "class_folders", "unlabeled"]
 FolderExtensions = Sequence[str] | Literal["all"] | None
 ManifestFormat = Literal["auto", "csv", "tsv", "jsonl"]
+JsonlStorageMode = bool | Literal["auto"]
+
+TrainValSplit = Literal["train", "val"]
+TrainTestSplit = Literal["train", "test"]
+TrainValTestSplit = Literal["train", "val", "test"]
+
+# Canonical text payload keys excluded from default metadata_columns=None retention
+# across all columnar leaf builders so full prose never bloats metadata.arrow/sidecars.
+CANONICAL_TEXT_PAYLOAD_KEYS: frozenset[str] = frozenset({"text", "text_pair"})
+
+
+def excluded_text_columns(columns: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Return canonical and ``columns``-mapped text payload keys to exclude from default metadata."""
+    if not isinstance(columns, Mapping):
+        return CANONICAL_TEXT_PAYLOAD_KEYS
+    mapped = {
+        columns[key]
+        for key in CANONICAL_TEXT_PAYLOAD_KEYS
+        if key in columns and isinstance(columns[key], str)
+    }
+    return CANONICAL_TEXT_PAYLOAD_KEYS | frozenset(mapped)
+
 
 DEFAULT_MEDIA_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -336,48 +358,15 @@ def _is_binary_type(dtype: pa.DataType) -> bool:
     )
 
 
-def resolve_metadata_columns(
-    schema: pa.Schema,
+def parse_metadata_columns_spec(
     metadata_columns: Sequence[str] | Mapping[str, str] | None,
     *,
-    excluded: Collection[str] = (),
-    identity_keys: Collection[str] = IDENTITY_METADATA_KEYS,
     label: str,
-) -> tuple[tuple[str, str], ...]:
-    """Resolve a leaf's ``metadata_columns`` into ``((target_key, source_column), ...)``.
-
-    ``None`` keeps primitive scalar columns (bool, integer, float, string, null, or a
-    dictionary of those) except ``excluded`` media/path columns and identity keys,
-    skipping reserved keys with one warning each. An explicit sequence or
-    ``{target: source}`` mapping extracts exactly those columns (renaming first, so a
-    reserved source column can be kept under another name), allowing short binary
-    identifiers that are decoded as UTF-8.
-    """
-    names = list(schema.names)
+    identity_keys: Collection[str] = IDENTITY_METADATA_KEYS,
+) -> tuple[tuple[str, str], ...] | None:
+    """Validate an explicit ``metadata_columns`` sequence/mapping without needing a schema."""
     if metadata_columns is None:
-        pairs: list[tuple[str, str]] = []
-        for field in schema:
-            name = field.name
-            if (
-                name in excluded
-                or name in identity_keys
-                or name == METADATA_KEY
-                or not _is_scalar_metadata_type(field.type)
-            ):
-                continue
-            if name in RESERVED_METADATA_KEYS:
-                logger.warning(
-                    "{}: skipping metadata column {!r}, a key the loader derives itself; "
-                    "rename it via metadata_columns={{'src_{}': {!r}}} to keep it.",
-                    label,
-                    name,
-                    name,
-                    name,
-                )
-                continue
-            pairs.append((name, name))
-        return tuple(pairs)
-
+        return None
     if isinstance(metadata_columns, Mapping):
         requested = list(metadata_columns.items())
     elif isinstance(metadata_columns, str) or not isinstance(
@@ -390,7 +379,7 @@ def resolve_metadata_columns(
     else:
         requested = [(name, name) for name in metadata_columns]
 
-    resolved: list[tuple[str, str]] = []
+    parsed: list[tuple[str, str]] = []
     seen_targets: set[str] = set()
     for target, source in requested:
         if not isinstance(target, str) or not isinstance(source, str):
@@ -413,6 +402,61 @@ def resolve_metadata_columns(
                 f"{label}: metadata key {target!r} is derived by the source itself; map "
                 "the column to another name."
             )
+        seen_targets.add(target)
+        parsed.append((target, source))
+    return tuple(parsed)
+
+
+def resolve_metadata_columns(
+    schema: pa.Schema,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None,
+    *,
+    excluded: Collection[str] = (),
+    identity_keys: Collection[str] = IDENTITY_METADATA_KEYS,
+    label: str,
+) -> tuple[tuple[str, str], ...]:
+    """Resolve a leaf's ``metadata_columns`` into ``((target_key, source_column), ...)``.
+
+    ``None`` keeps primitive scalar columns (bool, integer, float, string, null, or a
+    dictionary of those) except ``excluded`` media/path/text columns, canonical text
+    payload keys, and identity keys, skipping reserved keys with one warning each. An
+    explicit sequence or ``{target: source}`` mapping extracts exactly those columns
+    (renaming first, so a reserved source column can be kept under another name),
+    allowing short binary identifiers that are decoded as UTF-8.
+    """
+    names = list(schema.names)
+    parsed = parse_metadata_columns_spec(
+        metadata_columns,
+        label=label,
+        identity_keys=identity_keys,
+    )
+    if parsed is None:
+        excluded_set = set(excluded) | CANONICAL_TEXT_PAYLOAD_KEYS
+        pairs: list[tuple[str, str]] = []
+        for field in schema:
+            name = field.name
+            if (
+                name in excluded_set
+                or name in identity_keys
+                or name == METADATA_KEY
+                or not _is_scalar_metadata_type(field.type)
+            ):
+                continue
+            if name in RESERVED_METADATA_KEYS:
+                logger.warning(
+                    "{}: skipping metadata column {!r}, a key the loader derives itself; "
+                    "rename it via metadata_columns={{'src_{}': {!r}}} to keep it.",
+                    label,
+                    name,
+                    name,
+                    name,
+                )
+                continue
+            pairs.append((name, name))
+        return tuple(pairs)
+
+    resolved: list[tuple[str, str]] = []
+    for target, source in parsed:
         if source not in names:
             raise ValueError(
                 f"{label}: metadata column {source!r} not found (columns: {names})."
@@ -424,7 +468,6 @@ def resolve_metadata_columns(
                 "metadata columns must be scalar (bool, integer, float, string, or short "
                 "binary identifiers)."
             )
-        seen_targets.add(target)
         resolved.append((target, source))
     return tuple(resolved)
 
@@ -522,24 +565,31 @@ def validate_split_name(split: Any) -> str:
 
 
 __all__ = [
+    "CANONICAL_TEXT_PAYLOAD_KEYS",
     "DEFAULT_MEDIA_EXTENSIONS",
     "FolderExtensions",
     "FolderLayout",
     "IDENTITY_METADATA_KEYS",
+    "JsonlStorageMode",
     "MAX_METADATA_BINARY_BYTES",
     "ManifestFormat",
     "PathGuard",
     "RESERVED_METADATA_KEYS",
+    "TrainTestSplit",
+    "TrainValSplit",
+    "TrainValTestSplit",
     "arrow_cell_value",
     "cell_reader",
     "constant_string_column",
     "decode_metadata_binary",
     "example_id_column",
     "example_id_value",
+    "excluded_text_columns",
     "is_hidden_name",
     "metadata_batch_column",
     "metadata_cell_value",
     "normalize_extensions",
+    "parse_metadata_columns_spec",
     "require_bool",
     "require_str",
     "resolve_metadata_columns",

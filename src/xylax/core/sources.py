@@ -110,8 +110,8 @@ def get_source_loader(dataset_name: str) -> SourceLoader:
     )
     raise ValueError(
         f"No source loader registered for '{dataset_name}' (active catalog prefixes: "
-        f"{available}; importing xylax.vision or xylax.acoustic registers their "
-        f"domain catalogs). {hint}"
+        f"{available}; importing xylax.vision, xylax.acoustic, xylax.text, or "
+        f"xylax.multimodal registers their domain catalogs). {hint}"
     )
 
 

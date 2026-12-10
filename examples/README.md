@@ -1,7 +1,7 @@
 # Examples
 
 Runnable scripts for every major xylax feature. Each one takes `--help`. Run them from the repository root with the
-extras listed (`pip install "xylax[vision,acoustic,hf]" matplotlib` covers most of them). In the **Data** column:
+extras listed (`pip install "xylax[vision,acoustic,text,hf]" matplotlib` covers most of them). In the **Data** column:
 
 - **offline:** the script makes its own small data or uses the committed sample photo and clip.
 - **network:** the script downloads on first use.
@@ -27,19 +27,21 @@ One script per `xylax.sources` builder family; see [docs/sources.md](../docs/sou
 
 Recipe catalogs with `--list` and `--dataset NAME`; see [docs/datasets.md](../docs/datasets.md).
 
-| Script                                                                           | Datasets                                                                                                    | Data           |
-| :------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- | :------------- |
-| [`vision/popular_datasets.py`](vision/popular_datasets.py)                       | CIFAR-10/100, MNIST, Fashion-MNIST, Tiny-ImageNet, Pets, Food-101, Imagenette, ImageNet, ImageNet-16, WILDS | network, local |
-| [`acoustic/popular_datasets.py`](acoustic/popular_datasets.py)                   | Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, LibriSpeech                                    | network, local |
-| [`vision/cifar10_classification.py`](vision/cifar10_classification.py)           | CIFAR-10 training with a local Arrow IPC cache                                                              | network        |
-| [`vision/hf_vision_dataset.py`](vision/hf_vision_dataset.py)                     | A Hub image dataset through `from_hf`                                                                       | network        |
-| [`vision/imagenet_class_folder.py`](vision/imagenet_class_folder.py)             | An ImageNet-style class-folder tree                                                                         | local          |
-| [`vision/imagenet16_zenodo.py`](vision/imagenet16_zenodo.py)                     | ImageNet-16 from Zenodo, plotted with class names                                                           | network        |
-| [`vision/wilds_fmow.py`](vision/wilds_fmow.py)                                   | WILDS FMoW with an auto-gated cache (`[wilds]` extra)                                                       | network        |
-| [`vision/benchmark_datasets.py`](vision/benchmark_datasets.py)                   | Real-IAD, PolypGen, ACDC, RGB MUSES and Wild-Time FMoW from extracted releases                              | local          |
-| [`acoustic/hf_audio_dataset.py`](acoustic/hf_audio_dataset.py)                   | A Hub audio dataset through an `hf:` URI                                                                    | network        |
-| [`acoustic/esc50_and_speech_commands.py`](acoustic/esc50_and_speech_commands.py) | ESC-50 from its CSV, Speech Commands from the Hub                                                           | local, network |
-| [`acoustic/dcase2025_efficientat.py`](acoustic/dcase2025_efficientat.py)         | DCASE 2025 Task 1 with the EfficientAT 1 s preset                                                           | local          |
+| Script                                                                             | Datasets                                                                                                    | Data           |
+| :--------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- | :------------- |
+| [`vision/popular_datasets.py`](vision/popular_datasets.py)                         | CIFAR-10/100, MNIST, Fashion-MNIST, Tiny-ImageNet, Pets, Food-101, Imagenette, ImageNet, ImageNet-16, WILDS | network, local |
+| [`acoustic/popular_datasets.py`](acoustic/popular_datasets.py)                     | Speech Commands, ESC-50, UrbanSound8K, AudioSet, DCASE 2025, LibriSpeech                                    | network, local |
+| [`vision/cifar10_classification.py`](vision/cifar10_classification.py)             | CIFAR-10 training with a local Arrow IPC cache                                                              | network        |
+| [`vision/hf_vision_dataset.py`](vision/hf_vision_dataset.py)                       | A Hub image dataset through `from_hf`                                                                       | network        |
+| [`vision/imagenet_class_folder.py`](vision/imagenet_class_folder.py)               | An ImageNet-style class-folder tree                                                                         | local          |
+| [`vision/imagenet16_zenodo.py`](vision/imagenet16_zenodo.py)                       | ImageNet-16 from Zenodo, plotted with class names                                                           | network        |
+| [`vision/wilds_fmow.py`](vision/wilds_fmow.py)                                     | WILDS FMoW with an auto-gated cache (`[wilds]` extra)                                                       | network        |
+| [`vision/benchmark_datasets.py`](vision/benchmark_datasets.py)                     | Real-IAD, PolypGen, ACDC, RGB MUSES and Wild-Time FMoW from extracted releases                              | local          |
+| [`acoustic/hf_audio_dataset.py`](acoustic/hf_audio_dataset.py)                     | A Hub audio dataset through an `hf:` URI                                                                    | network        |
+| [`acoustic/esc50_and_speech_commands.py`](acoustic/esc50_and_speech_commands.py)   | ESC-50 from its CSV, Speech Commands from the Hub                                                           | local, network |
+| [`acoustic/dcase2025_efficientat.py`](acoustic/dcase2025_efficientat.py)           | DCASE 2025 Task 1 with the EfficientAT 1 s preset                                                           | local          |
+| [`text/uk_lex_and_text_classification.py`](text/uk_lex_and_text_classification.py) | UK-LEX 69-class multi-label text, cross-encoder pairs (`text_pair_512`), and pretokenized classification    | offline, local |
+| [`multimodal/vision_text_benchmarks.py`](multimodal/vision_text_benchmarks.py)     | MM-IMDb 2.0/1.0, ArxivCap-60k, BIOMEDICA-15k, and BiomedCLIP vision+text pipelines                          | offline, local |
 
 ## Training, statistics, and benchmarks
 

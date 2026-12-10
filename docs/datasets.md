@@ -1,10 +1,13 @@
 # Popular Datasets
 
 Recipes for loading well-known datasets with xylax. Each one gives the extras to install, where the data comes from, the
-source call, and the preset to start from. Two runnable catalogs implement the recipes on this page. SHIFT and the
-[local benchmark releases](#local-benchmark-releases) have their own examples
+source call, and the preset to start from. Two runnable catalogs implement the vision and acoustic recipes below; SHIFT,
+the [local benchmark releases](#local-benchmark-releases), and the
+[text and multimodal benchmarks](#text-and-multimodal-benchmarks) have their own examples
 ([`shift_multitask.py`](../examples/vision/shift_multitask.py),
-[`benchmark_datasets.py`](../examples/vision/benchmark_datasets.py)):
+[`benchmark_datasets.py`](../examples/vision/benchmark_datasets.py),
+[`uk_lex_and_text_classification.py`](../examples/text/uk_lex_and_text_classification.py),
+[`vision_text_benchmarks.py`](../examples/multimodal/vision_text_benchmarks.py)):
 
 ```bash
 python examples/vision/popular_datasets.py --list
@@ -705,3 +708,133 @@ integer label list in the 527-class ontology order:
 `xylax.acoustic.datasets.from_dcase2025(root, split="dev_train_25")` reads the manifest of the development set you
 extracted under `root`. [dcase2025.md](dcase2025.md) covers the manifest format, split safety, and per-device
 statistics.
+
+## Text and multimodal benchmarks
+
+| Dataset         | Source                                                                                  | Preset & classes                          | Extras        |
+| :-------------- | :-------------------------------------------------------------------------------------- | :---------------------------------------- | :------------ |
+| UK-LEX          | `xylax.text.from_uk_lex(root, split=..., subset="uk_lex69" \| "uk_lex18", years=...)`   | `modernbert`, 69 or 18 (multi-label)      | `text`        |
+| MM-IMDb 2.0/1.0 | `xylax.multimodal.from_mm_imdb(root, split="train" \| "val" \| "test", version="auto")` | `multimodal_fusion_224`, 23 (multi-label) | `vision,text` |
+| ArxivCap-60k    | `from_manifest(...)` / `from_arrow(...)` / `from_hf(...)`                               | `biomedclip_224`, 96 (multi-label)        | `vision,text` |
+| BIOMEDICA-15k   | `from_arrow(...)` / `from_manifest(...)` / `from_hf(...)`                               | `biomedclip_224`, 64 (multi-label)        | `vision,text` |
+
+Runnable offline demos live in
+[`examples/text/uk_lex_and_text_classification.py`](../examples/text/uk_lex_and_text_classification.py) and
+[`examples/multimodal/vision_text_benchmarks.py`](../examples/multimodal/vision_text_benchmarks.py).
+
+### UK-LEX (Zenodo 6355465)
+
+Download and extract UK-LEX from [Zenodo record 6355465](https://zenodo.org/records/6355465) (`uk-lex69.jsonl` or
+`uk-lex18.jsonl`, ~250 MB). `from_uk_lex` reads the release through lazy byte-offset
+`from_manifest(..., in_memory="auto")` so statute prose stays out of `metadata.arrow` and worker pickle size stays
+constant with document length:
+
+```python
+import xylax
+import xylax.text  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.text import TextSpec, from_uk_lex
+
+train_src = from_uk_lex("/data/uklex", split="train", subset="uk_lex69")
+eval_recent = from_uk_lex(
+    "/data/uklex", split="all", subset="uk_lex69", years=list(range(2010, 2019))
+)
+spec = TextSpec.from_preset("modernbert").replace(
+    max_length=8192,
+    train_truncation="random_window",
+    eval_truncation="head_tail",
+    label_mode="multi_label",
+    num_classes=69,
+)
+bundle = xylax.load(
+    train_src,
+    spec,
+    loader_options=LoaderOptions(global_batch_size=16, mode="train", seed=0),
+)
+```
+
+### MM-IMDb 2.0 (IDKG) and MM-IMDb 1.0
+
+`from_mm_imdb` auto-detects both MM-IMDb 1.0 (`split.json` + `<id>.jpeg`/`<id>.json`) and MM-IMDb 2.0 IDKG
+(`imdbtrain.txt`/`imdbdev.txt`/`imdbtest.txt` + `<id>.jpg`/`<id>.json`). Use `split="val"` for the development split (it
+maps to upstream `"dev"` / `imdbdev.txt`):
+
+```python
+import xylax
+import xylax.multimodal  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.multimodal import VisionTextSpec, from_mm_imdb
+from xylax.text import TokenizerConfig
+
+source = from_mm_imdb("/data/mmimdb_v2", split="train", version="auto")
+base = VisionTextSpec.from_preset("multimodal_fusion_224")
+spec = base.replace(
+    text=base.text.replace(
+        tokenizer=TokenizerConfig.from_hf(
+            "answerdotai/ModernBERT-base",
+            revision="8949b909ec900327062f0ebf497f51aef5e6f0c8",
+        ),
+        multi_text_policy="random_train_first_eval",
+    ),
+    label_mode="multi_label",
+    num_classes=23,
+)
+bundle = xylax.load(
+    source,
+    spec,
+    loader_options=LoaderOptions(global_batch_size=32, mode="train", seed=0),
+)
+```
+
+### ArxivCap-60k (96-class) and BIOMEDICA-15k (64-class)
+
+Curated scientific image+caption benchmarks load directly through `from_manifest`, `from_arrow`, or `from_hf` with
+`biomedclip_224`. Pass `columns=` on the leaf builder and an explicit scalar `metadata_columns=[...]` whenever extra
+prose columns (such as `abstract` or `ocr_text`) exist alongside the caption:
+
+```python
+import xylax
+import xylax.multimodal  # noqa: F401
+from xylax.core import LoaderOptions
+from xylax.multimodal import VisionTextSpec
+from xylax.sources import from_arrow, from_manifest
+
+# ArxivCap-60k: JSONL manifest + local figure images (96 arXiv categories)
+arxiv_source = from_manifest(
+    "/data/arxivcap60k/arxivcap.jsonl",
+    format="jsonl",
+    split="train",
+    split_column="split",
+    path_columns=("figure_path",),
+    base_dir="/data/arxivcap60k",
+    dataset_name="arxivcap",
+    columns={"image": "figure_path", "text": "caption", "label": "categories"},
+    class_to_index=ARXIV_96_CLASS_TO_INDEX,
+    metadata_columns=["year", "paper_id"],
+)
+arxiv_spec = VisionTextSpec.from_preset("biomedclip_224").replace(
+    labeled=True,
+    label_mode="multi_label",
+    num_classes=96,
+)
+
+# BIOMEDICA-15k: sharded uncompressed Arrow IPC (64 MeSH descriptors)
+bio_source = from_arrow(
+    "/data/biomedica15k/train-*.arrow",
+    dataset_name="biomedica",
+    split="train",
+    columns={"image": "image_path", "text": "caption_text", "label": "taxonomy_ids"},
+    metadata_columns=["year", "pmc_id"],
+)
+bio_spec = VisionTextSpec.from_preset("biomedclip_224").replace(
+    labeled=True,
+    label_mode="multi_label",
+    num_classes=64,
+)
+
+bundle = xylax.load(
+    arxiv_source,
+    arxiv_spec,
+    loader_options=LoaderOptions(global_batch_size=32, mode="train", seed=0),
+)
+```

@@ -11,6 +11,7 @@ from xylax.core.filters import (
     filter_by_metadata,
     groupby_metadata,
 )
+from xylax.core.labels import NormalizeLabelTransform
 from xylax.core.metadata import (
     RESERVED_METADATA_KEYS,
     MetadataSidecar,
@@ -59,6 +60,7 @@ from xylax.core.specs import (
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
+    ResolvedArtifacts,
     SelectInputKeys,
     TopologySpec,
     _SerializableConfig,
@@ -120,6 +122,7 @@ __all__ = [
     "LoaderOptions",
     "MetadataFilter",
     "MetadataSidecar",
+    "NormalizeLabelTransform",
     "PRESET_REGISTRY",
     "PipelinePlan",
     "PipelineSpec",
@@ -129,6 +132,7 @@ __all__ = [
     "Registry",
     "ReplayError",
     "ReplayState",
+    "ResolvedArtifacts",
     "SelectInputKeys",
     "SourceProvenance",
     "TopologySpec",

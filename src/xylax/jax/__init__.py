@@ -12,6 +12,7 @@ from xylax.jax.loader import (
 )
 from xylax.jax.mixing import (
     MixingScope,
+    PrepareLabelsOp,
     apply_scoped_batch_mix,
     sample_beta,
     sample_valid_partner_indices,
@@ -40,6 +41,7 @@ __all__ = [
     "DeviceStage",
     "MixingScope",
     "PipelineBundle",
+    "PrepareLabelsOp",
     "ReadyBatchIterator",
     "ReplayEpoch",
     "apply_scoped_batch_mix",

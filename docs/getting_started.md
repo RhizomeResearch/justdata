@@ -15,8 +15,8 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
   (`from_folder`, `from_manifest`, `from_hf`, ...) and dataset builders such as `from_cityscapes` or `from_dcase2025`.
   Sources emit undecoded paths and bytes; see [sources.md](sources.md).
 - **Spec:** what to do with each record. A frozen `PipelineSpec` dataclass, usually a built-in preset customized with
-  `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`, `VisionPairedSegmentationSpec`, or
-  `AudioPreset`. Specs hold no seed and no mode; see [presets.md](presets.md).
+  `.replace(...)`: `VisionClassificationSpec`, `VisionDINOv2Spec`, `VisionDenseSpec`, `VisionPairedSegmentationSpec`,
+  `AudioPreset`, `TextSpec`, or `VisionTextSpec`. Specs hold no seed and no mode; see [presets.md](presets.md).
 - **`LoaderOptions`:** how to run it: `global_batch_size`, `mode` (`"train"` or `"eval"`), `seed`, `num_workers`,
   `metadata_mode`, and buffer sizes.
 - **`xylax.load(source, spec, *, split=None, loader_options, ...)`** checks that the source has the keys the spec needs,
@@ -25,8 +25,9 @@ source ──► spec (preset) ──► LoaderOptions ──► xylax.load(...)
 - **`PipelineBundle`:** an immutable compiled pipeline that holds no OS resources. Its iterators own the workers and
   close them when the `with` block exits.
 
-Import `xylax.vision` or `xylax.acoustic` before resolving their presets, and `xylax.vision` before its catalog URIs
-(`zenodo:`, `wilds:`, `shift:`). The `hf:` and `tfds:` catalogs are always registered.
+Import `xylax.vision`, `xylax.acoustic`, `xylax.text`, or `xylax.multimodal` before resolving their presets, and
+`xylax.vision` before its catalog URIs (`zenodo:`, `wilds:`, `shift:`). The `hf:` and `tfds:` catalogs are always
+registered.
 
 ## Host and device stages
 
@@ -44,7 +45,7 @@ flowchart TD
     end
 
     subgraph Device["Device: pure JAX"]
-        DeviceStage["DeviceStage<br/>vision or acoustic op chain"]
+        DeviceStage["DeviceStage<br/>vision, acoustic, text, or multimodal op chain"]
         Model["JAX / Equinox model<br/>forward + backward step"]
         DeviceStage --> Model
     end
@@ -54,15 +55,18 @@ flowchart TD
 ```
 
 - **`host_preprocess`** is deterministic: decoding with header and size guards, format normalization, `soxr` resampling,
-  eval views and fixed crops, eval-mode dense geometry, and compact `int16` targets.
+  eval views and fixed crops, eval-mode dense geometry, compact `int16` targets, Rust `tokenizers` / pre-tokenized
+  packing into numeric `int32`/`bool` arrays, and host single/multi-label normalization.
 - **`host_augment`** is stochastic: random crops, CPU Pillow RandAugment/TrivialAugment, train-mode dense geometry,
-  corruptions, waveform augmentations, and audio segmentation.
+  corruptions, waveform augmentations, audio segmentation, and text candidate or random-window slicing.
 - **Host-to-device transfer:** no strings cross worker IPC or the device boundary. Images cross as `uint8` (4× less PCIe
-  traffic than `float32`) and dense masks as 2-D `int16` index maps (`target_index_map`, or `mask_index_map` for
-  instances).
+  traffic than `float32`), dense masks as 2-D `int16` index maps (`target_index_map`, or `mask_index_map` for
+  instances), and text as compact `int32` `input_ids` / `bool` `attention_mask`.
 - **`DeviceStage`** is pure JAX: photometric ops, normalization, `RandomErasing`, Mixup/CutMix and label smoothing for
-  vision; the STFT, mel, log, and normalization frontend, SpecAugment, and batch mixing for audio. The vision and
-  acoustic guides list the exact op order.
+  vision; the STFT, mel, log, and normalization frontend, SpecAugment, and batch mixing for audio; optional
+  `PrepareLabelsOp` (one-hot / label smoothing) for text; and merged `vision -> text -> PrepareLabelsOp` ops for
+  multimodal. The [vision](vision.md), [acoustic](acoustic.md), [text](text.md), and [multimodal](multimodal.md) guides
+  list the exact op order.
 
 What this buys you:
 
@@ -81,18 +85,18 @@ What this buys you:
 
 A `PipelineBundle` exposes:
 
-| Member                            | What it is                                                                               |
-| :-------------------------------- | :--------------------------------------------------------------------------------------- |
-| `iter_host(epoch=None, ...)`      | NumPy batches straight from the host stage (`uint8` images, raw waveforms).              |
-| `iter_device(sharding=None, ...)` | The same batches placed on device, before `device_transform`.                            |
-| `iter_ready(epoch=None, key=...)` | Device batches with `device_transform` applied: what a model consumes.                   |
-| `device_transform(batch, key)`    | The pure-JAX `DeviceStage`; call it inside your own `jax.jit` step.                      |
-| `run_key`                         | The device RNG root key derived from `LoaderOptions.seed`.                               |
-| `cardinality`                     | Global batches per epoch.                                                                |
-| `host_schema` / `device_schema`   | The batch `BatchSchema` before and after `device_transform`.                             |
-| `describe()`                      | A text summary of the source, host and device stages, schemas, and topology.             |
-| `mode`, `spec`, `topology`        | The resolved inputs.                                                                     |
-| `config`                          | The serializable `ExecutedConfig` (see [presets.md](presets.md#executed-configuration)). |
+| Member                            | What it is                                                                                  |
+| :-------------------------------- | :------------------------------------------------------------------------------------------ |
+| `iter_host(epoch=None, ...)`      | NumPy batches straight from the host stage (`uint8` images, raw waveforms, `int32` tokens). |
+| `iter_device(sharding=None, ...)` | The same batches placed on device, before `device_transform`.                               |
+| `iter_ready(epoch=None, key=...)` | Device batches with `device_transform` applied: what a model consumes.                      |
+| `device_transform(batch, key)`    | The pure-JAX `DeviceStage`; call it inside your own `jax.jit` step.                         |
+| `run_key`                         | The device RNG root key derived from `LoaderOptions.seed`.                                  |
+| `cardinality`                     | Global batches per epoch.                                                                   |
+| `host_schema` / `device_schema`   | The batch `BatchSchema` before and after `device_transform`.                                |
+| `describe()`                      | A text summary of the source, host and device stages, schemas, and topology.                |
+| `mode`, `spec`, `topology`        | The resolved inputs.                                                                        |
+| `config`                          | The serializable `ExecutedConfig` (see [presets.md](presets.md#executed-configuration)).    |
 
 All iterators are context managers. Every batch carries a boolean `padding_mask`: eval mode keeps every real example and
 pads the last batch, and `count_real_examples(batch)` from `xylax.core` counts the real rows.

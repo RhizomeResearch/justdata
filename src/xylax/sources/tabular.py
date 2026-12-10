@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 import csv
 import hashlib
 import itertools
@@ -11,7 +11,9 @@ import json
 import math
 import os
 from pathlib import Path
+import threading
 from typing import Any, Literal, get_args, overload
+import weakref
 
 import numpy as np
 import pyarrow as pa
@@ -28,20 +30,25 @@ from xylax.core.sources import (
 from xylax.sources._types import (
     IDENTITY_METADATA_KEYS,
     METADATA_KEY,
+    RESERVED_METADATA_KEYS,
     CellReader,
     FolderExtensions,
     FolderLayout,
+    JsonlStorageMode,
     ManifestFormat,
     PathGuard,
     _is_within,
+    arrow_cell_value,
     cell_reader,
     constant_string_column,
     example_id_column,
     example_id_value,
+    excluded_text_columns,
     is_hidden_name,
     metadata_batch_column,
     metadata_cell_value,
     normalize_extensions,
+    parse_metadata_columns_spec,
     require_bool,
     require_str,
     resolve_metadata_columns,
@@ -63,6 +70,8 @@ TabularSourceKind = Literal["folder", "manifest", "records", "columns", "arrow_t
 
 _EXAMPLE_ID = "example_id"
 _DIGEST_ROW_CHUNK = 4096
+MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
+_LAZY_JSONL_AUTO_THRESHOLD_BYTES = 16 * 1024 * 1024
 _STANDARD_SPLIT_NAMES = ("train", "val", "test", "dev", "eval")
 _CANONICAL_PATH_KEYS = ("path", "image", "mask", "panoptic_mask", "audio")
 _DEFAULT_STRING_COLUMNS = ("id", "example_id", "clip_id", "source_id", "filename")
@@ -112,6 +121,63 @@ def _stat_entry(path: str, root: str | None) -> list[Any]:
             pass
     st = os.stat(path)
     return [path, int(st.st_size), int(st.st_mtime_ns)]
+
+
+def _tabular_digest_header_payload(
+    *,
+    kind: TabularSourceKind,
+    dataset_name: str,
+    split: str,
+    num_rows: int,
+    schema: pa.Schema,
+    payload_columns: Sequence[str],
+    metadata_pairs: Sequence[tuple[str, str]],
+    digest_header: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "kind": f"tabular_{kind}",
+        "dataset": dataset_name,
+        "split": split,
+        "num_rows": num_rows,
+        "schema": schema_entries(schema),
+        "payload_columns": list(payload_columns),
+        "metadata_columns": [list(pair) for pair in metadata_pairs],
+        "config": dict(digest_header),
+    }
+
+
+def _compute_tabular_provenance(
+    *,
+    mode: ProvenanceMode,
+    header_payload: dict[str, Any],
+    stat_assets: bool,
+    fingerprint: str | None,
+    memo_digest: str | None,
+    iter_digest_rows: Iterable[Any],
+    iter_stat_entries: Iterable[Any],
+) -> tuple[SourceProvenance, str | None]:
+    if mode == "unverified":
+        return SourceProvenance("unverified", None), memo_digest
+    if stat_assets:
+        header = {**header_payload, "stat_assets": True}
+        rows = itertools.chain(iter_digest_rows, iter_stat_entries)
+        return SourceProvenance(mode, stream_sha256_entries(header, rows)), memo_digest
+    if memo_digest is None:
+        header = dict(header_payload)
+        if fingerprint is not None:
+            header["fingerprint"] = fingerprint
+        memo_digest = stream_sha256_entries(header, iter_digest_rows)
+    return SourceProvenance(mode, memo_digest), memo_digest
+
+
+def _close_fd_holder(holder: list[int | None]) -> None:
+    fd = holder[0]
+    if fd is not None:
+        holder[0] = None
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class TabularRecordSource:
@@ -352,16 +418,16 @@ class TabularRecordSource:
                         yield [name, *_stat_entry(path, self._stat_root)]
 
     def _digest_header_payload(self) -> dict[str, Any]:
-        return {
-            "kind": f"tabular_{self._kind}",
-            "dataset": self._dataset_name,
-            "split": self._split,
-            "num_rows": self._num_rows,
-            "schema": schema_entries(self._schema),
-            "payload_columns": list(self._payload),
-            "metadata_columns": [list(pair) for pair in self._metadata_pairs],
-            "config": self._digest_header,
-        }
+        return _tabular_digest_header_payload(
+            kind=self._kind,
+            dataset_name=self._dataset_name,
+            split=self._split,
+            num_rows=self._num_rows,
+            schema=self._schema,
+            payload_columns=self._payload,
+            metadata_pairs=self._metadata_pairs,
+            digest_header=self._digest_header,
+        )
 
     def _provenance_mode(self) -> ProvenanceMode:
         if self._kind != "arrow_table":
@@ -369,19 +435,16 @@ class TabularRecordSource:
         return "unverified" if self._fingerprint is None else "user_fingerprint"
 
     def provenance(self) -> SourceProvenance:
-        mode = self._provenance_mode()
-        if mode == "unverified":
-            return SourceProvenance("unverified", None)
-        if self._stat_assets:
-            header = {**self._digest_header_payload(), "stat_assets": True}
-            rows = itertools.chain(self._iter_digest_rows(), self._iter_stat_entries())
-            return SourceProvenance(mode, stream_sha256_entries(header, rows))
-        if self._memo_digest is None:
-            header = self._digest_header_payload()
-            if self._fingerprint is not None:
-                header["fingerprint"] = self._fingerprint
-            self._memo_digest = stream_sha256_entries(header, self._iter_digest_rows())
-        return SourceProvenance(mode, self._memo_digest)
+        prov, self._memo_digest = _compute_tabular_provenance(
+            mode=self._provenance_mode(),
+            header_payload=self._digest_header_payload(),
+            stat_assets=self._stat_assets,
+            fingerprint=self._fingerprint,
+            memo_digest=self._memo_digest,
+            iter_digest_rows=self._iter_digest_rows(),
+            iter_stat_entries=self._iter_stat_entries(),
+        )
+        return prov
 
     def source_digest(self) -> str | None:
         return self.provenance().digest
@@ -406,6 +469,7 @@ def _make_leaf(
     split: str,
     metadata_columns: Sequence[str] | Mapping[str, str] | None,
     path_columns: Sequence[str] = (),
+    excluded_metadata_columns: Collection[str] = (),
     stat_root: str | None = None,
     stat_assets: bool = False,
     digest_header: Mapping[str, Any] | None = None,
@@ -419,7 +483,7 @@ def _make_leaf(
     pairs = resolve_metadata_columns(
         table.schema,
         metadata_columns,
-        excluded=path_columns,
+        excluded=(*path_columns, *excluded_metadata_columns),
         label=f"{kind} source {dataset_name!r}",
     )
     return TabularRecordSource(
@@ -741,6 +805,12 @@ _JSONL_ARROW_TYPES: dict[str, pa.DataType] = {
     "str": pa.string(),
 }
 
+_JSONL_LIST_NUMPY_DTYPES: dict[str, Any] = {
+    "bool": np.bool_,
+    "int": np.int64,
+    "float": np.float64,
+}
+
 
 def _jsonl_text(value: Any) -> Any:
     if value is None or isinstance(value, str):
@@ -748,73 +818,781 @@ def _jsonl_text(value: Any) -> Any:
     return json.dumps(value)
 
 
-def _read_jsonl(path: Path, pinned: set[str]) -> pa.Table:
-    values: dict[str, list[Any]] = {}
-    kinds: dict[str, tuple[bool, str]] = {}  # column -> (is_list, element kind)
-    num_rows = 0
-    with path.open("r", encoding="utf-8") as handle:
-        for line_no, line in enumerate(handle, start=1):
-            if not line.strip():
+class _JsonlSchemaTracker:
+    """Single-pass JSONL column type-promotion lattice shared by eager and lazy readers."""
+
+    def __init__(self) -> None:
+        self.kinds: dict[str, tuple[bool, str]] = {}
+
+    def observe_row(
+        self, row: Mapping[str, Any], *, path: Path, line_no: int
+    ) -> list[str]:
+        """Observe one decoded JSONL row and return any keys promoted to lists on this row."""
+        promoted_to_list: list[str] = []
+        for key, value in row.items():
+            if key not in self.kinds:
+                self.kinds[key] = (False, "null")
+            is_list, kind = self.kinds[key]
+            try:
+                if isinstance(value, list):
+                    if not is_list and kind != "null":
+                        raise ValueError("mixes scalars and lists")
+                    elem = "null"
+                    for item in value:
+                        if isinstance(item, (list, dict)):
+                            raise ValueError("holds nested lists or objects")
+                        elem = _promote_list(elem, _jsonl_scalar_kind(item), key)
+                    if not is_list:
+                        promoted_to_list.append(key)
+                    self.kinds[key] = (True, _promote_list(kind, elem, key))
+                elif isinstance(value, dict):
+                    raise ValueError("holds nested objects")
+                else:
+                    value_kind = _jsonl_scalar_kind(value)
+                    if is_list and value_kind != "null":
+                        raise ValueError("mixes scalars and lists")
+                    if not is_list:
+                        self.kinds[key] = (False, _promote_scalar(kind, value_kind))
+            except ValueError as exc:
+                raise ValueError(f"{path}:{line_no}: column {key!r} {exc}.") from None
+        return promoted_to_list
+
+    def resolve_columns(
+        self,
+        *,
+        scalar_pinned: set[str],
+        list_string_allowed: set[str],
+    ) -> tuple[pa.Schema, tuple[tuple[str, bool, str, bool], ...]]:
+        """Resolve Arrow schema and per-column coercion specs ``(name, is_list, kind, pin_text)``."""
+        fields: list[pa.Field] = []
+        specs: list[tuple[str, bool, str, bool]] = []
+        for key, (is_list, kind) in self.kinds.items():
+            if is_list:
+                if key in scalar_pinned:
+                    raise ValueError(
+                        f"JSONL column {key!r} must hold strings, not lists."
+                    )
+                if key in list_string_allowed:
+                    if kind not in ("str", "null"):
+                        raise TypeError(
+                            f"JSONL column {key!r} with class_to_index must hold strings "
+                            f"or string lists; got list of {kind}."
+                        )
+                    # Promote all-empty [] splits (list<null>) to list<string>.
+                    resolved_kind = "str"
+                    fields.append(pa.field(key, pa.list_(pa.string())))
+                    specs.append((key, True, resolved_kind, False))
+                else:
+                    fields.append(pa.field(key, pa.list_(_JSONL_ARROW_TYPES[kind])))
+                    specs.append((key, True, kind, False))
+            elif key in scalar_pinned or key in list_string_allowed or kind == "str":
+                fields.append(pa.field(key, pa.string()))
+                specs.append((key, False, "str", True))
+            elif kind == "float":
+                fields.append(pa.field(key, pa.float64()))
+                specs.append((key, False, "float", False))
+            else:
+                fields.append(pa.field(key, _JSONL_ARROW_TYPES[kind]))
+                specs.append((key, False, kind, False))
+        return pa.schema(fields), tuple(specs)
+
+
+def _coerce_jsonl_column(
+    values: Sequence[Any],
+    *,
+    is_list: bool,
+    kind: str,
+    pin_text: bool,
+) -> pa.Array:
+    if is_list:
+        return pa.array(values, pa.list_(_JSONL_ARROW_TYPES[kind]))
+    if pin_text:
+        return pa.array([_jsonl_text(v) for v in values], pa.string())
+    if kind == "float":
+        return pa.array([None if v is None else float(v) for v in values], pa.float64())
+    return pa.array(values, _JSONL_ARROW_TYPES[kind])
+
+
+def _coerce_jsonl_cell(
+    value: Any,
+    *,
+    is_list: bool,
+    kind: str,
+    pin_text: bool,
+    field_type: pa.DataType,
+) -> Any:
+    if value is None:
+        return None
+    if is_list:
+        np_dtype = _JSONL_LIST_NUMPY_DTYPES.get(kind)
+        if np_dtype is not None:
+            if None not in value:
+                return np.asarray(value, dtype=np_dtype)
+            return arrow_cell_value(pa.array([value], field_type), 0)
+        return list(value)
+    if pin_text:
+        return _jsonl_text(value)
+    if kind == "float":
+        return float(value)
+    return value
+
+
+def _iter_jsonl_rows(
+    path: Path,
+    hasher: Any,
+) -> Iterator[tuple[int, int, int, dict[str, Any]]]:
+    """Stream ``(line_no, byte_offset, byte_length, decoded_dict)`` with bounded line reads."""
+    offset = 0
+    line_no = 0
+    with path.open("rb") as handle:
+        while True:
+            raw_line = handle.readline(MAX_JSONL_LINE_BYTES + 1)
+            if not raw_line:
+                break
+            line_no += 1
+            if len(raw_line) > MAX_JSONL_LINE_BYTES:
+                raise ValueError(
+                    f"{path}:{line_no}: JSONL line exceeds MAX_JSONL_LINE_BYTES "
+                    f"({MAX_JSONL_LINE_BYTES} bytes)."
+                )
+            hasher.update(raw_line)
+            line_offset = offset
+            line_length = len(raw_line)
+            offset += line_length
+            if not raw_line.strip():
                 continue
             try:
-                row = json.loads(line)
+                text = raw_line.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{path}:{line_no}: invalid UTF-8 ({exc}).") from exc
+            try:
+                row = json.loads(text)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{path}:{line_no}: invalid JSON ({exc}).") from exc
             if not isinstance(row, dict):
                 raise ValueError(f"{path}:{line_no}: JSONL lines must be objects.")
-            for key, value in row.items():
-                if key not in values:
-                    values[key] = [None] * num_rows
-                    kinds[key] = (False, "null")
-                is_list, kind = kinds[key]
-                try:
-                    if isinstance(value, list):
-                        if not is_list and kind != "null":
-                            raise ValueError("mixes scalars and lists")
-                        elem = "null"
-                        for item in value:
-                            if isinstance(item, (list, dict)):
-                                raise ValueError("holds nested lists or objects")
-                            elem = _promote_list(elem, _jsonl_scalar_kind(item), key)
-                        kinds[key] = (True, _promote_list(kind, elem, key))
-                    elif isinstance(value, dict):
-                        raise ValueError("holds nested objects")
-                    else:
-                        value_kind = _jsonl_scalar_kind(value)
-                        if is_list and value_kind != "null":
-                            raise ValueError("mixes scalars and lists")
-                        if not is_list:
-                            kinds[key] = (False, _promote_scalar(kind, value_kind))
-                except ValueError as exc:
-                    raise ValueError(
-                        f"{path}:{line_no}: column {key!r} {exc}."
-                    ) from None
-                values[key].append(value)
-            num_rows += 1
-            for key, column in values.items():
-                if len(column) < num_rows:
-                    column.append(None)
+            yield line_no, line_offset, line_length, row
+
+
+def _read_jsonl(
+    path: Path,
+    scalar_pinned: set[str],
+    list_string_allowed: set[str],
+) -> tuple[pa.Table, str]:
+    values: dict[str, list[Any]] = {}
+    tracker = _JsonlSchemaTracker()
+    hasher = hashlib.sha256()
+    num_rows = 0
+    for line_no, _offset, _length, row in _iter_jsonl_rows(path, hasher):
+        tracker.observe_row(row, path=path, line_no=line_no)
+        for key, value in row.items():
+            if key not in values:
+                values[key] = [None] * num_rows
+            values[key].append(value)
+        num_rows += 1
+        for column in values.values():
+            if len(column) < num_rows:
+                column.append(None)
     if num_rows == 0:
         raise ValueError(f"JSONL manifest {os.fspath(path)!r} has no rows.")
     if not values:
         raise ValueError(f"JSONL manifest {os.fspath(path)!r} has no columns.")
 
-    arrays: dict[str, pa.Array] = {}
-    for key, column in values.items():
-        is_list, kind = kinds[key]
-        if is_list:
-            if key in pinned:
-                raise ValueError(f"JSONL column {key!r} must hold strings, not lists.")
-            arrays[key] = pa.array(column, pa.list_(_JSONL_ARROW_TYPES[kind]))
-        elif key in pinned or kind == "str":
-            arrays[key] = pa.array([_jsonl_text(v) for v in column], pa.string())
-        elif kind == "float":
-            arrays[key] = pa.array(
-                [None if v is None else float(v) for v in column], pa.float64()
-            )
+    _schema, col_specs = tracker.resolve_columns(
+        scalar_pinned=scalar_pinned,
+        list_string_allowed=list_string_allowed,
+    )
+    arrays = {
+        key: _coerce_jsonl_column(
+            values[key], is_list=is_list, kind=kind, pin_text=pin_text
+        )
+        for key, is_list, kind, pin_text in col_specs
+    }
+    return pa.table(arrays), hasher.hexdigest()
+
+
+class LazyJsonlRecordSource:
+    """Random-access ``RecordSource`` reading JSONL payloads lazily via byte-offset spans.
+
+    Holds only compact ``(byte_offset: int64, byte_length: int32)`` row spans plus a
+    minimal in-memory ``TabularRecordSource`` for resolved metadata, ``example_id``, and
+    ``path_columns``. Emits bit-identical ``source_digest()``, ``describe_source()``,
+    ``record_keys()``, and record values to in-memory ``TabularRecordSource``.
+    """
+
+    def __init__(
+        self,
+        manifest_path: str | os.PathLike[str],
+        *,
+        offsets: np.ndarray,
+        lengths: np.ndarray,
+        schema: pa.Schema,
+        col_specs: tuple[tuple[str, bool, str, bool], ...],
+        meta: TabularRecordSource,
+        dataset_name: str,
+        split: str,
+        metadata_pairs: Sequence[tuple[str, str]],
+        path_columns: Sequence[str],
+        digest_header: Mapping[str, Any],
+        stat_assets: bool = False,
+    ) -> None:
+        self._manifest_path = os.fspath(manifest_path)
+        off_arr = np.array(offsets, dtype=np.int64, copy=True)
+        len_arr = np.array(lengths, dtype=np.int32, copy=True)
+        off_arr.setflags(write=False)
+        len_arr.setflags(write=False)
+        self._offsets = off_arr
+        self._lengths = len_arr
+        self._num_rows = int(off_arr.shape[0])
+        self._schema = schema
+        self._col_specs = col_specs
+        self._meta = meta
+        self._kind: TabularSourceKind = "manifest"
+        self._dataset_name = require_str(dataset_name, name="dataset_name")
+        self._split = require_str(split, name="split")
+        self._payload = tuple(schema.names)
+        self._metadata_pairs = tuple(metadata_pairs)
+        self._path_columns = tuple(path_columns)
+        self._path_col_set = frozenset(self._path_columns)
+        self._col_spec_map = {
+            name: (is_list, kind, pin_text, schema.field(name).type)
+            for name, is_list, kind, pin_text in col_specs
+        }
+        self._digest_header = dict(digest_header)
+        self._stat_assets = require_bool(stat_assets, name="stat_assets")
+        self._memo_digest: str | None = None
+        self._init_runtime()
+
+    def _init_runtime(self) -> None:
+        self._lock = threading.Lock()
+        self._fd_holder: list[int | None] = [None]
+        self._fd_pid: int | None = None
+        self._closed = False
+        self._finalizer = weakref.finalize(self, _close_fd_holder, self._fd_holder)
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        for key in ("_lock", "_fd_holder", "_fd_pid", "_finalizer"):
+            state.pop(key, None)
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        closed = bool(state.pop("_closed", False))
+        self.__dict__.update(state)
+        self._init_runtime()
+        self._closed = closed
+
+    def __enter__(self) -> LazyJsonlRecordSource:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        del exc_type, exc_val, exc_tb
+        self.close()
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("LazyJsonlRecordSource is closed.")
+
+    def _get_fd_locked(self) -> int:
+        self._require_open()
+        pid = os.getpid()
+        fd = self._fd_holder[0]
+        if fd is not None and self._fd_pid == pid:
+            return fd
+        if fd is not None:
+            _close_fd_holder(self._fd_holder)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        new_fd = os.open(self._manifest_path, flags)
+        self._fd_holder[0] = new_fd
+        self._fd_pid = pid
+        return new_fd
+
+    def _get_fd(self) -> int:
+        self._require_open()
+        pid = os.getpid()
+        fd = self._fd_holder[0]
+        if fd is not None and self._fd_pid == pid:
+            return fd
+        with self._lock:
+            return self._get_fd_locked()
+
+    def release_handles(self) -> None:
+        """Close the per-process file descriptor without marking the source closed."""
+        with self._lock:
+            _close_fd_holder(self._fd_holder)
+            self._fd_pid = None
+
+    def close(self) -> None:
+        """Close the file descriptor permanently (post-close reads raise ``RuntimeError``)."""
+        with self._lock:
+            self._closed = True
+            _close_fd_holder(self._fd_holder)
+            self._fd_pid = None
+        self._finalizer.detach()
+
+    def _read_line_bytes(self, idx: int) -> bytes:
+        offset = int(self._offsets[idx])
+        length = int(self._lengths[idx])
+        if hasattr(os, "pread"):
+            fd = self._get_fd()
+            chunks: list[bytes] = []
+            remaining = length
+            pos = offset
+            while remaining > 0:
+                chunk = os.pread(fd, remaining, pos)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+                pos += len(chunk)
+            raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
         else:
-            arrays[key] = pa.array(column, _JSONL_ARROW_TYPES[kind])
-    return pa.table(arrays)
+            with self._lock:
+                fd = self._get_fd_locked()
+                os.lseek(fd, offset, os.SEEK_SET)
+                chunks = []
+                remaining = length
+                while remaining > 0:
+                    chunk = os.read(fd, remaining)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        if len(raw) != length:
+            raise RuntimeError(
+                f"Short read on JSONL manifest {self._manifest_path!r} at offset "
+                f"{offset}: expected {length} bytes, got {len(raw)}."
+            )
+        return raw
+
+    @property
+    def kind(self) -> TabularSourceKind:
+        return self._kind
+
+    @property
+    def dataset_name(self) -> str:
+        return self._dataset_name
+
+    @property
+    def split(self) -> str:
+        return self._split
+
+    @property
+    def schema(self) -> pa.Schema:
+        return self._schema
+
+    @property
+    def table(self) -> pa.Table:
+        """Materialize the full ``pyarrow.Table`` on demand without caching it on ``self``."""
+        self._require_open()
+        meta_table = self._meta.table
+        lazy_names = [name for name in self._payload if name not in self._path_col_set]
+        buffered: dict[str, list[Any]] = {name: [] for name in lazy_names}
+        for idx in range(self._num_rows):
+            row = json.loads(self._read_line_bytes(idx).decode("utf-8"))
+            for name in lazy_names:
+                buffered[name].append(row.get(name))
+        arrays: dict[str, pa.Array | pa.ChunkedArray] = {}
+        for name in self._payload:
+            if name in self._path_col_set:
+                arrays[name] = meta_table.column(name)
+            else:
+                is_list, kind, pin_text, _field_type = self._col_spec_map[name]
+                arrays[name] = _coerce_jsonl_column(
+                    buffered[name], is_list=is_list, kind=kind, pin_text=pin_text
+                )
+        return pa.table(arrays)
+
+    def __len__(self) -> int:
+        return self._num_rows
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        self._require_open()
+        idx = normalize_record_index(index, self._num_rows)
+        raw = self._read_line_bytes(idx)
+        row = json.loads(raw.decode("utf-8"))
+        meta_row = self._meta[idx]
+        record: dict[str, Any] = {}
+        for name in self._payload:
+            if name in self._path_col_set:
+                record[name] = meta_row[name]
+            else:
+                is_list, kind, pin_text, field_type = self._col_spec_map[name]
+                record[name] = _coerce_jsonl_cell(
+                    row.get(name),
+                    is_list=is_list,
+                    kind=kind,
+                    pin_text=pin_text,
+                    field_type=field_type,
+                )
+        record[METADATA_KEY] = meta_row[METADATA_KEY]
+        return record
+
+    def get_record_metadata(self, index: int) -> Mapping[str, Any]:
+        self._require_open()
+        return self._meta.get_record_metadata(index)
+
+    def metadata_column_paths(self) -> dict[str, tuple[str, ...]]:
+        return self._meta.metadata_column_paths()
+
+    def iter_metadata_batches(self, columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
+        self._require_open()
+        return self._meta.iter_metadata_batches(columns)
+
+    def record_keys(self) -> frozenset[str]:
+        return frozenset(self._payload) | {METADATA_KEY}
+
+    def _iter_stat_entries(self) -> Iterable[Any]:
+        return self._meta._iter_stat_entries()
+
+    def _digest_header_payload(self) -> dict[str, Any]:
+        return _tabular_digest_header_payload(
+            kind=self._kind,
+            dataset_name=self._dataset_name,
+            split=self._split,
+            num_rows=self._num_rows,
+            schema=self._schema,
+            payload_columns=self._payload,
+            metadata_pairs=self._metadata_pairs,
+            digest_header=self._digest_header,
+        )
+
+    def provenance(self) -> SourceProvenance:
+        prov, self._memo_digest = _compute_tabular_provenance(
+            mode="verified",
+            header_payload=self._digest_header_payload(),
+            stat_assets=self._stat_assets,
+            fingerprint=None,
+            memo_digest=self._memo_digest,
+            iter_digest_rows=(),
+            iter_stat_entries=self._iter_stat_entries(),
+        )
+        return prov
+
+    def source_digest(self) -> str:
+        digest = self.provenance().digest
+        assert digest is not None
+        return digest
+
+    def describe_source(self) -> dict[str, Any]:
+        return {
+            "kind": "tabular",
+            "source_kind": self._kind,
+            "dataset": self._dataset_name,
+            "split": self._split,
+            "num_examples": self._num_rows,
+            "provenance": "verified",
+            "columns": list(self._payload),
+        }
+
+
+def _validate_and_resolve_manifest_paths(
+    schema: pa.Schema,
+    *,
+    explicit_paths: tuple[str, ...] | None,
+    explicit_strings: tuple[str, ...] | None,
+    candidates: set[str],
+) -> list[str]:
+    """Validate requested path/string columns exist and resolve effective path columns."""
+    names = set(schema.names)
+    for col_label, requested in (
+        ("path_columns", explicit_paths),
+        ("string_columns", explicit_strings),
+    ):
+        missing = sorted(set(requested or ()) - names)
+        if missing:
+            raise ValueError(
+                f"{col_label} {missing} not found in manifest columns {sorted(names)}."
+            )
+    if explicit_paths is not None:
+        return list(explicit_paths)
+    return [
+        col_name
+        for col_name in schema.names
+        if col_name in candidates
+        and (
+            pa.types.is_string(schema.field(col_name).type)
+            or pa.types.is_null(schema.field(col_name).type)
+        )
+    ]
+
+
+def _resolve_manifest_split_label(
+    manifest_path: Path,
+    *,
+    split: str | None,
+    split_column: str | None,
+    has_split_col: bool,
+    total_rows: int,
+    has_null: bool,
+    has_nonnull: bool,
+    available: Sequence[str],
+    matched_rows: int,
+) -> str:
+    """Validate manifest split tagging parity across eager and lazy JSONL loaders."""
+    if not has_split_col:
+        if split is not None:
+            raise ValueError(
+                f"Manifest {os.fspath(manifest_path)!r} has no split column; omit split."
+            )
+        return ""
+    if has_null and has_nonnull:
+        raise ValueError(
+            f"Manifest {os.fspath(manifest_path)!r} mixes rows with and without a "
+            f"{split_column!r} value; tag every row or none."
+        )
+    if total_rows == 0:
+        return split or ""
+    if has_nonnull:
+        if split is None:
+            raise ValueError(
+                f"Manifest {os.fspath(manifest_path)!r} is split-tagged "
+                f"({split_column!r}: {list(available)}); pass split=..."
+            )
+        if matched_rows == 0:
+            raise ValueError(
+                f"Manifest {os.fspath(manifest_path)!r} has no rows with "
+                f"{split_column!r} == {split!r} (available: {list(available)})."
+            )
+        return split
+    if split is not None:
+        raise ValueError(
+            f"Manifest {os.fspath(manifest_path)!r} has no {split_column!r} values; "
+            "omit split."
+        )
+    return ""
+
+
+def _build_manifest_digest_header(
+    *,
+    manifest_sha256: str,
+    base: Path,
+    manifest_path: Path,
+    fmt: ManifestFormat,
+    split_column: str | None,
+    resolved_paths: list[str],
+    pinned: set[str],
+    names: set[str],
+    allow_symlinks: bool,
+    allow_external_paths: bool,
+) -> dict[str, Any]:
+    return {
+        "manifest_sha256": manifest_sha256,
+        "base_dir": _manifest_relative_base(base, manifest_path),
+        "format": fmt,
+        "split_column": split_column,
+        "path_columns": resolved_paths,
+        "pinned_string_columns": sorted(pinned & names),
+        "allow_symlinks": allow_symlinks,
+        "allow_external_paths": allow_external_paths,
+    }
+
+
+def _index_lazy_jsonl(
+    manifest_path: Path,
+    *,
+    dataset_name: str,
+    split: str | None,
+    split_column: str | None,
+    explicit_paths: tuple[str, ...] | None,
+    explicit_strings: tuple[str, ...] | None,
+    candidates: set[str],
+    scalar_pinned: set[str],
+    list_string_allowed: set[str],
+    pinned: set[str],
+    base: Path,
+    allow_symlinks: bool,
+    allow_external_paths: bool,
+    stat_assets: bool,
+    metadata_columns: Sequence[str] | Mapping[str, str] | None,
+    excluded_text: frozenset[str],
+) -> LazyJsonlRecordSource:
+    label = f"manifest source {dataset_name!r}"
+    requested_meta = parse_metadata_columns_spec(
+        metadata_columns,
+        label=label,
+        identity_keys=IDENTITY_METADATA_KEYS,
+    )
+    always_keep = {_EXAMPLE_ID} | candidates
+    if requested_meta is not None:
+        explicit_keep: set[str] | None = {
+            src for _, src in requested_meta
+        } | always_keep
+        skip_cols: set[str] = set()
+    else:
+        explicit_keep = None
+        skip_cols = (
+            set(excluded_text) | set(RESERVED_METADATA_KEYS) | {METADATA_KEY}
+        ) - always_keep
+
+    tracker = _JsonlSchemaTracker()
+    hasher = hashlib.sha256()
+    row_offsets: list[int] = []
+    row_lengths: list[int] = []
+    buffered: dict[str, list[Any]] = {}
+    total_rows = 0
+    matched_rows = 0
+    split_seen_null = False
+    split_seen_nonnull = False
+    available_splits: set[str] = set()
+
+    for line_no, line_offset, line_length, row in _iter_jsonl_rows(
+        manifest_path, hasher
+    ):
+        promoted_lists = tracker.observe_row(row, path=manifest_path, line_no=line_no)
+        if explicit_keep is None:
+            for col in promoted_lists:
+                if col not in always_keep:
+                    buffered.pop(col, None)
+                    skip_cols.add(col)
+
+        total_rows += 1
+        row_matches = True
+        if split_column is not None:
+            split_raw = row.get(split_column)
+            if split_raw is None:
+                split_seen_null = True
+                if split is not None:
+                    row_matches = False
+            elif not isinstance(split_raw, list):
+                split_val = _jsonl_text(split_raw)
+                split_seen_nonnull = True
+                available_splits.add(split_val)
+                if split is not None and split_val != split:
+                    row_matches = False
+
+        if row_matches:
+            row_offsets.append(line_offset)
+            row_lengths.append(line_length)
+            for key, value in row.items():
+                if explicit_keep is not None:
+                    if key not in explicit_keep:
+                        continue
+                elif key in skip_cols:
+                    continue
+                if key not in buffered:
+                    buffered[key] = [None] * matched_rows
+                buffered[key].append(value)
+            matched_rows += 1
+            for col_vals in buffered.values():
+                if len(col_vals) < matched_rows:
+                    col_vals.append(None)
+
+    if total_rows == 0:
+        raise ValueError(f"JSONL manifest {os.fspath(manifest_path)!r} has no rows.")
+    if not tracker.kinds:
+        raise ValueError(f"JSONL manifest {os.fspath(manifest_path)!r} has no columns.")
+
+    manifest_sha256 = hasher.hexdigest()
+    full_schema, col_specs = tracker.resolve_columns(
+        scalar_pinned=scalar_pinned,
+        list_string_allowed=list_string_allowed,
+    )
+    names = set(full_schema.names)
+    if METADATA_KEY in names:
+        raise ValueError(
+            "A 'metadata' column would be overwritten by source metadata; rename it "
+            "or select metadata via metadata_columns."
+        )
+    resolved_paths = _validate_and_resolve_manifest_paths(
+        full_schema,
+        explicit_paths=explicit_paths,
+        explicit_strings=explicit_strings,
+        candidates=candidates,
+    )
+    split_label = _resolve_manifest_split_label(
+        manifest_path,
+        split=split,
+        split_column=split_column,
+        has_split_col=(split_column is not None and split_column in names),
+        total_rows=total_rows,
+        has_null=split_seen_null,
+        has_nonnull=split_seen_nonnull,
+        available=sorted(available_splits),
+        matched_rows=matched_rows,
+    )
+
+    # Promote resolved path columns to pa.string() in full_schema to match _resolve_path_columns.
+    resolved_path_set = set(resolved_paths)
+    schema_fields = [
+        pa.field(field.name, pa.string()) if field.name in resolved_path_set else field
+        for field in full_schema
+    ]
+    full_schema = pa.schema(schema_fields)
+
+    pairs = resolve_metadata_columns(
+        full_schema,
+        metadata_columns,
+        excluded=(*resolved_paths, *excluded_text),
+        label=label,
+    )
+
+    col_spec_lookup = {
+        name: (is_list, kind, pin_text) for name, is_list, kind, pin_text in col_specs
+    }
+    meta_keep_set = (
+        {src for _, src in pairs} | ({_EXAMPLE_ID} & names) | resolved_path_set
+    )
+    meta_cols = [name for name in full_schema.names if name in meta_keep_set]
+    if meta_cols:
+        meta_arrays: dict[str, pa.Array] = {}
+        for name in meta_cols:
+            is_list, kind, pin_text = col_spec_lookup[name]
+            if name in buffered:
+                meta_arrays[name] = _coerce_jsonl_column(
+                    buffered[name], is_list=is_list, kind=kind, pin_text=pin_text
+                )
+            else:
+                meta_arrays[name] = pa.nulls(
+                    matched_rows, type=full_schema.field(name).type
+                )
+        meta_table = pa.table(meta_arrays)
+    else:
+        meta_table = pa.Table.from_batches(
+            [pa.record_batch({"_": pa.nulls(matched_rows)}).select([])]
+        )
+
+    guard = PathGuard(
+        base, allow_symlinks=allow_symlinks, allow_external_paths=allow_external_paths
+    )
+    meta_table = _resolve_path_columns(meta_table, resolved_paths, guard)
+    meta_source = TabularRecordSource(
+        meta_table,
+        kind="manifest",
+        dataset_name=dataset_name,
+        split=split_label,
+        payload_columns=tuple(resolved_paths),
+        metadata_pairs=pairs,
+        path_columns=resolved_paths,
+        stat_root=os.path.abspath(base),
+        stat_assets=stat_assets,
+    )
+    return LazyJsonlRecordSource(
+        manifest_path,
+        offsets=np.asarray(row_offsets, dtype=np.int64),
+        lengths=np.asarray(row_lengths, dtype=np.int32),
+        schema=full_schema,
+        col_specs=col_specs,
+        meta=meta_source,
+        dataset_name=dataset_name,
+        split=split_label,
+        metadata_pairs=pairs,
+        path_columns=resolved_paths,
+        stat_assets=stat_assets,
+        digest_header=_build_manifest_digest_header(
+            manifest_sha256=manifest_sha256,
+            base=base,
+            manifest_path=manifest_path,
+            fmt="jsonl",
+            split_column=split_column,
+            resolved_paths=resolved_paths,
+            pinned=pinned,
+            names=names,
+            allow_symlinks=allow_symlinks,
+            allow_external_paths=allow_external_paths,
+        ),
+    )
 
 
 def _read_delimited(path: Path, fmt: ManifestFormat, pinned: set[str]) -> pa.Table:
@@ -883,6 +1661,7 @@ def from_manifest(
     split: str | None = None,
     base_dir: str | os.PathLike[str] | None = None,
     format: ManifestFormat = "auto",
+    in_memory: JsonlStorageMode = "auto",
     split_column: str | None = "split",
     path_columns: Sequence[str] | None = None,
     string_columns: Sequence[str] | None = None,
@@ -894,7 +1673,7 @@ def from_manifest(
     columns: None = None,
     class_to_index: None = None,
     drop_unmapped: KeepUnmapped = False,
-) -> TabularRecordSource: ...
+) -> TabularRecordSource | LazyJsonlRecordSource: ...
 
 
 @overload
@@ -904,6 +1683,7 @@ def from_manifest(
     split: str | None = None,
     base_dir: str | os.PathLike[str] | None = None,
     format: ManifestFormat = "auto",
+    in_memory: JsonlStorageMode = "auto",
     split_column: str | None = "split",
     path_columns: Sequence[str] | None = None,
     string_columns: Sequence[str] | None = None,
@@ -915,7 +1695,7 @@ def from_manifest(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> TabularRecordSource | ProjectedRecordSource: ...
+) -> TabularRecordSource | LazyJsonlRecordSource | ProjectedRecordSource: ...
 
 
 def from_manifest(
@@ -924,6 +1704,7 @@ def from_manifest(
     split: str | None = None,
     base_dir: str | os.PathLike[str] | None = None,
     format: ManifestFormat = "auto",
+    in_memory: JsonlStorageMode = "auto",
     split_column: str | None = "split",
     path_columns: Sequence[str] | None = None,
     string_columns: Sequence[str] | None = None,
@@ -935,17 +1716,31 @@ def from_manifest(
     columns: Mapping[str, str] | None = None,
     class_to_index: Mapping[str, int] | None = None,
     drop_unmapped: bool = False,
-) -> TabularRecordSource | ProjectedRecordSource:
-    """Load a CSV, TSV (``.tsv``/``.tab``), or JSONL manifest as a ``TabularRecordSource``.
+) -> TabularRecordSource | LazyJsonlRecordSource | ProjectedRecordSource:
+    """Load a CSV, TSV (``.tsv``/``.tab``), or JSONL manifest as a tabular or lazy JSONL source.
 
     Relative paths in ``path_columns`` (inferred from columns named or mapped to
     ``path``, ``image``, ``mask``, ``panoptic_mask``, or ``audio``) resolve against
     ``base_dir`` (default: the manifest's directory) and may not escape it or traverse
     symlinks unless allowed. Split-tagged manifests require ``split``; manifests mixing
-    tagged and untagged rows are rejected. ID-like columns stay strings. Returns the
-    leaf, or ``project(leaf, ...)`` when projection kwargs are given.
+    tagged and untagged rows are rejected. ID-like columns stay strings. For JSONL,
+    ``in_memory="auto"`` switches to byte-offset ``LazyJsonlRecordSource`` at >= 16 MiB
+    (explicit ``in_memory=False`` is supported only for JSONL). Returns the leaf, or
+    ``project(leaf, ...)`` when projection kwargs are given.
     """
     validate_literal(format, ManifestFormat, name="format")
+    if isinstance(in_memory, bool):
+        resolved_in_memory: bool | None = in_memory
+    elif isinstance(in_memory, str):
+        if in_memory != "auto":
+            raise ValueError(
+                f"in_memory must be True, False, or 'auto'; got {in_memory!r}."
+            )
+        resolved_in_memory = None
+    else:
+        raise TypeError(
+            f"in_memory must be a bool or 'auto'; got {type(in_memory).__name__}."
+        )
     for flag, label in (
         (allow_symlinks, "allow_symlinks"),
         (allow_external_paths, "allow_external_paths"),
@@ -966,15 +1761,30 @@ def from_manifest(
                 f"format= one of {[f for f in get_args(ManifestFormat) if f != 'auto']}."
             )
         fmt = suffix_fmt
-    if manifest_path.stat().st_size == 0:
+    if resolved_in_memory is False and fmt != "jsonl":
+        raise ValueError(
+            f"in_memory=False is only supported for format='jsonl'; got format={fmt!r}."
+        )
+    manifest_size = manifest_path.stat().st_size
+    if manifest_size == 0:
         raise ValueError(f"Manifest {os.fspath(manifest_path)!r} is empty.")
+    use_in_memory = (
+        True
+        if fmt != "jsonl"
+        else (
+            manifest_size < _LAZY_JSONL_AUTO_THRESHOLD_BYTES
+            if resolved_in_memory is None
+            else resolved_in_memory
+        )
+    )
     if split is not None:
         require_str(split, name="split", allow_empty=False)
     if split_column is not None:
         require_str(split_column, name="split_column", allow_empty=False)
     explicit_paths = _validate_name_tuple(path_columns, name="path_columns")
     explicit_strings = _validate_name_tuple(string_columns, name="string_columns")
-    mapping = dict(columns or {})
+    mapping = dict(columns) if isinstance(columns, Mapping) else {}
+    excluded_text = excluded_text_columns(columns)
 
     if explicit_paths is None:
         candidates = {mapping[key] for key in _CANONICAL_PATH_KEYS if key in mapping}
@@ -983,90 +1793,100 @@ def from_manifest(
         }
     else:
         candidates = set(explicit_paths)
-    pinned = set(candidates)
-    pinned |= set(
+    scalar_pinned = set(candidates)
+    scalar_pinned |= set(
         explicit_strings if explicit_strings is not None else _DEFAULT_STRING_COLUMNS
     )
     if split_column is not None:
-        pinned.add(split_column)
-    if class_to_index is not None:
-        pinned.add(mapping.get("label", "label"))
-
-    table = (
-        _read_jsonl(manifest_path, pinned)
-        if fmt == "jsonl"
-        else _read_delimited(manifest_path, fmt, pinned)
+        scalar_pinned.add(split_column)
+    label_column = mapping.get("label", "label") if class_to_index is not None else None
+    list_string_allowed = (
+        {label_column}
+        if label_column is not None and label_column not in scalar_pinned
+        else set()
     )
-    names = set(table.schema.names)
-    for label, requested in (
-        ("path_columns", explicit_paths),
-        ("string_columns", explicit_strings),
-    ):
-        missing = sorted(set(requested or ()) - names)
-        if missing:
-            raise ValueError(
-                f"{label} {missing} not found in manifest columns {sorted(names)}."
-            )
-
-    if explicit_paths is not None:
-        resolved_paths = list(explicit_paths)
-    else:
-        resolved_paths = [
-            name
-            for name in table.schema.names
-            if name in candidates
-            and (
-                pa.types.is_string(table.schema.field(name).type)
-                or pa.types.is_null(table.schema.field(name).type)
-            )
-        ]
-
-    split_label = ""
-    if split_column is not None and split_column in names:
-        split_values = table.column(split_column)
-        null_count = split_values.null_count
-        if 0 < null_count < table.num_rows:
-            raise ValueError(
-                f"Manifest {os.fspath(manifest_path)!r} mixes rows with and without a "
-                f"{split_column!r} value; tag every row or none."
-            )
-        if table.num_rows == 0:
-            split_label = split or ""
-        elif null_count == 0:
-            available = sorted(set(pc.unique(split_values).to_pylist()))
-            if split is None:
-                raise ValueError(
-                    f"Manifest {os.fspath(manifest_path)!r} is split-tagged "
-                    f"({split_column!r}: {available}); pass split=..."
-                )
-            table = table.filter(pc.equal(split_values, split))
-            if table.num_rows == 0:
-                raise ValueError(
-                    f"Manifest {os.fspath(manifest_path)!r} has no rows with "
-                    f"{split_column!r} == {split!r} (available: {available})."
-                )
-            split_label = split
-        elif split is not None:
-            raise ValueError(
-                f"Manifest {os.fspath(manifest_path)!r} has no {split_column!r} values; "
-                "omit split."
-            )
-    elif split is not None:
-        raise ValueError(
-            f"Manifest {os.fspath(manifest_path)!r} has no split column; omit split."
-        )
+    pinned = scalar_pinned | ({label_column} if label_column is not None else set())
 
     base = (
         Path(os.fspath(base_dir)).expanduser().absolute()
         if base_dir is not None
         else manifest_path.parent
     )
+    name = dataset_name if dataset_name is not None else manifest_path.stem
+    require_str(name, name="dataset_name")
+
+    if fmt == "jsonl" and not use_in_memory:
+        lazy_leaf = _index_lazy_jsonl(
+            manifest_path,
+            dataset_name=name,
+            split=split,
+            split_column=split_column,
+            explicit_paths=explicit_paths,
+            explicit_strings=explicit_strings,
+            candidates=candidates,
+            scalar_pinned=scalar_pinned,
+            list_string_allowed=list_string_allowed,
+            pinned=pinned,
+            base=base,
+            allow_symlinks=allow_symlinks,
+            allow_external_paths=allow_external_paths,
+            stat_assets=stat_assets,
+            metadata_columns=metadata_columns,
+            excluded_text=excluded_text,
+        )
+        return maybe_project(
+            lazy_leaf,
+            columns=columns,
+            class_to_index=class_to_index,
+            drop_unmapped=drop_unmapped,
+        )
+
+    if fmt == "jsonl":
+        table, manifest_sha256 = _read_jsonl(
+            manifest_path, scalar_pinned, list_string_allowed
+        )
+    else:
+        table = _read_delimited(manifest_path, fmt, pinned)
+        manifest_sha256 = file_sha256(manifest_path)
+    names = set(table.schema.names)
+    resolved_paths = _validate_and_resolve_manifest_paths(
+        table.schema,
+        explicit_paths=explicit_paths,
+        explicit_strings=explicit_strings,
+        candidates=candidates,
+    )
+
+    has_split_col = split_column is not None and split_column in names
+    total_rows = table.num_rows
+    has_null = False
+    has_nonnull = False
+    available_splits: list[str] = []
+    if has_split_col:
+        assert split_column is not None
+        split_values = table.column(split_column)
+        null_count = split_values.null_count
+        has_null = null_count > 0
+        has_nonnull = null_count < total_rows
+        if total_rows > 0 and null_count == 0:
+            available_splits = sorted(set(pc.unique(split_values).to_pylist()))
+            if split is not None:
+                table = table.filter(pc.equal(split_values, split))
+    split_label = _resolve_manifest_split_label(
+        manifest_path,
+        split=split,
+        split_column=split_column,
+        has_split_col=has_split_col,
+        total_rows=total_rows,
+        has_null=has_null,
+        has_nonnull=has_nonnull,
+        available=available_splits,
+        matched_rows=table.num_rows,
+    )
+
     guard = PathGuard(
         base, allow_symlinks=allow_symlinks, allow_external_paths=allow_external_paths
     )
     table = _resolve_path_columns(table, resolved_paths, guard)
-    name = dataset_name if dataset_name is not None else manifest_path.stem
-    require_str(name, name="dataset_name")
     leaf = _make_leaf(
         table,
         kind="manifest",
@@ -1074,20 +1894,23 @@ def from_manifest(
         split=split_label,
         metadata_columns=metadata_columns,
         path_columns=resolved_paths,
+        excluded_metadata_columns=excluded_text,
         # PathGuard normalizes cells with abspath; a root keeping ".." segments would
         # never prefix them and stat entries would fall back to host-absolute paths.
         stat_root=os.path.abspath(base),
         stat_assets=stat_assets,
-        digest_header={
-            "manifest_sha256": file_sha256(manifest_path),
-            "base_dir": _manifest_relative_base(base, manifest_path),
-            "format": fmt,
-            "split_column": split_column,
-            "path_columns": resolved_paths,
-            "pinned_string_columns": sorted(pinned & names),
-            "allow_symlinks": allow_symlinks,
-            "allow_external_paths": allow_external_paths,
-        },
+        digest_header=_build_manifest_digest_header(
+            manifest_sha256=manifest_sha256,
+            base=base,
+            manifest_path=manifest_path,
+            fmt=fmt,
+            split_column=split_column,
+            resolved_paths=resolved_paths,
+            pinned=pinned,
+            names=names,
+            allow_symlinks=allow_symlinks,
+            allow_external_paths=allow_external_paths,
+        ),
     )
     return maybe_project(
         leaf,
@@ -1151,6 +1974,7 @@ def _python_table_source(
     dataset_name: str,
     split: str,
     metadata_columns: Sequence[str] | Mapping[str, str] | None,
+    excluded_metadata_columns: Collection[str] = (),
 ) -> TabularRecordSource:
     for flag, label in (
         (allow_symlinks, "allow_symlinks"),
@@ -1180,6 +2004,7 @@ def _python_table_source(
         split=split,
         metadata_columns=metadata_columns,
         path_columns=paths,
+        excluded_metadata_columns=excluded_metadata_columns,
         stat_root=None if base is None else os.path.abspath(base),
         stat_assets=stat_assets,
         digest_header={
@@ -1273,6 +2098,7 @@ def from_records(
         dataset_name=dataset_name,
         split=split,
         metadata_columns=metadata_columns,
+        excluded_metadata_columns=excluded_text_columns(columns),
     )
     return maybe_project(
         leaf,
@@ -1350,6 +2176,7 @@ def from_columns(
         dataset_name=dataset_name,
         split=split,
         metadata_columns=metadata_columns,
+        excluded_metadata_columns=excluded_text_columns(columns),
     )
     return maybe_project(
         leaf,
@@ -1419,6 +2246,7 @@ def from_arrow_table(
         dataset_name=dataset_name,
         split=split,
         metadata_columns=metadata_columns,
+        excluded_metadata_columns=excluded_text_columns(columns),
         fingerprint=fingerprint,
     )
     return maybe_project(
@@ -1430,6 +2258,8 @@ def from_arrow_table(
 
 
 __all__ = [
+    "LazyJsonlRecordSource",
+    "MAX_JSONL_LINE_BYTES",
     "TabularRecordSource",
     "TabularSourceKind",
     "from_arrow_table",

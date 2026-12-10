@@ -4,15 +4,15 @@
 
 `xylax.jax` is the pure-JAX runtime, sharding, PRNG, device-stage execution, and pipeline orchestration layer for
 `xylax`. It layers strictly on top of `xylax.core` and `xylax.sources` without importing modality packages
-(`xylax.vision` or `xylax.acoustic`), providing live JAX mesh topology inspection, coordinate-addressed PRNG folding,
-cutpoint-sliceable `DeviceStage` composition, zero-collective GSPMD batch mixing, double-buffered async H2D prefetching,
-host-local JAX ETL for caches and single-host `float64` Welford statistics, and the top-level `load`, `load_inventory`,
-and `load_replay_epoch` entrypoints.
+(`xylax.vision`, `xylax.acoustic`, `xylax.text`, or `xylax.multimodal`), providing live JAX mesh topology inspection,
+coordinate-addressed PRNG folding, cutpoint-sliceable `DeviceStage` composition, zero-collective GSPMD batch mixing and
+`PrepareLabelsOp`, double-buffered async H2D prefetching, host-local JAX ETL for caches and single-host `float64`
+Welford statistics, and the top-level `load`, `load_inventory`, and `load_replay_epoch` entrypoints.
 
 ## Interface
 
-- `[__init__.py:__all__]` — Re-exports 25 public symbols across `etl`, `loader`, `mixing`, `prefetch`, `prng`, `stages`,
-  `stats`, and `topology`.
+- `[__init__.py:__all__]` — Re-exports 26 public symbols across `etl`, `loader`, `mixing` (including `PrepareLabelsOp`),
+  `prefetch`, `prng`, `stages`, `stats`, and `topology`.
 - `[loader.py:PipelineBundle]`, `[loader.py:ReplayEpoch]`, `[loader.py:load]`, `[loader.py:load_inventory]`,
   `[loader.py:load_replay_epoch]`, `[loader.py:_build_bundle]` — Immutable, zero-resource compiled pipeline descriptor
   (`iter_host`, `iter_device`, `iter_ready`, `describe`), bound replay handle (`bundle`, `state`, `remaining_batches`,
@@ -47,7 +47,13 @@ and `load_replay_epoch` entrypoints.
   build every bucket's bundle from one setup; `xylax.acoustic.corruptions` reuses `_SourceSetup`, `_prepare_source`, and
   `_merge_backend_versions` for its spectrogram base cache and `_load_bundles_for_specs` (as does `xylax.vision.minic`)
   for corruption bundles. `[loader.py:_prepare_source]` runs under `memoize_source_provenance()`, so each node's digest
-  is evaluated once per setup.
+  is evaluated once per setup. `[loader.py:_load_bundles_for_specs]` resolves external artifacts once per spec via
+  `spec.resolve_artifacts(data_dir=data_dir)` (skipping when `plans is not None and cache is None`, and verifying exact
+  provenance parity when `plans is not None and cache is not None`), compiles full and cache-hit tail plans via
+  `spec.compile_with_artifacts(...)`, captures `source_bytes` once per source from `preflight_worker_source`, runs
+  `preflight_worker_transforms` once per bundle's final `active_plan` inside `_bundle_from_setup`, forwards
+  `resolved_artifacts` into `ExecutedConfig.from_v2(...)`, and renders a modality-neutral `[Artifacts]` block in
+  `PipelineBundle.describe()` whenever `plan.resolved_artifacts` is non-empty.
 - `[stages.py:DeviceStage]` — Frozen ordered tuple of pure batch-level `DeviceOp`s satisfying `DeviceTransform`,
   exposing `is_stochastic`, `stochastic_op_names`, `cutpoints`, `cutpoint_index`, `prefix_through`, and `suffix_after`
   with coordinate-folded per-op PRNG dispatch.
@@ -56,16 +62,18 @@ and `load_replay_epoch` entrypoints.
   disjoint per-sample/per-batch domain tags and `jax_enable_x64`-invariant `(is_neg, hi, lo)` `uint32` word encoding.
   `resolve_sample_keys` splits a scalar typed key or a raw `(2,)` key into `B` per-sample keys, uses a typed `Key[B]` or
   raw `(B, 2)` key array as is, and raises `ValueError` for any other shape.
-- `[mixing.py:sample_beta]`, `[mixing.py:smooth_labels]`, `[mixing.py:sample_valid_partner_indices]`,
-  `[mixing.py:apply_scoped_batch_mix]`, `[mixing.py:validate_num_classes]`, `[mixing.py:is_sparse_int_labels]`,
-  `[mixing.py:broadcast_mix_coefficient]`, `[mixing.py:blend_prepared_labels]`, `[mixing.py:mask_prepared_labels]`,
-  `[mixing.py:record_hard_label_metadata]` (re-exporting `[../core/protocols.py:MixingScope]` and
-  `[../core/protocols.py:LabelMixMode]`) — Mesh-agnostic, padding-mask-aware `per_device` (`[D, B_local]` `vmap`) and
-  `global` batch mixing and shared label-blending helpers using a fixed 16-step Marsaglia-Tsang log-Gamma `Beta(a, b)`
-  sampler with Ahrens-Dieter small-alpha boosting. `smooth_labels` keeps sparse integer labels unchanged when
-  `label_smoothing == 0.0`, `one_hot=False`, and `bce_target=False`, otherwise converts them to `float32` one-hot
-  `[..., num_classes]`; dense float (or rank >= 2 integer/bool with trailing `num_classes`) targets are cast to
-  `float32`; smoothing applies `targets * (1 - eps) + eps / num_classes`.
+- `[mixing.py:PrepareLabelsOp]`, `[mixing.py:_prepare_target_labels]`, `[mixing.py:sample_beta]`,
+  `[mixing.py:smooth_labels]`, `[mixing.py:sample_valid_partner_indices]`, `[mixing.py:apply_scoped_batch_mix]`,
+  `[mixing.py:validate_num_classes]`, `[mixing.py:is_sparse_int_labels]`, `[mixing.py:broadcast_mix_coefficient]`,
+  `[mixing.py:blend_prepared_labels]`, `[mixing.py:mask_prepared_labels]`, `[mixing.py:record_hard_label_metadata]`
+  (re-exporting `[../core/protocols.py:MixingScope]` and `[../core/protocols.py:LabelMixMode]`) — Deterministic
+  per-sample label conversion/smoothing (`PrepareLabelsOp` with `PrepareLabelsOp.from_contract(...)`, shared by vision,
+  text, and multimodal) and mesh-agnostic, padding-mask-aware `per_device` (`[D, B_local]` `vmap`) and `global` batch
+  mixing using a fixed 16-step Marsaglia-Tsang log-Gamma `Beta(a, b)` sampler with Ahrens-Dieter small-alpha boosting.
+  `smooth_labels` keeps sparse integer labels unchanged when `label_smoothing == 0.0`, `one_hot=False`, and
+  `bce_target=False`, otherwise converts them to `float32` one-hot `[..., num_classes]`; dense float (or rank >= 2
+  integer/bool with trailing `num_classes`) targets are cast to `float32`; smoothing applies
+  `targets * (1 - eps) + eps / num_classes`.
 - `[prefetch.py:DevicePrefetcher]`, `[prefetch.py:DeviceBatchIterator]`, `[prefetch.py:ReadyBatchIterator]`,
   `[prefetch.py:compile_device_runner]`, `[prefetch.py:resolve_device_sharding]`, `[prefetch.py:build_leaf_shardings]`,
   `[prefetch.py:validate_host_batch_for_device]` — Context-managed async double-buffered H2D transfer thread, shared
@@ -102,8 +110,8 @@ and `load_replay_epoch` entrypoints.
 - **Acyclic Layering & Exemption Scope**: `xylax.jax` is exempt from Ruff `TID251`, imports only `jax`, `numpy`, stdlib,
   `loguru`, `xylax.core.*`, and `xylax.sources.*` (`[loader.py:_resolve_sources]` registers the built-in URI loaders
   from `xylax.sources.uris`, and `[loader.py:_validate_source_input_keys]` reads
-  `xylax.sources.mapping.ProjectedRecordSource`), and never imports `xylax.vision` or `xylax.acoustic`; conversely,
-  neither `xylax.core` nor `xylax.sources` imports `xylax.jax`.
+  `xylax.sources.mapping.ProjectedRecordSource`), and never imports `xylax.vision`, `xylax.acoustic`, `xylax.text`, or
+  `xylax.multimodal`; conversely, neither `xylax.core` nor `xylax.sources` imports `xylax.jax`.
 - **Zero-Resource Bundles & Scoped Resource Lifetimes**: `[loader.py:PipelineBundle]` holds no live worker processes,
   threads, or device queues; `[loader.py:PipelineBundle.iter_host]`, `[loader.py:PipelineBundle.iter_device]`, and
   `[loader.py:PipelineBundle.iter_ready]` own iterator lifetimes via context managers (`__enter__`/`__exit__`, `close`,

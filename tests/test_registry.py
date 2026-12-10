@@ -119,19 +119,25 @@ class TestV2VisionRegistriesAndLazyExports:
         self,
     ) -> None:
         import xylax.acoustic  # noqa: F401
+        import xylax.multimodal  # noqa: F401
+        import xylax.text  # noqa: F401
 
         releases = {
             name: info.builder
             for name in DATASET_REGISTRY.list()
             if (info := DATASET_REGISTRY.get(name)).builder is not None
         }
-        assert {"acdc", "cityscapes", "dcase2025_task1"} <= set(releases)
+        assert {"acdc", "cityscapes", "dcase2025_task1", "uk_lex", "mm_imdb"} <= set(
+            releases
+        )
         for name, builder in releases.items():
             module, _, function = builder.rpartition(".")
             assert callable(getattr(importlib.import_module(module), function)), name
             with pytest.raises(ValueError, match=re.escape(builder)):
                 get_source_loader(name)
         assert DATASET_REGISTRY.get("wilds:fmow").builder is None
+        assert DATASET_REGISTRY.get("arxivcap").builder is None
+        assert DATASET_REGISTRY.get("biomedica").builder is None
 
     def test_exact_dataset_and_preset_alias_lookup(self) -> None:
         info = DATASET_REGISTRY.get("imagenet")

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-TrainValSplit = Literal["train", "val"]
-TrainTestSplit = Literal["train", "test"]
-TrainValTestSplit = Literal["train", "val", "test"]
+from xylax.sources._types import (
+    TrainTestSplit,
+    TrainValSplit,
+    TrainValTestSplit,
+)
 
 ShiftView = Literal[
     "front", "left_stereo", "left_45", "left_90", "right_45", "right_90"

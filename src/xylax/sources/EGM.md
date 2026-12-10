@@ -14,22 +14,26 @@ decoding.
   `uris.py` (to register catalog loaders) and no `pyarrow`, `datasets`, or `tensorflow_datasets`. Also exposed lazily as
   `xylax.sources`.
 - `[tabular.py:from_folder]`, `[tabular.py:from_manifest]`, `[tabular.py:from_records]`, `[tabular.py:from_columns]`,
-  `[tabular.py:from_arrow_table]` — Build `[tabular.py:TabularRecordSource]` (`kind`: `[tabular.py:TabularSourceKind]`)
-  over an immutable in-memory `pa.Table` (`O(log num_batches)` row lookup; numeric/bool list cells extracted as NumPy
-  arrays, zero-copy for null-free numeric values, while bit-packed bool lists and lists containing nulls are copied,
-  integer lists with nulls widening to `float64` (`NaN`) and bool lists with nulls to `object`; struct cells field by
-  field, so null-free nested numeric lists keep their dtypes; per-batch column wrappers and per-column
-  `[_types.py:cell_reader]` readers are built once per process and never pickled). Zero-column inputs and duplicate
-  column names raise `ValueError`.
+  `[tabular.py:from_arrow_table]`, `[tabular.py:LazyJsonlRecordSource]` — Build `[tabular.py:TabularRecordSource]`
+  (`kind`: `[tabular.py:TabularSourceKind]`) over an immutable in-memory `pa.Table` or sibling
+  `[tabular.py:LazyJsonlRecordSource]` over a byte-offset-indexed JSONL file (`in_memory: JsonlStorageMode = "auto"`,
+  activating lazy mode at `>= 16 MiB` for JSONL and rejecting `in_memory=False` on CSV/TSV). Both share one
+  `_JsonlSchemaTracker` + bounded `MAX_JSONL_LINE_BYTES` (`16 MiB`) + inline `manifest_sha256` single-pass reader and
+  `_compute_tabular_provenance` helper, guaranteeing bit-identical `source_digest()`, `describe_source()`, and
+  `__getitem__` values across `in_memory=True/False` while `LazyJsonlRecordSource` keeps only metadata/path columns in
+  memory (`_meta`) and reads payload lines on demand via thread-safe `os.pread` (per-PID fd lifecycle matching
+  `ArrowIPCRecordSource`, on-demand non-caching `.table`). Zero-column inputs and duplicate column names raise
+  `ValueError`.
   - `from_folder` emits `path` (+ `label` for `<class>/<file>` trees), `example_id` = POSIX path relative to `root`, and
     `filename`/`class_name`/`class_index` metadata; class vocabularies come from `classes`, sibling split directories
     when `split` is set, or sorted class directories (`classes` on a tree resolving to `"unlabeled"` raises).
   - `from_manifest` reads CSV/TSV (`.tab`) via `pyarrow.csv` with pinned string ID/path/split columns (a leading UTF-8
     BOM never hides a pinned header) and JSONL via streaming `json.loads` with a deterministic type-promotion lattice;
     path columns (explicit or inferred from `path`/`image`/`mask`/`panoptic_mask`/`audio`) resolve against `base_dir`
-    (default: the manifest's directory); nested-object cells are rejected, a JSONL list cell in a pinned string column
-    (ID/path/split, plus the label column when `class_to_index` is given) raises `ValueError`
-    (`[tabular.py:_read_jsonl]`), and a `split` no row carries raises `ValueError` listing the available splits.
+    (default: the manifest's directory); nested-object cells are rejected, a JSONL list cell in non-label pinned string
+    columns raises `ValueError`, while `label_column` under `class_to_index` allows `list<string>` (promoting all-empty
+    `[]` splits to `list<string>` and rejecting non-string lists with `TypeError`), and a `split` no row carries raises
+    `ValueError` listing the available splits.
 - `[arrow.py:from_arrow]`, `[arrow.py:ArrowIPCRecordSource]` — Uncompressed Arrow IPC file shards (path, sorted glob, or
   sequence) indexed once at construction (`[arrow.py:_index_shard]` counts per-batch rows: zero-copy through a memory
   map with `mmap=True`, otherwise reading only the cheapest primitive or string column picked by
@@ -76,19 +80,19 @@ decoding.
 - `[uris.py:register_builtin_uri_loaders]` — Registers `[uris.py:HF_PREFIX]` (`hf:`; `?config=`, `?revision=`; other
   options fail with `from_hf(..., columns=...)` guidance) and `[uris.py:TFDS_PREFIX]` (`tfds:`) loaders with
   `exist_ok=True`; called on import of `xylax.sources` (and so of any module importing `xylax.sources.uris`, including
-  `xylax.jax.loader`), on import of `xylax.vision` and `xylax.acoustic` (their `datasets.py`), and by
-  `xylax.jax.loader._resolve_sources` before each source resolution (registration imports no backend).
-- `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat` aliases, `DEFAULT_MEDIA_EXTENSIONS` (the
-  `from_folder(extensions=None)` default; internal, not re-exported by `xylax.sources`), `IDENTITY_METADATA_KEYS`,
-  `MAX_METADATA_BINARY_BYTES`, `METADATA_KEY`, `PathGuard` (and the `_is_within` containment check shared with
-  `tabular.py`), argument validators (`validate_literal` against a `Literal` alias, `require_str`, `require_bool`,
-  `validate_fingerprint`, and `validate_split_name`, which rejects split names containing `/` or `\` or equal to
-  `.`/`..`), folder-scan helpers (`is_hidden_name`, `normalize_extensions`), digest `schema_entries`, leaf
-  `metadata_columns` resolution (`resolve_metadata_columns`), binary-ID decoding (`decode_metadata_binary`,
-  `metadata_batch_column`, which casts `binary_view` to `large_binary` first because `binary_length` has no
-  `binary_view` kernel), Arrow cell extraction (`arrow_cell_value`, and `cell_reader` returning a per-column
-  `CellReader` so dtype dispatch resolves once), `metadata_cell_value` (row-level binary-ID decoding),
-  `constant_string_column` (dictionary-encoded constant column), and `example_id_value`.
+  `xylax.jax.loader`), on import of `xylax.vision`, `xylax.acoustic`, `xylax.text`, and `xylax.multimodal` (their
+  `datasets.py`), and by `xylax.jax.loader._resolve_sources` before each source resolution (registration imports no
+  backend).
+- `[_types.py]` — Shared `FolderLayout`/`FolderExtensions`/`ManifestFormat`/`JsonlStorageMode` aliases, shared split
+  literals (`TrainValSplit`, `TrainTestSplit`, `TrainValTestSplit`), `CANONICAL_TEXT_PAYLOAD_KEYS`,
+  `excluded_text_columns`, `parse_metadata_columns_spec`, `DEFAULT_MEDIA_EXTENSIONS`, `IDENTITY_METADATA_KEYS`,
+  `MAX_METADATA_BINARY_BYTES`, `METADATA_KEY`, `PathGuard` (and `_is_within`), argument validators (`validate_literal`,
+  `require_str`, `require_bool`, `validate_fingerprint`, `validate_split_name`), folder-scan helpers (`is_hidden_name`,
+  `normalize_extensions`), digest `schema_entries`, leaf `metadata_columns` resolution (`resolve_metadata_columns`,
+  default-excluding `CANONICAL_TEXT_PAYLOAD_KEYS` plus `excluded_text_columns(columns)` across all six columnar leaf
+  builders when `metadata_columns=None`), binary-ID decoding (`decode_metadata_binary`, `metadata_batch_column`), Arrow
+  cell extraction (`arrow_cell_value`, `cell_reader`), `metadata_cell_value`, `constant_string_column`, and
+  `example_id_value`.
 
 ## Invariants
 
@@ -110,12 +114,14 @@ decoding.
   HF leaves use a non-null `example_id` column when present, else the record index, and `[_types.py:example_id_column]`
   stringifies streamed cells exactly as per-row `str(cell.as_py())` does, so float, bool, and binary ids agree on both
   paths); Arrow shards add `path` and media-bearing HF datasets add `filename`. `metadata_columns=None` auto-includes
-  primitive scalar columns for tabular, Arrow, and HF leaves (skipping `RESERVED_METADATA_KEYS` with one warning each);
-  TFDS metadata is identity-only unless features are opted in, each opted-in feature costing a record read in
-  `get_record_metadata`; explicit lists/mappings may rename reserved columns and opt in binary IDs (`<= 256 B`, UTF-8).
-  Columnar leaves implement `ColumnarMetadataSource` and expose identity keys in `metadata_column_paths()` so
-  `MetadataFilter` and `groupby_metadata` scan Arrow batches without reading payloads (HF `iter_metadata_batches` keeps
-  its `example_id`/`filename` helper columns apart from user targets, so any non-reserved target name is safe). A
+  primitive scalar columns for tabular, Arrow, and HF leaves while excluding `CANONICAL_TEXT_PAYLOAD_KEYS` (`"text"`,
+  `"text_pair"`) and any source column mapped to them via `columns=` (plus skipping `RESERVED_METADATA_KEYS` with one
+  warning each); explicit `metadata_columns=[...]` overrides can still opt text columns back in. TFDS metadata is
+  identity-only unless features are opted in, each opted-in feature costing a record read in `get_record_metadata`;
+  explicit lists/mappings may rename reserved columns and opt in binary IDs (`<= 256 B`, UTF-8). Columnar leaves
+  implement `ColumnarMetadataSource` and expose identity keys in `metadata_column_paths()` so `MetadataFilter` and
+  `groupby_metadata` scan Arrow batches without reading payloads (HF `iter_metadata_batches` keeps its
+  `example_id`/`filename` helper columns apart from user targets, so any non-reserved target name is safe). A
   `"metadata"` payload column is rejected.
 - **Path Safety**: Folder scans skip dotfiles and reject symlinks unless `allow_symlinks=True` (then confined to
   `root`). `PathGuard` rejects symlinked leaves unconditionally (and symlinked directories below `base_dir`) unless
@@ -135,8 +141,8 @@ decoding.
   `HFRecordSource.backend_versions()` reports `datasets` and `TFDSRecordSource.backend_versions()` reports
   `tensorflow-datasets` and `array-record`; core `collect_source_backend_versions` merges them into replay and cache
   lineage.
-- **Worker Safety**: Sources pickle without open handles; Arrow and TFDS leaves reopen lazily per PID. Arrow IPC streams
-  and inventory/cache stores (redirected to `open_inventory`/`CachePolicy`) are rejected:
+- **Worker Safety**: Sources pickle without open handles; Arrow, lazy JSONL, and TFDS leaves reopen lazily per PID.
+  Arrow IPC streams and inventory/cache stores (redirected to `open_inventory`/`CachePolicy`) are rejected:
   `[arrow.py:_reject_store_path]` raises `ValueError` when `manifest.json` in the path (or in the parent of a
   `records.arrow`/`metadata.arrow` path) has a `"schema"` in core's `VALID_SCHEMAS`. `mmap=False` with
   `drop_unmapped=True` reads only mapped payload and metadata columns. Arrow read and metadata-decode failures, from
@@ -153,8 +159,9 @@ decoding.
 
 - `from_hf("<repo>", split=...)` downloads into `source_cache_dir(data_dir, "hf")`; `from_tfds` reads prepared splits
   only (no downloads or preparation).
-- `ArrowIPCRecordSource` and `TFDSRecordSource` hold OS handles after record reads until `release_handles()` (called by
-  `xylax.core.protocols.release_source_handles`, `MetadataFilter.select_indices`, and `groupby_metadata`).
+- `ArrowIPCRecordSource`, `LazyJsonlRecordSource`, and `TFDSRecordSource` hold OS handles after record reads until
+  `release_handles()` (called by `xylax.core.protocols.release_source_handles`, `MetadataFilter.select_indices`, and
+  `groupby_metadata`).
 - `register_builtin_uri_loaders()` mutates the process-global `xylax.core.sources` loader registry.
 
 ## Verification
@@ -165,7 +172,7 @@ decoding.
   `tests/sources/test_realistic_datasets.py` models CIFAR-10 over Arrow, Parquet, HF, TFDS, and `wrap` routes, ImageNet,
   COCO panoptic, LaRS, ESC-50, Speech Commands, and AudioSet; `build:distribution` needs `sources-optional` and
   `sources-tfds-audio`):
-  `XYLAX_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`
+  `XYLAX_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra text --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py tests/text/ tests/multimodal/`
 - TFDS `Audio` datasets (TensorFlow; CI `sources-tfds-audio`):
   `XYLAX_REQUIRE_OPTIONAL_SOURCES=1 uv run --locked --extra vision --extra acoustic --extra tfds-audio pytest -o addopts= -m tfds_audio tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py`
 - Live upstream smoke tests (network; CI `live-sources`, on a pipeline schedule configured outside the repository or

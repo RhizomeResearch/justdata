@@ -14,6 +14,7 @@ import numpy as np
 # Runtime value sets shared by core, xylax.jax, and both modalities.
 MixingScope = Literal["per_device", "global"]
 LabelMixMode = Literal["single_label", "multi_label", "event_frames"]
+MultiLabelEncoding = Literal["indices", "multi_hot"]
 ResolvedCutpoint = Literal["host_preprocessed", "host_ready", "device_frontend"]
 PipelineMode = Literal["train", "eval"]
 OpScope = Literal["per_sample", "per_batch"]
@@ -526,6 +527,7 @@ __all__ = [
     "HOST_CUTPOINTS",
     "LabelMixMode",
     "MixingScope",
+    "MultiLabelEncoding",
     "OpScope",
     "PipelineMode",
     "ProvenanceMode",

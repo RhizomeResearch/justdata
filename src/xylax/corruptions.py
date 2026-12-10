@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import os
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, get_args, overload
 
-from xylax.core.registry import Modality
+from xylax.core.registry import CorruptionModality
 from xylax.core.specs import LoaderOptions, PipelineSpec, TopologySpec
 
 if TYPE_CHECKING:
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 @overload
 def create_corruption_datasets(
-    modality: Modality,
+    modality: CorruptionModality,
     source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
@@ -39,7 +39,7 @@ def create_corruption_datasets(
 
 @overload
 def create_corruption_datasets(
-    modality: Modality,
+    modality: CorruptionModality,
     source: str | RecordSource | Sequence[str] | Sequence[RecordSource],
     spec: PipelineSpec,
     *,
@@ -58,7 +58,7 @@ def create_corruption_datasets(
 
 
 def create_corruption_datasets(
-    modality: Modality,
+    modality: CorruptionModality,
     *args: Any,
     **kwargs: Any,
 ) -> PipelineBundle | list[PipelineBundle]:
@@ -67,17 +67,20 @@ def create_corruption_datasets(
     Delegates to ``xylax.vision.minic.create_minic_datasets`` for vision and
     ``xylax.acoustic.corruptions.create_audio_corruption_datasets`` for acoustic.
     """
+    if modality not in get_args(CorruptionModality):
+        raise ValueError(
+            f"Unsupported corruption modality {modality!r}; "
+            f"supported corruption modalities: {get_args(CorruptionModality)}."
+        )
+
     if modality == "vision":
         from xylax.vision.minic import create_minic_datasets
 
         return create_minic_datasets(*args, **kwargs)
 
-    if modality == "acoustic":
-        from xylax.acoustic.corruptions import create_audio_corruption_datasets
+    from xylax.acoustic.corruptions import create_audio_corruption_datasets
 
-        return create_audio_corruption_datasets(*args, **kwargs)
-
-    raise ValueError("modality must be 'vision' or 'acoustic'.")
+    return create_audio_corruption_datasets(*args, **kwargs)
 
 
 __all__ = ["create_corruption_datasets"]

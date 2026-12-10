@@ -627,3 +627,56 @@ def test_spawned_workers_reopen_handles(shards: list[Path]) -> None:
         futures = [pool.submit(_read_rows, source, [i, 14 - i]) for i in range(4)]
         results = [f.result() for f in futures]
     assert results == [[f"id-{i}", f"id-{14 - i}"] for i in range(4)]
+
+
+@pytest.mark.parametrize("mmap", [True, False])
+def test_from_arrow_excludes_text_columns_from_default_metadata(
+    tmp_path: Path, mmap: bool
+) -> None:
+    schema = pa.schema(
+        [
+            ("example_id", pa.string()),
+            ("text", pa.string()),
+            ("text_pair", pa.string()),
+            ("caption", pa.string()),
+            ("year", pa.int64()),
+        ]
+    )
+    shard = _write_ipc(
+        tmp_path / "text_shard.arrow",
+        schema,
+        [
+            pa.record_batch(
+                [
+                    pa.array(["r0", "r1"]),
+                    pa.array(["doc zero", "doc one"]),
+                    pa.array(["pair zero", "pair one"]),
+                    pa.array(["cap zero", "cap one"]),
+                    pa.array([2023, 2024]),
+                ],
+                schema=schema,
+            )
+        ],
+    )
+    src = from_arrow(
+        shard,
+        mmap=mmap,
+        columns={"text": "caption"},
+        drop_unmapped=True,
+    )
+    meta = src.get_record_metadata(0)
+    assert "text" not in meta
+    assert "text_pair" not in meta
+    assert "caption" not in meta
+    assert meta["year"] == 2023
+    assert src[0]["metadata"] == meta
+    leaf = src.source
+    assert isinstance(leaf, ArrowIPCRecordSource)
+    # _metadata_fields excludes text, text_pair, and caption under both mmap modes.
+    assert leaf._metadata_fields == (
+        schema.get_field_index("example_id"),
+        schema.get_field_index("year"),
+    )
+
+    opted = from_arrow(shard, mmap=mmap, metadata_columns=["text"])
+    assert opted.get_record_metadata(1)["text"] == "doc one"

@@ -584,3 +584,224 @@ def test_projection_onto_canonical_keys_feeds_the_spec() -> None:
             _spec(),
             loader_options=_options(),
         )
+
+
+def test_loader_artifacts_describe_wrappers_and_per_bundle_transform_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Artifacts resolve once, surface in describe(), propagate through wrappers, and preflight runs per bundle."""
+    from xylax.acoustic.corruptions import CorruptedAudioSpec, CorruptedSpectrogramSpec
+    import xylax.core.engine as engine
+    from xylax.core.protocols import ArraySpec, BatchSchema
+    from xylax.core.specs import (
+        HostStage,
+        PipelinePlan,
+        PipelineSpec,
+        ResolvedArtifacts,
+    )
+    from xylax.jax.loader import _load_bundles_for_specs
+    from xylax.jax.stages import DeviceStage
+    from xylax.vision.eval_buckets import load_bucketed_eval
+    from xylax.vision.minic import CorruptedVisionSpec
+    from xylax.vision.specs import VisionDenseSpec
+
+    resolve_calls: list[Any] = []
+
+    @dataclass(frozen=True)
+    class _ArtifactSpec(PipelineSpec):
+        tag: str = "v1"
+
+        def resolve_artifacts(self, *, data_dir: Any = None) -> ResolvedArtifacts:
+            resolve_calls.append(data_dir)
+            return ResolvedArtifacts(
+                provenance={
+                    "tokenizer": {"sha256": f"sha-{self.tag}", "empty": {}},
+                    "nested": {"a": 1, "b": "two"},
+                },
+                runtime={"handle": f"rt-{self.tag}"},
+            )
+
+        def compile_with_artifacts(
+            self,
+            mode: Any,
+            *,
+            artifacts: ResolvedArtifacts,
+            start_cutpoint: str | None = None,
+            mixing_scope: Any = "per_device",
+            data_shards: int = 1,
+        ) -> PipelinePlan:
+            del mode, start_cutpoint, mixing_scope, data_shards
+            assert artifacts.runtime.get("handle") == f"rt-{self.tag}"
+            schema = BatchSchema(
+                {
+                    "features": ArraySpec((None, 4, 4), "float32"),
+                    "padding_mask": ArraySpec((None,), "bool"),
+                    "global_record_index": ArraySpec((None,), "int64"),
+                    "epoch": ArraySpec((), "int32"),
+                    "view": ArraySpec((), "int32"),
+                    "batch_index": ArraySpec((), "int64"),
+                }
+            )
+            return PipelinePlan(
+                host=HostStage(),
+                device=DeviceStage(()),
+                host_schema=schema,
+                device_schema=schema,
+                resolved_artifacts=artifacts.provenance,
+            )
+
+        def compile(
+            self,
+            mode: Any,
+            *,
+            start_cutpoint: str | None = None,
+            mixing_scope: Any = "per_device",
+            data_shards: int = 1,
+        ) -> PipelinePlan:
+            return self.compile_with_artifacts(
+                mode,
+                artifacts=self.resolve_artifacts(),
+                start_cutpoint=start_cutpoint,
+                mixing_scope=mixing_scope,
+                data_shards=data_shards,
+            )
+
+    src = InMemoryRecordSource(
+        records=tuple(
+            {
+                "features": np.zeros((4, 4), dtype=np.float32),
+                "metadata": {"example_id": f"e{i}"},
+            }
+            for i in range(4)
+        ),
+        name="art_src",
+    )
+    art_spec = _ArtifactSpec()
+    cache = CachePolicy(
+        tmp_path / "art-cache",
+        cutpoint="host_ready",
+        max_bytes=16 * 1024**2,
+        max_examples=16,
+    )
+    bundle = xylax.load(
+        src,
+        art_spec,
+        loader_options=_options(mode="eval"),
+        data_dir=tmp_path,
+        cache=cache,
+    )
+    # Resolved once for both full and cache-hit tail compile.
+    assert resolve_calls == [tmp_path]
+    assert (
+        bundle.config.to_dict()["pipeline"]["resolved_artifacts"]["tokenizer"]["sha256"]
+        == "sha-v1"
+    )
+    desc = bundle.describe()
+    assert "[Artifacts]" in desc
+    assert (
+        desc.index("[Source]") < desc.index("[Artifacts]") < desc.index("[Host/Grain]")
+    )
+    assert "  tokenizer.sha256: sha-v1" in desc
+    assert "  nested.a: 1" in desc
+    assert "empty" not in desc
+
+    # Pre-compiled plans without cache skip resolve_artifacts; with cache resolve & verify mismatch.
+    resolve_calls.clear()
+    pre_plan = art_spec.compile("eval")
+    resolve_calls.clear()
+    _load_bundles_for_specs(
+        src, (art_spec,), loader_options=_options(), plans=(pre_plan,)
+    )
+    assert resolve_calls == []
+
+    stale_plan = PipelinePlan(
+        host=pre_plan.host,
+        device=pre_plan.device,
+        host_schema=pre_plan.host_schema,
+        device_schema=pre_plan.device_schema,
+        resolved_artifacts={"tokenizer": {"sha256": "stale"}},
+    )
+    with pytest.raises(ValueError, match="resolved_artifacts"):
+        _load_bundles_for_specs(
+            src,
+            (art_spec,),
+            loader_options=_options(),
+            data_dir=tmp_path,
+            cache=cache,
+            plans=(stale_plan,),
+        )
+    assert resolve_calls == [tmp_path]
+
+    # Wrapper compile_with_artifacts propagates resolved_artifacts without dropping wrapper ops.
+    arts = art_spec.resolve_artifacts()
+    for wrapped in (
+        CorruptedVisionSpec(
+            base_spec=art_spec,
+            corruption_name="blur",
+            corruption_version="2.0.0",
+            corruption_identity="blur@2.0.0",
+            severity=1,
+        ),
+        CorruptedAudioSpec(
+            base_spec=art_spec,
+            corruption_name="clipping",
+            severity=1,
+        ),
+        CorruptedSpectrogramSpec(
+            base_spec=art_spec,
+            corruption_name="clipping",
+            severity=1,
+            input_key="features",
+        ),
+    ):
+        wplan = wrapped.compile_with_artifacts("eval", artifacts=arts)
+        assert wplan.resolved_artifacts == arts.provenance
+        assert len(wplan.host.augment) == 1
+
+    # Once-per-source preflight + per-bundle transform preflight across Mini-C and bucketed eval.
+    source_calls: list[int] = []
+    transform_calls: list[tuple[int, int]] = []
+    real_preflight_source = engine.preflight_worker_source
+    real_preflight_transforms = engine.preflight_worker_transforms
+
+    def _track_src(s: Any, nw: int) -> int:
+        source_calls.append(nw)
+        return real_preflight_source(s, nw)
+
+    def _track_ops(ops: Any, nw: int, *, source_bytes: int = 0) -> int:
+        transform_calls.append((len(ops), source_bytes))
+        return real_preflight_transforms(ops, nw, source_bytes=source_bytes)
+
+    monkeypatch.setattr(engine, "preflight_worker_source", _track_src)
+    monkeypatch.setattr(engine, "preflight_worker_transforms", _track_ops)
+
+    create_minic_datasets(
+        _image_source(),
+        _spec(),
+        corruption_types=["noise", "blur"],
+        severity=1,
+        loader_options=_options(num_workers=2),
+    )
+    assert len(source_calls) == 1
+    assert len(transform_calls) == 2
+
+    source_calls.clear()
+    transform_calls.clear()
+    dense_src = from_records(
+        [
+            {"image": _png(0), "height": 32, "width": 32},
+            {"image": _png(1), "height": 32, "width": 64},
+        ],
+        dataset_name="bucket_test",
+    )
+    import xylax.vision.eval_buckets as eb
+
+    monkeypatch.setattr(eb, "preflight_worker_source", _track_src)
+    load_bucketed_eval(
+        dense_src,
+        VisionDenseSpec.from_preset("segmentation_a2"),
+        loader_options=_options(mode="eval", num_workers=2),
+        buckets=((32, 32), (32, 64)),
+    )
+    assert len(source_calls) == 1
+    assert len(transform_calls) == 2

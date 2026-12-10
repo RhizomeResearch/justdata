@@ -9,6 +9,7 @@ from xylax._lazy import bind_lazy_exports
 # Eagerly import JAX-free registration and spec modules.
 from xylax.vision import datasets, presets, specs
 from xylax.vision.specs import (
+    CLIP_NORM,
     IMAGENET_MEAN,
     IMAGENET_NORM,
     IMAGENET_STD,
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from xylax.vision.eval_buckets import load_bucketed_eval
 
 __all__ = [
+    "CLIP_NORM",
     "CameraTargetConfig",
     "ColorJitterConfig",
     "DenseGeometryConfig",

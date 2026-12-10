@@ -10,13 +10,14 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
 ## Interface
 
 - **Package Entry (`__init__.py`)**: Eagerly imports JAX-free `datasets`, `presets`, and `specs` (registering built-in
-  vision datasets, URI source loaders, and presets) and re-exports the spec/config classes and `IMAGENET_*` constants.
-  Lazily exposes submodules (`device`, `eval_buckets`, `host`, `minic`, `pipelines`) and
+  vision datasets, URI source loaders, and presets) and re-exports the spec/config classes, `IMAGENET_*`, and
+  `CLIP_NORM` constants. Lazily exposes submodules (`device`, `eval_buckets`, `host`, `minic`, `pipelines`) and
   `[eval_buckets.py:load_bucketed_eval]` via PEP 562 `__getattr__`.
 - **Declarative Specs (`specs.py`)**:
-  - Normalization constants `[specs.py:IMAGENET_MEAN]`, `[specs.py:IMAGENET_STD]`, `[specs.py:IMAGENET_NORM]` and 10
-    exported `Literal` aliases (`AugmentType`, `CropType`, `EvalViewMode`, `InstanceOverflowPolicy`,
-    `InterpolationMode`, `LabelMode`, `MapInterpolation`, `NormalizationMode`, `OverflowPolicy`, `PadMode`).
+  - Normalization constants `[specs.py:IMAGENET_MEAN]`, `[specs.py:IMAGENET_STD]`, `[specs.py:IMAGENET_NORM]`,
+    `[specs.py:CLIP_NORM]` and 10 exported `Literal` aliases (`AugmentType`, `CropType`, `EvalViewMode`,
+    `InstanceOverflowPolicy`, `InterpolationMode`, `LabelMode`, `MapInterpolation`, `NormalizationMode`,
+    `OverflowPolicy`, `PadMode`); reuses `xylax.core.specs._coerce_nested_config`.
   - Config dataclasses `[specs.py:RandAugmentConfig]`, `[specs.py:TrivialAugmentConfig]`,
     `[specs.py:ColorJitterConfig]`, `[specs.py:PhotometricDistortionConfig]`, `[specs.py:IBOTMaskingConfig]`,
     `[specs.py:EvalViewConfig]`, plus re-exported `[host/geometry.py:DenseGeometryConfig]` and the seven target family
@@ -58,21 +59,24 @@ host preprocessing/augmentation/sources (`./host/EGM.md`) and pure-JAX `jit`-com
   temporal membership. Binary foreground thresholds and independent uncertainty levels are serialized only when
   configured. The Real-IAD and PolypGen whole-frame presets fit the long edge to the same size in both modes, including
   when the source image is smaller than the canvas.
-- **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec`; full and
-  `host_preprocessed` tail plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to
-  `HostStage.augment`, while `host_ready` tail plans keep the base host stage (cached records already carry the
-  corruption); every plan carries the corruption view descriptor, merged into any base view descriptors.
-  `[minic.py:create_minic_datasets]` builds single or multi-bundle corruption `PipelineBundle`s (enforcing
-  `xylax.core.cache._corruption_base_cache` so shared corruption-independent base caches allow only `cutpoint="auto"` or
-  `"host_preprocessed"`). `[minic.py:_resolve_corruption_version]` takes each name's version from the caller's
-  `corruption_versions` entry, then `[host/corruptions/registry.py:_MINIC_VERSIONS]` (`blur`/`digital`/`noise`/`weather`
-  at `2.0.0`), then the name's only registered version; an unknown name, or several registered versions without an
-  explicit choice, raises `ValueError`. `severity` (an `int`, not `bool`) must be in every resolved descriptor's
-  `severity_values`, checked before the source is loaded.
+- **Mini-C Corruptions (`minic.py`)**: `[minic.py:CorruptedVisionSpec]` wraps a base vision `PipelineSpec` (overriding
+  `compile_with_artifacts` to compile `base_spec.compile_with_artifacts(..., artifacts=artifacts)` and forward
+  `resolved_artifacts=base_plan.resolved_artifacts`, with `compile` delegating to it); full and `host_preprocessed` tail
+  plans prepend a host `[host/corruptions/registry.py:VisionCorruptionTransform]` to `HostStage.augment`, while
+  `host_ready` tail plans keep the base host stage (cached records already carry the corruption); every plan carries the
+  corruption view descriptor, merged into any base view descriptors. `[minic.py:create_minic_datasets]` builds single or
+  multi-bundle corruption `PipelineBundle`s (enforcing `xylax.core.cache._corruption_base_cache` so shared
+  corruption-independent base caches allow only `cutpoint="auto"` or `"host_preprocessed"`).
+  `[minic.py:_resolve_corruption_version]` takes each name's version from the caller's `corruption_versions` entry, then
+  `[host/corruptions/registry.py:_MINIC_VERSIONS]` (`blur`/`digital`/`noise`/`weather` at `2.0.0`), then the name's only
+  registered version; an unknown name, or several registered versions without an explicit choice, raises `ValueError`.
+  `severity` (an `int`, not `bool`) must be in every resolved descriptor's `severity_values`, checked before the source
+  is loaded.
 - **Bucketed Dense Evaluation (`eval_buckets.py`)**: `[eval_buckets.py:MAX_EVAL_BUCKETS]` (`6`) and
   `[eval_buckets.py:load_bucketed_eval]` partition recorded-geometry dense eval datasets into fixed-canvas
   `PipelineBundle`s using manifest `(H, W)` metadata without decoding image pixels. The source is prepared once through
-  `xylax.jax.loader._prepare_source` (input keys and provenance checked before the metadata scan, one worker preflight),
+  `xylax.jax.loader._prepare_source` (input keys and provenance checked before the metadata scan, one
+  `preflight_worker_source` whose `source_bytes` forwards into `_bundle_from_setup` for per-bucket transform preflight),
   and each bucket's bundle is built with `_bundle_from_setup` over an `IndexedRecordSource`, recording the caller's
   source plus `ExecutedConfig["source"]["eval_bucket_digest"]`.
 - **Dense File Loader (`pipelines.py`)**: `[pipelines.py:load_dense_from_files]` routes the lazy path source from

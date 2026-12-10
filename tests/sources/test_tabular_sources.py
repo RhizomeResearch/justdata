@@ -854,3 +854,273 @@ def test_groupby_metadata_streams_across_combinators(tmp_path: Path) -> None:
     assert indexed[0]["metadata"]["example_id"] == "val/b/val-b.png"
     by_class = groupby_metadata(indexed, ["split", "class_index"])
     assert list(by_class) == [("val", 1)]
+
+
+def test_leaf_text_metadata_exclusion_across_tabular_builders(tmp_path: Path) -> None:
+    """Canonical and columns-mapped text keys are excluded from default metadata unless opted in."""
+    manifest = tmp_path / "texts.jsonl"
+    rows = [
+        {
+            "text": "long prose",
+            "text_pair": "other prose",
+            "body": "mapped prose",
+            "year": 2024,
+        },
+        {"text": "more prose", "text_pair": "another", "body": "second", "year": 2025},
+    ]
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    for src in (
+        from_manifest(manifest, columns={"text": "body"}, drop_unmapped=True),
+        from_records(rows, columns={"text": "body"}, drop_unmapped=True),
+        from_columns(
+            {
+                "text": [r["text"] for r in rows],
+                "text_pair": [r["text_pair"] for r in rows],
+                "body": [r["body"] for r in rows],
+                "year": [r["year"] for r in rows],
+            },
+            columns={"text": "body"},
+            drop_unmapped=True,
+        ),
+        from_arrow_table(
+            pa.table(
+                {
+                    "text": [r["text"] for r in rows],
+                    "text_pair": [r["text_pair"] for r in rows],
+                    "body": [r["body"] for r in rows],
+                    "year": [r["year"] for r in rows],
+                }
+            ),
+            columns={"text": "body"},
+            drop_unmapped=True,
+        ),
+    ):
+        meta = src.get_record_metadata(0)
+        assert "text" not in meta
+        assert "text_pair" not in meta
+        assert "body" not in meta
+        assert meta["year"] == 2024
+        assert src[0]["metadata"] == meta
+
+    # Explicit metadata_columns opts text / renamed prose back in.
+    opted = from_manifest(manifest, metadata_columns=["text"])
+    assert opted.get_record_metadata(0)["text"] == "long prose"
+    renamed = from_records(rows, metadata_columns={"snippet": "body"})
+    assert renamed.get_record_metadata(0)["snippet"] == "mapped prose"
+
+
+def test_from_manifest_jsonl_multilabel_class_to_index_and_scalar_precedence(
+    tmp_path: Path,
+) -> None:
+    """JSONL class_to_index allows string lists and empty [] splits while rejecting int lists."""
+    c2i = {"A": 0, "B": 1}
+
+    # Multi-label string lists across both eager and lazy JSONL.
+    multi = tmp_path / "multi.jsonl"
+    multi.write_text(
+        '{"text": "doc1", "labels": ["A", "B"]}\n{"text": "doc2", "labels": []}\n'
+    )
+    for mode in (True, False):
+        src = from_manifest(
+            multi, in_memory=mode, columns={"label": "labels"}, class_to_index=c2i
+        )
+        np.testing.assert_array_equal(src[0]["label"], np.array([0, 1], dtype=np.int64))
+        np.testing.assert_array_equal(src[1]["label"], np.array([], dtype=np.int64))
+
+    # All-empty [] split promotes list<null> to list<string>.
+    all_empty = tmp_path / "empty_labels.jsonl"
+    all_empty.write_text('{"text": "doc1", "label": []}\n')
+    for mode in (True, False):
+        src = from_manifest(all_empty, in_memory=mode, class_to_index=c2i)
+        assert src.source.table.schema.field("label").type == pa.list_(pa.string())
+        np.testing.assert_array_equal(src[0]["label"], np.array([], dtype=np.int64))
+
+    # Non-string list on label column with class_to_index raises TypeError.
+    int_lists = tmp_path / "int_labels.jsonl"
+    int_lists.write_text('{"text": "doc1", "label": [0, 1]}\n')
+    for mode in (True, False):
+        with pytest.raises(TypeError, match="class_to_index"):
+            from_manifest(int_lists, in_memory=mode, class_to_index=c2i)
+
+    # Scalar-only precedence: explicit string_columns=['label'] still rejects lists with ValueError.
+    for mode in (True, False):
+        with pytest.raises(ValueError, match="must hold strings, not lists"):
+            from_manifest(
+                multi,
+                in_memory=mode,
+                columns={"label": "labels"},
+                string_columns=["labels"],
+                class_to_index=c2i,
+            )
+
+    # Existing scalar JSONL labels keep pinned_string_columns and unchanged digests.
+    scalar = tmp_path / "scalar.jsonl"
+    scalar.write_text('{"text": "doc1", "label": 1}\n{"text": "doc2", "label": 0}\n')
+    s_eager = from_manifest(scalar, in_memory=True, class_to_index={"0": 10, "1": 20})
+    s_lazy = from_manifest(scalar, in_memory=False, class_to_index={"0": 10, "1": 20})
+    assert s_eager.source_digest() == s_lazy.source_digest()
+    assert [int(s_lazy[i]["label"]) for i in range(2)] == [20, 10]
+
+
+def test_lazy_jsonl_record_source_parity_and_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LazyJsonlRecordSource matches TabularRecordSource identically and obeys lifecycle contracts."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from xylax.sources import LazyJsonlRecordSource, TabularRecordSource
+    import xylax.sources.tabular as tabular_mod
+
+    _touch(tmp_path / "imgs" / "0.jpg", b"img0")
+    _touch(tmp_path / "imgs" / "1.jpg", b"img1")
+    manifest = tmp_path / "data.jsonl"
+    rows = [
+        {
+            "example_id": "ex0",
+            "split": 1,
+            "image": "imgs/0.jpg",
+            "text": "hello world",
+            "num": 1,
+            "int_list": [1, 2],
+            "null_int_list": [1, None, 3],
+            "null_bool_list": [True, None],
+            "str_list": ["a", "b"],
+            "year": 2023,
+        },
+        {
+            "example_id": "ex1",
+            "split": 1,
+            "image": "imgs/1.jpg",
+            "text": "second doc",
+            "num": 2.5,
+            "int_list": [3],
+            "null_int_list": [4, 5],
+            "null_bool_list": [False, True],
+            "str_list": [],
+            "year": 2024,
+        },
+        {
+            "example_id": "ex2",
+            "split": 2,
+            "image": "imgs/0.jpg",
+            "text": "other split",
+            "sparse_other": "only_in_split_2",
+        },
+    ]
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    # CSV/TSV reject in_memory=False.
+    csv_path = tmp_path / "m.csv"
+    csv_path.write_text("x\n1\n")
+    with pytest.raises(ValueError, match="only supported for format='jsonl'"):
+        from_manifest(csv_path, in_memory=False)
+    with pytest.raises(ValueError, match="in_memory"):
+        from_manifest(manifest, split="1", in_memory="invalid")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="in_memory"):
+        from_manifest(manifest, split="1", in_memory=123)  # type: ignore[arg-type]
+
+    eager = from_manifest(manifest, split="1", in_memory=True)
+    lazy = from_manifest(manifest, split="1", in_memory=False)
+    assert isinstance(eager, TabularRecordSource)
+    assert isinstance(lazy, LazyJsonlRecordSource)
+    assert lazy.source_digest() == eager.source_digest()
+    assert lazy.describe_source() == eager.describe_source()
+    assert lazy.record_keys() == eager.record_keys()
+    assert lazy.metadata_column_paths() == eager.metadata_column_paths()
+    assert len(lazy) == len(eager) == 2
+
+    for idx in range(len(eager)):
+        er, lr = eager[idx], lazy[idx]
+        assert set(er) == set(lr)
+        assert lr["metadata"] == er["metadata"] == lazy.get_record_metadata(idx)
+        for key in er:
+            if isinstance(er[key], np.ndarray):
+                assert isinstance(lr[key], np.ndarray)
+                assert lr[key].dtype == er[key].dtype
+                if er[key].dtype == object:
+                    assert lr[key].tolist() == er[key].tolist()
+                else:
+                    np.testing.assert_array_equal(lr[key], er[key])
+            else:
+                assert lr[key] == er[key]
+
+    # Auto threshold triggers LazyJsonlRecordSource when file size >= threshold.
+    monkeypatch.setattr(tabular_mod, "_LAZY_JSONL_AUTO_THRESHOLD_BYTES", 10)
+    auto_lazy = from_manifest(manifest, split="1", in_memory="auto")
+    assert isinstance(auto_lazy, LazyJsonlRecordSource)
+    assert auto_lazy.source_digest() == eager.source_digest()
+
+    # Pure-text zero-metadata JSONL (0 columns in _meta).
+    pure_text = tmp_path / "pure.jsonl"
+    pure_text.write_text('{"text": "a"}\n{"text": "b"}\n')
+    pt_eager = from_manifest(pure_text, in_memory=True)
+    pt_lazy = from_manifest(pure_text, in_memory=False)
+    assert pt_lazy.source_digest() == pt_eager.source_digest()
+    assert len(pt_lazy) == 2
+    assert pt_lazy[1] == pt_eager[1]
+    assert pt_lazy.get_record_metadata(0) == pt_eager.get_record_metadata(0)
+    assert (
+        list(pt_lazy.iter_metadata_batches(["example_id"]))[0].to_pydict()
+        == list(pt_eager.iter_metadata_batches(["example_id"]))[0].to_pydict()
+    )
+
+    # stat_assets=True matches eager without materializing .table.
+    stat_eager = from_manifest(manifest, split="1", in_memory=True, stat_assets=True)
+    stat_lazy = from_manifest(manifest, split="1", in_memory=False, stat_assets=True)
+    monkeypatch.setattr(
+        LazyJsonlRecordSource,
+        "table",
+        property(
+            lambda self: (_ for _ in ()).throw(AssertionError("table materialized"))
+        ),
+    )
+    assert stat_lazy.source_digest() == stat_eager.source_digest()
+    monkeypatch.undo()
+
+    # .table materializes on demand without caching on self.
+    tbl = lazy.table
+    assert tbl.equals(eager.table)
+    assert "_table" not in lazy.__dict__
+
+    # Thread safety via concurrent reads.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda i: lazy[i % 2]["text"], range(32)))
+    assert results == ["hello world" if i % 2 == 0 else "second doc" for i in range(32)]
+
+    # release_handles reopens cleanly; pickle round-trip drops fd; close() raises RuntimeError.
+    lazy.release_handles()
+    assert lazy._fd_holder[0] is None
+    assert lazy[0]["text"] == "hello world"
+    cloned = pickle.loads(pickle.dumps(lazy, protocol=5))
+    assert cloned[1]["text"] == "second doc"
+    cloned.close()
+    assert lazy[0]["text"] == "hello world"
+    lazy.close()
+    for fn in (
+        lambda: lazy[0],
+        lambda: lazy.get_record_metadata(0),
+        lambda: list(lazy.iter_metadata_batches(["dataset"])),
+        lambda: lazy.table,
+    ):
+        with pytest.raises(RuntimeError, match="closed"):
+            fn()
+    closed_clone = pickle.loads(pickle.dumps(lazy, protocol=5))
+    with pytest.raises(RuntimeError, match="closed"):
+        _ = closed_clone[0]
+
+    # MAX_JSONL_LINE_BYTES cap and short-read error.
+    overlong = tmp_path / "overlong.jsonl"
+    overlong.write_text('{"text": "' + ("x" * 128) + '"}\n')
+    monkeypatch.setattr(tabular_mod, "MAX_JSONL_LINE_BYTES", 64)
+    for mode in (True, False):
+        with pytest.raises(ValueError, match="MAX_JSONL_LINE_BYTES"):
+            from_manifest(overlong, in_memory=mode)
+    monkeypatch.undo()
+
+    trunc = tmp_path / "trunc.jsonl"
+    trunc.write_text('{"text": "long enough line"}\n')
+    trunc_src = from_manifest(trunc, in_memory=False)
+    trunc.write_text('{"text": "hi"}')
+    with pytest.raises(RuntimeError, match="Short read"):
+        _ = trunc_src[0]

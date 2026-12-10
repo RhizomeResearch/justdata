@@ -96,10 +96,16 @@ def build_executed_config_v2(
     replay: Mapping[str, Any] | None = None,
     host_schema: Any = None,
     device_schema: Any = None,
+    resolved_artifacts: Mapping[str, Any] | None = None,
 ) -> ExecutedConfig:
     """Construct a canonical ``schema_version=2`` ``ExecutedConfig`` snapshot."""
     if not isinstance(source, Mapping):
         raise TypeError("source descriptor must be a mapping.")
+    if resolved_artifacts is not None and not isinstance(resolved_artifacts, Mapping):
+        raise TypeError(
+            "resolved_artifacts must be a mapping or None; "
+            f"got {type(resolved_artifacts).__name__}."
+        )
     if pre_filter is not None and not isinstance(pre_filter, Mapping):
         if hasattr(pre_filter, "to_dict") and callable(pre_filter.to_dict):
             pre_filter = pre_filter.to_dict()
@@ -148,13 +154,17 @@ def build_executed_config_v2(
             f"got {resolved_mixing_scope!r}."
         )
 
+    pipeline_payload: dict[str, Any] = {
+        "spec_type": f"{type(spec).__module__}.{type(spec).__qualname__}",
+        "preset_hash": preset_hash_val,
+        "spec": spec_dict,
+    }
+    if resolved_artifacts:
+        pipeline_payload["resolved_artifacts"] = dict(resolved_artifacts)
+
     payload: dict[str, Any] = {
         "schema_version": 2,
-        "pipeline": {
-            "spec_type": f"{type(spec).__module__}.{type(spec).__qualname__}",
-            "preset_hash": preset_hash_val,
-            "spec": spec_dict,
-        },
+        "pipeline": pipeline_payload,
         "source": dict(source),
         "pre_filter": (
             None
@@ -217,6 +227,7 @@ class ExecutedConfig:
         replay: Mapping[str, Any] | None = None,
         host_schema: Any = None,
         device_schema: Any = None,
+        resolved_artifacts: Mapping[str, Any] | None = None,
     ) -> ExecutedConfig:
         return build_executed_config_v2(
             spec=spec,
@@ -232,6 +243,7 @@ class ExecutedConfig:
             replay=replay,
             host_schema=host_schema,
             device_schema=device_schema,
+            resolved_artifacts=resolved_artifacts,
         )
 
     def to_dict(self) -> dict[str, Any]:

@@ -397,3 +397,24 @@ def test_from_hf_provenance_and_backend_versions() -> None:
     unverified = get_source_provenance(source)
     assert unverified.mode == "unverified"
     assert unverified.digest is None
+
+
+def test_from_hf_excludes_text_columns_from_default_metadata() -> None:
+    ds = datasets.Dataset.from_dict(
+        {
+            "text": ["doc a", "doc b"],
+            "text_pair": ["pair a", "pair b"],
+            "caption": ["cap a", "cap b"],
+            "year": [2022, 2023],
+        }
+    )
+    projected = from_hf(ds, columns={"text": "caption"}, drop_unmapped=True)
+    meta = projected.get_record_metadata(0)
+    assert "text" not in meta
+    assert "text_pair" not in meta
+    assert "caption" not in meta
+    assert meta["year"] == 2022
+    assert projected[0]["metadata"] == meta
+
+    opted = from_hf(ds, metadata_columns=["text"])
+    assert opted.get_record_metadata(1)["text"] == "doc b"

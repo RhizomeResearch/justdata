@@ -12,9 +12,13 @@ for path in \
     src/xylax/core/_firewall_probe.py \
     src/xylax/vision/host/_firewall_probe.py \
     src/xylax/acoustic/host/_firewall_probe.py \
+    src/xylax/text/host/_firewall_probe.py \
+    src/xylax/multimodal/host/_firewall_probe.py \
     src/xylax/sources/_firewall_probe.py \
     src/xylax/vision/specs.py \
-    src/xylax/acoustic/configs.py
+    src/xylax/acoustic/configs.py \
+    src/xylax/text/specs.py \
+    src/xylax/multimodal/specs.py
 do
     status=0
     output=$(printf 'import jax\nimport jaxlib\nimport scipy\n' | ruff_firewall_probe "$path" 2>&1) || status=$?

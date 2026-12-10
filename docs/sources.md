@@ -1,13 +1,13 @@
 # Data Sources (`xylax.sources`)
 
-`xylax.sources` builds random-access `RecordSource`s for both modalities: local folders and manifests, in-memory records
+`xylax.sources` builds random-access `RecordSource`s for every modality: local folders and manifests, in-memory records
 and `pyarrow.Table`s, sharded Arrow IPC files, Hugging Face datasets, prepared TFDS splits, and arbitrary indexable
-objects. Sources only **read storage**: they emit raw paths, undecoded media bytes, labels, and a `"metadata"` dict.
-Image and audio decoding happens later, inside the spec's `HostStage.preprocess`, under the same safety budgets for
-every source.
+objects. Sources only **read storage**: they emit raw paths, undecoded media bytes, raw text, labels, and a `"metadata"`
+dict. Decoding and tokenization happen later, inside the spec's `HostStage.preprocess`, under the same safety budgets
+for every source.
 
 ```text
-xylax.core  <-  xylax.sources  <-  xylax.jax / xylax.vision / xylax.acoustic
+xylax.core  <-  xylax.sources  <-  xylax.jax / xylax.vision / xylax.acoustic / xylax.text / xylax.multimodal
 ```
 
 Importing `xylax.sources` is cheap: it registers the `hf:` and `tfds:` catalog URIs and imports no backend (`pyarrow`,
@@ -43,8 +43,9 @@ use. The package adds no default dependency beyond `pyarrow>=18.0.0`.
   `load_shift_splits`, `load_zenodo_imagefolder_splits` and `load_wilds_vision_splits`).
 - **You choose: use a builder.** Files you wrote or extracted are read by a Python function that takes their location:
   the generic builders above for your own data, and `from_<dataset>(root, *, split, ...)` for a benchmark release you
-  downloaded. Those live in `xylax.vision.datasets` ([list](datasets.md#local-benchmark-releases)) and
-  `xylax.acoustic.datasets` ([DCASE 2025](dcase2025.md)). Pass the source to `xylax.load` without `split=`.
+  downloaded. Those live in `xylax.vision.datasets` ([list](datasets.md#local-benchmark-releases)),
+  `xylax.acoustic.datasets` ([DCASE 2025](dcase2025.md)), `xylax.text.datasets` (`from_uk_lex`), and
+  `xylax.multimodal.datasets` (`from_mm_imdb`). Pass the source to `xylax.load` without `split=`.
 
 A URI never contains a path, so there are no `folder:`, `manifest:` or `arrow:` prefixes, and no column query options.
 Loading a downloaded release by its dataset name (`xylax.load("acdc", ...)`) raises a `ValueError` that names its
@@ -130,8 +131,9 @@ esc50_fold5 = from_manifest(
 
 - Formats: CSV, TSV (`.tsv`, `.tab`), and JSONL (`format="auto"` picks by suffix). CSV/TSV parse with Arrow's C++
   reader; ID, path, and split columns stay strings (`"0042"` keeps its leading zeros), empty cells are nulls, and
-  timestamps are never inferred. JSONL streams line by line with a deterministic type-promotion lattice and supports
-  list cells (for example multi-label `[0, 5]`).
+  timestamps are never inferred. JSONL streams line by line (bounded at `MAX_JSONL_LINE_BYTES = 16 MiB`) with a
+  deterministic type-promotion lattice and supports list cells — including multi-label string lists
+  (`["EU", "TAXATION"]`) mapped via `class_to_index`.
 - Splits: rows carry `split_column` (default `"split"`). A split-tagged manifest requires `split=`, and a `split` no row
   carries raises `ValueError` listing the available splits; a manifest with some untagged rows is rejected; pass
   `split_column=None` for split-less manifests.
@@ -143,9 +145,12 @@ esc50_fold5 = from_manifest(
   window instead of decoding the whole file. `end_time` of `None` or `0.0` means "to the end of the clip".
 - Cells must be scalars or lists; nested objects (such as panoptic `segments` tables) are rejected, so build those with
   `from_records` / `from_columns` or store them in Arrow.
-- Size: the manifest is parsed into one in-memory Arrow table. Up to a few million rows, prefer CSV/TSV (parsed by
-  Arrow's multithreaded C++ reader) over JSONL (parsed line by line in Python). For larger indexes, write sharded Arrow
-  IPC files and use `from_arrow`, which memory-maps them.
+- Size & lazy JSONL (`in_memory`): `in_memory="auto"` (default) keeps CSV/TSV and small JSONL manifests (`< 16 MiB`) in
+  memory as a `TabularRecordSource`, and switches JSONL files `>= 16 MiB` to `LazyJsonlRecordSource`, which indexes
+  12-byte `(offset, length)` line spans once and reads payload lines on demand via thread-safe `os.pread` while keeping
+  only metadata and path columns in memory. Both modes produce bit-identical `source_digest()`, `describe_source()`, and
+  records. Pass `in_memory=True` or `in_memory=False` on JSONL explicitly (`in_memory=False` raises `ValueError` on
+  CSV/TSV). For multi-million-row indexes or network mounts, prefer sharded uncompressed Arrow IPC with `from_arrow`.
 
 ### `from_records` and `from_columns`
 
@@ -217,7 +222,7 @@ librispeech = from_hf(
 ```
 
 - Accepts a repository name (with required `split`, cached under `<data_dir>/hf`) or an open map-style
-  `datasets.Dataset`. One backend serves vision and acoustic specs.
+  `datasets.Dataset`. One backend serves vision, acoustic, text, and multimodal specs.
 - Every `Image` and `Audio` feature, including nested ones, is cast to `decode=False`, so Hugging Face never decodes
   media (no `torchcodec`); xylax's host decoders do.
 - `IterableDataset`s, `with_transform`, and custom or column-subsetted formats are rejected; call `ds.reset_format()`
@@ -304,9 +309,13 @@ Payload projection and metadata selection are separate:
   string labels (or lists of strings) in `"label"` to `int64` and raises on unknown classes; unlabeled rows pass
   through. Projection never changes metadata.
 - **`metadata_columns`** is a leaf option choosing which source columns become `metadata` entries. The default retains
-  scalar columns (booleans, integers, floats, strings) and skips the reserved transport keys `row_id`,
-  `row_fingerprint`, `view_id`, and `view_fingerprint` with a warning. A list selects columns, a mapping renames them
-  (for example `{"src_row_id": "row_id"}`), and short binary IDs (`<= 256` bytes of UTF-8) may be opted in.
+  scalar columns (booleans, integers, floats, strings) while automatically excluding canonical text payload columns
+  (`"text"`, `"text_pair"`) and any source column mapped to them via `columns={"text": ...}` (so full document prose
+  never bloats `metadata.arrow` or `MetadataSidecar`), and skips the reserved transport keys `row_id`,
+  `row_fingerprint`, `view_id`, and `view_fingerprint` with a warning. Pass an explicit list or mapping to select,
+  rename (for example `{"src_row_id": "row_id"}`), or opt short text/binary ID columns (`<= 256` bytes of UTF-8) into
+  metadata; for multi-prose scientific tables with extra unmapped text columns (`abstract`, `ocr_text`), pass an
+  explicit scalar `metadata_columns=[...]`.
 
 Columnar sources (folder, manifest, records/columns, Arrow table, Arrow IPC, Hugging Face, and the `shift:` catalog)
 stream metadata as Arrow batches, so `pre_filter=filter_by_metadata(...)` and `groupby_metadata(...)` scan only the
@@ -324,6 +333,9 @@ Sources hand undecoded payloads to the spec's host stage:
 - **Acoustic:** `PreprocessWaveformTransform` decodes `audio` bytes/paths, `path`, or in-memory `waveform`s, seeks
   `[start_time, end_time]` windows, and normalizes `label` (integers to `int64`, floats to `float32`, lists to arrays;
   string labels need `class_to_index`).
+- **Text & Multimodal:** `TokenizeAndPackTextOp`, `TokenizeUnwindowedTextOp`, and `PackPretokenizedTextOp` consume raw
+  `text` / `text_pair` strings or unpadded `input_ids` in `HostStage.preprocess` and emit compact numeric `int32`/`bool`
+  tensors; `VisionTextSpec` merges vision and text host stages in one `SelectInputKeys` boundary.
 
 Built-in specs start their host stage with `SelectInputKeys`, which drops top-level keys the spec does not consume (for
 example extra manifest columns) before they reach batching, caches, or the device. If you write a custom `PipelineSpec`

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 import copy
 import glob
 import hashlib
@@ -39,6 +39,7 @@ from xylax.sources._types import (
     constant_string_column,
     example_id_column,
     example_id_value,
+    excluded_text_columns,
     metadata_batch_column,
     metadata_cell_value,
     require_bool,
@@ -301,6 +302,7 @@ class ArrowIPCRecordSource:
         dataset_name: str | None = None,
         split: str = "",
         metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+        excluded_metadata_columns: Collection[str] = (),
         _included_fields: tuple[int, ...] | None = None,
     ) -> None:
         require_bool(mmap, name="mmap")
@@ -389,6 +391,7 @@ class ArrowIPCRecordSource:
         self._metadata_pairs = resolve_metadata_columns(
             schema,
             metadata_columns,
+            excluded=excluded_metadata_columns,
             identity_keys=_SHARD_IDENTITY_KEYS,
             label=f"from_arrow source {dataset_name!r}",
         )
@@ -830,6 +833,7 @@ def from_arrow(
         dataset_name=dataset_name,
         split=split,
         metadata_columns=metadata_columns,
+        excluded_metadata_columns=excluded_text_columns(columns),
     )
     if not mmap and drop_unmapped:
         names = leaf.schema.names

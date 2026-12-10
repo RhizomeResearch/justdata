@@ -7,7 +7,10 @@ In v2.0, the certified acoustic frontend families run in pure JAX (`xylax.acoust
 `xylax.acoustic.device.compat`) with `precision=jax.lax.Precision.HIGHEST` on spectrum-by-mel and DCT matmuls to prevent
 Ampere/TPU TF32 drift, and are verified against the pinned external-oracle `.npz`/`.json` fixtures and tolerances under
 `tests/acoustic/golden/`. Vision Poisson seamless cloning runs in pure NumPy `np.float64`
-(`xylax.vision.host.poisson.seamless_clone`) and is verified against pinned `opencv-python-headless`.
+(`xylax.vision.host.poisson.seamless_clone`) and is verified against pinned `opencv-python-headless`. Text and
+multimodal tokenizers (`modernbert`, `clip_224`, `siglip2_224`, `biomedclip_224`) run via standalone Rust `tokenizers`
+(`xylax.text.host.tokenizer`) and are verified bit-for-bit against pinned `transformers` and `open_clip` JSON fixtures
+under `tests/text/golden/fixtures/`.
 
 The certified frontend parameters are listed in [presets.md](presets.md#acoustic-frontend-contracts), and the modality
 guides summarize what each suite covers ([vision.md §9](vision.md#9-golden-compatibility-and-contract-tests),
@@ -63,8 +66,8 @@ The golden tests never download weights.
 
 ## Dependency isolation (`[golden]` vs. `[wilds]`)
 
-Base `xylax`, `[vision]`, `[acoustic]`, and `[hf]` contain zero `tensorflow`, `torch`, or `torchcodec` dependencies.
-External-oracle packages (`torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`,
+Base `xylax`, `[vision]`, `[acoustic]`, `[text]`, and `[hf]` contain zero `tensorflow`, `torch`, or `torchcodec`
+dependencies. External-oracle packages (`torch==2.10.0`, `torchaudio==2.10.0`, `torchlibrosa==0.1.0`,
 `opencv-python-headless==5.0.0.93`) are isolated in the opt-in `[golden]` extra.
 
 In `pyproject.toml`, `[tool.uv] conflicts` declares `[golden]` and `[wilds]` mutually exclusive so `[tool.uv.sources]`
@@ -80,21 +83,30 @@ Default development and CI remain completely independent of `torch` and the gold
 uv run pytest
 ```
 
-Install and run the optional 30-test golden suite, then restore the zero-`torch` development environment:
+Install and run the optional 38-test golden suite, then restore the zero-`torch` development environment:
 
 ```bash
-uv sync --extra golden
+uv sync --extra golden --extra text
 uv run pytest -o addopts= -m golden --junitxml=golden.xml
-uv run python tests/acoustic/golden/check_report.py golden.xml --expected 30
+uv run python tests/acoustic/golden/check_report.py golden.xml --expected 38
 uv sync
 ```
 
-The report guard requires **exactly 30 tests and zero skips**:
+The report guard requires **exactly 38 tests and zero skips**:
 
 - **27 acoustic golden tests**: 20 frontend tests across
   `tests/acoustic/test_golden_{ast,ced,efficientat,panns,passt}_frontend.py` and
   `tests/acoustic/test_encoder_inputs.py`, plus 7 fixture-policy tests in `tests/acoustic/test_golden_fixture_policy.py`
 - **3 vision Poisson seamless cloning golden tests** (`tests/test_golden_poisson.py`)
+- **8 text & multimodal tokenizer golden tests** (`tests/text/golden/test_tokenizer_golden.py`): 4 fixture-policy tests
+  and 4 exact `int32`/`bool` token-ID parity tests across `modernbert` (`transformers.AutoTokenizer`), `clip_224`
+  (`transformers.CLIPTokenizerFast`), `siglip2_224` (`transformers.AutoTokenizer` with `lowercase=True`), and
+  `biomedclip_224` (`open_clip.tokenizer.HFTokenizer`). Regenerate fixtures in isolation without mutating `.devenv` via:
+
+```bash
+UV_CACHE_DIR=artifact-staging/uv-cache uv run --script \
+    tests/text/golden/generate_tokenizer_golden.py
+```
 
 The GitLab `golden` job is manual because of dependency cost, but it is not allowed to fail and is required before PyPI
 tag publication.

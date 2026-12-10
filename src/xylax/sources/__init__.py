@@ -13,7 +13,12 @@ from xylax._lazy import bind_lazy_exports
 from xylax.sources.uris import register_builtin_uri_loaders
 
 if TYPE_CHECKING:
-    from xylax.sources._types import FolderExtensions, FolderLayout, ManifestFormat
+    from xylax.sources._types import (
+        FolderExtensions,
+        FolderLayout,
+        JsonlStorageMode,
+        ManifestFormat,
+    )
     from xylax.sources.arrow import ArrowIPCRecordSource, from_arrow
     from xylax.sources.hf import HFRecordSource, from_hf
     from xylax.sources.mapping import (
@@ -22,6 +27,7 @@ if TYPE_CHECKING:
         project,
     )
     from xylax.sources.tabular import (
+        LazyJsonlRecordSource,
         TabularRecordSource,
         from_arrow_table,
         from_columns,
@@ -33,11 +39,17 @@ if TYPE_CHECKING:
     from xylax.sources.wrapping import WrappedRecordSource, wrap
 
 _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
-    "_types": ("FolderExtensions", "FolderLayout", "ManifestFormat"),
+    "_types": (
+        "FolderExtensions",
+        "FolderLayout",
+        "JsonlStorageMode",
+        "ManifestFormat",
+    ),
     "arrow": ("ArrowIPCRecordSource", "from_arrow"),
     "hf": ("HFRecordSource", "from_hf"),
     "mapping": ("ProjectedRecordSource", "SchemaProjection", "project"),
     "tabular": (
+        "LazyJsonlRecordSource",
         "TabularRecordSource",
         "from_arrow_table",
         "from_columns",
@@ -54,6 +66,8 @@ __all__ = [
     "FolderExtensions",
     "FolderLayout",
     "HFRecordSource",
+    "JsonlStorageMode",
+    "LazyJsonlRecordSource",
     "ManifestFormat",
     "ProjectedRecordSource",
     "SchemaProjection",

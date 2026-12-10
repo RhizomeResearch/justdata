@@ -210,8 +210,11 @@ def load_bucketed_eval(
         cache=None,
     )
     try:
-        if loader_options.num_workers > 0:
+        source_bytes = (
             preflight_worker_source(setup.raw_source, loader_options.num_workers)
+            if loader_options.num_workers > 0
+            else 0
+        )
         return _load_buckets(
             setup,
             spec,
@@ -220,6 +223,7 @@ def load_bucketed_eval(
             topology=topology,
             eval_long_side=geometry.eval_long_side,
             eval_upscale=geometry.eval_upscale,
+            source_bytes=source_bytes,
         )
     finally:
         release_source_handles(setup.raw_source)
@@ -234,6 +238,7 @@ def _load_buckets(
     topology: TopologySpec | None,
     eval_long_side: int,
     eval_upscale: bool,
+    source_bytes: int = 0,
 ) -> list[tuple[tuple[int, int], PipelineBundle]]:
     raw_source = setup.raw_source
     run_key = make_run_key(loader_options.seed, loader_options.view)
@@ -293,6 +298,7 @@ def _load_buckets(
                 bucket_spec, setup.source_backend_versions
             ),
             extra_source_fields={"eval_bucket_digest": bucket_digest},
+            source_bytes=source_bytes,
         )
         result.append((canvas, bundle))
     return result

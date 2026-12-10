@@ -39,6 +39,7 @@ from xylax.core.specs import (
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
+    ResolvedArtifacts,
     TopologySpec,
     _WrappedPipelineSpecMixin,
 )
@@ -156,10 +157,11 @@ class CorruptedAudioSpec(_CorruptedAudioSpecBase, PipelineSpec):
             )
         return self
 
-    def compile(
+    def compile_with_artifacts(
         self,
         mode: PipelineMode,
         *,
+        artifacts: ResolvedArtifacts,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
@@ -171,8 +173,9 @@ class CorruptedAudioSpec(_CorruptedAudioSpecBase, PipelineSpec):
             config=_thaw_config_mapping(self.corruption_config),
             version=self.corruption_version,
         )
-        base_plan = self.base_spec.compile(
+        base_plan = self.base_spec.compile_with_artifacts(
             mode,
+            artifacts=artifacts,
             start_cutpoint=start_cutpoint,
             mixing_scope=mixing_scope,
             data_shards=data_shards,
@@ -194,6 +197,23 @@ class CorruptedAudioSpec(_CorruptedAudioSpecBase, PipelineSpec):
             supported_cutpoints=base_plan.supported_cutpoints,
             view_descriptors=view_descriptors,
             layout=base_plan.layout,
+            resolved_artifacts=base_plan.resolved_artifacts,
+        )
+
+    def compile(
+        self,
+        mode: PipelineMode,
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        return self.compile_with_artifacts(
+            mode,
+            artifacts=self.resolve_artifacts(),
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
         )
 
 
@@ -214,10 +234,11 @@ class CorruptedSpectrogramSpec(_CorruptedAudioSpecBase, PipelineSpec):
             raise ValueError("input_key must be a non-empty string.")
         return self
 
-    def compile(
+    def compile_with_artifacts(
         self,
         mode: PipelineMode,
         *,
+        artifacts: ResolvedArtifacts,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
@@ -233,8 +254,9 @@ class CorruptedSpectrogramSpec(_CorruptedAudioSpecBase, PipelineSpec):
                 "corruption_domain='spectrogram' only supports start_cutpoint="
                 f"'host_ready' or None; got {start_cutpoint!r}."
             )
-        base_plan = self.base_spec.compile(
+        base_plan = self.base_spec.compile_with_artifacts(
             "eval",
+            artifacts=artifacts,
             start_cutpoint=None,
             mixing_scope=mixing_scope,
             data_shards=data_shards,
@@ -279,6 +301,23 @@ class CorruptedSpectrogramSpec(_CorruptedAudioSpecBase, PipelineSpec):
             supported_cutpoints=("host_ready",),
             view_descriptors=view_descriptors,
             layout=base_plan.layout,
+            resolved_artifacts=base_plan.resolved_artifacts,
+        )
+
+    def compile(
+        self,
+        mode: PipelineMode,
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        return self.compile_with_artifacts(
+            mode,
+            artifacts=self.resolve_artifacts(),
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
         )
 
 

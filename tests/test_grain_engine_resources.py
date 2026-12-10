@@ -32,6 +32,7 @@ from xylax.core.engine import (
     iter_canonical_records,
     make_host_rng,
     preflight_worker_source,
+    preflight_worker_transforms,
 )
 from xylax.core.executed_config import canonical_config_sha256
 from xylax.core.protocols import (
@@ -1402,10 +1403,16 @@ def test_build_host_iterator_preflights_worker_sources_before_reading_records(
     assert banned.reads == 0
 
     calls: list[int] = []
+
+    def _fake_preflight_source(source: Any, num_workers: int) -> int:
+        del source
+        calls.append(num_workers)
+        return 0
+
     monkeypatch.setattr(
         engine,
         "preflight_worker_source",
-        lambda source, num_workers: calls.append(num_workers),
+        _fake_preflight_source,
     )
     for skip in (False, True):
         build_host_iterator(
@@ -1416,6 +1423,87 @@ def test_build_host_iterator_preflights_worker_sources_before_reading_records(
             skip_worker_preflight=skip,
         ).close()
     assert calls == [2]
+
+
+class _HoldingHostTransform:
+    """Picklable-unless-payload-fails HostTransform for transform preflight tests."""
+
+    is_stochastic: bool = False
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+    def __call__(
+        self, sample: dict[str, Any], rng: np.random.Generator | None
+    ) -> dict[str, Any]:
+        del rng
+        return sample
+
+
+def test_preflight_worker_transforms_attribution_ram_and_entry_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-transform preflight attributes failures by op class and suppresses duplicate warnings."""
+    from loguru import logger
+
+    import xylax.core.engine as engine
+
+    banned_op = _HoldingHostTransform(_ForeignFrameworkDataset())
+    closure_op = _HoldingHostTransform(lambda x: x)
+    clean_op = _HoldingHostTransform(123)
+
+    assert preflight_worker_transforms((closure_op,), 0) == 0
+    assert preflight_worker_transforms((clean_op,), 2) > 0
+
+    with pytest.raises(
+        RuntimeError, match=r"HostTransform _HoldingHostTransform.*torch\.utils\.data"
+    ):
+        preflight_worker_transforms((clean_op, banned_op), 2)
+
+    with pytest.raises(
+        TypeError, match=r"HostTransform _HoldingHostTransform cannot be pickled"
+    ):
+        preflight_worker_transforms((clean_op, closure_op), 2)
+
+    # Duplicate-warning suppression when source_bytes alone already exceeded threshold.
+    monkeypatch.setattr(engine, "_WORKER_SPAWN_RAM_WARN_BYTES", 2 << 20)
+    monkeypatch.setattr(engine, "_available_ram_bytes", lambda: None)
+    small_payload_op = _HoldingHostTransform(np.zeros(400_000, dtype=np.uint8))
+    large_payload_op = _HoldingHostTransform(np.zeros(1_500_000, dtype=np.uint8))
+
+    messages: list[str] = []
+    handler = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        # Source alone already > 2 MiB (2 * 1.5 MiB = 3 MiB), transforms alone <= 2 MiB -> no duplicate warn.
+        preflight_worker_transforms((small_payload_op,), 2, source_bytes=1_500_000)
+        assert messages == []
+
+        # Source alone <= 2 MiB (2 * 0.9 MiB = 1.8 MiB), combined > 2 MiB -> warn once.
+        preflight_worker_transforms((small_payload_op,), 2, source_bytes=900_000)
+        assert len(messages) == 1
+
+        # Transforms alone > 2 MiB (2 * 1.5 MiB = 3 MiB) -> always warn even if source already warned.
+        preflight_worker_transforms((large_payload_op,), 2, source_bytes=1_500_000)
+        assert len(messages) == 2
+    finally:
+        logger.remove(handler)
+
+    # Both build_host_iterator and iter_canonical_records run transform preflight before reading.
+    src = _HoldingSource(4, None)
+    with pytest.raises(TypeError, match="_HoldingHostTransform"):
+        build_host_iterator(
+            src,
+            _make_plan(2, preprocess=(closure_op,)),
+            loader_options=LoaderOptions(
+                global_batch_size=2, num_workers=2, mode="eval"
+            ),
+            topology=TopologySpec(),
+        )
+    assert src.reads == 0
+
+    with pytest.raises(RuntimeError, match="_HoldingHostTransform"):
+        iter_canonical_records(src, (banned_op,), num_workers=2)
+    assert src.reads == 0
 
 
 @pytest.mark.parametrize("module_name", ["torch", "tensorflow", "torchcodec"])

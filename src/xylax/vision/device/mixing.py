@@ -14,14 +14,14 @@ from xylax.core.protocols import OpScope
 from xylax.jax.mixing import (
     LabelMixMode,
     MixingScope,
+    PrepareLabelsOp,
+    _prepare_target_labels,
     apply_scoped_batch_mix,
     blend_prepared_labels,
-    is_sparse_int_labels,
     mask_prepared_labels,
     record_hard_label_metadata,
     sample_beta,
     sample_valid_partner_indices,
-    smooth_labels,
     validate_num_classes,
 )
 from xylax.jax.prng import require_key, resolve_sample_keys
@@ -47,51 +47,6 @@ def _validate_positive_range(
     if lo <= 0.0 or hi <= 0.0 or lo > hi:
         raise ValueError(f"`{name}` must satisfy 0 < lo <= hi, got ({lo!r}, {hi!r}).")
     return (lo, hi)
-
-
-def _prepare_target_labels(
-    labels: jax.Array,
-    *,
-    label_mode: LabelMixMode,
-    num_classes: int | None,
-    label_smoothing: float,
-    bce_target: bool,
-    one_hot_labels: bool,
-    force_dense: bool,
-) -> tuple[jax.Array, bool]:
-    """Prepare target labels and report whether sparse->dense conversion occurred."""
-    arr = jnp.asarray(labels)
-    if label_mode == "single_label":
-        was_sparse = is_sparse_int_labels(arr, num_classes)
-        needs_dense = (
-            force_dense or one_hot_labels or label_smoothing > 0.0 or bce_target
-        )
-        if not needs_dense:
-            return arr, False
-        if num_classes is None:
-            raise ValueError(
-                "`num_classes` must be provided for single-label one-hot/smoothing/mixing."
-            )
-        dense = smooth_labels(
-            arr,
-            num_classes=num_classes,
-            label_smoothing=label_smoothing,
-            bce_target=bce_target,
-            one_hot=one_hot_labels or force_dense,
-        )
-        return dense, was_sparse
-
-    if label_mode in ("multi_label", "event_frames"):
-        if (
-            force_dense
-            or one_hot_labels
-            or bce_target
-            or jnp.issubdtype(arr.dtype, jnp.floating)
-        ):
-            return arr.astype(jnp.float32), False
-        return arr, False
-
-    raise ValueError(f"Unsupported `label_mode`: {label_mode!r}.")
 
 
 def _random_erasing_single(
@@ -249,75 +204,6 @@ class RandomErasingOp:
             channels_first=self.channels_first,
             padding_mask=batch.get("padding_mask"),
         )
-        return out
-
-
-@dataclass(frozen=True)
-class PrepareLabelsOp:
-    """Deterministic per-sample label conversion, smoothing, and hard-label metadata op."""
-
-    num_classes: int | None = None
-    one_hot_labels: bool = False
-    label_smoothing: float = 0.0
-    bce_target: bool = False
-    label_mode: LabelMixMode = "single_label"
-    keep_hard_label_in_metadata: bool = True
-    label_key: str = "label"
-    cutpoint: str | None = None
-
-    scope: OpScope = "per_sample"
-    is_stochastic: bool = False
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "num_classes", validate_num_classes(self.num_classes))
-        if self.label_mode not in _VALID_LABEL_MODES:
-            raise ValueError(
-                f"Unsupported `label_mode`: {self.label_mode!r}. "
-                f"Expected one of {sorted(_VALID_LABEL_MODES)}."
-            )
-        object.__setattr__(
-            self,
-            "label_smoothing",
-            _validate_probability(self.label_smoothing, name="label_smoothing"),
-        )
-        if (
-            self.label_mode == "single_label"
-            and (self.one_hot_labels or self.label_smoothing > 0.0 or self.bce_target)
-            and self.num_classes is None
-        ):
-            raise ValueError(
-                "`num_classes` must be provided when `one_hot_labels`, `label_smoothing`, "
-                "or `bce_target` is enabled for `label_mode='single_label'`."
-            )
-
-    def __call__(
-        self,
-        batch: dict[str, Any],
-        key: Any = None,
-    ) -> dict[str, Any]:
-        del key
-        if self.label_key not in batch:
-            return dict(batch)
-
-        raw = jnp.asarray(batch[self.label_key])
-        out = dict(batch)
-        if self.keep_hard_label_in_metadata and self.label_mode == "single_label":
-            record_hard_label_metadata(out, raw, num_classes=self.num_classes)
-
-        prepared, was_sparse = _prepare_target_labels(
-            raw,
-            label_mode=self.label_mode,
-            num_classes=self.num_classes,
-            label_smoothing=self.label_smoothing,
-            bce_target=self.bce_target,
-            one_hot_labels=self.one_hot_labels,
-            force_dense=False,
-        )
-        if was_sparse:
-            prepared = mask_prepared_labels(
-                raw, prepared, batch.get("padding_mask"), was_sparse=True
-            )
-        out[self.label_key] = prepared
         return out
 
 

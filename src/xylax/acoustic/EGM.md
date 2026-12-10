@@ -100,12 +100,15 @@ strict host/device split (`./host/EGM.md` and `./device/EGM.md`).
 - **Acoustic Corruption Suites (`corruptions.py`)**: `[corruptions.py:CorruptedAudioSpec]`,
   `[corruptions.py:CorruptedSpectrogramSpec]`, and `[corruptions.py:create_audio_corruption_datasets]` supporting both
   `corruption_domain="waveform"` and cached single-host `eval`-only `corruption_domain="spectrogram"`, plus re-exported
-  host corruption registry functions. `CorruptedAudioSpec.validate` rejects `corruption_domain="spectrogram"`, and
-  `CorruptedAudioSpec.compile` skips injecting its corruption when `start_cutpoint` is `host_ready` or
-  `device_frontend`. `CorruptedSpectrogramSpec.compile` accepts only `mode="eval"` and a `None` / `"host_ready"` start
-  cutpoint, declares `supported_cutpoints=("host_ready",)`, and emits a `HostStage` with an empty `preprocess` (no
-  leading `SelectInputKeys`): it runs over the spectrogram base cache, whose full eval plan already applied the
-  input-key selector. Its `augment` holds the corruption transform only when `start_cutpoint` is `None`; at
+  host corruption registry functions. Both concrete wrappers override `compile_with_artifacts` to compile
+  `base_spec.compile_with_artifacts(..., artifacts=artifacts)` and forward
+  `resolved_artifacts=base_plan.resolved_artifacts` (with `compile` delegating to `compile_with_artifacts`).
+  `CorruptedAudioSpec.validate` rejects `corruption_domain="spectrogram"`, and
+  `CorruptedAudioSpec.compile_with_artifacts` skips injecting its corruption when `start_cutpoint` is `host_ready` or
+  `device_frontend`. `CorruptedSpectrogramSpec.compile_with_artifacts` accepts only `mode="eval"` and a `None` /
+  `"host_ready"` start cutpoint, declares `supported_cutpoints=("host_ready",)`, and emits a `HostStage` with an empty
+  `preprocess` (no leading `SelectInputKeys`): it runs over the spectrogram base cache, whose full eval plan already
+  applied the input-key selector. Its `augment` holds the corruption transform only when `start_cutpoint` is `None`; at
   `"host_ready"` the `HostStage` is fully empty, because a host-ready tail plan runs over records that already passed
   through the host stage (mirroring the `CorruptedAudioSpec` skip).
 - **Subdirectories**:

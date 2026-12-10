@@ -481,6 +481,72 @@ def test_host_cutpoints_are_declared_once() -> None:
             "xylax.vision.host.corruptions.registry",
             "_MINIC_VERSIONS",
         ),
+        (
+            "xylax.vision.specs",
+            "_coerce_nested_config",
+            "xylax.core.specs",
+            "_coerce_nested_config",
+        ),
+        (
+            "xylax.text.specs",
+            "_coerce_nested_config",
+            "xylax.core.specs",
+            "_coerce_nested_config",
+        ),
+        (
+            "xylax.multimodal.specs",
+            "_coerce_nested_config",
+            "xylax.core.specs",
+            "_coerce_nested_config",
+        ),
+        (
+            "xylax.vision.device.mixing",
+            "PrepareLabelsOp",
+            "xylax.jax.mixing",
+            "PrepareLabelsOp",
+        ),
+        (
+            "xylax.vision.device.mixing",
+            "_prepare_target_labels",
+            "xylax.jax.mixing",
+            "_prepare_target_labels",
+        ),
+        (
+            "xylax.vision.presets",
+            "CLIP_NORM",
+            "xylax.vision.specs",
+            "CLIP_NORM",
+        ),
+        (
+            "xylax.multimodal.presets",
+            "CLIP_NORM",
+            "xylax.vision.specs",
+            "CLIP_NORM",
+        ),
+        (
+            "xylax.vision.host.sources._catalog",
+            "TrainValSplit",
+            "xylax.sources._types",
+            "TrainValSplit",
+        ),
+        (
+            "xylax.vision.host.sources._catalog",
+            "TrainTestSplit",
+            "xylax.sources._types",
+            "TrainTestSplit",
+        ),
+        (
+            "xylax.vision.host.sources._catalog",
+            "TrainValTestSplit",
+            "xylax.sources._types",
+            "TrainValTestSplit",
+        ),
+        (
+            "xylax.multimodal.host.sources.mm_imdb",
+            "TrainValTestSplit",
+            "xylax.sources._types",
+            "TrainValTestSplit",
+        ),
     ],
 )
 def test_shared_definitions_are_imported_not_redefined(
@@ -504,13 +570,14 @@ def test_geometry_pad_mode_codes_cover_pad_mode() -> None:
 
 
 def test_core_acyclic_from_jax_and_modalities() -> None:
-    """Dependency DAG is strictly acyclic: core never imports sources/jax/modalities;
-    sources never import jax/modalities; jax never imports modalities."""
+    """Dependency DAG is strictly acyclic: core -> sources -> jax -> leaf modalities -> multimodal."""
     forbidden_core_prefixes = (
         "xylax.jax",
         "xylax.sources",
         "xylax.vision",
         "xylax.acoustic",
+        "xylax.text",
+        "xylax.multimodal",
     )
     for path in sorted(CORE_DIR.rglob("*.py")):
         tree = _src_trees()[path]
@@ -529,6 +596,8 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
         "xylax.jax",
         "xylax.vision",
         "xylax.acoustic",
+        "xylax.text",
+        "xylax.multimodal",
     )
     sources_imports_core = False
     for path in sorted(sources_dir.rglob("*.py")):
@@ -547,7 +616,12 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
     assert sources_imports_core
 
     jax_dir = SRC_XYLAX_DIR / "jax"
-    forbidden_jax_prefixes = ("xylax.vision", "xylax.acoustic")
+    forbidden_jax_prefixes = (
+        "xylax.vision",
+        "xylax.acoustic",
+        "xylax.text",
+        "xylax.multimodal",
+    )
     jax_imports_core = False
     for path in sorted(jax_dir.rglob("*.py")):
         tree = _src_trees()[path]
@@ -564,14 +638,55 @@ def test_core_acyclic_from_jax_and_modalities() -> None:
         )
     assert jax_imports_core
 
+    # Zero cross-leaf imports, strict multimodal composition boundary, and
+    # third-party modality backend isolation for text/multimodal.
+    modality_forbidden: dict[str, tuple[str, ...]] = {
+        "vision": ("xylax.acoustic", "xylax.text", "xylax.multimodal"),
+        "acoustic": ("xylax.vision", "xylax.text", "xylax.multimodal"),
+        "text": (
+            "xylax.vision",
+            "xylax.acoustic",
+            "xylax.multimodal",
+            "PIL",
+            "cv2",
+            "soundfile",
+            "soxr",
+            "av",
+            "transformers",
+            "sentencepiece",
+        ),
+        "multimodal": (
+            "xylax.acoustic",
+            "soundfile",
+            "soxr",
+            "av",
+            "transformers",
+            "sentencepiece",
+        ),
+    }
+    for modality_name, forbidden_prefixes in modality_forbidden.items():
+        mod_dir = SRC_XYLAX_DIR / modality_name
+        for path in sorted(mod_dir.rglob("*.py")):
+            mods = _iter_imported_modules(_src_trees()[path])
+            leaked = sorted(
+                m
+                for m in mods
+                if any(m == p or m.startswith(f"{p}.") for p in forbidden_prefixes)
+            )
+            assert not leaked, (
+                f"{path.relative_to(REPO_ROOT)} violates modality DAG: {leaked}"
+            )
+
 
 def test_static_ast_host_firewall() -> None:
-    """Host and eager modality modules never import jax/jaxlib/scipy, and only engine.py imports grain lazily."""
+    """Host and eager modality modules never import jax/jaxlib/scipy; grain and tokenizers stay lazy."""
     host_dirs = [
         CORE_DIR,
         SRC_XYLAX_DIR / "sources",
         SRC_XYLAX_DIR / "vision" / "host",
         SRC_XYLAX_DIR / "acoustic" / "host",
+        SRC_XYLAX_DIR / "text" / "host",
+        SRC_XYLAX_DIR / "multimodal" / "host",
     ]
     eager_modality_files = [
         SRC_XYLAX_DIR / "vision" / "specs.py",
@@ -582,6 +697,14 @@ def test_static_ast_host_firewall() -> None:
         SRC_XYLAX_DIR / "acoustic" / "datasets.py",
         SRC_XYLAX_DIR / "acoustic" / "schema.py",
         SRC_XYLAX_DIR / "acoustic" / "evals.py",
+        SRC_XYLAX_DIR / "text" / "schema.py",
+        SRC_XYLAX_DIR / "text" / "specs.py",
+        SRC_XYLAX_DIR / "text" / "presets.py",
+        SRC_XYLAX_DIR / "text" / "datasets.py",
+        SRC_XYLAX_DIR / "multimodal" / "schema.py",
+        SRC_XYLAX_DIR / "multimodal" / "specs.py",
+        SRC_XYLAX_DIR / "multimodal" / "presets.py",
+        SRC_XYLAX_DIR / "multimodal" / "datasets.py",
     ]
 
     paths_to_check: list[Path] = []
@@ -607,6 +730,15 @@ def test_static_ast_host_firewall() -> None:
                 f"{path} must not import grain; only xylax.core.engine may import grain."
             )
 
+    # Zero top-level tokenizers/huggingface_hub imports anywhere in src/xylax/
+    # (lazy function-local imports only, e.g. text/host/tokenizer.py and vision/host/sources/shift.py).
+    for path, tree in _src_trees().items():
+        top_roots = _iter_imported_roots(tree, top_level_only=True)
+        eager_tok = sorted(top_roots & {"tokenizers", "huggingface_hub"})
+        assert not eager_tok, (
+            f"{path.relative_to(REPO_ROOT)} has top-level {eager_tok} import; keep lazy inside functions."
+        )
+
 
 HOST_IMPORTS = (
     "import xylax; assert xylax.__version__ == '2.0.0'",
@@ -627,11 +759,15 @@ HOST_IMPORTS = (
     "import xylax.vision.host",
     "import xylax.acoustic",
     "import xylax.acoustic.host",
+    "import xylax.text",
+    "import xylax.text.host",
+    "import xylax.multimodal",
+    "import xylax.multimodal.host",
 )
 
 
 def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules() -> None:
-    """Importing top-level, core, vision, or acoustic host packages never loads jax/grain/tf/torch.
+    """Importing top-level, core, vision, acoustic, text, or multimodal host packages never loads jax/grain/tf/torch/tokenizers.
 
     ``sys.modules`` only grows, so one interpreter checking after every statement names
     the first import that leaks, as a fresh interpreter per statement would.
@@ -644,6 +780,7 @@ def test_subprocess_host_imports_keep_jax_and_grain_out_of_sys_modules() -> None
         "        m for m in (\n"
         "            'jax', 'jaxlib', 'scipy', 'grain', 'xylax.jax',\n"
         "            'tensorflow', 'torch', 'torchcodec',\n"
+        "            'tokenizers', 'huggingface_hub', 'transformers',\n"
         "        ) if m in sys.modules\n"
         "    ]\n"
         "    assert not leaked, f'{statement!r} leaked into host process: {leaked}'\n"
@@ -664,7 +801,9 @@ def test_sources_import_loads_no_backend_and_registers_catalog_uris() -> None:
         "assert {'hf:', 'tfds:'} <= set(list_source_prefixes()), list_source_prefixes()\n"
         "leaked = [m for m in ('pyarrow', 'datasets', 'tensorflow_datasets', 'grain', "
         "'jax', 'scipy', 'PIL', 'cv2', 'soundfile', 'soxr', 'av', 'torch', 'tensorflow', "
-        "'xylax.vision', 'xylax.acoustic', 'xylax.jax') if m in sys.modules]\n"
+        "'tokenizers', 'huggingface_hub', "
+        "'xylax.vision', 'xylax.acoustic', 'xylax.text', 'xylax.multimodal', 'xylax.jax') "
+        "if m in sys.modules]\n"
         "assert not leaked, f'Leaked modules: {leaked}'\n"
     )
     proc = _run_python_subprocess(code)

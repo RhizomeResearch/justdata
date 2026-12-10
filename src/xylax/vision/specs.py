@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version as package_version
-from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, get_args
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import numpy as np
 
@@ -23,6 +23,7 @@ from xylax.core.specs import (
     PipelinePlan,
     PipelineSpec,
     SelectInputKeys,
+    _coerce_nested_config,
     _require_bool,
     _require_float,
     _require_int,
@@ -60,6 +61,10 @@ IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
 IMAGENET_NORM: tuple[tuple[float, float, float], tuple[float, float, float]] = (
     IMAGENET_MEAN,
     IMAGENET_STD,
+)
+CLIP_NORM: tuple[tuple[float, float, float], tuple[float, float, float]] = (
+    (0.48145466, 0.4578275, 0.40821073),
+    (0.26862954, 0.26130258, 0.27577711),
 )
 
 AugmentType = Literal[
@@ -210,29 +215,6 @@ def _coerce_norm_params(
         ),
     )
     return (mean, std)
-
-
-_ConfigT = TypeVar("_ConfigT", bound=_SerializableConfig)
-
-
-def _coerce_nested_config(
-    name: str,
-    cls: type[_ConfigT],
-    value: Any,
-    *,
-    allow_none: bool = True,
-) -> _ConfigT | None:
-    if value is None:
-        if allow_none:
-            return None
-        raise TypeError(f"{name} must be a {cls.__name__} or mapping, not None.")
-    if isinstance(value, cls):
-        return value
-    if isinstance(value, Mapping):
-        return cls.from_dict(value)
-    raise TypeError(
-        f"{name} must be a {cls.__name__} or mapping; got {type(value).__name__}."
-    )
 
 
 def _collect_vision_backend_versions() -> dict[str, str]:
@@ -1986,6 +1968,7 @@ class VisionPairedSegmentationSpec(_VisionSpecMixin):
 
 __all__ = [
     "AugmentType",
+    "CLIP_NORM",
     "CameraTargetConfig",
     "ColorJitterConfig",
     "CropType",

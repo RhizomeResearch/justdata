@@ -12,7 +12,8 @@ if TYPE_CHECKING:
     from xylax.core.specs import PipelineSpec
 
 T = TypeVar("T")
-Modality = Literal["vision", "acoustic"]
+CorruptionModality = Literal["vision", "acoustic"]
+Modality = Literal["vision", "acoustic", "text", "multimodal"]
 
 
 def qualified_name(fn: object) -> str:
@@ -168,7 +169,8 @@ class DatasetInfo:
             raise ValueError("DatasetInfo.name must be a non-empty string.")
         if self.modality not in get_args(Modality):
             raise ValueError(
-                f"DatasetInfo.modality must be 'vision' or 'acoustic'; got {self.modality!r}."
+                f"DatasetInfo.modality must be one of {get_args(Modality)}; "
+                f"got {self.modality!r}."
             )
         if not isinstance(self.task_type, str) or not self.task_type:
             raise ValueError("DatasetInfo.task_type must be a non-empty string.")
@@ -184,7 +186,7 @@ PRESET_REGISTRY: Registry[PipelineSpec] = Registry("Preset")
 DATASET_REGISTRY: Registry[DatasetInfo] = Registry("Dataset")
 VISION_CORRUPTION_REGISTRY: Registry[Any] = Registry("Vision corruption")
 ACOUSTIC_CORRUPTION_REGISTRY: Registry[Any] = Registry("Acoustic corruption")
-CORRUPTION_REGISTRIES: Mapping[Modality, Registry[Any]] = MappingProxyType(
+CORRUPTION_REGISTRIES: Mapping[CorruptionModality, Registry[Any]] = MappingProxyType(
     {
         "vision": VISION_CORRUPTION_REGISTRY,
         "acoustic": ACOUSTIC_CORRUPTION_REGISTRY,
@@ -192,11 +194,12 @@ CORRUPTION_REGISTRIES: Mapping[Modality, Registry[Any]] = MappingProxyType(
 )
 
 
-def get_corruption_registry(modality: Modality) -> Registry[Any]:
+def get_corruption_registry(modality: CorruptionModality) -> Registry[Any]:
     """Return the versioned corruption registry scoped to ``modality``."""
-    if modality not in CORRUPTION_REGISTRIES:
+    if modality not in get_args(CorruptionModality):
         raise ValueError(
-            f"Unknown modality {modality!r}; expected 'vision' or 'acoustic'."
+            f"Unsupported corruption modality {modality!r}; "
+            f"supported corruption modalities: {get_args(CorruptionModality)}."
         )
     return CORRUPTION_REGISTRIES[modality]
 
@@ -204,6 +207,7 @@ def get_corruption_registry(modality: Modality) -> Registry[Any]:
 __all__ = [
     "ACOUSTIC_CORRUPTION_REGISTRY",
     "CORRUPTION_REGISTRIES",
+    "CorruptionModality",
     "DATASET_REGISTRY",
     "DatasetInfo",
     "Modality",

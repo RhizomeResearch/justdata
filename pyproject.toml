@@ -1,7 +1,7 @@
 [project]
 name = "xylax"
 version = "2.0.0"
-description = "A JAX- and Grain-native data pipeline library with a modality-neutral core and first-class computer vision and acoustic recipes"
+description = "A JAX- and Grain-native data pipeline library with a modality-neutral core and first-class computer vision, acoustic, text, and multimodal recipes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -51,6 +51,10 @@ acoustic = [
 acoustic-ffmpeg = [
     "av",
 ]
+text = [
+    "tokenizers>=0.22.2",
+    "huggingface-hub>=1.0",
+]
 golden = [
     "opencv-python-headless==5.0.0.93",
     "torch==2.10.0",
@@ -59,12 +63,14 @@ golden = [
 ]
 dev = [
     "datasets>=4.5.0",
+    "huggingface-hub>=1.0",
     "matplotlib>=3.10.8",
     "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
     "soundfile>=0.12",
     "soxr>=0.5",
+    "tokenizers>=0.22.2",
 ]
 
 [build-system]
@@ -83,12 +89,14 @@ lint = [
 dev = [
     { include-group = "lint" },
     "datasets>=4.5.0",
+    "huggingface-hub>=1.0",
     "matplotlib>=3.10.8",
     "opencv-python-headless",
     "pillow>=12.2.0",
     "pytest>=9.0.2",
     "soundfile>=0.12",
     "soxr>=0.5",
+    "tokenizers>=0.22.2",
 ]
 
 [tool.uv]
@@ -162,5 +170,7 @@ allowed-unresolved-imports = [
     "huggingface_hub.**",
     "tensorflow_datasets",
     "tensorflow_datasets.**",
+    "tokenizers",
+    "tokenizers.**",
     "wilds",
 ]

@@ -541,17 +541,14 @@ def _available_ram_bytes() -> int | None:
         return None
 
 
-def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
-    """Check that ``source`` can be shipped to ``num_workers`` spawned Grain workers.
+def _exceeds_worker_spawn_ram(total_bytes: int, available: int | None) -> bool:
+    return total_bytes > _WORKER_SPAWN_RAM_WARN_BYTES or (
+        available is not None
+        and total_bytes > _WORKER_SPAWN_RAM_WARN_FRACTION * available
+    )
 
-    One Protocol 5 pickling pass over the whole source graph (buffers counted
-    out-of-band, never copied) raises ``RuntimeError`` on references to torch,
-    tensorflow, or ``xylax`` device packages, raises ``TypeError`` on unpicklable
-    members, and warns when ``num_workers`` copies would exceed 256 MiB or 25% of
-    available RAM.
-    """
-    if num_workers <= 0:
-        return
+
+def _measure_worker_pickle_bytes(obj: Any) -> int:
     sink = _ByteCountingSink()
     buffer_nbytes = 0
 
@@ -560,8 +557,24 @@ def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
         buffer_nbytes += memoryview(buffer).nbytes
 
     pickler = _WorkerPreflightPickler(sink, protocol=5, buffer_callback=_count_buffer)
+    pickler.dump(obj)
+    return sink.nbytes + buffer_nbytes
+
+
+def preflight_worker_source(source: RecordSource, num_workers: int) -> int:
+    """Check that ``source`` can be shipped to ``num_workers`` spawned Grain workers.
+
+    One Protocol 5 pickling pass over the whole source graph (buffers counted
+    out-of-band, never copied) raises ``RuntimeError`` on references to torch,
+    tensorflow, or ``xylax`` device packages, raises ``TypeError`` on unpicklable
+    members, warns when ``num_workers`` copies would exceed 256 MiB or 25% of
+    available RAM, and returns the measured serialized size in bytes (``0`` when
+    ``num_workers <= 0``).
+    """
+    if num_workers <= 0:
+        return 0
     try:
-        pickler.dump(source)
+        est_bytes = _measure_worker_pickle_bytes(source)
     except _BannedWorkerReference as exc:
         raise RuntimeError(
             f"RecordSource {type(source).__name__} references {exc}, which spawned "
@@ -578,13 +591,9 @@ def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
             "lambdas/closures with module-level callables or use num_workers=0."
         ) from exc
 
-    est_bytes = sink.nbytes + buffer_nbytes
     total_bytes = num_workers * est_bytes
     available = _available_ram_bytes()
-    if total_bytes > _WORKER_SPAWN_RAM_WARN_BYTES or (
-        available is not None
-        and total_bytes > _WORKER_SPAWN_RAM_WARN_FRACTION * available
-    ):
+    if _exceeds_worker_spawn_ram(total_bytes, available):
         logger.warning(
             "RecordSource {} pickles to {:.1f} MiB; num_workers={} spawned workers "
             "duplicate it ({:.1f} MiB total). Prefer file- or mmap-backed sources, or "
@@ -594,6 +603,61 @@ def preflight_worker_source(source: RecordSource, num_workers: int) -> None:
             num_workers,
             total_bytes / (1024 * 1024),
         )
+    return est_bytes
+
+
+def preflight_worker_transforms(
+    transforms: Sequence[HostTransform],
+    num_workers: int,
+    *,
+    source_bytes: int = 0,
+) -> int:
+    """Check that each ``HostTransform`` can be shipped to ``num_workers`` Grain workers.
+
+    Pickles each op individually via Protocol 5 so banned-module or pickling failures
+    name the exact offending ``HostTransform`` class, warns on spawn-RAM duplication
+    without duplicating a warning already emitted for ``source_bytes`` alone, and
+    returns the summed serialized transform size in bytes (``0`` when
+    ``num_workers <= 0``).
+    """
+    if num_workers <= 0:
+        return 0
+    transforms_bytes = 0
+    for op in transforms:
+        try:
+            transforms_bytes += _measure_worker_pickle_bytes(op)
+        except _BannedWorkerReference as exc:
+            raise RuntimeError(
+                f"HostTransform {type(op).__name__} references {exc}, which spawned "
+                f"Grain workers (num_workers={num_workers}) must never import. Use "
+                "num_workers=0 or remove device/framework references from the host transform."
+            ) from None
+        except (pickle.PicklingError, TypeError, AttributeError) as exc:
+            raise TypeError(
+                f"HostTransform {type(op).__name__} cannot be pickled for "
+                f"num_workers={num_workers} spawned Grain workers: {exc}. Replace "
+                "lambdas/closures or unpicklable native handles with picklable state or "
+                "use num_workers=0."
+            ) from exc
+
+    if transforms_bytes > 0:
+        available = _available_ram_bytes()
+        transforms_total = num_workers * transforms_bytes
+        combined_total = num_workers * (source_bytes + transforms_bytes)
+        if _exceeds_worker_spawn_ram(transforms_total, available) or (
+            not _exceeds_worker_spawn_ram(num_workers * source_bytes, available)
+            and _exceeds_worker_spawn_ram(combined_total, available)
+        ):
+            logger.warning(
+                "HostTransforms pickle to {:.1f} MiB ({:.1f} MiB combined with source); "
+                "num_workers={} spawned workers duplicate them ({:.1f} MiB total). "
+                "Keep large state out of HostTransform instances, or lower num_workers.",
+                transforms_bytes / (1024 * 1024),
+                (source_bytes + transforms_bytes) / (1024 * 1024),
+                num_workers,
+                combined_total / (1024 * 1024),
+            )
+    return transforms_bytes
 
 
 def _apply_worker_thread_limits(intra: int) -> None:
@@ -635,6 +699,8 @@ class _WorkerInitFn:
     def __call__(self, worker_index: int, worker_count: int) -> None:
         del worker_index
         global _IN_GRAIN_WORKER, _WORKER_INTRA_OP_THREADS
+        os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        os.environ["RAYON_NUM_THREADS"] = "1"
         _IN_GRAIN_WORKER = True
         assert_worker_isolation()
 
@@ -1863,7 +1929,12 @@ def build_host_iterator(
     num_workers = loader_options.num_workers
     per_worker_buffer_size = loader_options.per_worker_buffer_size
     if num_workers > 0 and not skip_worker_preflight:
-        preflight_worker_source(source, num_workers)
+        source_bytes = preflight_worker_source(source, num_workers)
+        preflight_worker_transforms(
+            (*plan.host.preprocess, *plan.host.augment),
+            num_workers,
+            source_bytes=source_bytes,
+        )
 
     # Lazy Grain import keeps module-level import of xylax.core.engine JAX-free.
     import grain
@@ -2061,7 +2132,8 @@ def iter_canonical_records(
 
         return _sync_records()
 
-    preflight_worker_source(source, num_workers)
+    source_bytes = preflight_worker_source(source, num_workers)
+    preflight_worker_transforms(ops, num_workers, source_bytes=source_bytes)
     try:
         if estimated_shm_record_bytes is not None:
             est_shm_bytes = estimated_shm_record_bytes
@@ -2121,4 +2193,5 @@ __all__ = [
     "iter_canonical_records",
     "make_host_rng",
     "preflight_worker_source",
+    "preflight_worker_transforms",
 ]

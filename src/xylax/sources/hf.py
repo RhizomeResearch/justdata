@@ -6,7 +6,7 @@ the default dependencies.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 import dataclasses
 from importlib.metadata import version as package_version
 import os
@@ -24,6 +24,7 @@ from xylax.sources._types import (
     constant_string_column,
     example_id_column,
     example_id_value,
+    excluded_text_columns,
     metadata_batch_column,
     metadata_cell_value,
     require_str,
@@ -116,6 +117,7 @@ class HFRecordSource:
         dataset_name: str,
         split: str,
         metadata_columns: Sequence[str] | Mapping[str, str] | None = None,
+        excluded_metadata_columns: Collection[str] = (),
         config_name: str | None = None,
         revision: str | None = None,
     ) -> None:
@@ -151,6 +153,7 @@ class HFRecordSource:
         self._metadata_pairs = resolve_metadata_columns(
             schema,
             metadata_columns,
+            excluded=excluded_metadata_columns,
             identity_keys=identity,
             label=f"from_hf source {dataset_name!r}",
         )
@@ -466,6 +469,7 @@ def from_hf(
         dataset_name=resolved_name,
         split=resolved_split,
         metadata_columns=metadata_columns,
+        excluded_metadata_columns=excluded_text_columns(columns),
         config_name=config_name,
         revision=revision,
     )

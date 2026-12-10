@@ -14,8 +14,9 @@ ______________________________________________________________________
 
 ## Constructing and customizing presets
 
-Import the modality package first (`xylax.vision` or `xylax.acoustic`) to register its built-in presets, then resolve a
-typed spec via `Spec.from_preset(name)` and customize fields immutably with `.replace(...)`:
+Import the modality package first (`xylax.vision`, `xylax.acoustic`, `xylax.text`, or `xylax.multimodal`) to register
+its built-in presets, then resolve a typed spec via `Spec.from_preset(name)` and customize fields immutably with
+`.replace(...)`:
 
 ```python
 import xylax.acoustic  # noqa: F401
@@ -72,18 +73,19 @@ print(audio_spec.preset_hash())
 - Nested `_SerializableConfig` objects also expose `.hash()` (16-char SHA-256 prefix of `to_json()`).
 - Store `spec.preset_hash()` in experiment metadata; a changed hash means the preprocessing, frontend, or augmentation
   contract changed.
-- `tests/test_vision_preset_contracts.py` and `tests/acoustic/test_model_presets.py` pin the `preset_hash()` of every
-  built-in preset and fail when a built-in preset has no pinned value; an intentional contract change updates the pinned
-  value in the same change.
+- `tests/test_vision_preset_contracts.py`, `tests/acoustic/test_model_presets.py`,
+  `tests/text/test_text_specs_and_presets.py`, and `tests/multimodal/test_multimodal_specs_and_presets.py` pin the
+  `preset_hash()` of every built-in preset and fail when a built-in preset has no pinned value; an intentional contract
+  change updates the pinned value in the same change.
 
 ______________________________________________________________________
 
 ## Built-in preset catalog
 
-There are **40 vision and 34 acoustic presets**, plus two vision aliases. Dataset names identify sources; a preset names
-the transform and target contract. `imagenette`, `stanford_dogs`, and `zenodo` are no longer preset aliases. Use
-`transfer_224` for supervised transfer or `imagenet` to keep the strong augmentation previously selected by these
-aliases. The `zenodo:` loader and dataset descriptions are unchanged.
+There are **82 built-in presets** (**40 vision, 34 acoustic, 4 text, and 4 multimodal**), plus two vision aliases.
+Dataset names identify sources; a preset names the transform and target contract. `imagenette`, `stanford_dogs`, and
+`zenodo` are no longer preset aliases. Use `transfer_224` for supervised transfer or `imagenet` to keep the strong
+augmentation previously selected by these aliases. The `zenodo:` loader and dataset descriptions are unchanged.
 
 ### Classification and image encoders
 
@@ -163,6 +165,72 @@ All built-in acoustic presets use `AudioPreprocessConfig.resampler = "soxr"` and
 | **PANNs Cnn14 (2)**        | `panns_cnn14_16k_10s_logmel64`, `panns_cnn14_32k_10s_logmel64`                                                                                                                                                                                                                  |
 | **PaSST (4)**              | `passt_32k_10s_logmel128`, `dcase2025_task1_passt_32k_1s`, `dcase2025_task1_passt_32k_1s_zero_pad_to_10s`, `dcase2025_task1_passt_32k_1s_repeat_to_10s`                                                                                                                         |
 | **Generic & Native (7)**   | `audio_default_16k_waveform`, `audio_default_32k_logmel64`, `audio_default_32k_logmel128`, `audioset_16k_10s_logmel64`, `audioset_32k_10s_logmel64`, `audioset_32k_10s_logmel128`, `dcase2025_task1_native_44k_1s`                                                              |
+
+### Text presets
+
+Import `xylax.text` to register the 4 built-in `TextSpec` presets ([text.md](text.md) covers tokenization and
+truncation):
+
+| Preset                    | Tokenizer                                                                  | Length & Truncation                                            | Target Contract / Golden Status                                                                                            |
+| :------------------------ | :------------------------------------------------------------------------- | :------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| `text_classification_512` | `None` (caller sets via `.replace(tokenizer=...)`)                         | `512`, `head` / `head`                                         | Single-label (`labeled=True`); task template.                                                                              |
+| `text_multilabel_512`     | `None` (caller sets via `.replace(tokenizer=...)`)                         | `512`, `head_tail` / `head_tail` (`0.5`)                       | Multi-label (`num_classes` set via `.replace(num_classes=...)`); task template.                                            |
+| `text_pair_512`           | `None` (caller sets via `.replace(tokenizer=...)`)                         | `512`, `head`, `text_pair=True`, `token_type_ids`              | Single-label cross-encoder pair; task template.                                                                            |
+| `modernbert`              | `answerdotai/ModernBERT-base` (`8949b909ec900327062f0ebf497f51aef5e6f0c8`) | `512` (`.replace(max_length=8192)` for long docs), `head_tail` | Single-label default (override `label_mode="multi_label"` for UK-LEX); **Frontend Golden** (`transformers.AutoTokenizer`). |
+
+#### Standalone text recipes (`EmbeddingGemma`, `DeBERTa-v3`)
+
+Gated repositories and SentencePiece-only repositories stay outside the ungated built-in preset registry so every
+built-in preset resolves anonymously:
+
+- **Gated `google/embeddinggemma-300m` (`max_length=2048`):** Accept the Hub license and set `HF_TOKEN` (or export
+  `tokenizer.json` locally and use `TokenizerConfig.from_file(path)`):
+
+  ```python
+  import xylax.text  # noqa: F401
+  from xylax.text import TextSpec, TokenizerConfig
+
+  spec = TextSpec.from_preset("text_classification_512").replace(
+      tokenizer=TokenizerConfig.from_hf(
+          "google/embeddinggemma-300m",
+          revision="<40-hex-commit-sha>",
+      ),
+      max_length=2048,
+      labeled=False,
+  )
+  ```
+
+- **SentencePiece-only `microsoft/deberta-v3-base`:** Because DeBERTa-v3 ships only `spm.model` on the Hub (no
+  `tokenizer.json`), tokenize in a `wrap(..., adapter=..., fingerprint=...)` adapter and feed
+  `TokenizerConfig.pretokenized(pad_token_id=0)`:
+
+  ```python
+  import xylax.text  # noqa: F401
+  from xylax.sources import wrap
+  from xylax.text import TextSpec, TokenizerConfig
+
+  source = wrap(
+      raw_records,
+      adapter=deberta_spm_adapter,  # returns {"input_ids": [...], "label": ...}
+      fingerprint="deberta-v3-spm@v1",
+  )
+  spec = TextSpec.from_preset("text_classification_512").replace(
+      tokenizer=TokenizerConfig.pretokenized(pad_token_id=0),
+      max_length=512,
+      num_classes=3,
+  )
+  ```
+
+### Multimodal vision+text presets
+
+Import `xylax.multimodal` to register the 4 built-in `VisionTextSpec` presets ([multimodal.md](multimodal.md)):
+
+| Preset                  | Vision Branch (`labeled=False`)                                             | Text Branch (`labeled=False`)                                                                                             | Target Contract / Golden Status                                                                                     |
+| :---------------------- | :-------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------ |
+| `multimodal_fusion_224` | `transfer_224` (224 px bicubic, `IMAGENET_NORM`, NCHW)                      | `512`, `head_tail`, `tokenizer=None` (set via `.with_tokenizer(...)`)                                                     | `labeled=True`, `single_label` (override `multi_label`, `num_classes=23` for MM-IMDb).                              |
+| `clip_224`              | `clip_image_224` (224 px bicubic, `val_resize_size=224`, `CLIP_NORM`, NCHW) | `openai/clip-vit-base-patch32` (`3d74acf9...`), `max_length=77`, `pad_token_id=49407`, `random_train_first_eval`          | `labeled=False` (contrastive); **Frontend Golden** (`transformers.CLIPTokenizerFast`).                              |
+| `siglip2_224`           | 224 px bilinear direct resize (`crop_type="none"`, `SIGLIP_NORM`, NCHW)     | `google/siglip2-base-patch16-224` (`75de2d55...`), `max_length=64`, `lowercase=True`, `pad_token_id=0`                    | `labeled=False` (contrastive); **Frontend Golden** (`transformers.AutoTokenizer`).                                  |
+| `biomedclip_224`        | `clip_image_224` (224 px bicubic, `val_resize_size=224`, `CLIP_NORM`, NCHW) | `microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224` (`9f341de2...`), `max_length=256`, `emit_token_type_ids=False` | `labeled=False` (override `labeled=True`, `multi_label` for ArxivCap/BIOMEDICA); **Frontend Golden** (`open_clip`). |
 
 ______________________________________________________________________
 
@@ -251,7 +319,8 @@ full_digest = bundle.config.sha256()
 `ExecutedConfig` records:
 
 - `schema_version` (`2`),
-- `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict),
+- `pipeline` (`spec_type`, `preset_hash`, canonical `spec` dict, plus optional `resolved_artifacts` when non-empty — for
+  example resolved tokenizer SHA-256 and vocab metadata),
 - `source` (`sources`, `splits`, `provenance` mode, `source_digest`, `num_examples`, `is_admitted_inventory`, and
   `descriptors` holding the source tree description),
 - `pre_filter` (`filter` via `to_dict()` and selected-indices SHA-256 `digest` when set),

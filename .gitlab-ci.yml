@@ -54,7 +54,7 @@ sources-optional:
     HF_DATASETS_OFFLINE: "1"
     XYLAX_REQUIRE_OPTIONAL_SOURCES: "1"
   script:
-    - uv run --locked --extra vision --extra acoustic --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py
+    - uv run --locked --extra vision --extra acoustic --extra text --extra hf --extra tfds pytest tests/sources/test_hf_source.py tests/sources/test_tfds_source.py tests/sources/test_realistic_datasets.py tests/text/ tests/multimodal/
 
 # TFDS Audio datasets need TensorFlow (tfds-audio extra). A separate job keeps the job
 # above proving that the plain tfds extra stays TensorFlow-free.
@@ -91,9 +91,9 @@ golden:
     # holds the Nix store while the locked tasks wait to migrate it, and the job hangs.
     - nix profile install --accept-flake-config github:cachix/devenv/b904dcb51fe48c30db250038241507f60752f222
   script:
-    - devenv shell uv sync --extra golden
+    - devenv shell uv sync --extra golden --extra text
     - devenv shell uv run pytest -o addopts= -m golden --junitxml=golden.xml
-    - devenv shell python tests/acoustic/golden/check_report.py golden.xml --expected 30
+    - devenv shell python tests/acoustic/golden/check_report.py golden.xml --expected 38
 
 build:distribution:
   stage: build

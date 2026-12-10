@@ -33,10 +33,11 @@ Pillow RandAugment and TrivialAugment live in [`../host/EGM.md`](../host/EGM.md)
   `[masking.py:compute_ibot_mask_weights]` — Static-shape pure-JAX BEiT/iBOT rectangular block masking (`lax.scan`,
   10-failure bailout, zero `while_loop`) with shard-local ratio stratification matching `dinov2/data/collate.py`,
   emitting `ibot_masks` (`bool[B, n_global, H_p, W_p]`) and `ibot_mask_weights` (`float32` inverse-count weights).
-- `[mixing.py:RandomErasingOp]`, `[mixing.py:random_erasing_batch]`, `[mixing.py:PrepareLabelsOp]`,
-  `[mixing.py:MixupCutMixOp]`, `[../../core/protocols.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`,
-  deterministic label preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global`
-  padding-mask-aware Mixup/CutMix built on `xylax.jax.mixing`.
+- `[mixing.py:RandomErasingOp]`, `[mixing.py:random_erasing_batch]`, `[mixing.py:PrepareLabelsOp]` (re-exported from
+  `xylax.jax.mixing` alongside `_prepare_target_labels`), `[mixing.py:MixupCutMixOp]`,
+  `[../../core/protocols.py:LabelMixMode]` — Pure-JAX NHWC/NCHW `RandomErasing`, deterministic label
+  preparation/smoothing with optional `metadata["hard_label"]` retention, and `per_device`/`global` padding-mask-aware
+  Mixup/CutMix built on `xylax.jax.mixing`.
 - `[targets.py:ExpandTargetIndexMapOp]`, `[targets.py:expand_target_index_map]` — Late expansion of a dense target
   family's compact `int16[B, H, W]` index map (`-1` void) into `bool[B, T, H, W]` `batch[family]["masks"]` with
   sentinel-row masking.

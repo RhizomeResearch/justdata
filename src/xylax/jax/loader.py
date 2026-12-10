@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import functools
 import os
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, get_args
 
 import jax
@@ -45,7 +46,13 @@ from xylax.core.replay import (
     collect_source_backend_versions,
 )
 from xylax.core.sources import get_source_loader
-from xylax.core.specs import LoaderOptions, PipelinePlan, PipelineSpec, TopologySpec
+from xylax.core.specs import (
+    LoaderOptions,
+    PipelinePlan,
+    PipelineSpec,
+    ResolvedArtifacts,
+    TopologySpec,
+)
 from xylax.jax.etl import materialize_device_cache
 from xylax.jax.prefetch import (
     DeviceBatchIterator,
@@ -393,6 +400,21 @@ def _describe_source_lines(node: Mapping[str, Any], *, depth: int) -> list[str]:
     return lines
 
 
+def _flatten_artifact_lines(
+    mapping: Mapping[str, Any], *, prefix: str = ""
+) -> list[str]:
+    lines: list[str] = []
+    for key in sorted(mapping):
+        value = mapping[key]
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, Mapping):
+            if value:
+                lines.extend(_flatten_artifact_lines(value, prefix=path))
+        else:
+            lines.append(f"  {path}: {value}")
+    return lines
+
+
 def _make_sidecar_tracking_handler(
     sidecar: MetadataSidecar,
     source: RecordSource,
@@ -620,6 +642,11 @@ class PipelineBundle:
         ]
         for descriptor in source_desc.get("descriptors", ()):
             lines.extend(_describe_source_lines(descriptor, depth=1))
+        if self._plan.resolved_artifacts:
+            artifact_lines = _flatten_artifact_lines(self._plan.resolved_artifacts)
+            if artifact_lines:
+                lines.append("[Artifacts]")
+                lines.extend(artifact_lines)
         lines += [
             "[Host/Grain]",
             f"  preprocess: {[type(op).__name__ for op in self._plan.host.preprocess]}",
@@ -673,6 +700,7 @@ def _assemble_pipeline_bundle(
     bound_epoch: int | None = None,
     source_name: str = "",
     split_name: str = "",
+    resolved_artifacts: Mapping[str, Any] = MappingProxyType({}),
 ) -> PipelineBundle:
     """Assemble a specialized ``PipelineBundle`` and ``ExecutedConfig`` snapshot."""
     from xylax.core.engine import compute_epoch_cardinality
@@ -714,6 +742,7 @@ def _assemble_pipeline_bundle(
         sidecar=sidecar_descriptor,
         host_schema=host_schema,
         device_schema=device_schema,
+        resolved_artifacts=resolved_artifacts or active_plan.resolved_artifacts,
     )
     return PipelineBundle(
         mode=loader_options.mode,
@@ -765,8 +794,20 @@ def _validate_load_args(
 
 
 def _compile_full_plan(
-    spec: PipelineSpec, loader_options: LoaderOptions, topology: TopologySpec
+    spec: PipelineSpec,
+    loader_options: LoaderOptions,
+    topology: TopologySpec,
+    *,
+    artifacts: ResolvedArtifacts | None = None,
 ) -> PipelinePlan:
+    if artifacts is not None:
+        return spec.compile_with_artifacts(
+            loader_options.mode,
+            artifacts=artifacts,
+            start_cutpoint=None,
+            mixing_scope=loader_options.mixing_scope,
+            data_shards=topology.effective_data_shards,
+        )
     return spec.compile(
         loader_options.mode,
         start_cutpoint=None,
@@ -895,13 +936,23 @@ def _cache_tail_plan(
     *,
     loader_options: LoaderOptions,
     topology: TopologySpec,
+    artifacts: ResolvedArtifacts | None = None,
 ) -> PipelinePlan:
-    tail_plan = spec.compile(
-        loader_options.mode,
-        start_cutpoint=resolution.cutpoint,
-        mixing_scope=loader_options.mixing_scope,
-        data_shards=topology.effective_data_shards,
-    )
+    if artifacts is not None:
+        tail_plan = spec.compile_with_artifacts(
+            loader_options.mode,
+            artifacts=artifacts,
+            start_cutpoint=resolution.cutpoint,
+            mixing_scope=loader_options.mixing_scope,
+            data_shards=topology.effective_data_shards,
+        )
+    else:
+        tail_plan = spec.compile(
+            loader_options.mode,
+            start_cutpoint=resolution.cutpoint,
+            mixing_scope=loader_options.mixing_scope,
+            data_shards=topology.effective_data_shards,
+        )
     if resolution.cutpoint == "host_preprocessed":
         frozen_stochastic_ops = sum(
             op.is_stochastic for op in full_plan.host.preprocess
@@ -941,7 +992,11 @@ def _bundle_from_setup(
     run_key: jax.Array,
     backend_versions: Mapping[str, str],
     extra_source_fields: Mapping[str, Any] | None = None,
+    artifacts: ResolvedArtifacts | None = None,
+    source_bytes: int = 0,
 ) -> PipelineBundle:
+    from xylax.core.engine import preflight_worker_transforms
+
     active_plan = full_plan
     cache_descriptor: dict[str, Any] | None = None
     bound_epoch: int | None = None
@@ -953,6 +1008,7 @@ def _bundle_from_setup(
             resolution,
             loader_options=loader_options,
             topology=topology,
+            artifacts=artifacts,
         )
         if resolution.froze_stochastic:
             bound_epoch = 0
@@ -962,6 +1018,12 @@ def _bundle_from_setup(
             "froze_stochastic": resolution.froze_stochastic,
             "path": os.fspath(cache.path),
         }
+    if loader_options.num_workers > 0:
+        preflight_worker_transforms(
+            (*active_plan.host.preprocess, *active_plan.host.augment),
+            loader_options.num_workers,
+            source_bytes=source_bytes,
+        )
     return _assemble_pipeline_bundle(
         active_source,
         spec,
@@ -978,6 +1040,7 @@ def _bundle_from_setup(
         bound_epoch=bound_epoch,
         source_name=setup.source_name,
         split_name=setup.split_name,
+        resolved_artifacts=full_plan.resolved_artifacts,
     )
 
 
@@ -1054,14 +1117,33 @@ def _load_bundles_for_specs(
         for spec in spec_list
     ]
     resolved_topology = topologies[0]
-    full_plans = (
-        [
-            _compile_full_plan(spec, loader_options, resolved_topology)
-            for spec in spec_list
+    artifacts_list: list[ResolvedArtifacts | None]
+    if plans is None:
+        artifacts_list = [
+            spec.resolve_artifacts(data_dir=data_dir) for spec in spec_list
         ]
-        if plans is None
-        else list(plans)
-    )
+        full_plans = [
+            _compile_full_plan(
+                spec, loader_options, resolved_topology, artifacts=artifacts
+            )
+            for spec, artifacts in zip(spec_list, artifacts_list, strict=True)
+        ]
+    elif cache is None:
+        artifacts_list = [None] * len(spec_list)
+        full_plans = list(plans)
+    else:
+        full_plans = list(plans)
+        artifacts_list = [
+            spec.resolve_artifacts(data_dir=data_dir) for spec in spec_list
+        ]
+        for full_plan, artifacts in zip(full_plans, artifacts_list, strict=True):
+            assert artifacts is not None
+            if dict(full_plan.resolved_artifacts) != dict(artifacts.provenance):
+                raise ValueError(
+                    "Pre-compiled PipelinePlan.resolved_artifacts does not match "
+                    "spec.resolve_artifacts(data_dir=...) provenance; recompile the "
+                    "plan against the active data_dir before caching."
+                )
     setup = _prepare_source(
         source,
         full_plans,
@@ -1120,8 +1202,11 @@ def _load_bundles_for_specs(
             run_key=run_key,
         )
         resolutions = list(resolved)
-    if loader_options.num_workers > 0:
+    source_bytes = (
         preflight_worker_source(active_source, loader_options.num_workers)
+        if loader_options.num_workers > 0
+        else 0
+    )
 
     return [
         _bundle_from_setup(
@@ -1137,9 +1222,11 @@ def _load_bundles_for_specs(
             run_key=run_key,
             backend_versions=backend_versions,
             extra_source_fields=extra_source_fields,
+            artifacts=artifacts,
+            source_bytes=source_bytes,
         )
-        for spec, plan, resolution, backend_versions in zip(
-            spec_list, full_plans, resolutions, versions, strict=True
+        for spec, plan, resolution, backend_versions, artifacts in zip(
+            spec_list, full_plans, resolutions, versions, artifacts_list, strict=True
         )
     ]
 

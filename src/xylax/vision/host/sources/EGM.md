@@ -71,8 +71,9 @@ URI.
   mapped metadata part), so a pickled source carries only paths and part metadata, whatever the split size. Exports the
   class constants `SHIFT_SEMANTIC_CLASS_{NAMES,VALUES}`, `SHIFT_INSTANCE_CLASS_{NAMES,VALUES}`, the Hub repository
   `SHIFT_REPO_ID` (downloads and the missing-file `hf download` hint), the COCO compressed-RLE decoder
-  `[shift.py:decode_coco_rle_counts]` behind `det_insseg_2d` masks, and the `ShiftView` (declared in `_catalog.py` so
-  the `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI
+  `[shift.py:decode_coco_rle_counts]` behind `det_insseg_2d` masks, and the `ShiftView` (declared in `_catalog.py`,
+  which also re-exports `TrainValSplit`, `TrainTestSplit`, and `TrainValTestSplit` from `xylax.sources._types`, so the
+  `xylax.vision` catalog lists views without importing the adapter), `ShiftSplit`, `ShiftAnnotation` aliases. URI
   `annotations=` lists and `download=` flags go through `xylax.core.sources` `parse_uri_list` / `parse_uri_bool`.
 
 ## Invariants

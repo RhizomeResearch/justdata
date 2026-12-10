@@ -11,17 +11,23 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 
 ## Interface
 
-- `[__init__.py:__all__]` — Re-exports 58 package-level symbols, keeping 11 Arrow-backed cache and inventory exports
-  lazy via PEP 562 `[__init__.py:__getattr__]` (`AdmittedInventory`, `CacheError`, `CachePolicy`, `InventoryAsset`,
-  `InventoryFilter`, `InventoryLoadError`, `InventoryRecord`, `InventorySource`, `admit_inventory`, `inspect_cache`,
-  `open_inventory`).
+- `[__init__.py:__all__]` — Re-exports 60 package-level symbols (including `NormalizeLabelTransform` and
+  `ResolvedArtifacts`), keeping 11 Arrow-backed cache and inventory exports lazy via PEP 562 `[__init__.py:__getattr__]`
+  (`AdmittedInventory`, `CacheError`, `CachePolicy`, `InventoryAsset`, `InventoryFilter`, `InventoryLoadError`,
+  `InventoryRecord`, `InventorySource`, `admit_inventory`, `inspect_cache`, `open_inventory`).
 - `[protocols.py:RecordSource]`, `[protocols.py:HostTransform]`, `[protocols.py:DeviceOp]`,
   `[protocols.py:DeviceTransform]`, `[protocols.py:ArraySpec]`, `[protocols.py:BatchSchema]`,
   `[protocols.py:CANONICAL_ARRAY_DTYPES]`, `[protocols.py:ALLOWED_ARRAY_DTYPES]`, `[protocols.py:HOST_CUTPOINTS]` (the
   `ResolvedCutpoint` values without `"device_frontend"`, in alias order), and the shared runtime aliases
-  `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:ResolvedCutpoint]`,
-  `[protocols.py:PipelineMode]`, `[protocols.py:OpScope]` — Runtime-checkable host/device protocols and immutable,
-  picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`, `from_dict`).
+  `[protocols.py:MixingScope]`, `[protocols.py:LabelMixMode]`, `[protocols.py:MultiLabelEncoding]`,
+  `[protocols.py:ResolvedCutpoint]`, `[protocols.py:PipelineMode]`, `[protocols.py:OpScope]` — Runtime-checkable
+  host/device protocols and immutable, picklable nested leaf-schema descriptors (`to_leaves`, `from_leaves`, `to_dict`,
+  `from_dict`).
+- `[labels.py:NormalizeLabelTransform]`, `[labels.py:CompiledLabelContract]`, `[labels.py:validate_label_spec_fields]`,
+  `[labels.py:compile_label_contract]`, `[labels.py:_unpack_1d_sequence]` — Shared JAX-free host label normalization
+  (`single_label` -> `int64`, `multi_label` with `"indices"` unique-index scatter or `"multi_hot"` exact-length
+  `{0, 1}`/bool/finite-`[0, 1]` vector -> `float32[C]`), 1-D sequence/binary-buffer validation, and 7-field label spec
+  validation/compilation helpers shared by `xylax.text` and `xylax.multimodal`.
 - `[protocols.py:ProvenanceMode]`, `[protocols.py:SourceProvenance]`, `[protocols.py:get_source_provenance]`,
   `[protocols.py:dominant_provenance_mode]`, `[protocols.py:ColumnarMetadataSource]`,
   `[protocols.py:walk_record_sources]`, `[protocols.py:release_source_handles]`, `[protocols.py:describe_source_tree]`,
@@ -33,27 +39,26 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   helpers over optional `child_sources()`, `release_handles()`, `describe_source()`, and `record_keys()` hooks.
   `iter_descriptor_nodes` walks a descriptor tree in pre-order (skipping malformed nodes, since recorded descriptors may
   come from a saved config), and `descriptor_splits` returns its distinct non-empty `split` values in order.
-- `[specs.py:_SerializableConfig]`, `[specs.py:_WrappedPipelineSpecMixin]`, `[specs.py:HostStage]`,
-  `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`, `[specs.py:TopologySpec]`, `[specs.py:LoaderOptions]`,
-  `[specs.py:coordinate_schema_fields]`, `[specs.py:get_config_field]`, `[specs.py:resolve_pipeline_spec_class]`,
-  `[specs.py:SelectInputKeys]` — Frozen validated config mixin (`to_dict`, `to_json`, `from_dict`, `from_json`,
-  `replace`, `hash`), wrapped-spec serialization mixin, ordered host stage tuple (with `op_index_offset` preserving
-  full-pipeline host RNG `op_index` on cutpoint tails, AND-of-ORs `required_input_keys`, and `accepted_input_keys` read
-  from a leading `SelectInputKeys`), the deterministic top-level input-key selector (`accepted_keys` must be a
-  non-string sequence of `str`, else `TypeError`, and non-empty, free of empty or duplicate entries, sorted, and include
-  `"metadata"`, else `ValueError`; stored as a tuple), compiled host/device plan, abstract preset-resolvable spec
-  (`from_preset`, `preset_hash`, `backend_versions`, `compile`), data-parallel shard topology, runtime loader options,
-  and shared spec/schema helpers. The private config validators `_require_bool` (`TypeError`), `_require_int` (strict
-  `int`, optional inclusive `minimum`/`maximum`), `_require_float` (finite non-`bool` number, optional inclusive or
-  strict bounds), and `_require_literal` (member of a `frozenset`) raise `ValueError` otherwise and are shared by
-  modality specs and host target families.
+- `[specs.py:_SerializableConfig]`, `[specs.py:_WrappedPipelineSpecMixin]`, `[specs.py:ResolvedArtifacts]`,
+  `[specs.py:HostStage]`, `[specs.py:PipelinePlan]`, `[specs.py:PipelineSpec]`, `[specs.py:TopologySpec]`,
+  `[specs.py:LoaderOptions]`, `[specs.py:coordinate_schema_fields]`, `[specs.py:get_config_field]`,
+  `[specs.py:resolve_pipeline_spec_class]`, `[specs.py:SelectInputKeys]`, `[specs.py:_coerce_nested_config]`,
+  `[specs.py:_validate_compile_args]` — Frozen validated config mixin (`to_dict`, `to_json`, `from_dict`, `from_json`,
+  `replace`, `hash`), wrapped-spec mixin (delegating `resolve_artifacts` only, never `compile_with_artifacts`), typed
+  `ResolvedArtifacts(provenance, runtime)` separating recursively frozen JSON provenance from opaque in-process handles,
+  ordered host stage tuple (with `op_index_offset`, `required_input_keys`, and `accepted_input_keys`), top-level
+  input-key selector, compiled `PipelinePlan` (carrying recursively frozen, pickle-safe `resolved_artifacts` with v2.0
+  unpickle fallback), abstract preset-resolvable `PipelineSpec` (`from_preset`, `preset_hash`, `backend_versions`,
+  concrete `resolve_artifacts` / `compile_with_artifacts`, abstract `compile`), topology, loader options, and shared
+  config/schema helpers.
 - `[registry.py:Registry]`, `[registry.py:DatasetInfo]`, `[registry.py:PRESET_REGISTRY]`,
   `[registry.py:DATASET_REGISTRY]`, `[registry.py:VISION_CORRUPTION_REGISTRY]`,
   `[registry.py:ACOUSTIC_CORRUPTION_REGISTRY]`, `[registry.py:CORRUPTION_REGISTRIES]`,
-  `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]`, `[registry.py:Modality]` — Thread-safe
-  exact-key registries with explicit aliases and modality-scoped corruption registry lookup. `DatasetInfo.builder` is
-  the dotted path of the `from_<dataset>(root, ...)` function for a release the user downloads, and `None` for datasets
-  reached by URI.
+  `[registry.py:get_corruption_registry]`, `[registry.py:qualified_name]`, `[registry.py:Modality]`,
+  `[registry.py:CorruptionModality]` — Thread-safe exact-key registries with explicit aliases, four-modality
+  `DatasetInfo.modality` (`"vision"`, `"acoustic"`, `"text"`, `"multimodal"`), and two-modality corruption lookup
+  (`"vision"`, `"acoustic"`). `DatasetInfo.builder` is the dotted path of the `from_<dataset>(root, ...)` function for a
+  release the user downloads, and `None` for datasets reached by URI or generic builders.
 - `[sources.py:SourceLoader]`, `[sources.py:register_source_loader]`, `[sources.py:get_source_loader]`,
   `[sources.py:list_source_prefixes]`, `[sources.py:source_cache_dir]`, `[sources.py:normalize_record_index]`,
   `[sources.py:strip_uri_prefix]`, `[sources.py:split_uri_options]`, `[sources.py:parse_uri_bool]`,
@@ -73,12 +78,10 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[executed_config.py:normalize_backend_versions]` — Frozen canonical JSON execution snapshot (`from_dict`, which
   canonicalizes any mapping without validating `schema_version` or layout, `from_v2`, `to_dict`, `to_json`, `to_bytes`,
   `sha256`). Only `build_executed_config_v2` (behind `from_v2`) builds the versioned payload: `schema_version=2`;
-  `pipeline` (`spec_type` as the module-qualified class name, `preset_hash`, `spec`); `source`; `pre_filter`
-  (`{filter, digest}` or `None`); `loader_options` (plus `effective_drop_remainder`); `topology` (plus
-  `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`); `mixing_scope` (validated
-  against `MixingScope`); `normalize_backend_versions` output; and optional `cache`, `sidecar`, `replay`, `host_schema`,
-  and `device_schema`. `xylax.jax.loader` passes cache descriptors `{cutpoint, fingerprint, froze_stochastic, path}` and
-  sidecar descriptors `{immutable, path, policy}`.
+  `pipeline` (`spec_type`, `preset_hash`, `spec`, plus optional `resolved_artifacts` attached only when non-empty);
+  `source`; `pre_filter` (`{filter, digest}` or `None`); `loader_options` (plus `effective_drop_remainder`); `topology`
+  (plus `effective_data_shards`, `effective_dp_process_index`, `effective_dp_process_count`); `mixing_scope`;
+  `normalize_backend_versions` output; and optional `cache`, `sidecar`, `replay`, `host_schema`, and `device_schema`.
 - `[filters.py:MetadataFilter]`, `[filters.py:validate_metadata_filter]`, `[filters.py:filter_by_metadata]`,
   `[filters.py:groupby_metadata]`, `[filters.py:hashable_metadata_value]`, `[filters.py:lookup_metadata_key]`,
   `[filters.py:normalize_group_keys]` — Serializable `&`-composable exact, `*_in`, and custom callable `predicate`
@@ -156,10 +159,13 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `[engine.py:HostWorkerError]`, `[engine.py:ConcatRecordSource]`, `[engine.py:IndexedRecordSource]`,
   `[engine.py:compute_epoch_cardinality]`, `[engine.py:make_host_rng]`, `[engine.py:compute_worker_intra_op_threads]`,
   `[engine.py:assert_worker_isolation]`, `[engine.py:estimate_shm_batch_bytes]`, `[engine.py:check_dev_shm_preflight]`,
-  `[engine.py:SHM_MIN_NBYTES]`, `[engine.py:preflight_worker_source]` — Internal Grain random-access host engine with
-  block-interleaved sharding, 4-round Feistel shuffling, record-addressed `PCG64` RNG, shared-memory transport
-  (`>= 64 KiB`), worker thread clamping, and a Protocol 5 worker-source preflight; the combinators implement
-  `child_sources`, monotonic `provenance`, `describe_source`, and `record_keys`.
+  `[engine.py:SHM_MIN_NBYTES]`, `[engine.py:preflight_worker_source]` (returning `est_bytes: int`),
+  `[engine.py:preflight_worker_transforms]` (per-op Protocol 5 preflight and cumulative spawn-RAM check) — Internal
+  Grain random-access host engine with block-interleaved sharding, 4-round Feistel shuffling, record-addressed `PCG64`
+  RNG, shared-memory transport (`>= 64 KiB`), worker thread clamping (including unconditional
+  `TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1` at the top of `_WorkerInitFn.__call__`), and worker
+  source/transform preflight; the combinators implement `child_sources`, monotonic `provenance`, `describe_source`, and
+  `record_keys`.
 - `trace_span: Callable[[str], AbstractContextManager[Any]] | None = None` on `[engine.py:build_host_iterator]` and
   `[engine.py:HostBatchIterator]` — Optional profiling hook: each host batch fetch runs inside
   `trace_span("xylax.host.next")`, and no span opens when it is `None`; `xylax.jax.loader` and `xylax.jax.etl` pass
@@ -168,15 +174,16 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 ## Invariants
 
 - **Strict Import Firewall & Core Acyclicity**: Modules under `xylax.core` never import `jax`, `jaxlib`, `scipy`
-  (enforced by Ruff `TID251`), `tensorflow`, `torch`, `torchcodec`, `xylax.jax`, `xylax.vision`, or `xylax.acoustic`;
-  `grain` is imported strictly lazily inside `[engine.py:build_host_iterator]`, `[engine.py:iter_canonical_records]`,
-  `[engine.py:_grain_map]`, `[engine.py:_start_grain_mp_iterator]`, and
-  `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing `xylax.core` or `xylax.core.engine` leaves both
-  `grain` and `jax` out of `sys.modules`. These are module-level and static import rules: at runtime
-  `[specs.py:resolve_pipeline_spec_class]` returns an already-loaded concrete `PipelineSpec` subclass by qualified name
-  and otherwise `importlib.import_module`s the module named by a serialized `base_spec_type` only when it starts with
-  `"xylax."` (`ValueError` otherwise or when the module is not found, `TypeError` unless it resolves to a concrete
-  `PipelineSpec` subclass), so deserializing a wrapped spec can load the modality package defining its base spec.
+  (enforced by Ruff `TID251`), `tensorflow`, `torch`, `torchcodec`, `xylax.jax`, `xylax.sources`, `xylax.vision`,
+  `xylax.acoustic`, `xylax.text`, or `xylax.multimodal`; `grain` is imported strictly lazily inside
+  `[engine.py:build_host_iterator]`, `[engine.py:iter_canonical_records]`, `[engine.py:_grain_map]`,
+  `[engine.py:_start_grain_mp_iterator]`, and `[engine.py:_SlotExecuteTransform._map_slot_to_record]` so importing
+  `xylax.core` or `xylax.core.engine` leaves both `grain` and `jax` out of `sys.modules`. These are module-level and
+  static import rules: at runtime `[specs.py:resolve_pipeline_spec_class]` returns an already-loaded concrete
+  `PipelineSpec` subclass by qualified name and otherwise `importlib.import_module`s the module named by a serialized
+  `base_spec_type` only when it starts with `"xylax."` (`ValueError` otherwise or when the module is not found,
+  `TypeError` unless it resolves to a concrete `PipelineSpec` subclass), so deserializing a wrapped spec can load the
+  modality package defining its base spec.
 - **Static Schemas, Topology & Loader Validation**: `[protocols.py:ArraySpec]` restricts dtypes to
   `ALLOWED_ARRAY_DTYPES` and restricts `dtype='string'` to scalar `shape=()` leaves (it has no path context;
   `BatchSchema` and `PipelinePlan` do not check where string leaves sit); `[specs.py:PipelinePlan.__post_init__]` raises
@@ -248,12 +255,13 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
   `torchaudio`, `torchcodec`, `torchvision`, `xylax.jax`, `xylax.vision.device`, and `xylax.acoustic.device` (with
   submodules). `preflight_worker_source` detects them in `[engine.py:_WorkerPreflightPickler.reducer_override]` from a
   module object's name, every class in a type's MRO, or an instance's `__module__` plus its type's MRO;
-  `build_host_iterator(..., skip_worker_preflight=True)` skips the repeat for `iter_host` / `iter_device`, whose bundle
-  already ran it. In each worker the picklable `[engine.py:_WorkerInitFn]` sets `_IN_GRAIN_WORKER = True`, runs
-  `assert_worker_isolation()`, then applies the `compute_worker_intra_op_threads` budget via
-  `[engine.py:_apply_worker_thread_limits]`; `[engine.py:_WorkerTransformBase.__setstate__]` re-runs
-  `assert_worker_isolation()` and re-applies the limits on every worker unpickle; and
-  `[engine.py:_ensure_current_worker_thread_clamped]` clamps each new OS thread once (tracked in
+  `build_host_iterator(..., skip_worker_preflight=True)` skips the repeat `preflight_worker_source` and
+  `preflight_worker_transforms` checks for `iter_host` / `iter_device`, whose bundle already ran them. In each worker
+  the picklable `[engine.py:_WorkerInitFn]` unconditionally clamps `TOKENIZERS_PARALLELISM=false` and
+  `RAYON_NUM_THREADS=1`, sets `_IN_GRAIN_WORKER = True`, runs `assert_worker_isolation()`, then applies the
+  `compute_worker_intra_op_threads` budget via `[engine.py:_apply_worker_thread_limits]`;
+  `[engine.py:_WorkerTransformBase.__setstate__]` re-runs `assert_worker_isolation()` and re-applies the limits on every
+  worker unpickle; and `[engine.py:_ensure_current_worker_thread_clamped]` clamps each new OS thread once (tracked in
   `_CLAMPED_WORKER_THREAD_IDS`). `threadpoolctl` limiter handles stay alive in `_WORKER_THREADPOOL_LIMITERS` because
   libgomp stores `num_threads` per thread. The read-only `_check_worker_isolation` (banned modules plus
   `[engine.py:_check_worker_jax_backends]`) runs only inside workers.
@@ -405,6 +413,7 @@ replay state; pure-NumPy `float64` Welford feature statistics; and the internal 
 
 ## Verification
 
-- Run: `uv run pytest tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage.py`
+- Run:
+  `uv run pytest tests/test_core_labels_and_artifacts.py tests/test_import_firewall.py tests/test_grain_engine_resources.py tests/test_arrow_storage.py`
 - Run: `uv run pytest tests/test_inventory.py tests/test_cache_execution.py tests/test_replay.py`
 - Run: `uv run pytest tests/test_cross_modal_parity.py`

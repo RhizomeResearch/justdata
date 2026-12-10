@@ -9,6 +9,7 @@ from xylax.vision.host.sources._catalog import (
     SHIFT_SEMANTIC_CLASS_VALUES,
 )
 from xylax.vision.specs import (
+    CLIP_NORM,
     CameraTargetConfig,
     ColorJitterConfig,
     DenseGeometryConfig,
@@ -30,7 +31,6 @@ from xylax.vision.specs import (
 
 _CIFAR10_NORM = ((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010))
 _CIFAR100_NORM = ((0.5071, 0.4867, 0.4408), (0.2675, 0.2565, 0.2761))
-_CLIP_NORM = ((0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711))
 
 # Native category IDs in cocodataset/panopticapi's panoptic_coco_categories.json.
 _COCO_THINGS = (
@@ -65,7 +65,7 @@ def _register_classification() -> None:
     register(
         "clip_image_224",
         transfer.replace(
-            labeled=False, val_resize_size=224, normalization_params=_CLIP_NORM
+            labeled=False, val_resize_size=224, normalization_params=CLIP_NORM
         ),
     )
 

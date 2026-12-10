@@ -43,7 +43,7 @@ with tarfile.open(sdist) as archive:
         raise SystemExit("Source distribution does not contain LICENSE")
 PY
 
-for extra in base vision acoustic hf tfds; do
+for extra in base vision acoustic text hf tfds; do
     venv="$work_dir/$extra"
     uv venv --python "$(command -v python)" "$venv"
 
@@ -69,15 +69,35 @@ for banned_pkg in ("tensorflow", "torch", "torchcodec"):
         )
 
 if extra == "base":
+    if importlib.util.find_spec("tokenizers") is not None:
+        raise SystemExit("Unexpected package 'tokenizers' installed in [base] venv")
     import xylax
     import xylax.core
     import xylax.sources
+    import xylax.text
+
+    pre_spec = xylax.text.TextSpec(
+        tokenizer=xylax.text.TokenizerConfig.pretokenized(),
+        max_length=8,
+        labeled=False,
+    )
+    assert pre_spec.resolve_artifacts().provenance == {}
 elif extra == "vision":
     import xylax.vision
     import xylax.vision.host
 elif extra == "acoustic":
     import xylax.acoustic
     import xylax.acoustic.host
+elif extra == "text":
+    for banned_mod in ("PIL", "cv2", "soundfile", "soxr", "transformers"):
+        if importlib.util.find_spec(banned_mod) is not None:
+            raise SystemExit(f"Unexpected package {banned_mod!r} installed in [text] venv")
+    import xylax.text
+    import xylax.text.host
+
+    eager_leak = [m for m in ("tokenizers", "huggingface_hub") if m in sys.modules]
+    if eager_leak:
+        raise SystemExit(f"xylax.text imported runtime tokenizer backends eagerly: {eager_leak}")
 elif extra == "hf":
     import datasets
     import xylax.sources.hf
@@ -96,7 +116,38 @@ if leaked:
         f"Unexpected modules imported in [{extra}] host probe: {leaked}"
     )
 
-if extra == "tfds":
+if extra == "base":
+    import xylax
+    from xylax.core.specs import LoaderOptions, TopologySpec
+    from xylax.sources import from_records
+    import xylax.text
+
+    src = from_records(
+        [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}],
+        dataset_name="pretok_probe",
+        split="eval",
+    )
+    pre_spec = xylax.text.TextSpec(
+        tokenizer=xylax.text.TokenizerConfig.pretokenized(),
+        max_length=8,
+        labeled=False,
+    )
+    bundle = xylax.load(
+        src,
+        pre_spec,
+        loader_options=LoaderOptions(global_batch_size=2, mode="eval", num_workers=0),
+        topology=TopologySpec(data_shards=1),
+    )
+    with bundle.iter_host() as it:
+        batch = next(iter(it))
+    assert batch["input_ids"].shape == (2, 8)
+elif extra == "text":
+    import huggingface_hub
+    import tokenizers
+
+    assert callable(tokenizers.Tokenizer.from_buffer)
+    assert callable(huggingface_hub.hf_hub_download)
+elif extra == "tfds":
     # from_tfds relies on these entrypoints working without TensorFlow installed.
     from array_record.python.array_record_data_source import ArrayRecordDataSource
     import numpy as np

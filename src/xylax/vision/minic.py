@@ -12,6 +12,7 @@ from xylax.core.specs import (
     LoaderOptions,
     PipelinePlan,
     PipelineSpec,
+    ResolvedArtifacts,
     TopologySpec,
     _WrappedPipelineSpecMixin,
 )
@@ -58,10 +59,11 @@ class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
             raise ValueError("corruption_domain must be a non-empty string.")
         return self
 
-    def compile(
+    def compile_with_artifacts(
         self,
         mode: PipelineMode,
         *,
+        artifacts: ResolvedArtifacts,
         start_cutpoint: str | None = None,
         mixing_scope: MixingScope = "per_device",
         data_shards: int = 1,
@@ -77,8 +79,9 @@ class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
             severity=self.severity,
             domain=self.corruption_domain,
         )
-        base_plan = self.base_spec.compile(
+        base_plan = self.base_spec.compile_with_artifacts(
             mode,
+            artifacts=artifacts,
             start_cutpoint=start_cutpoint,
             mixing_scope=mixing_scope,
             data_shards=data_shards,
@@ -108,6 +111,23 @@ class CorruptedVisionSpec(_WrappedPipelineSpecMixin):
             supported_cutpoints=base_plan.supported_cutpoints,
             view_descriptors=view_descriptors,
             layout=base_plan.layout,
+            resolved_artifacts=base_plan.resolved_artifacts,
+        )
+
+    def compile(
+        self,
+        mode: PipelineMode,
+        *,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        return self.compile_with_artifacts(
+            mode,
+            artifacts=self.resolve_artifacts(),
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
         )
 
 

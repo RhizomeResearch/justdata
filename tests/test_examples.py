@@ -45,6 +45,8 @@ OFFLINE_RUNS: dict[str, tuple[str, ...]] = {
     ),
     "vision/semantic_targets.py": (),
     "vision/equinox_training_loop.py": ("--num-examples", "8"),
+    "text/uk_lex_and_text_classification.py": (),
+    "multimodal/vision_text_benchmarks.py": (),
 }
 # Plot example -> (extra CLI arguments, figures it must write).
 PLOT_RUNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {

@@ -10,8 +10,9 @@ import importlib
 import inspect
 import json
 import math
+import os
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Self, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, get_args
 
 from xylax.core.executed_config import canonical_config_json
 from xylax.core.metadata import MetadataMode
@@ -115,6 +116,28 @@ def _require_literal(name: str, value: Any, allowed: frozenset[str]) -> str:
     return value
 
 
+def _validate_compile_args(
+    mode: PipelineMode,
+    start_cutpoint: str | None,
+    mixing_scope: MixingScope,
+    data_shards: int,
+    *,
+    supported_cutpoints: tuple[str, ...] = HOST_CUTPOINTS,
+) -> None:
+    if mode not in get_args(PipelineMode):
+        raise ValueError(f"mode must be 'train' or 'eval'; got {mode!r}.")
+    if start_cutpoint is not None and start_cutpoint not in supported_cutpoints:
+        raise ValueError(
+            f"Unsupported start_cutpoint {start_cutpoint!r}; "
+            f"expected one of {supported_cutpoints}."
+        )
+    if mixing_scope not in get_args(MixingScope):
+        raise ValueError(
+            f"mixing_scope must be 'per_device' or 'global'; got {mixing_scope!r}."
+        )
+    _require_int("data_shards", data_shards, minimum=1)
+
+
 def _serialize_config_value(value: Any) -> Any:
     if isinstance(value, _SerializableConfig):
         return value.to_dict()
@@ -172,6 +195,77 @@ class _SerializableConfig:
 
     def validate(self) -> Self:
         return self
+
+
+_ConfigT = TypeVar("_ConfigT", bound=_SerializableConfig)
+
+
+def _coerce_nested_config(
+    name: str,
+    cls: type[_ConfigT],
+    value: Any,
+    *,
+    allow_none: bool = True,
+) -> _ConfigT | None:
+    if value is None:
+        if allow_none:
+            return None
+        raise TypeError(f"{name} must be a {cls.__name__} or mapping, not None.")
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, Mapping):
+        return cls.from_dict(value)
+    raise TypeError(
+        f"{name} must be a {cls.__name__} or mapping; got {type(value).__name__}."
+    )
+
+
+def _freeze_json_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze_json_value(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json_value(v) for v in value)
+    return value
+
+
+def _validate_and_freeze_json_mapping(value: Any, *, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{name} must be a mapping; got {type(value).__name__}.")
+    canonical_config_json(value)
+    return _freeze_json_value(value)
+
+
+def _thaw_frozen_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw_frozen_value(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_thaw_frozen_value(v) for v in value)
+    if isinstance(value, list):
+        return [_thaw_frozen_value(v) for v in value]
+    return value
+
+
+@dataclass(frozen=True)
+class ResolvedArtifacts:
+    """Main-process resolved external artifacts split into JSON provenance and runtime handles."""
+
+    provenance: Mapping[str, Any] = MappingProxyType({})
+    runtime: Mapping[str, Any] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "provenance",
+            _validate_and_freeze_json_mapping(
+                self.provenance, name="ResolvedArtifacts.provenance"
+            ),
+        )
+        if not isinstance(self.runtime, Mapping):
+            raise TypeError(
+                "ResolvedArtifacts.runtime must be a mapping; "
+                f"got {type(self.runtime).__name__}."
+            )
+        object.__setattr__(self, "runtime", MappingProxyType(dict(self.runtime)))
 
 
 @dataclass(frozen=True)
@@ -313,6 +407,7 @@ class PipelinePlan:
     supported_cutpoints: tuple[str, ...] = HOST_CUTPOINTS
     view_descriptors: tuple[Mapping[str, Any], ...] = ()
     layout: str | None = None
+    resolved_artifacts: Mapping[str, Any] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         if not isinstance(self.host, HostStage):
@@ -370,6 +465,13 @@ class PipelinePlan:
             not isinstance(self.layout, str) or not self.layout
         ):
             raise ValueError("PipelinePlan.layout must be a non-empty string or None.")
+        object.__setattr__(
+            self,
+            "resolved_artifacts",
+            _validate_and_freeze_json_mapping(
+                self.resolved_artifacts, name="PipelinePlan.resolved_artifacts"
+            ),
+        )
 
     def __getstate__(self) -> dict[str, Any]:
         return {
@@ -381,6 +483,7 @@ class PipelinePlan:
             "supported_cutpoints": self.supported_cutpoints,
             "view_descriptors": tuple(dict(d) for d in self.view_descriptors),
             "layout": self.layout,
+            "resolved_artifacts": _thaw_frozen_value(self.resolved_artifacts),
         }
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -396,6 +499,14 @@ class PipelinePlan:
             tuple(MappingProxyType(dict(d)) for d in state["view_descriptors"]),
         )
         object.__setattr__(self, "layout", state["layout"])
+        object.__setattr__(
+            self,
+            "resolved_artifacts",
+            _validate_and_freeze_json_mapping(
+                state.get("resolved_artifacts", {}),
+                name="PipelinePlan.resolved_artifacts",
+            ),
+        )
 
 
 class PipelineSpec(_SerializableConfig, ABC):
@@ -420,6 +531,33 @@ class PipelineSpec(_SerializableConfig, ABC):
     def backend_versions(self) -> dict[str, str]:
         """Return modality-specific backend library versions relevant to this spec."""
         return {}
+
+    def resolve_artifacts(
+        self,
+        *,
+        data_dir: str | os.PathLike[str] | None = None,
+    ) -> ResolvedArtifacts:
+        """Resolve any external compile-time artifacts once in the main process."""
+        del data_dir
+        return ResolvedArtifacts()
+
+    def compile_with_artifacts(
+        self,
+        mode: PipelineMode,
+        *,
+        artifacts: ResolvedArtifacts,
+        start_cutpoint: str | None = None,
+        mixing_scope: MixingScope = "per_device",
+        data_shards: int = 1,
+    ) -> PipelinePlan:
+        """Compile this spec using pre-resolved main-process ``artifacts``."""
+        del artifacts
+        return self.compile(
+            mode,
+            start_cutpoint=start_cutpoint,
+            mixing_scope=mixing_scope,
+            data_shards=data_shards,
+        )
 
     @abstractmethod
     def compile(
@@ -526,6 +664,13 @@ class _WrappedPipelineSpecMixin(PipelineSpec):
 
     def backend_versions(self) -> dict[str, str]:
         return self.base_spec.backend_versions()
+
+    def resolve_artifacts(
+        self,
+        *,
+        data_dir: str | os.PathLike[str] | None = None,
+    ) -> ResolvedArtifacts:
+        return self.base_spec.resolve_artifacts(data_dir=data_dir)
 
 
 @dataclass(frozen=True)
@@ -669,10 +814,13 @@ __all__ = [
     "LoaderOptions",
     "PipelinePlan",
     "PipelineSpec",
+    "ResolvedArtifacts",
     "SelectInputKeys",
     "TopologySpec",
     "_SerializableConfig",
     "_WrappedPipelineSpecMixin",
+    "_coerce_nested_config",
+    "_validate_compile_args",
     "coordinate_schema_fields",
     "get_config_field",
     "resolve_pipeline_spec_class",

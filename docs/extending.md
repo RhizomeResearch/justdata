@@ -251,7 +251,9 @@ if __name__ == "__main__":
 
 For arrays you produce yourself, `xylax.core.WelfordAccumulator(axes=...)` gives the same pure-NumPy statistics
 incrementally: call `update(batch)` for each `[N, ...]` array of real rows, `merge(other)` to combine accumulators from
-several processes, and `finalize()` for the mean, standard deviation, and count. Statistics on evaluation splits are
-refused for DCASE ([dcase2025.md](dcase2025.md#split-safety)), and
+several processes, and `finalize()` for the mean, standard deviation, and count. On `VisionTextSpec` bundles (which mix
+image and token keys without a single named layout), pass explicit integer `axes` such as `axes=(0, 2, 3)` for default
+NCHW `[B, 3, H, W]` `feature_key="image"` (or `(0, 1, 2)` when `vision.permute_image=False`). Statistics on evaluation
+splits are refused for DCASE ([dcase2025.md](dcase2025.md#split-safety)), and
 [`compute_cifar_channel_stats.py`](../examples/vision/compute_cifar_channel_stats.py) and
 [`compute_dcase_source_stats.py`](../examples/acoustic/compute_dcase_source_stats.py) are complete examples.
